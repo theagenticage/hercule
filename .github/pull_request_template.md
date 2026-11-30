@@ -4,6 +4,10 @@
 
 Closes #
 
+## Needs updating to see the change
+
+Controller, runner, desktop app, Android app, or None:
+
 ## Checks
 
 <!-- Keep every row. Write what ran and where, or "not run, because ...", or "n/a" when the change cannot affect it. -->
@@ -16,7 +20,3 @@ Closes #
 - Desktop: `pnpm build:desktop` and `pnpm test:desktop` (or `:container`), on Linux or Mac:
 - Desktop looks: `pnpm --filter @hercule/desktop ui:metrics`, goldens, perf counts:
 - Android: `./gradlew assembleDebug testDebugUnitTest verifyRoborazziDebug lintDebug`:
-
-## Needs updating to see the change
-
-Controller, runner, desktop app, Android app, or None:
