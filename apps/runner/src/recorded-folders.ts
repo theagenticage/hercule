@@ -13,7 +13,8 @@
  *
  * A record is one small file in `recordsDir`: a JSON object with the folder's
  * absolute path and the path of the credential socket of the daemon that made
- * it (`owner`). One file per folder, not one list, so sessions that start at
+ * it (`owner`), written relative to `recordsDir` so that a Hercule Home that was
+ * moved still finds it. One file per folder, not one list, so sessions that start at
  * the same moment never rewrite each other's entries.
  *
  * The owner is what makes the sweep safe when two daemons share one Hercule
@@ -23,10 +24,10 @@
  * socket is a live daemon whose folders must stay.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import * as Effect from "effect/Effect";
-import { isDaemonListening } from "./credentials";
+import { isDaemonGone } from "./credentials";
 
 /** What an adapter uses to make and remove the folders the runner records. */
 export interface RecordedFolders {
@@ -53,6 +54,9 @@ export interface RecordedFolders {
  */
 const FOLDER_NAME_PATTERN = /^hercule-[a-z-]+-[0-9a-f]{6}$/;
 
+/** How long an empty record file is taken for one that `make` is still writing. */
+const EMPTY_RECORD_GRACE_MS = 60_000;
+
 /** The record file of a folder: a hash of its path, so `remove` finds it without a lookup table. */
 const recordFile = (recordsDir: string, folder: string): string =>
   join(recordsDir, createHash("sha256").update(folder).digest("hex"));
@@ -74,10 +78,14 @@ export const makeRecordedFolders = (recordsDir: string, ownerSocket: string): Re
       const record = recordFile(recordsDir, folder);
       try {
         // `wx`: a record of a folder that exists is never overwritten.
-        writeFileSync(record, JSON.stringify({ folder, owner: ownerSocket }), {
-          flag: "wx",
-          mode: 0o600,
-        });
+        writeFileSync(
+          record,
+          JSON.stringify({ folder, owner: relative(recordsDir, ownerSocket) }),
+          {
+            flag: "wx",
+            mode: 0o600,
+          },
+        );
       } catch (error) {
         if (hasCode(error, "EEXIST")) continue;
         throw error;
@@ -105,7 +113,7 @@ export const makeRecordedFolders = (recordsDir: string, ownerSocket: string): Re
 const describeFailure = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-/** What a record holds: a folder, and the credential socket of the daemon that made it. */
+/** What a record holds: a folder, and the absolute path of the credential socket of the daemon that made it. */
 interface FolderRecord {
   readonly folder: string;
   readonly owner: string;
@@ -137,10 +145,9 @@ const readWholeRecord = (recordsDir: string, name: string): FolderRecord | undef
   if (typeof folder !== "string" || typeof owner !== "string") return undefined;
   const whole =
     isAbsolute(folder) &&
-    isAbsolute(owner) &&
     recordFile(recordsDir, folder) === join(recordsDir, name) &&
     FOLDER_NAME_PATTERN.test(basename(folder));
-  return whole ? { folder, owner } : undefined;
+  return whole ? { folder, owner: resolve(recordsDir, owner) } : undefined;
 };
 
 /**
@@ -153,6 +160,17 @@ const readWholeRecord = (recordsDir: string, name: string): FolderRecord | undef
 const sweepRecord = (recordsDir: string, ownerSocket: string, name: string): Effect.Effect<void> =>
   Effect.gen(function* () {
     const record = join(recordsDir, name);
+    // `make` creates the file empty and writes it a moment later. A daemon that
+    // starts in that moment must not drop the record of a folder that is about
+    // to exist. An empty record that stays is a crash's, and is dropped below.
+    const beingWritten = yield* Effect.try({
+      try: () => {
+        const info = statSync(record);
+        return info.size === 0 && Date.now() - info.mtimeMs < EMPTY_RECORD_GRACE_MS;
+      },
+      catch: describeFailure,
+    });
+    if (beingWritten) return;
     const whole = yield* Effect.try({
       try: () => readWholeRecord(recordsDir, name),
       catch: describeFailure,
@@ -164,11 +182,11 @@ const sweepRecord = (recordsDir: string, ownerSocket: string, name: string): Eff
       );
     }
     if (
-      whole.owner !== ownerSocket &&
-      (yield* Effect.promise(() => isDaemonListening(whole.owner)))
+      whole.owner !== resolve(ownerSocket) &&
+      !(yield* Effect.promise(() => isDaemonGone(whole.owner)))
     ) {
       return yield* Effect.logInfo(
-        `kept the folder ${whole.folder}: the runner that made it still runs (it listens at ${whole.owner})`,
+        `kept the folder ${whole.folder}: the runner that made it may still run (its socket ${whole.owner} answers, or could not be checked)`,
       );
     }
     yield* Effect.try({
@@ -207,6 +225,15 @@ const sweepRecord = (recordsDir: string, ownerSocket: string, name: string): Eff
  * a container created as root) is logged with its path and the reason, and
  * its record stays for the next start. Each removed folder is logged with its
  * path (see `sweepRecord`).
+ *
+ * Whether another daemon still runs is decided by `isDaemonGone`, which says
+ * "gone" only when the connection fails in a way that proves nobody listens. A
+ * daemon that answers, a full accept queue and a socket that cannot be reached
+ * all keep the folder. The cost of keeping is a folder that stays until the
+ * next start. The owner is the daemon that made the record, found by its
+ * socket's path relative to the records directory. A different daemon that
+ * later listens at the same path, after a restore from a backup, keeps the
+ * folder too.
  */
 export const sweepRecordedFolders = (
   recordsDir: string,

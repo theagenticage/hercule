@@ -16,7 +16,9 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  renameSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:net";
@@ -28,6 +30,12 @@ import { makeRecordedFolders, sweepRecordedFolders } from "./recorded-folders";
 
 /** The credential socket of the daemon that makes the folders in these tests. Nobody listens at it. */
 const OWNER = "/tmp/hercule-test-owner.sock";
+
+/** Makes a file look two minutes old, as the empty record of a crash is by the next start. */
+const ageFile = (path: string): void => {
+  const longAgo = new Date(Date.now() - 2 * 60 * 1000);
+  utimesSync(path, longAgo, longAgo);
+};
 
 const scratch: Array<string> = [];
 const locked: Array<string> = [];
@@ -168,12 +176,25 @@ describe("the sweep at runner start", () => {
     const recordsDir = join(root, "records");
     mkdirSync(recordsDir);
     writeFileSync(join(recordsDir, "half-written"), "");
+    ageFile(join(recordsDir, "half-written"));
 
     const log = await sweepAndReadLog(recordsDir);
 
     expect(readdirSync(recordsDir)).toEqual([]);
     expect(log).toHaveLength(1);
     expect(log[0]).toContain("does not name a folder this runner made");
+  });
+
+  it("leaves an empty record alone for a minute, because a daemon may be writing it", async () => {
+    const root = createScratch();
+    const recordsDir = join(root, "records");
+    mkdirSync(recordsDir);
+    writeFileSync(join(recordsDir, "being-written"), "");
+
+    const log = await sweepAndReadLog(recordsDir);
+
+    expect(readdirSync(recordsDir)).toEqual(["being-written"]);
+    expect(log).toEqual([]);
   });
 
   it("never removes a path a record names when the record is not the runner's own", async () => {
@@ -206,6 +227,7 @@ describe("the sweep at runner start", () => {
     const recordsDir = join(root, "records");
     mkdirSync(recordsDir);
     writeFileSync(join(recordsDir, "half-written"), "");
+    ageFile(join(recordsDir, "half-written"));
     chmodSync(recordsDir, 0o500);
     locked.push(recordsDir);
 
@@ -240,7 +262,7 @@ describe("the sweep when another runner shares the Hercule Home", () => {
     expect(existsSync(dead)).toBe(false);
     expect(readdirSync(recordsDir)).toHaveLength(1);
     expect(log).toContain(
-      `Info: kept the folder ${live}: the runner that made it still runs (it listens at ${liveSocket})`,
+      `Info: kept the folder ${live}: the runner that made it may still run (its socket ${liveSocket} answers, or could not be checked)`,
     );
   });
 
@@ -255,5 +277,55 @@ describe("the sweep when another runner shares the Hercule Home", () => {
     await Effect.runPromise(sweepRecordedFolders(recordsDir, ownSocket));
 
     expect(existsSync(folder)).toBe(false);
+  });
+
+  it("removes the folders of an owner whose socket file is left over with nobody behind it", async () => {
+    const root = createScratch();
+    const recordsDir = join(root, "records");
+    const staleSocket = join(root, "stale.sock");
+    // A path that exists but is not a socket anyone listens at.
+    writeFileSync(staleSocket, "");
+    const folder = makeRecordedFolders(recordsDir, staleSocket).make(root, "hercule-agy-");
+
+    await sweepAndReadLog(recordsDir);
+
+    expect(existsSync(folder)).toBe(false);
+  });
+
+  it("keeps the folders of an owner whose socket cannot be checked", async () => {
+    const root = createScratch();
+    const recordsDir = join(root, "records");
+    // A socket in a folder the runner may not enter: the answer is "unknown", not "gone".
+    const closedFolder = join(root, "closed");
+    mkdirSync(closedFolder);
+    const folder = makeRecordedFolders(recordsDir, join(closedFolder, "daemon.sock")).make(
+      root,
+      "hercule-agy-",
+    );
+    chmodSync(closedFolder, 0o000);
+    locked.push(closedFolder);
+
+    await sweepAndReadLog(recordsDir);
+
+    expect(existsSync(folder)).toBe(true);
+    expect(readdirSync(recordsDir)).toHaveLength(1);
+  });
+
+  it("finds the owner of a record after the Hercule Home was moved", async () => {
+    const root = createScratch();
+    const oldHome = join(root, "old-home");
+    const newHome = join(root, "new-home");
+    mkdirSync(oldHome);
+    const folder = makeRecordedFolders(join(oldHome, "records"), join(oldHome, "live.sock")).make(
+      root,
+      "hercule-agy-",
+    );
+    await listenAt(join(oldHome, "live.sock"));
+    // The daemon keeps running while its Home is renamed.
+    renameSync(oldHome, newHome);
+
+    await sweepAndReadLog(join(newHome, "records"));
+
+    expect(existsSync(folder)).toBe(true);
   });
 });

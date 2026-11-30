@@ -317,7 +317,7 @@ describe("runDaemon", () => {
       expect(lines).toContain(`Info: removed the leftover folder ${tempFolder} of an earlier run`);
       expect(lines).toContain(`Info: removed the leftover folder ${logFolder} of an earlier run`);
       expect(lines).toContain(
-        `Info: kept the folder ${liveFolder}: the runner that made it still runs (it listens at ${otherSocket})`,
+        `Info: kept the folder ${liveFolder}: the runner that made it may still run (its socket ${otherSocket} answers, or could not be checked)`,
       );
     } finally {
       otherRunner.close();
