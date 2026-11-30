@@ -69,6 +69,13 @@ export interface ThreadItem {
    * update. Empty for any other item, and for a list that has no steps.
    */
   readonly todoSteps: readonly TodoStep[];
+  /**
+   * The summary the harness wrote of the compacted context, once a
+   * `context_compaction` item has completed with a summary that is not blank,
+   * taken from its completion or an earlier row. Absent on a running
+   * compaction and on any other kind.
+   */
+  readonly compactionSummary?: string;
 }
 
 /** The steps of every item that is not a todo list. One shared array, so a memoized component sees the same value on each projection. */
@@ -175,9 +182,10 @@ export const buildUserMessage = (
 /**
  * A `runtime.error`, `runtime.warning`, `runtime.notice` or `unknown` row: something
  * reported around the work. An error or a warning is something that went wrong,
- * such as a harness that is not installed. A notice is neutral: a note from the
- * runner, or an event this client has no arm for. The message is shown as the
- * runner wrote it, and may hold a command between backticks.
+ * such as a harness that is not installed. A notice is neutral: a note from a
+ * harness adapter or the controller, or an event this client has no arm for.
+ * The message is shown as it was stored, and may hold a command between
+ * backticks.
  */
 export interface RuntimeNote {
   /** Unique within one transcript: the row's position, with its severity. */
@@ -531,6 +539,9 @@ export interface CompletedItem<Item extends ThreadItem> {
  *
  * Any other kind keeps its target whatever the completion carries.
  *
+ * A compaction with a summary that is not blank, from the completion or an
+ * earlier row, also gets it as `compactionSummary`, text unchanged.
+ *
  * The desktop's blocks build their items on this too, so both screens end up
  * with the same words.
  */
@@ -553,6 +564,9 @@ export const buildCompletedItem = <Item extends ThreadItem>(
       ...(completion === undefined || compaction === undefined
         ? {}
         : { target: describeCompactionTarget(compaction) }),
+      ...(compaction?.summary === undefined || compaction.summary.trim() === ""
+        ? {}
+        : { compactionSummary: compaction.summary }),
     },
     update,
     compaction,
