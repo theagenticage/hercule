@@ -341,12 +341,36 @@ describe("task.reportStage", () => {
     });
   });
 
-  describe("a refused report is not stored as the claim", () => {
-    it("judges the same stage afresh once the fact that refused it is void", async () => {
+  describe("a refused report ends the claim", () => {
+    it("judges the same stage afresh once nothing linked is open", async () => {
       const { refused, retried, row } = await run(
         Effect.gen(function* () {
           const cast = yield* arrangeFactPlacedTask("in-review");
           const refused = yield* report(cast.lead, "building");
+          const sql = yield* SqlClient.SqlClient;
+          yield* withTransaction(sql, setLifecycle(pr(1), "abandoned"));
+          const retried = yield* report(cast.lead, "building");
+          return {
+            refused: refused.outcome,
+            retried: retried.outcome,
+            row: yield* readRow(cast.taskId),
+          };
+        }),
+      );
+      expect(refused).toBe("fact");
+      expect(retried).toBe("moved");
+      expect(row.stage).toBe("building");
+    });
+
+    it("judges an older claim afresh after a different report was refused", async () => {
+      const { refused, retried, row } = await run(
+        Effect.gen(function* () {
+          yield* arrangeConnection;
+          yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
+          const cast = yield* arrangeLedTask("exploring", pr(1));
+          yield* report(cast.lead, "building"); // moved: the claim is Building
+          yield* deliverFact(cast.taskId, 1, "in-review"); // a fact takes the card
+          const refused = yield* report(cast.lead, "planned"); // refused: Building is no longer the lead's last word
           const sql = yield* SqlClient.SqlClient;
           yield* withTransaction(sql, setLifecycle(pr(1), "abandoned"));
           const retried = yield* report(cast.lead, "building");

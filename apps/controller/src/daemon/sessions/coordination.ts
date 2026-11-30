@@ -117,7 +117,7 @@ export const buildLeadInstructions = (taskTitle: string): string => {
     "- building: making the thing\n" +
     "- in-review: built, and being reviewed\n" +
     "- landed: finished from your side, waiting for the user to look\n\n" +
-    "Report only when the stage changes. A pull request opening or merging moves the card by itself."
+    "Report only when the stage changes, or again once what kept a report is gone. A pull request opening or merging moves the card by itself."
   );
 };
 
