@@ -19,6 +19,7 @@ export { groupByTask } from "./lists";
 export type { SessionTaskMove } from "./lead";
 export type { EntityLinkPair } from "./entity-facts";
 export {
+  ALL_LIVE_TASK_LINKS_SQL,
   LIVE_TASK_LINKS_SQL,
   buildLiveTaskLinksSql,
   JOINABLE_TASK_SQL,

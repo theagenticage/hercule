@@ -6,7 +6,9 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { Effect, Option } from "effect";
+import { Effect, Fiber, Option } from "effect";
+import { TestClock } from "effect/testing";
+import { RPC_DEADLINE } from "./rpc";
 import type { OutputSchema, TextGenerationOutcome, TextGenerationSpec } from "@hercule/protocol";
 import { buildTextGenerationContext } from "../testing";
 import type { HarnessAdapter } from "../index";
@@ -26,6 +28,7 @@ import {
   cleanupHomes,
   createPiHome,
   listAgentSpawns,
+  listSentCommands,
   settle,
   waitUntil,
   type FakePiBehaviour,
@@ -231,12 +234,56 @@ describe("a text generation on pi", () => {
     });
   });
 
+  it("reports a failure with the cause when pi's output cannot be read", async () => {
+    const { outcome, child } = await startGeneration();
+
+    // The cause is Hercule's own text, unlike pi's error output, so it can be shown.
+    child.failRead("A line is longer than 10 characters, the limit for one line.");
+
+    await expect(outcome).resolves.toEqual({
+      outcome: "failed",
+      message:
+        "reading pi's output failed: A line is longer than 10 characters, the limit for one line.",
+    });
+    expect(child.kills()).toBeGreaterThan(0);
+  });
+
   it("reports a failure when pi will not start", async () => {
     const { seam } = buildFakePiSeam({ dies: true });
 
     const outcome = await Effect.runPromise(generate(makePiAdapter(seam)));
 
     expect(outcome).toEqual({ outcome: "failed", message: "pi exited before it answered" });
+  });
+
+  it("waits past the deadline of a running pi for pi to take the prompt, then returns the answer", async () => {
+    const { seam, spawns } = buildFakePiSeam({ answers: { prompt: () => undefined } });
+
+    const outcome = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const generating = yield* Effect.forkChild(generate(makePiAdapter(seam)));
+          yield* Effect.promise(() =>
+            waitUntil(
+              "sent the prompt",
+              () => listSentCommands(spawns[0]?.sent ?? [], "prompt").length === 1,
+            ),
+          );
+          yield* TestClock.adjust(RPC_DEADLINE);
+          const child = spawns[0]!;
+          child.push({
+            type: "response",
+            id: listSentCommands(child.sent, "prompt")[0]!["id"],
+            success: true,
+          });
+          answerWith(child, ANSWER);
+          return yield* Fiber.join(generating);
+        }),
+        TestClock.layer(),
+      ),
+    );
+
+    expect(outcome).toMatchObject({ outcome: "ok", value: ANSWER });
   });
 
   it("reports a failure when pi refuses the prompt", async () => {
