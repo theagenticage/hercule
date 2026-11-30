@@ -106,6 +106,28 @@ describe("hercule entity group", () => {
     ]);
   });
 
+  it("says the title of a member that lost access is the last known one", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          labelRef: "acme:ticket:a",
+          label: "Ticket a",
+          members: [{ ...peer("acme:ticket:a", "Ticket a"), access: "inaccessible" }],
+          links: [],
+          complete: true,
+        },
+      },
+      lookUpCommand("entity", "group"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      "group  Ticket a (1 thing)",
+      "  acme:ticket:a  Ticket a  Last known state - you can no longer open it",
+    ]);
+  });
+
   it("says when the group was cut", () => {
     const lines = renderHuman(
       {
@@ -142,6 +164,49 @@ describe("hercule session spawn", () => {
     expect(lines).toContain(
       `read what it has done so far with \`hercule transcript read ${SESSION.slice(-8)}\``,
     );
+  });
+
+  it("prints the access mode fallback between the session and the hint when the modes differ", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          id: SESSION,
+          status: "starting",
+          openRequests: [],
+          requestedAccessMode: "auto",
+          accessMode: "auto-accept-edits",
+        },
+      },
+      lookUpCommand("session", "spawn"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines.slice(-4)).toEqual([
+      "",
+      "Runs in Auto-accept edits, because this harness does not support Auto.",
+      "",
+      `read what it has done so far with \`hercule transcript read ${SESSION.slice(-8)}\``,
+    ]);
+  });
+
+  it("prints no access mode fallback when the session runs in the mode it asked for", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          id: SESSION,
+          status: "starting",
+          openRequests: [],
+          requestedAccessMode: "auto",
+          accessMode: "auto",
+        },
+      },
+      lookUpCommand("session", "spawn"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines.join("\n")).not.toContain("does not support");
   });
 
   it("prints no hint after an ordinary read", () => {
@@ -2146,6 +2211,7 @@ describe("hercule skill", () => {
     fileCount: 2,
     sizeBytes: 6656,
     description: "Interviews the user.",
+    approvalEffects: { allowedTools: null, hooks: null },
     createdAt: "2026-10-18T09:00:00.000Z",
     createdBy: "user",
     appliedAt,
@@ -2497,5 +2563,72 @@ describe("hercule harness list", () => {
     expect(lines[1]).toMatch(/^a\/a\s+a\/a\s+a\/a\s+2\.1\.0\s+\{\}/);
     expect(lines[2]).toMatch(/^b\/b\s+b\/b\s+b\/b\s+\{\}/);
     expect(lines.join("\n")).not.toContain("npm registry");
+  });
+});
+
+describe("hercule provider-account list", () => {
+  const account = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    providerId: "openrouter/openrouter",
+    kind: "api-key",
+    label: null,
+    identity: null,
+    planLabel: null,
+    defaultHarnessId: "claude/claude-code",
+    expiresAt: null,
+    usage: [{ kind: "credit", remaining: 3, limit: null, takenAt: "2026-11-12T08:00:00.000Z" }],
+    failure: null,
+    snapshots: [],
+    modelCount: 0,
+    catalogReadAt: null,
+    catalogError: null,
+    readiness: [{ harnessId: "claude/claude-code", runnerId: "runner-1", state: "ready" }],
+    ...extra,
+  });
+  const list = (items: ReadonlyArray<unknown>) =>
+    renderHuman(
+      { kind: "value", value: items },
+      lookUpCommand("provider-account", "list"),
+      CONTROLLER_URL,
+    );
+
+  it("stays small when one account holds a huge model catalog, and leaves the wide fields out", () => {
+    const catalog = Array.from({ length: 3000 }, (_, index) => ({
+      slug: `vendor/model-${index}`,
+      name: `A model with a fairly long display name ${index}`,
+    }));
+    const lines = list([
+      account("00000000-0000-0000-0000-00000000000a", { label: "work", modelCount: 3000 }),
+      account("00000000-0000-0000-0000-00000000000b", {
+        snapshots: [{ runnerId: "runner-1", harnessId: "x/x", models: catalog }],
+      }),
+    ]);
+    const text = lines.join("\n");
+
+    expect(text.length).toBeLessThan(2000);
+    expect(Math.max(...lines.map((line) => line.length))).toBeLessThan(200);
+    expect(lines[0]).toMatch(
+      /^id +providerId +kind +label +identity +planLabel +defaultHarnessId +expiresAt +modelCount +failedAt$/,
+    );
+    for (const hidden of ["vendor/model", "remaining", "runner-1"]) {
+      expect(text).not.toContain(hidden);
+    }
+  });
+
+  it("shows when the provider refused the credential, and an empty cell otherwise", () => {
+    const lines = list([
+      account("00000000-0000-0000-0000-00000000000a", {
+        failure: { message: "401 invalid key", failedAt: "2026-11-11T09:30:00.000Z" },
+      }),
+      account("00000000-0000-0000-0000-00000000000b"),
+    ]);
+
+    expect(lines[1]).toMatch(/2026-11-11T09:30:00\.000Z$/);
+    expect(lines.join("\n")).not.toContain("401 invalid key");
+    expect(lines[2]).toMatch(/ 0$/);
+  });
+
+  it("prints no results for an empty list", () => {
+    expect(list([])).toEqual(["no results"]);
   });
 });

@@ -15,6 +15,7 @@
  * to stdout: the controller that spawns a local runner reads a line from its
  * stdout, and a service unit discards stdout.
  */
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Latch from "effect/Latch";
 import type * as Scope from "effect/Scope";
@@ -103,6 +104,11 @@ const runUntilStopped = async (
           Effect.raceFirst(work, Effect.andThen(stopped, sessions.shutdown("runner_restart"))),
         ),
       ).pipe(
+        // The reason the runner stopped also goes to its own log, not only to
+        // standard error, which is the controller's stderr log for a local
+        // runner. `tapCause` also sees an exception thrown by plain code on
+        // the start path, which is not a typed failure.
+        Effect.tapCause((cause) => Effect.logError(`the runner stopped: ${Cause.pretty(cause)}`)),
         // Stop any harness login in progress. A login process blocked on
         // stdin would otherwise outlive this process, still waiting for a
         // credential.
@@ -167,15 +173,20 @@ export async function run(argv: readonly string[]): Promise<void> {
       verb === "--local" ? runLocalRunner(home) : runDaemon(home),
     );
   }
-  if (verb !== "join" && verb !== "set-controller") {
-    // Any other subcommand that reaches this role came from
-    // `hercule git-credential`, because the dispatcher sends every other
-    // runner subcommand to the CLI. git passes the action name, and only `get`
-    // returns anything. It reads no Home, so it runs inside a session too.
-    return await runCredentialAction(verb);
+  if (verb === "git-credential") {
+    // git runs this command for each request. It reads no Home, so it runs
+    // inside a session too.
+    return await runCredentialAction(rest.slice(1));
   }
 
   const args = rest.slice(1);
+
+  // Only `join` and `set-controller` are left. Without this check, any other
+  // verb would be read as `join`.
+  if (verb !== "join" && verb !== "set-controller") {
+    reportMisuse(`unknown runner command \`${verb}\``);
+    return;
+  }
 
   if (verb === "set-controller") {
     if (args.length !== 1) {

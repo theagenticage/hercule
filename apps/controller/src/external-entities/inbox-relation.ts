@@ -32,7 +32,7 @@ import {
   type InboxClauseOperator,
 } from "@hercule/plugin-host";
 import { uuidFromString } from "../db";
-import { buildLiveTaskLinksSql } from "../tasks";
+import { ALL_LIVE_TASK_LINKS_SQL, buildLiveTaskLinksSql } from "../tasks";
 import { buildWorkRecordCondition } from "./entity-records";
 
 // ---------------------------------------------------------------------------
@@ -101,12 +101,6 @@ export const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 export const OBSERVING_SQL = `(o.access = 'ok' OR o.concerns <> '[]')`;
 
 /**
- * Some Connection reads the record `t` now: the readability rule for a title
- * that belongs to another record, which is restricted data otherwise.
- */
-export const READABLE_RECORD_SQL = `EXISTS (SELECT 1 FROM external_entity_observations o WHERE o.ref = t.ref AND o.access = 'ok')`;
-
-/**
  * The refs that concern the user: some Connection's inventory reports a
  * concern for them. Every question about who is on the Inbox starts from this
  * one query, so a thing that is on the Inbox is also kept, read and suggested.
@@ -167,7 +161,7 @@ const buildAskTables = (
         },
       ]),
   plain(
-    `live_links AS MATERIALIZED (${buildLiveTaskLinksSql(onlyRefs === undefined ? "1" : "l.ref IN (SELECT ref FROM page_refs)")})`,
+    `live_links AS MATERIALIZED (${onlyRefs === undefined ? ALL_LIVE_TASK_LINKS_SQL : buildLiveTaskLinksSql("l.ref IN (SELECT ref FROM page_refs)")})`,
   ),
   plain(TAKEN_SQL),
   {
@@ -194,6 +188,24 @@ const TAKEN_SQL = `taken AS MATERIALIZED (
     WHERE l.position = 1 AND l.taken_at IS NOT NULL)`;
 
 /**
+ * The `FROM` of `eligible` over every thing: the records that concern the user,
+ * have a live Task link or hold a live signal, each reached by its ref. The
+ * `WHERE` of `eligible` still decides who is on the Inbox; this only says where
+ * to look, so the read follows the things that can be on it and not every
+ * record the database keeps (the daily sweep keeps the records that finished
+ * Tasks link). It reads the `live_links` and `live_signals` tables.
+ *
+ * Keep it in step with the `WHERE` of `eligible`: a source of membership added
+ * there must be a candidate here too, or the read of every thing leaves such a
+ * thing out while the read of some refs (`onlyRefs`) still returns it.
+ */
+const CANDIDATE_ENTITIES_SQL = `(
+      ${CONCERNED_REFS_SQL}
+      UNION SELECT ref FROM live_links
+      UNION SELECT ref FROM live_signals
+    ) candidate CROSS JOIN external_entities e ON e.ref = candidate.ref`;
+
+/**
  * Builds the common table expressions of the eligible entities, to put after
  * `WITH`: `buildAskTables` over every ref (or the `onlyRefs`), and
  *
@@ -217,7 +229,7 @@ export const buildEligibleEntities = (
     ...buildAskTables(membership, onlyRefs),
     plain(`eligible AS (
     SELECT e.*, l.task_id AS task_id, a.ask_count, a.oldest_ask, a.newest_ask
-    FROM external_entities e
+    FROM ${onlyRefs === undefined ? CANDIDATE_ENTITIES_SQL : "external_entities e"}
     LEFT JOIN live_links l ON l.ref = e.ref AND l.position = 1
     LEFT JOIN ask_summary a ON a.ref = e.ref
     WHERE ${buildWorkRecordCondition("e")}

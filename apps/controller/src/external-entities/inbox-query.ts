@@ -25,6 +25,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import {
   createValidationError,
+  describeRestrictedThing,
   MAX_ENTITY_SIGNALS,
   MAX_GRAPH_EDGES,
   MAX_INBOX_ACCOUNTS,
@@ -58,7 +59,7 @@ import { sessionRepository } from "../sessions";
 import { signalRepository } from "../signals";
 import type { RegisteredSavedQuery, RegisteredSignalKind } from "../plugins";
 import {
-  buildLockedLabel,
+  buildReadableCondition,
   deriveAccess,
   deriveObservedAt,
   deriveStale,
@@ -97,7 +98,6 @@ import {
   OBSERVING_SQL,
   ORDER_BY,
   parseSourceOfKind,
-  READABLE_RECORD_SQL,
   UUID_TEXT,
   type CompiledSql,
   type SortTuple,
@@ -367,7 +367,7 @@ const readFacetRows = (
             known_all AS (
               SELECT c.source AS source, c.key AS key, t.ref AS value, NULL AS connection_id, 0 AS n
               FROM contexts c JOIN external_entities t ON t.kind = c.ctx
-              WHERE ${READABLE_RECORD_SQL}
+              WHERE ${buildReadableCondition("t")}
                 AND NOT EXISTS (SELECT 1 FROM by_source h
                                 WHERE h.source = c.source AND h.key = c.key AND h.value = t.ref)),
             known_account AS (
@@ -388,8 +388,8 @@ const readFacetRows = (
         UNION ALL SELECT source, key, value, connection_id, n FROM by_account
         ${known ? "UNION ALL SELECT * FROM known_all UNION ALL SELECT * FROM known_account" : ""}),
       titled AS (
-        SELECT g.*, CASE WHEN ${READABLE_RECORD_SQL} THEN t.title END AS title,
-          t.noun AS noun, CASE WHEN ${READABLE_RECORD_SQL} THEN t.status END AS status
+        SELECT g.*, CASE WHEN ${buildReadableCondition("t")} THEN t.title END AS title,
+          t.noun AS noun, CASE WHEN ${buildReadableCondition("t")} THEN t.status END AS status
         FROM grouped g LEFT JOIN external_entities t ON t.ref = g.value),
       ranked AS (
         SELECT *,
@@ -460,7 +460,7 @@ const buildFacets = (
         label:
           row.title ??
           facet.enumLabels?.get(row.value) ??
-          (facet.contextKind === undefined ? row.value : buildLockedLabel(row.noun)),
+          (facet.contextKind === undefined ? row.value : describeRestrictedThing(row.noun)),
         count: row.n,
         ...(health === undefined ? {} : { health }),
       };
@@ -829,7 +829,8 @@ export const externalEntityInbox = Effect.gen(function* () {
    * `queryInbox` decides it, inside one read snapshot.
    *
    * - A thing linked to nothing on the Inbox is a group of one, titled by its
-   *   peer (its ref when the peer is restricted and shows no title).
+   *   peer. A thing on the Inbox is a full work record, so its peer is never
+   *   restricted: a thing that lost access keeps its last known title.
    * - Members are the label thing, then the others sorted by ref, cut at
    *   `MAX_INBOX_MOVED_THINGS`; `links` are cut at `MAX_GRAPH_EDGES`.
    *   `complete` is false when either was cut.
@@ -1409,14 +1410,14 @@ export const externalEntityInbox = Effect.gen(function* () {
                 readonly title: string | null;
               }>(
                 sql,
-                `SELECT t.ref, t.noun, CASE WHEN ${READABLE_RECORD_SQL} THEN t.title END AS title
+                `SELECT t.ref, t.noun, CASE WHEN ${buildReadableCondition("t")} THEN t.title END AS title
                  FROM external_entities t WHERE t.ref IN (SELECT value FROM json_each(?))`,
                 [JSON.stringify(pinRefs)],
               )).map((row) => [row.ref, { title: row.title, noun: row.noun }]),
             );
       const buildPinLabel = (pin: InboxRailSettings["pins"][number]): string => {
         const record = records.get(pin.value);
-        if (record !== undefined) return record.title ?? buildLockedLabel(record.noun);
+        if (record !== undefined) return record.title ?? describeRestrictedThing(record.noun);
         const enumLabel = declared
           .filter((field) => field.key === pin.key && parseSourceOfKind(field.kind) === pin.source)
           .flatMap((field) => field.enumValues ?? [])
@@ -1544,7 +1545,7 @@ export const externalEntityInbox = Effect.gen(function* () {
             ${sourceSql} AS source, m.ref AS ref
           FROM matched m JOIN external_entity_fields f ON f.ref = m.ref AND f.key = ?
             AND f.text_value IS NOT NULL
-          LEFT JOIN external_entities t ON t.ref = f.text_value AND ${READABLE_RECORD_SQL}
+          LEFT JOIN external_entities t ON t.ref = f.text_value AND ${buildReadableCondition("t")}
           WHERE m.kind IN (SELECT value FROM json_each(?))
             AND (t.ref IS NOT NULL OR m.kind NOT IN (SELECT value FROM json_each(?)))`;
         tupleParams = [
@@ -1563,7 +1564,7 @@ export const externalEntityInbox = Effect.gen(function* () {
           SELECT t.ref AS value, t.title AS label, ${buildSourceOfKindSql("t")} AS source,
             NULL AS ref
           FROM external_entities t
-          WHERE t.kind IN (SELECT value FROM json_each(?)) AND ${READABLE_RECORD_SQL}
+          WHERE t.kind IN (SELECT value FROM json_each(?)) AND ${buildReadableCondition("t")}
             ${
               query.connectionId === undefined
                 ? ""
