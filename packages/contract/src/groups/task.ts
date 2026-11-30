@@ -587,9 +587,9 @@ export type TaskStageReportInput = Schema.Schema.Type<typeof TaskStageReportInpu
 /**
  * What came of a stage report:
  * - `finished`: the Task is `done` or `dropped`, so the card stays.
- * - `repeat`: the stage is the lead's last report that counted (one that moved
- *   the card or found it there, and was not refused since), so the card stays.
- *   A repeat never undoes the user's move.
+ * - `repeat`: the stage is the lead's last report that moved the card or found
+ *   it there, and no fact placed the current stage, so the card stays. A repeat
+ *   never undoes the user's move.
  * - `fact`: a fact about a linked thing placed the current stage, so the card
  *   stays. Facts outrank reports, but only while the fact that placed the stage
  *   is not voided and something linked is still open.
@@ -615,7 +615,7 @@ export const MAX_STAGE_REPORT_MESSAGE = 400;
 /** What `task.reportStage` returns: the outcome, and one line the agent can act on. */
 export const TaskStageReport = Schema.Struct({
   outcome: StageReportOutcome,
-  /** Describes what happened and why, such as "Kept at In review: something linked to this Task is still open, and facts outrank reports. Report Building again once nothing linked is open. If the card should move now, tell the user." */
+  /** Describes what happened and why, such as "Kept at In review: something linked to this Task is still open, and facts outrank reports. You may report Building again once that changes. If the card should move now, tell the user." */
   message: bounded(1, MAX_STAGE_REPORT_MESSAGE),
 });
 

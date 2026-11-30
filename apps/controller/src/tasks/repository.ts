@@ -1692,7 +1692,8 @@ const make = Effect.gen(function* () {
 
     /**
      * Returns the stage of the Task's stored Stage Report claim, or none when
-     * the lead's last report was refused or no report has moved the card or found it at its stage yet.
+     * no report of the Task has moved the card or found it at its stage yet. A
+     * refused report never changes it.
      */
     readStageClaim: (taskId: string): Effect.Effect<Option.Option<TaskStage>, SqlError> =>
       Effect.map(
@@ -1718,14 +1719,6 @@ const make = Effect.gen(function* () {
         ON CONFLICT (task_id) DO UPDATE SET session_id = excluded.session_id,
                                             stage = excluded.stage,
                                             reported_at = excluded.reported_at`),
-
-    /**
-     * Deletes the Task's Stage Report claim, if it has one. The caller does it
-     * when a report is refused: the lead has said something else since, so the
-     * older claim must not make a later report a `repeat`.
-     */
-    deleteStageClaim: (taskId: string): Effect.Effect<void, SqlError> =>
-      Effect.asVoid(sql`DELETE FROM task_stage_reports WHERE task_id = ${uuidFromString(taskId)}`),
 
     /**
      * Moves the source Task's Stage Report claim to the survivor when the

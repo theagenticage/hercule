@@ -253,10 +253,13 @@ export const makeStageDecisions = (
        * new claim. The first case that matches wins:
        *
        * 1. The Task is finished: `finished`.
-       * 2. The stored claim (whoever made it) equals `stage`: `repeat`. Only a
-       *    report that moved the card or found it there is stored as the claim,
-       *    and a refused report deletes it, so a repeat never undoes a drag and
-       *    a report whose refusal is over is never a repeat.
+       * 2. The stored claim (whoever made it) equals `stage` and no fact placed
+       *    the current stage: `repeat`. The claim is the last report that moved
+       *    the card or found it there, and a refused report leaves it alone.
+       *    A repeat exists to protect a person's move, so it never undoes a
+       *    drag. It does not apply where a fact placed the stage, even a
+       *    voided one: the fact moved the card, not a person, so the report is
+       *    judged by the rules below.
        * 3. A fact placed the stage, that fact is not voided, and something
        *    linked to the Task is still open: `fact`. Facts outrank reports
        *    while the thing they report on still stands. Once the fact is voided
@@ -283,13 +286,15 @@ export const makeStageDecisions = (
           const { stage } = report;
           if (isFinishedStage(task.stage)) return { outcome: "finished" };
           const claim = yield* tasks.readStageClaim(task.id);
-          if (Option.getOrUndefined(claim) === stage) return { outcome: "repeat" };
+          const cause = yield* tasks.readStageCause(task.id);
+          if (Option.getOrUndefined(claim) === stage && cause?.kind !== "fact") {
+            return { outcome: "repeat" };
+          }
           let counts: LinkedWorkCounts | undefined;
           const readOpenLinks = Effect.gen(function* () {
             counts ??= yield* countLinkedWork(task.id, []);
             return counts.openLinks;
           });
-          const cause = yield* tasks.readStageCause(task.id);
           if (cause?.kind === "fact") {
             const fact = yield* facts.readFact(cause.factId);
             const standing = Option.isSome(fact) && fact.value.voidedAt === null;

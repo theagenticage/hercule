@@ -288,7 +288,7 @@ describe("task.reportStage", () => {
       expect(answer.outcome).toBe("fact");
     });
 
-    it("answers repeat, not fact, for the stage reported last while a fact stands", async () => {
+    it("answers fact, not repeat, for the stage reported last once a fact placed the card", async () => {
       const { outcome, row } = await run(
         Effect.gen(function* () {
           yield* arrangeConnection;
@@ -300,7 +300,7 @@ describe("task.reportStage", () => {
           return { outcome: answer.outcome, row: yield* readRow(cast.taskId) };
         }),
       );
-      expect(outcome).toBe("repeat");
+      expect(outcome).toBe("fact");
       expect(row).toMatchObject({ stage: "in-review", causeFact: 1 });
     });
 
@@ -341,7 +341,7 @@ describe("task.reportStage", () => {
     });
   });
 
-  describe("a refused report ends the claim", () => {
+  describe("a refused report leaves the claim as it was", () => {
     it("judges the same stage afresh once nothing linked is open", async () => {
       const { refused, retried, row } = await run(
         Effect.gen(function* () {
@@ -362,7 +362,29 @@ describe("task.reportStage", () => {
       expect(row.stage).toBe("building");
     });
 
-    it("judges an older claim afresh after a different report was refused", async () => {
+    it("keeps a repeat from undoing a drag after a different report was refused", async () => {
+      const { refused, repeated, row } = await run(
+        Effect.gen(function* () {
+          yield* arrangeConnection;
+          yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
+          const cast = yield* arrangeLedTask("exploring", pr(1));
+          yield* report(cast.lead, "planned"); // moved: the claim is Planned
+          yield* drag(cast.taskId, "building");
+          const refused = yield* report(cast.lead, "landed"); // refused: the claim stays Planned
+          const repeated = yield* report(cast.lead, "planned");
+          return {
+            refused: refused.outcome,
+            repeated: repeated.outcome,
+            row: yield* readRow(cast.taskId),
+          };
+        }),
+      );
+      expect(refused).toBe("open-links");
+      expect(repeated).toBe("repeat");
+      expect(row.stage).toBe("building");
+    });
+
+    it("judges an older claim afresh once a fact placed the card", async () => {
       const { refused, retried, row } = await run(
         Effect.gen(function* () {
           yield* arrangeConnection;

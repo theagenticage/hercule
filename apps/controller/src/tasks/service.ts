@@ -317,7 +317,7 @@ const describeStageReportOutcome = (
     case "repeat":
       return `Kept at ${describeStage(held)}: ${describeStage(reported)} is already the last report that counted for this Task, so repeating it does not move the card. If the card should move, tell the user.`;
     case "fact":
-      return `Kept at ${describeStage(held)}: something linked to this Task is still open, and facts outrank reports. Report ${describeStage(reported)} again once nothing linked is open. If the card should move now, tell the user.`;
+      return `Kept at ${describeStage(held)}: something linked to this Task is still open, and facts outrank reports. You may report ${describeStage(reported)} again once that changes. If the card should move now, tell the user.`;
     case "open-links":
       return `Kept at ${describeStage(held)}: something linked to this Task is still open. Report ${describeStage(reported)} again once nothing linked is open. If the card should move now, tell the user.`;
   }
@@ -2206,9 +2206,8 @@ const make = Effect.gen(function* () {
      *
      * Otherwise one transaction decides the outcome (`decideStageOfReport`),
      * stores the stage as the Task's claim when the outcome is `moved` or
-     * `already`, deletes the Task's claim when the report was refused (`fact`,
-     * `open-links`, `finished`, so a report is judged afresh when sent again),
-     * writes a `moved` decision through `updateTask` (so the
+     * `already` (a refused report is not stored, so it is judged afresh when
+     * reported again), writes a `moved` decision through `updateTask` (so the
      * card goes last in its new cell and one `task.updated` is emitted, stamped
      * with the session) and appends the audit entry `task.stageReported`,
      * whatever the outcome.
@@ -2262,18 +2261,12 @@ const make = Effect.gen(function* () {
               stage,
               sessionId,
             });
-            // The claim stands for the lead's last word that counted:
-            // - A report that moved the card or found it there becomes the claim.
-            // - A refused report (`fact`, `open-links`, `finished`) deletes it. The lead has
-            //   said something else since, so the older claim no longer describes what the
-            //   lead says, and it must not turn a later report into a `repeat` once the
-            //   reason for the refusal is gone. The refused report is not stored either,
-            //   for the same reason.
-            // - A `repeat` already equals the claim, so it writes nothing.
+            // Only a report that moved the card or found it there becomes the claim. A
+            // refused report (`fact`, `open-links`, `finished`) leaves the claim as it was,
+            // so the same report is judged afresh when sent again. A `repeat` already
+            // equals the claim, so it needs no write.
             if (outcome === "moved" || outcome === "already") {
               yield* tasks.writeStageClaim(task.value.id, sessionId, stage, at);
-            } else if (outcome !== "repeat") {
-              yield* tasks.deleteStageClaim(task.value.id);
             }
             const held =
               decision === undefined
