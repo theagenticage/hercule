@@ -19,16 +19,22 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Logger } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeRecordedFolders, sweepRecordedFolders } from "./recorded-folders";
 
+/** The credential socket of the daemon that makes the folders in these tests. Nobody listens at it. */
+const OWNER = "/tmp/hercule-test-owner.sock";
+
 const scratch: Array<string> = [];
 const locked: Array<string> = [];
+const listeners: Array<Server> = [];
 
 afterEach(() => {
+  for (const server of listeners.splice(0)) server.close();
   for (const folder of locked.splice(0)) chmodSync(folder, 0o700);
   for (const folder of scratch.splice(0)) rmSync(folder, { recursive: true, force: true });
 });
@@ -46,7 +52,7 @@ const sweepAndReadLog = async (recordsDir: string): Promise<ReadonlyArray<string
     lines.push(`${options.logLevel}: ${String(options.message)}`);
   });
   await Effect.runPromise(
-    sweepRecordedFolders(recordsDir).pipe(Effect.provide(Logger.layer([logger]))),
+    sweepRecordedFolders(recordsDir, OWNER).pipe(Effect.provide(Logger.layer([logger]))),
   );
   return lines;
 };
@@ -55,7 +61,7 @@ describe("making and removing a recorded folder", () => {
   it("makes a private folder and a record of it, and removes both together", () => {
     const root = createScratch();
     const recordsDir = join(root, "records");
-    const folders = makeRecordedFolders(recordsDir);
+    const folders = makeRecordedFolders(recordsDir, OWNER);
 
     const folder = folders.make(root, "hercule-pi-agent-");
 
@@ -71,7 +77,7 @@ describe("making and removing a recorded folder", () => {
 
   it("makes a different folder each time", () => {
     const root = createScratch();
-    const folders = makeRecordedFolders(join(root, "records"));
+    const folders = makeRecordedFolders(join(root, "records"), OWNER);
 
     expect(folders.make(root, "x-")).not.toBe(folders.make(root, "x-"));
   });
@@ -83,7 +89,7 @@ describe("making and removing a recorded folder", () => {
     chmodSync(recordsDir, 0o500);
     locked.push(recordsDir);
 
-    expect(() => makeRecordedFolders(recordsDir).make(root, "hercule-x-")).toThrow();
+    expect(() => makeRecordedFolders(recordsDir, OWNER).make(root, "hercule-x-")).toThrow();
 
     expect(readdirSync(root)).toEqual(["records"]);
   });
@@ -92,7 +98,9 @@ describe("making and removing a recorded folder", () => {
     const root = createScratch();
     const recordsDir = join(root, "records");
 
-    expect(() => makeRecordedFolders(recordsDir).make(join(root, "missing"), "x-")).toThrow();
+    expect(() =>
+      makeRecordedFolders(recordsDir, OWNER).make(join(root, "missing"), "x-"),
+    ).toThrow();
 
     expect(readdirSync(recordsDir)).toEqual([]);
   });
@@ -102,7 +110,7 @@ describe("the sweep at runner start", () => {
   it("removes the recorded folders and their records, and leaves a folder it never recorded", async () => {
     const root = createScratch();
     const recordsDir = join(root, "records");
-    const folders = makeRecordedFolders(recordsDir);
+    const folders = makeRecordedFolders(recordsDir, OWNER);
     const first = folders.make(root, "hercule-agy-");
     const second = folders.make(root, "hercule-log-");
     writeFileSync(join(first, "note.txt"), "left by an agent's command");
@@ -133,7 +141,7 @@ describe("the sweep at runner start", () => {
   it("logs the path and the reason of a folder it cannot remove, keeps its record, and goes on", async () => {
     const root = createScratch();
     const recordsDir = join(root, "records");
-    const folders = makeRecordedFolders(recordsDir);
+    const folders = makeRecordedFolders(recordsDir, OWNER);
     // A folder in a parent that has no write permission: what a container
     // running as root leaves behind, without the test needing root.
     const lockedParent = join(root, "locked");
@@ -179,8 +187,11 @@ describe("the sweep at runner start", () => {
     // A record in the right shape, named after the wrong thing: its file name
     // is not the hash of the path it holds.
     mkdirSync(recordsDir);
-    writeFileSync(join(recordsDir, "planted"), home);
-    writeFileSync(join(recordsDir, "planted-lookalike"), lookalike);
+    writeFileSync(join(recordsDir, "planted"), JSON.stringify({ folder: home, owner: OWNER }));
+    writeFileSync(
+      join(recordsDir, "planted-lookalike"),
+      JSON.stringify({ folder: lookalike, owner: OWNER }),
+    );
 
     const log = await sweepAndReadLog(recordsDir);
 
@@ -202,5 +213,47 @@ describe("the sweep at runner start", () => {
 
     expect(log).toHaveLength(1);
     expect(log[0]).toMatch(/^Warn: could not delete/);
+  });
+});
+
+/** Starts a server that listens at `path`, as the credential socket of a running daemon does. */
+const listenAt = (path: string): Promise<void> =>
+  new Promise((resolve) => {
+    const server = createServer();
+    listeners.push(server);
+    server.listen(path, resolve);
+  });
+
+describe("the sweep when another runner shares the Hercule Home", () => {
+  it("keeps the folders of a runner that still listens, and removes those of one that does not", async () => {
+    const root = createScratch();
+    const recordsDir = join(root, "records");
+    const liveSocket = join(root, "live.sock");
+    const deadSocket = join(root, "dead.sock");
+    const live = makeRecordedFolders(recordsDir, liveSocket).make(root, "hercule-agy-");
+    const dead = makeRecordedFolders(recordsDir, deadSocket).make(root, "hercule-agy-");
+    await listenAt(liveSocket);
+
+    const log = await sweepAndReadLog(recordsDir);
+
+    expect(existsSync(live)).toBe(true);
+    expect(existsSync(dead)).toBe(false);
+    expect(readdirSync(recordsDir)).toHaveLength(1);
+    expect(log).toContain(
+      `Info: kept the folder ${live}: the runner that made it still runs (it listens at ${liveSocket})`,
+    );
+  });
+
+  it("removes the folders of its own earlier run even though it listens at the same socket itself", async () => {
+    const root = createScratch();
+    const recordsDir = join(root, "records");
+    const ownSocket = join(root, "own.sock");
+    const folder = makeRecordedFolders(recordsDir, ownSocket).make(root, "hercule-agy-");
+    // The daemon that sweeps has already bound its socket.
+    await listenAt(ownSocket);
+
+    await Effect.runPromise(sweepRecordedFolders(recordsDir, ownSocket));
+
+    expect(existsSync(folder)).toBe(false);
   });
 });

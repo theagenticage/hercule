@@ -16,16 +16,19 @@ import { unrecordedFolders } from "../../recorded-folders.testing";
 import { createAgentFolder, makeModelFilesBuilder, removeAgentFolder } from "./agent-folder";
 import { cleanupHomes, createPiHome } from "./testing";
 
+/** The credential socket of the daemon that makes the folders in these tests. Nobody listens at it. */
+const OWNER = "/tmp/hercule-test-owner.sock";
+
 describe("a private agent folder", () => {
   const NO_FILES = { store: undefined, modelsText: undefined, toolsFolder: undefined };
 
   it("is recorded, so the next start of a runner that crashed removes it", async () => {
     const recordsDir = mkdtempSync(join(tmpdir(), "hercule-pi-records-"));
     try {
-      const folder = createAgentFolder(makeRecordedFolders(recordsDir), NO_FILES);
+      const folder = createAgentFolder(makeRecordedFolders(recordsDir, OWNER), NO_FILES);
       expect(readdirSync(recordsDir)).toHaveLength(1);
 
-      await Effect.runPromise(sweepRecordedFolders(recordsDir));
+      await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER));
 
       expect(existsSync(folder)).toBe(false);
     } finally {

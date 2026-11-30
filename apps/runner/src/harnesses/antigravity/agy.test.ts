@@ -70,6 +70,9 @@ import {
   type FakeAgyOptions,
 } from "./fake-agy.testing";
 
+/** The credential socket of the daemon that makes the folders in these tests. Nobody listens at it. */
+const OWNER = "/tmp/hercule-test-owner.sock";
+
 afterEach(() => {
   cleanupHomes();
 });
@@ -338,11 +341,11 @@ describe("the login command's folder", () => {
   it("is recorded, so a sign-in that a crash cut short is swept at the next start", async () => {
     const home = createScratchHome("agy");
     const recordsDir = createScratchHome("agy-records");
-    const ctx = { ...buildContext(home), recordedFolders: makeRecordedFolders(recordsDir) };
+    const ctx = { ...buildContext(home), recordedFolders: makeRecordedFolders(recordsDir, OWNER) };
 
     const login = buildLoginCommand(ctx, BINARY);
     expect(readdirSync(recordsDir)).toHaveLength(1);
-    await Effect.runPromise(sweepRecordedFolders(recordsDir));
+    await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER));
 
     expect(existsSync(login.scratchFolder!)).toBe(false);
     expect(readdirSync(recordsDir)).toEqual([]);
@@ -939,7 +942,7 @@ describe("closing the scope", () => {
   it("leaves the log folder and the temporary folder of a crashed runner for the next start to remove, and nothing else", async () => {
     const { home, fake } = setUp();
     const recordsDir = createScratchHome("agy-records");
-    const ctx = { ...buildContext(home), recordedFolders: makeRecordedFolders(recordsDir) };
+    const ctx = { ...buildContext(home), recordedFolders: makeRecordedFolders(recordsDir, OWNER) };
     // The folder of a process this runner never made, with a name that fits the pattern.
     const strangerLog = join(home, "hercule-log-someoneelse");
     mkdirSync(strangerLog);
@@ -964,7 +967,7 @@ describe("closing the scope", () => {
     expect(readdirSync(recordsDir)).toHaveLength(2);
 
     // The runner crashes here: its scope never closes. The next start sweeps.
-    await Effect.runPromise(sweepRecordedFolders(recordsDir));
+    await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER));
 
     expect(existsSync(tempFolder)).toBe(false);
     expect(existsSync(logFolder)).toBe(false);

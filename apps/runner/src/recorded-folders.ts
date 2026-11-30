@@ -11,14 +11,22 @@
  * one: other runners and several accounts' processes use the same machine, and
  * a folder of a process that still runs must stay.
  *
- * A record is one small file in `recordsDir` that holds the folder's absolute
- * path. One file per folder, not one list, so sessions that start at the same
- * moment never rewrite each other's entries.
+ * A record is one small file in `recordsDir`: a JSON object with the folder's
+ * absolute path and the path of the credential socket of the daemon that made
+ * it (`owner`). One file per folder, not one list, so sessions that start at
+ * the same moment never rewrite each other's entries.
+ *
+ * The owner is what makes the sweep safe when two daemons share one Hercule
+ * Home, for example one that joined again under a new identity while the old
+ * one still runs. Every daemon listens on its own socket for its whole life
+ * and makes folders only after it is listening, so a listener at the owner's
+ * socket is a live daemon whose folders must stay.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import * as Effect from "effect/Effect";
+import { isDaemonListening } from "./credentials";
 
 /** What an adapter uses to make and remove the folders the runner records. */
 export interface RecordedFolders {
@@ -53,8 +61,12 @@ const recordFile = (recordsDir: string, folder: string): string =>
 const hasCode = (error: unknown, code: string): boolean =>
   (error as NodeJS.ErrnoException).code === code;
 
-/** Returns the `RecordedFolders` that keeps its records in `recordsDir`. */
-export const makeRecordedFolders = (recordsDir: string): RecordedFolders => ({
+/**
+ * Returns the `RecordedFolders` that keeps its records in `recordsDir`, each
+ * stamped with `ownerSocket`: the path of the credential socket of the daemon
+ * that makes the folders.
+ */
+export const makeRecordedFolders = (recordsDir: string, ownerSocket: string): RecordedFolders => ({
   make: (parent, prefix) => {
     mkdirSync(recordsDir, { recursive: true, mode: 0o700 });
     for (;;) {
@@ -62,7 +74,10 @@ export const makeRecordedFolders = (recordsDir: string): RecordedFolders => ({
       const record = recordFile(recordsDir, folder);
       try {
         // `wx`: a record of a folder that exists is never overwritten.
-        writeFileSync(record, folder, { flag: "wx", mode: 0o600 });
+        writeFileSync(record, JSON.stringify({ folder, owner: ownerSocket }), {
+          flag: "wx",
+          mode: 0o600,
+        });
       } catch (error) {
         if (hasCode(error, "EEXIST")) continue;
         throw error;
@@ -90,41 +105,81 @@ export const makeRecordedFolders = (recordsDir: string): RecordedFolders => ({
 const describeFailure = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** What a record holds: a folder, and the credential socket of the daemon that made it. */
+interface FolderRecord {
+  readonly folder: string;
+  readonly owner: string;
+}
+
 /**
- * Removes the folder one record names, and then the record, and logs what it
- * did. Never fails: a folder that cannot be removed is logged with the reason.
+ * Reads the record in `recordsDir` called `name`. Returns undefined when it is
+ * not whole. Throws when the file cannot be read.
  *
- * A record is only followed when two things hold: the file is named by the hash
- * of the path in it, and the folder's name has the shape of a folder `make`
- * creates. The hash catches a record that a crash cut short. The shape keeps
- * a damaged record from ever pointing at something like a Harness Home. Neither
- * stops someone who writes a record on purpose with the right hash and a
- * `hercule-...` name: that record removes that one folder. The records
- * directory is in the runner's own storage, and whoever can write there can
- * already delete those folders directly.
+ * A record is only followed when three things hold: it is a JSON object with a
+ * folder and an owner, the file is named by the hash of the folder's path, and
+ * the folder's name has the shape of a folder `make` creates. The hash catches
+ * a record that a crash cut short. The shape keeps a damaged record from ever
+ * pointing at something like a Harness Home. Neither stops someone who writes a
+ * record on purpose with the right hash and a `hercule-...` name: that record
+ * removes that one folder. The records directory is in the runner's own
+ * directory, and whoever can write there can already delete those folders
+ * directly.
  */
-const sweepRecord = (recordsDir: string, name: string): Effect.Effect<void> =>
-  Effect.try({
-    try: () => {
-      const record = join(recordsDir, name);
-      const folder = readFileSync(record, "utf8");
-      const trusted =
-        isAbsolute(folder) &&
-        recordFile(recordsDir, folder) === record &&
-        FOLDER_NAME_PATTERN.test(basename(folder));
-      if (!trusted) {
+const readWholeRecord = (recordsDir: string, name: string): FolderRecord | undefined => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(join(recordsDir, name), "utf8"));
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+  const { folder, owner } = (parsed ?? {}) as Partial<Record<keyof FolderRecord, unknown>>;
+  if (typeof folder !== "string" || typeof owner !== "string") return undefined;
+  const whole =
+    isAbsolute(folder) &&
+    isAbsolute(owner) &&
+    recordFile(recordsDir, folder) === join(recordsDir, name) &&
+    FOLDER_NAME_PATTERN.test(basename(folder));
+  return whole ? { folder, owner } : undefined;
+};
+
+/**
+ * Handles one record: removes the folder it names, and then the record, and
+ * logs what it did. Never fails: a folder that cannot be removed is logged with
+ * the reason. A record that is not whole is dropped with a warning, and the
+ * path in it is never touched. A record of another daemon that is still
+ * listening on its socket is left alone, with a log line.
+ */
+const sweepRecord = (recordsDir: string, ownerSocket: string, name: string): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const record = join(recordsDir, name);
+    const whole = yield* Effect.try({
+      try: () => readWholeRecord(recordsDir, name),
+      catch: describeFailure,
+    });
+    if (whole === undefined) {
+      yield* Effect.try({ try: () => rmSync(record, { force: true }), catch: describeFailure });
+      return yield* Effect.logWarning(
+        `dropped the record ${record}: it does not name a folder this runner made`,
+      );
+    }
+    if (
+      whole.owner !== ownerSocket &&
+      (yield* Effect.promise(() => isDaemonListening(whole.owner)))
+    ) {
+      return yield* Effect.logInfo(
+        `kept the folder ${whole.folder}: the runner that made it still runs (it listens at ${whole.owner})`,
+      );
+    }
+    yield* Effect.try({
+      try: () => {
+        rmSync(whole.folder, { recursive: true, force: true });
         rmSync(record, { force: true });
-        return Effect.logWarning(
-          `dropped the record ${record}: it does not name a folder this runner made`,
-        );
-      }
-      rmSync(folder, { recursive: true, force: true });
-      rmSync(record, { force: true });
-      return Effect.logInfo(`removed the leftover folder ${folder} of an earlier run`);
-    },
-    catch: describeFailure,
+      },
+      catch: describeFailure,
+    });
+    yield* Effect.logInfo(`removed the leftover folder ${whole.folder} of an earlier run`);
   }).pipe(
-    Effect.flatten,
     Effect.catch((reason) =>
       Effect.logWarning(
         `could not delete the leftover folder recorded in ${join(recordsDir, name)}: ${reason}. ` +
@@ -134,19 +189,29 @@ const sweepRecord = (recordsDir: string, name: string): Effect.Effect<void> =>
   );
 
 /**
- * Removes every folder recorded in `recordsDir`, and then its record. Meant
- * for the start of a runner: the runner assumes no process of an earlier run
- * is still a session of it, as it does for every other folder it wipes at
- * start, so every recorded folder is a leftover.
+ * Removes the folders recorded in `recordsDir`, and then their records. Meant
+ * for the start of a runner daemon that already listens on `ownerSocket`.
+ *
+ * A record is a leftover, and its folder is removed, when its daemon is this
+ * one or no daemon listens at its socket any more. This daemon holds
+ * `ownerSocket` exclusively (a second daemon of the same identity fails to bind
+ * it), so the earlier daemon of this identity is gone. The runner also assumes
+ * the harness processes of that daemon are gone: systemd stops the whole unit
+ * with it, and launchd kills the rest of its process group (the runner starts
+ * harness processes without detaching them from it). A record whose daemon still listens belongs to a
+ * second runner on the same Hercule Home (one that joined again, or was started
+ * by hand), and its folders are live: they stay.
  *
  * Never fails, because a leftover is cleanup and must not keep the runner from
  * starting. A folder that cannot be removed (for example one that holds files
  * a container created as root) is logged with its path and the reason, and
  * its record stays for the next start. Each removed folder is logged with its
- * path. A record that does not name a folder this runner made is dropped with
- * a warning (see `sweepRecord`).
+ * path (see `sweepRecord`).
  */
-export const sweepRecordedFolders = (recordsDir: string): Effect.Effect<void> =>
+export const sweepRecordedFolders = (
+  recordsDir: string,
+  ownerSocket: string,
+): Effect.Effect<void> =>
   Effect.gen(function* () {
     const names = yield* Effect.try({
       try: () => readdirSync(recordsDir),
@@ -160,5 +225,5 @@ export const sweepRecordedFolders = (recordsDir: string): Effect.Effect<void> =>
             ).pipe(Effect.as([])),
       ),
     );
-    for (const name of names) yield* sweepRecord(recordsDir, name);
+    for (const name of names) yield* sweepRecord(recordsDir, ownerSocket, name);
   });

@@ -201,8 +201,8 @@ export const runDaemon = (
       // directories, not in one, so a runner that joined again still removes
       // the folders its earlier identity left in the temp directory.
       const recordedFoldersDir = joinPath(locateRunnerDir(home), "recorded-folders");
-      const recordedFolders = makeRecordedFolders(recordedFoldersDir);
       const socketPath = buildSocketPath(storageDir);
+      const recordedFolders = makeRecordedFolders(recordedFoldersDir, socketPath);
       // The runner's own git gets its credentials the same way a session's git
       // does: through this socket, with nothing written to disk.
       // Lives as long as the daemon, like the workspaces it measures. Its
@@ -273,7 +273,7 @@ export const runDaemon = (
       // The folders harness processes had when the last run ended. They are in
       // the machine's temp directory and the Harness Homes, so they are found
       // through the record the adapters keep, never by name.
-      yield* sweepRecordedFolders(recordedFoldersDir);
+      yield* sweepRecordedFolders(recordedFoldersDir, socketPath);
       // A token login keeps its scratch folder in the machine's temp directory,
       // where a runner killed in the middle of one leaves it.
       removeStaleSetupTokenFolders(tmpdir(), Date.now());

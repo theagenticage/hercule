@@ -29,12 +29,14 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chmodSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { Effect, Logger } from "effect";
 import { locateRunnerDir } from "@hercule/home";
+import { buildSocketPath } from "./credentials";
 import { runDaemon } from "./daemon";
 import { makeRecordedFolders } from "./recorded-folders";
 import { SETUP_TOKEN_FOLDER_PREFIX } from "./harnesses/setup-token-folder";
@@ -255,7 +257,7 @@ describe("runDaemon", () => {
       await server.stop(true);
     }
   });
-  it("removes the folders a crashed run's harness processes left, found through the record, and no other", async () => {
+  it("removes the folders a crashed run's harness processes left, found through the record, and keeps those of a runner that still runs", async () => {
     const seen: Array<string> = [];
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -269,18 +271,29 @@ describe("runDaemon", () => {
     const logger = Logger.make<unknown, void>((options) => {
       lines.push(`${options.logLevel}: ${String(options.message)}`);
     });
+    const otherRunner = createNetServer();
 
     try {
       const home = createEnrolledHome(`http://127.0.0.1:${String(server.port)}`);
       const storageDir = join(locateRunnerDir(home), "deadbeefdeadbeef");
-      // What a crashed run leaves: folders its adapters made and never removed,
-      // in the temp directory and in a Harness Home.
-      const folders = makeRecordedFolders(join(locateRunnerDir(home), "recorded-folders"));
+      const recordsDir = join(locateRunnerDir(home), "recorded-folders");
+      // What a crashed run of this runner leaves: folders its adapters made and
+      // never removed, in the temp directory and in a Harness Home.
+      const crashed = makeRecordedFolders(recordsDir, buildSocketPath(storageDir));
       const harnessHome = join(storageDir, "providers", "0199e0e7-0000-7000-8000-0000000000cc");
       mkdirSync(harnessHome, { recursive: true });
-      const tempFolder = folders.make(tmpdir(), "hercule-agy-");
-      const logFolder = folders.make(harnessHome, "hercule-log-");
+      const tempFolder = crashed.make(tmpdir(), "hercule-agy-");
+      const logFolder = crashed.make(harnessHome, "hercule-log-");
       writeFileSync(join(logFolder, "agy.log"), "the account's email");
+      // Another runner on the same Hercule Home (one that joined again under a
+      // new identity, say) that is running right now, with a session's folder.
+      const otherSocket = join(locateRunnerDir(home), "0123456789abcdef.sock");
+      await new Promise<void>((resolve) => otherRunner.listen(otherSocket, resolve));
+      const liveFolder = makeRecordedFolders(recordsDir, otherSocket).make(
+        tmpdir(),
+        "hercule-agy-",
+      );
+      homes.push(liveFolder);
       // A process of another runner on this machine: same name pattern, no record.
       const stranger = mkdtempSync(join(tmpdir(), "hercule-agy-"));
       homes.push(stranger);
@@ -299,10 +312,15 @@ describe("runDaemon", () => {
       expect(seen[0]).toBe("/api/v1/runners/socket");
       expect(existsSync(tempFolder)).toBe(false);
       expect(existsSync(logFolder)).toBe(false);
+      expect(existsSync(liveFolder)).toBe(true);
       expect(existsSync(stranger)).toBe(true);
       expect(lines).toContain(`Info: removed the leftover folder ${tempFolder} of an earlier run`);
       expect(lines).toContain(`Info: removed the leftover folder ${logFolder} of an earlier run`);
+      expect(lines).toContain(
+        `Info: kept the folder ${liveFolder}: the runner that made it still runs (it listens at ${otherSocket})`,
+      );
     } finally {
+      otherRunner.close();
       await server.stop(true);
     }
   });

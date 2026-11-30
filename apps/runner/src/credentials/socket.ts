@@ -137,9 +137,9 @@ const answerQuestionLine = async (line: string, handlers: SocketHandlers): Promi
 
 /**
  * Checks whether a daemon is already listening at `path`, in which case the socket file must not be
- * removed.
+ * removed. Never rejects: a path nobody listens at, or that cannot be reached, is "not listening".
  */
-const isDaemonListening = (path: string): Promise<boolean> =>
+export const isDaemonListening = (path: string): Promise<boolean> =>
   new Promise((resolve) => {
     const probe = createConnection({ path });
     probe.on("connect", () => {
