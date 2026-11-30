@@ -341,6 +341,50 @@ describe("task.reportStage", () => {
     });
   });
 
+  describe("a refused report is not stored as the claim", () => {
+    it("judges the same stage afresh once the fact that refused it is void", async () => {
+      const { refused, retried, row } = await run(
+        Effect.gen(function* () {
+          const cast = yield* arrangeFactPlacedTask("in-review");
+          const refused = yield* report(cast.lead, "building");
+          const sql = yield* SqlClient.SqlClient;
+          yield* withTransaction(sql, setLifecycle(pr(1), "abandoned"));
+          const retried = yield* report(cast.lead, "building");
+          return {
+            refused: refused.outcome,
+            retried: retried.outcome,
+            row: yield* readRow(cast.taskId),
+          };
+        }),
+      );
+      expect(refused).toBe("fact");
+      expect(retried).toBe("moved");
+      expect(row.stage).toBe("building");
+    });
+
+    it("judges Landed afresh once the open link is removed", async () => {
+      const { refused, retried, row } = await run(
+        Effect.gen(function* () {
+          yield* arrangeConnection;
+          yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
+          const cast = yield* arrangeLedTask("building", pr(1));
+          const refused = yield* report(cast.lead, "landed");
+          const tasks = yield* TaskService;
+          yield* tasks.unlinkEntity({ id: cast.taskId, ref: pr(1) });
+          const retried = yield* report(cast.lead, "landed");
+          return {
+            refused: refused.outcome,
+            retried: retried.outcome,
+            row: yield* readRow(cast.taskId),
+          };
+        }),
+      );
+      expect(refused).toBe("open-links");
+      expect(retried).toBe("moved");
+      expect(row.stage).toBe("landed");
+    });
+  });
+
   describe("who may report", () => {
     it("refuses a helper, naming the lead, and writes nothing", async () => {
       const { error, claims, audit } = await run(

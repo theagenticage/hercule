@@ -1692,7 +1692,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Returns the stage of the Task's stored Stage Report claim, or none when
-     * the Task has never been reported.
+     * no report of the Task has moved the card or found it at its stage yet.
      */
     readStageClaim: (taskId: string): Effect.Effect<Option.Option<TaskStage>, SqlError> =>
       Effect.map(
@@ -1701,7 +1701,11 @@ const make = Effect.gen(function* () {
         (rows) => Option.map(Option.fromNullishOr(rows[0]), (row) => row.stage),
       ),
 
-    /** Stores the claim of a Stage Report as the Task's only one, replacing the previous. */
+    /**
+     * Stores the claim of a Stage Report as the Task's only one, replacing the
+     * previous. The caller stores only the claim of a report that moved the
+     * card or found it at its stage, never a refused one.
+     */
     writeStageClaim: (
       taskId: string,
       sessionId: string,

@@ -8,7 +8,8 @@
  *   Task's current stage. It is null when a person, the status or a fact placed
  *   it. It sits beside `stage_cause_fact_id`.
  * - `task_stage_reports` has one row per Task: the lead's last claim about the
- *   stage, with the session that made it and when.
+ *   stage, with the session that made it and when. (Which reports are stored
+ *   is decided by `reportStage`, not by this table.)
  *
  * The backfill gives every Task that is not deleted the oldest Thread on it as
  * its lead, oldest by `(created_at, id)`. A Done or archived Thread counts.

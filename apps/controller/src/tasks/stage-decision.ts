@@ -253,8 +253,10 @@ export const makeStageDecisions = (
        * new claim. The first case that matches wins:
        *
        * 1. The Task is finished: `finished`.
-       * 2. The stored claim (whoever made it) equals `stage`: `repeat`. So a
-       *    repeat never undoes a drag.
+       * 2. The stored claim (whoever made it) equals `stage`: `repeat`. Only a
+       *    report that moved the card or found it there is stored as the claim,
+       *    so a repeat never undoes a drag, and a refused report is never a
+       *    repeat later.
        * 3. A fact placed the stage, that fact is not voided, and something
        *    linked to the Task is still open: `fact`. Facts outrank reports
        *    while the thing they report on still stands. Once the fact is voided

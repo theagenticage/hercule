@@ -315,11 +315,11 @@ const describeStageReportOutcome = (
     case "finished":
       return `Kept at ${describeStage(held)}: the Task is finished.`;
     case "repeat":
-      return `Kept at ${describeStage(held)}: ${describeStage(reported)} is already this Task's last report, so repeating it does not move the card. If the card should move, tell the user.`;
+      return `Kept at ${describeStage(held)}: ${describeStage(reported)} is already the last report that counted for this Task, so repeating it does not move the card. If the card should move, tell the user.`;
     case "fact":
       return `Kept at ${describeStage(held)}: something linked to this Task is still open, and facts outrank reports. If the card should move now, tell the user.`;
     case "open-links":
-      return `Kept at ${describeStage(held)}: something linked to this Task is still open. Your report of ${describeStage(reported)} is recorded. If the card should move now, tell the user.`;
+      return `Kept at ${describeStage(held)}: something linked to this Task is still open. Report ${describeStage(reported)} again once nothing linked is open. If the card should move now, tell the user.`;
   }
 };
 
@@ -2204,11 +2204,13 @@ const make = Effect.gen(function* () {
      * session, the session is on no Task, or the session is not the Task's
      * lead (the message names the lead). Needs the grant `task.update`.
      *
-     * Otherwise one transaction stores the stage as the Task's claim, decides
-     * the outcome (`decideStageOfReport`), writes a `moved` decision through
-     * `updateTask` (so the card goes last in its new cell and one
-     * `task.updated` is emitted, stamped with the session) and appends the
-     * audit entry `task.stageReported`, whatever the outcome.
+     * Otherwise one transaction decides the outcome (`decideStageOfReport`),
+     * stores the stage as the Task's claim when the outcome is `moved` or
+     * `already` (a refused report is not stored, so it is judged afresh when
+     * reported again), writes a `moved` decision through `updateTask` (so the
+     * card goes last in its new cell and one `task.updated` is emitted, stamped
+     * with the session) and appends the audit entry `task.stageReported`,
+     * whatever the outcome.
      */
     reportStage: (
       input: TaskStageReportInput,
@@ -2259,7 +2261,13 @@ const make = Effect.gen(function* () {
               stage,
               sessionId,
             });
-            yield* tasks.writeStageClaim(task.value.id, sessionId, stage, at);
+            // Only a report that moved the card or found it there becomes the claim. A
+            // refused report (`fact`, `open-links`, `finished`) must not: it would make the
+            // same report a `repeat` later, when the reason for the refusal is gone.
+            // A `repeat` already equals the claim, so it needs no write.
+            if (outcome === "moved" || outcome === "already") {
+              yield* tasks.writeStageClaim(task.value.id, sessionId, stage, at);
+            }
             const held =
               decision === undefined
                 ? task.value.stage
