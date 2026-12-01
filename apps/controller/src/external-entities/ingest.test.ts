@@ -600,6 +600,11 @@ describe("an inventory that retains things", () => {
     const result = await run(({ ingest, sql, announced }) =>
       Effect.gen(function* () {
         yield* ingest.reconcile(reporter, complete([ticket("a")]));
+        // The first call that retains a thing retires the scan; the next ones repeat it.
+        yield* ingest.reconcile(reporter, {
+          ...complete([]),
+          retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
+        });
         const rowsBefore = yield* snapshotRows(sql);
         const announcedBefore = announced.length;
         yield* ingest.reconcile(reporter, {

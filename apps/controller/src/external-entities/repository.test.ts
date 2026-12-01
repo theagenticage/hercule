@@ -884,6 +884,53 @@ describe("observedAt with retained things and listed refs", () => {
     expect(times.get(ticketRef("t1"))).toBe(at(1));
   });
 
+  it("never dates a retained thing listed again by a scan of other things", async () => {
+    const times = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        // t1 is read at minute 5, then a complete scan at minute 10 leaves it out.
+        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 5, complete: false });
+        yield* reconcile(ACCOUNT_A, [ticket("t2")], { minutes: 10 });
+        // It comes back unchanged, so the plugin retains it.
+        yield* reconcileRetaining(repository, {
+          minutes: 20,
+          complete: true,
+          observed: [],
+          retained: [ticketRef("t1"), ticketRef("t2")],
+        });
+        return yield* readObservedAt(21);
+      }),
+    );
+
+    expect(times.get(ticketRef("t1"))).toBe(at(5));
+    expect(times.get(ticketRef("t2"))).toBe(at(10));
+  });
+
+  it("keeps the time of the scan that read a thing once the Connection can no longer read it", async () => {
+    const times = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 5, complete: false });
+        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 10 });
+        yield* repository.reportMissing({
+          connectionId: ACCOUNT_A,
+          ref: ticketRef("t1"),
+          reason: "inaccessible",
+          environment: environment(12),
+        });
+        const afterMissing = yield* readObservedAt(13);
+        yield* reconcileRetaining(repository, {
+          minutes: 20,
+          complete: true,
+          observed: [],
+          retained: [ticketRef("t1")],
+        });
+        return { afterMissing, afterRetained: yield* readObservedAt(21) };
+      }),
+    );
+
+    expect(times.afterMissing.get(ticketRef("t1"))).toBe(at(10));
+    expect(times.afterRetained.get(ticketRef("t1"))).toBe(at(10));
+  });
+
   it("unlists, with an incomplete call, what is in none of the observed, retained and listed refs", async () => {
     const rows = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
@@ -913,8 +960,8 @@ describe("observedAt with retained things and listed refs", () => {
       { ref: ticketRef("t2"), listed: 1, concerns: JSON.stringify(["assigned"]) },
       { ref: ticketRef("t3"), listed: 0, concerns: "[]" },
     ]);
-    // Only the first, complete call wrote the scan.
-    expect(rows.scans).toEqual([{ last_complete_at: at(1) }]);
+    // The call that retained t1 retired the scan of the first, complete call.
+    expect(rows.scans).toEqual([]);
   });
 });
 

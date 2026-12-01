@@ -1178,6 +1178,31 @@ const make = Effect.gen(function* () {
       });
     });
 
+  /**
+   * Retires the scan row of one Connection and kind, keeping what it dated:
+   * every row the scan dates now, the listed ones, takes the scan's time as
+   * its time of the last read when that is later, then the scan row is
+   * deleted. So no thing's `observedAt` moves, and a thing listed later
+   * without a read is never dated by the scan. Does nothing when there is no
+   * scan row.
+   */
+  const retireScan = (connectionId: string, kind: string): Effect.Effect<void, SqlError> =>
+    Effect.gen(function* () {
+      const connection = uuidFromString(connectionId);
+      const scans = yield* sql<{ readonly last_complete_at: string }>`
+        SELECT last_complete_at FROM external_entity_scans
+        WHERE connection_id = ${connection} AND kind = ${kind}`;
+      const scannedAt = scans[0]?.last_complete_at;
+      if (scannedAt === undefined) return;
+      yield* sql`
+        UPDATE external_entity_observations SET last_refreshed_at = ${scannedAt}
+        WHERE connection_id = ${connection} AND listed = 1
+          AND (last_refreshed_at IS NULL OR last_refreshed_at < ${scannedAt})
+          AND ref IN (SELECT ref FROM external_entities WHERE kind = ${kind})`;
+      yield* sql`
+        DELETE FROM external_entity_scans WHERE connection_id = ${connection} AND kind = ${kind}`;
+    });
+
   return {
     applyClaimChanges,
 
@@ -1199,9 +1224,11 @@ const make = Effect.gen(function* () {
      *   listing and ownership of it are written, when they changed: never its
      *   facts, its access or the time of its last read. A retained ref with
      *   no row of this Connection is skipped.
-     * - With retained things, a complete call stamps each observed row with
-     *   the time of the read and writes no scan row: the scan's time would
-     *   date every listed thing, the unread retained ones included.
+     * - With retained things, a call stamps each observed row with the time
+     *   of the read and writes no scan row: the scan's time would date every
+     *   listed thing, the unread retained ones included. It also retires the
+     *   scan row of an earlier complete call (`retireScan`), so a retained
+     *   thing listed again is not dated by a scan that never read it.
      * - `listedRefs`, read only with `complete: false`, unlists what this
      *   Connection listed before and is in none of the observed, retained
      *   and listed refs, as a complete call does, but writes no scan row.
@@ -1239,6 +1266,7 @@ const make = Effect.gen(function* () {
                 AND e.kind = ${input.kind} AND o.listed = 1`
             : [];
         const writesScan = input.complete && retained.length === 0;
+        if (retained.length > 0) yield* retireScan(input.connectionId, input.kind);
         const written = yield* writeObservedEntities({
           connectionId: input.connectionId,
           isInventory: true,

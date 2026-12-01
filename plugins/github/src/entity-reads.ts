@@ -525,32 +525,37 @@ export const buildRepositoryObservation = (repository: RepositoryNode): EntityOb
  * takes about ten seconds, so without a bound a batch whose every half fails
  * could hold the poll for minutes.
  *
- * One budget serves a whole poll. `keeping(n)` returns a view of the same
- * budget that refuses to spend its last `n` requests, so one part of the
- * poll cannot take what another part needs.
+ * One budget serves a whole poll. `keeping(reserve)` returns a view of the
+ * same budget that leaves its last requests and gateway failures unspent,
+ * so one part of the poll cannot take what another part needs.
  */
 export class ReadBudget {
   private readonly left: { requests: number; gatewayFailures: number };
-  private readonly reserve: number;
+  private readonly reserve: ReadReserve;
 
-  private constructor(left: { requests: number; gatewayFailures: number }, reserve: number) {
+  private constructor(left: { requests: number; gatewayFailures: number }, reserve: ReadReserve) {
     this.left = left;
     this.reserve = reserve;
   }
 
   /** Creates the budget of one poll. */
   static create(requests: number, gatewayFailures: number): ReadBudget {
-    return new ReadBudget({ requests, gatewayFailures }, 0);
+    return new ReadBudget({ requests, gatewayFailures }, { requests: 0, gatewayFailures: 0 });
   }
 
-  /** Returns a view of this budget that leaves its last `reserve` requests unspent. */
-  keeping(reserve: number): ReadBudget {
+  /** Returns a view of this budget that leaves `reserve` unspent. */
+  keeping(reserve: ReadReserve): ReadBudget {
     return new ReadBudget(this.left, reserve);
   }
 
-  /** Returns how many requests may still be sent through this view: 0 once too many failed at the gateway. */
+  /**
+   * Returns how many requests may still be sent through this view: 0 once
+   * the gateway failures left are down to the view's reserve.
+   */
   countSendable(): number {
-    return this.left.gatewayFailures <= 0 ? 0 : Math.max(0, this.left.requests - this.reserve);
+    return this.left.gatewayFailures <= this.reserve.gatewayFailures
+      ? 0
+      : Math.max(0, this.left.requests - this.reserve.requests);
   }
 
   /** Takes one request from the budget. Returns false, and takes nothing, when none may be sent. */
@@ -564,6 +569,12 @@ export class ReadBudget {
   recordGatewayFailure(): void {
     this.left.gatewayFailures -= 1;
   }
+}
+
+/** What a view of a `ReadBudget` leaves for the parts of the poll after it. */
+export interface ReadReserve {
+  readonly requests: number;
+  readonly gatewayFailures: number;
 }
 
 /**
@@ -617,24 +628,23 @@ export interface BatchOutcome<A> {
 }
 
 /**
- * Fails with a `PluginError` when a batched read sent requests and every one
+ * Returns a `PluginError` when a batched read sent requests and every one
  * failed at GitHub's gateway, so nothing was read: GitHub is failing as a
- * whole, and the poll must count as failed rather than look healthy. `what`
- * names what was read, such as "the wanted things". Succeeds otherwise.
+ * whole, and the poll must count as failed rather than look healthy.
+ * Returns undefined otherwise. `what` names what was read, such as "the
+ * wanted things".
  */
-export const requireSomeRead = <A>(
+export const findWholeFailure = <A>(
   outcome: BatchOutcome<A>,
   what: string,
-): Effect.Effect<void, PluginError> =>
+): PluginError | undefined =>
   outcome.requests > 0 &&
   outcome.lastGatewayFailure !== undefined &&
   !outcome.reads.some((read) => read.status === "read")
-    ? Effect.fail(
-        new PluginError({
-          message: `GitHub's gateway failed every read of ${what}. ${outcome.lastGatewayFailure.message}`,
-        }),
-      )
-    : Effect.void;
+    ? new PluginError({
+        message: `GitHub's gateway failed every read of ${what}. ${outcome.lastGatewayFailure.message}`,
+      })
+    : undefined;
 
 /** One item of a batch, and whether it is read without its check result. */
 interface BatchEntry<T> {
@@ -664,9 +674,11 @@ const describeGatewayFailure = (error: GithubHttpError): string =>
  * request at a time, and returns what each read found.
  *
  * - A thing whose key `cooldowns` holds is read without its check result.
- * - A request that fails at GitHub's gateway (502, 503 or 504) is split in
- *   two, and each half joins the end of the queue of requests, so the
- *   halves are read breadth first.
+ * - The batches are read one at a time, each settled before the next. A
+ *   request that fails at GitHub's gateway (502, 503 or 504) is split in
+ *   two and both halves are tried (`settle`): only a half that fails is
+ *   split again, and when both fail, smaller groups are tried until one
+ *   works (`readInSmallerGroups`).
  * - A single thing that still fails is read once more without its check
  *   result, when it has one. When that works, its key starts its wait in
  *   `cooldowns`. A warning is logged either way.
@@ -732,34 +744,111 @@ const readInBatches = <T, A>(
     // Each item's read lands at its index, so the order holds whatever order
     // the requests go in.
     const reads: Array<ItemRead<A>> = entries.map(() => ({ status: "deferred" }));
-    // The groups wait in a queue, and the halves of a failed group join its
-    // end. So every healthy part of a batch is read before the halves of a
-    // failing part are split again, and one item that always fails cannot
-    // spend the poll's gateway failures before its neighbours are read.
-    const queue: Array<{ readonly start: number; readonly group: ReadonlyArray<BatchEntry<T>> }> =
-      [];
-    for (let start = 0; start < entries.length; start += reader.batchSize) {
-      queue.push({ start, group: entries.slice(start, start + reader.batchSize) });
-    }
-    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-      const { start, group } = next;
-      if (!budget.trySpend()) continue;
-      const sent = yield* send(group);
-      if (!(sent instanceof GithubHttpError)) {
+    /**
+     * Sends one request for the items at `indexes` and records what it read.
+     * Returns "read", the gateway failure, or "unsent" when the budget is
+     * spent.
+     */
+    const attempt = (indexes: ReadonlyArray<number>) =>
+      Effect.gen(function* () {
+        if (!budget.trySpend()) return "unsent" as const;
+        const sent = yield* send(indexes.map((index) => entries[index]!));
+        if (sent instanceof GithubHttpError) return sent;
         for (const [offset, value] of sent.entries()) {
-          reads[start + offset] = { status: "read", value };
+          reads[indexes[offset]!] = { status: "read", value };
         }
-        continue;
-      }
-      if (group.length === 1) {
-        reads[start] = yield* readAlone(group[0]!, sent);
-        continue;
-      }
-      const middle = Math.ceil(group.length / 2);
-      queue.push(
-        { start, group: group.slice(0, middle) },
-        { start: start + middle, group: group.slice(middle) },
-      );
+        return "read" as const;
+      });
+
+    /** Reads the one item at `index`, whose request failed, as `readAlone` does. */
+    const readSingle = (index: number, error: GithubHttpError) =>
+      Effect.map(readAlone(entries[index]!, error), (read) => {
+        reads[index] = read;
+      });
+
+    /**
+     * Reads the items of a group whose request failed with `error`. Tries
+     * both halves. When one fails, only that half is split again, so one
+     * item that always fails is cornered while its neighbours are read.
+     * When both fail, smaller groups may be what GitHub can answer
+     * (`readInSmallerGroups`).
+     */
+    const settle = (
+      indexes: ReadonlyArray<number>,
+      error: GithubHttpError,
+    ): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
+      Effect.gen(function* () {
+        if (indexes.length === 1) return yield* readSingle(indexes[0]!, error);
+        const middle = Math.ceil(indexes.length / 2);
+        const left = indexes.slice(0, middle);
+        const right = indexes.slice(middle);
+        const leftRead = yield* attempt(left);
+        if (leftRead === "unsent") return;
+        const rightRead = yield* attempt(right);
+        if (rightRead === "unsent") {
+          if (leftRead !== "read") yield* settle(left, leftRead);
+          return;
+        }
+        if (leftRead !== "read" && rightRead !== "read") {
+          if (left.length === 1) {
+            yield* readSingle(left[0]!, leftRead);
+            return yield* readSingle(right[0]!, rightRead);
+          }
+          return yield* readInSmallerGroups(indexes, Math.ceil(left.length / 2));
+        }
+        if (leftRead !== "read") yield* settle(left, leftRead);
+        if (rightRead !== "read") yield* settle(right, rightRead);
+      });
+
+    /**
+     * Reads `indexes`, whose halves both failed, by finding a group size
+     * GitHub answers: it tries the first `size` items, halving the size on
+     * each failure down to one item, then reads the rest in groups of the
+     * size that worked. A group of that size that fails later is settled
+     * on its own. So a batch GitHub can only answer item by item is read
+     * after a few failures, and one GitHub cannot answer at all still ends
+     * within the budget.
+     */
+    const readInSmallerGroups = (
+      indexes: ReadonlyArray<number>,
+      firstSize: number,
+    ): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
+      Effect.gen(function* () {
+        let size = firstSize;
+        let rest = indexes;
+        for (;;) {
+          const probe = rest.slice(0, size);
+          const read = yield* attempt(probe);
+          if (read === "unsent") return;
+          if (read === "read") {
+            rest = rest.slice(size);
+            break;
+          }
+          if (size === 1) {
+            yield* readSingle(probe[0]!, read);
+            rest = rest.slice(1);
+            break;
+          }
+          size = Math.ceil(size / 2);
+        }
+        for (let start = 0; start < rest.length; start += size) {
+          const group = rest.slice(start, start + size);
+          const read = yield* attempt(group);
+          if (read === "unsent") return;
+          if (read !== "read") yield* settle(group, read);
+        }
+      });
+
+    // The batches are read one after the other, each settled before the
+    // next starts, so a failing batch cannot spend the poll's gateway
+    // failures before the next one is read.
+    for (let root = 0; root < entries.length; root += reader.batchSize) {
+      const indexes = entries
+        .slice(root, root + reader.batchSize)
+        .map((_, offset) => root + offset);
+      const read = yield* attempt(indexes);
+      if (read === "unsent") break;
+      if (read !== "read") yield* settle(indexes, read);
     }
     return { reads, requests, lastGatewayFailure };
   });

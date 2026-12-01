@@ -97,6 +97,47 @@ const parseWholeNumber = (value: string | undefined): number | undefined => {
   return Number(value.trim());
 };
 
+const DAY_NAME = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
+const MONTH_NAME = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
+const TIME_OF_DAY = "\\d{2}:\\d{2}:\\d{2}";
+
+/**
+ * The three forms of an HTTP date (RFC 9110 section 5.6.7):
+ *
+ * - the preferred one, `Sun, 06 Nov 1994 08:49:37 GMT`;
+ * - the obsolete RFC 850 one, `Sunday, 06-Nov-94 08:49:37 GMT`;
+ * - the obsolete asctime one, `Sun Nov  6 08:49:37 1994`, which is in GMT
+ *   too, but says nothing, so " GMT" is added before it is parsed.
+ */
+const HTTP_DATE_FORMS: ReadonlyArray<{ readonly pattern: RegExp; readonly suffix: string }> = [
+  {
+    pattern: new RegExp(`^${DAY_NAME}, \\d{2} ${MONTH_NAME} \\d{4} ${TIME_OF_DAY} GMT$`),
+    suffix: "",
+  },
+  {
+    pattern: new RegExp(
+      `^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \\d{2}-${MONTH_NAME}-\\d{2} ${TIME_OF_DAY} GMT$`,
+    ),
+    suffix: "",
+  },
+  {
+    pattern: new RegExp(`^${DAY_NAME} ${MONTH_NAME} [ \\d]\\d ${TIME_OF_DAY} \\d{4}$`),
+    suffix: " GMT",
+  },
+];
+
+/**
+ * Parses an HTTP date (`HTTP_DATE_FORMS`) into milliseconds since the epoch.
+ * Returns undefined for any other text: `Date.parse` alone takes texts such
+ * as "1.5" or "-1" as dates.
+ */
+const parseHttpDate = (value: string): number | undefined => {
+  const form = HTTP_DATE_FORMS.find(({ pattern }) => pattern.test(value));
+  if (form === undefined) return undefined;
+  const millis = Date.parse(`${value}${form.suffix}`);
+  return Number.isNaN(millis) ? undefined : millis;
+};
+
 /**
  * Parses a `Retry-After` header into seconds to wait (RFC 9110 section
  * 10.2.3): a whole number of seconds, or an HTTP date, counted from
@@ -109,8 +150,8 @@ export const parseRetryAfter = (
 ): number | undefined => {
   const seconds = parseWholeNumber(value);
   if (seconds !== undefined || value === undefined) return seconds;
-  const date = Date.parse(value.trim());
-  return Number.isNaN(date) ? undefined : Math.max(0, Math.ceil((date - nowMillis) / 1000));
+  const date = parseHttpDate(value.trim());
+  return date === undefined ? undefined : Math.max(0, Math.ceil((date - nowMillis) / 1000));
 };
 
 /**

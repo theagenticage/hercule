@@ -136,10 +136,13 @@ describe("deriveObservedAt", () => {
     expect(deriveObservedAt([row({})], AT)).toBe("2026-03-01T05:00:00.000Z");
   });
 
-  it.each([
-    ["no longer listed", { listed: 0 }],
-    ["not readable by the Connection", { access: "inaccessible" as const }],
-  ])("never dates a thing %s by a scan", (_, overrides) => {
-    expect(deriveObservedAt([row(overrides)], AT)).toBe("2026-03-01T01:00:00.000Z");
+  it("never dates a thing the inventory no longer lists by a scan", () => {
+    expect(deriveObservedAt([row({ listed: 0 })], AT)).toBe("2026-03-01T01:00:00.000Z");
+  });
+
+  it("keeps dating a listed thing the Connection can no longer read by the scan that read it", () => {
+    expect(deriveObservedAt([row({ access: "inaccessible" })], AT)).toBe(
+      "2026-03-01T05:00:00.000Z",
+    );
   });
 });

@@ -10,6 +10,7 @@ import {
   computeRateLimitWaitSeconds,
   GITHUB_REQUEST_TIMEOUT,
   isRateLimited,
+  parseRetryAfter,
   requestGithub,
   type GithubResponse,
 } from "./api";
@@ -237,4 +238,25 @@ describe("computeRateLimitWaitSeconds", () => {
 
     expect(computeRateLimitWaitSeconds(response, NOW_MILLIS)).toBe(60);
   });
+});
+
+describe("parseRetryAfter", () => {
+  const NOW = Date.parse("2026-11-02T09:00:00Z");
+
+  it.each([
+    ["seconds", "120", 120],
+    ["the preferred date", "Mon, 02 Nov 2026 09:01:30 GMT", 90],
+    ["the RFC 850 date", "Monday, 02-Nov-26 09:01:30 GMT", 90],
+    ["the asctime date", "Mon Nov  2 09:01:30 2026", 90],
+    ["a date already past", "Mon, 02 Nov 2026 08:00:00 GMT", 0],
+  ])("reads %s", (_, value, seconds) => {
+    expect(parseRetryAfter(value, NOW)).toBe(seconds);
+  });
+
+  it.each(["1.5", "-1", "soon", "2026-11-02T09:01:30Z", ""])(
+    "ignores %j, which is neither seconds nor an HTTP date",
+    (value) => {
+      expect(parseRetryAfter(value, NOW)).toBeUndefined();
+    },
+  );
 });
