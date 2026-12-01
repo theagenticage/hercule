@@ -3,7 +3,7 @@
  * canonical form of an identifier for a thing outside Hercule.
  */
 import { Schema, SchemaGetter } from "effect";
-import { Timestamp } from "@hercule/protocol";
+import { HERCULE_ID_PATTERN, Timestamp } from "@hercule/protocol";
 import { EXTERNAL_REF_PATTERN, MAX_EXTERNAL_REF_LENGTH } from "@hercule/plugin-host";
 import { markShorthandOnItself } from "./shorthand";
 export { Timestamp };
@@ -95,7 +95,7 @@ export type TimestampWithOffset = Schema.Schema.Type<typeof TimestampWithOffset>
  * wire. Event ids are integers and are not this schema.
  */
 export const Id = Schema.String.check(
-  Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/, {
+  Schema.isPattern(HERCULE_ID_PATTERN, {
     title: "uuidv7",
     description: "a canonical lowercase UUIDv7",
     // The error message describes an id in words instead of showing the regex.

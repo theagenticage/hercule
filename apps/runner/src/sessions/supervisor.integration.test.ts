@@ -1,4 +1,6 @@
 import { makeGithubTokenCopies } from "../credentials";
+import { makeFolderProblems, type FolderProblems } from "../folder-problems";
+import { unobservedFolderProblems } from "../folder-problems.testing";
 import { unrecordedFolders } from "../recorded-folders.testing";
 import { makeTestWorkspaces } from "../workspaces/testing";
 /**
@@ -37,6 +39,7 @@ import {
 import { TestClock } from "effect/testing";
 import type {
   ExitReason,
+  FolderProblem,
   ItemStatus,
   HarnessEvent,
   RequestResolution,
@@ -374,6 +377,7 @@ const buildConnection = (
   skillsController = "https://controller.example:4938",
   askController: (sessionToken: string) => Promise<GithubTokenAnswer> = () =>
     Promise.reject(new Error("no controller in this test")),
+  folderProblems: FolderProblems = unobservedFolderProblems,
 ) => {
   const under = mkdtempSync(join(tmpdir(), "hercule-supervisor-"));
   roots.push(under);
@@ -403,6 +407,7 @@ const buildConnection = (
       claudePluginDir: join(under, "claude-plugin"),
     },
     recordedFolders: unrecordedFolders,
+    folderProblems,
     controllerUrl: "https://controller.example:4938",
     baseEnv: { PATH: path },
     findBinary: (name) => `/usr/local/bin/${name}`,
@@ -439,6 +444,27 @@ const buildConnection = (
     workspaceSteps: steps,
   });
   return { supervisor, runner, sent, machine, githubTokenCopies, under, steps, scope };
+};
+
+/**
+ * Makes a tracker of folder problems, and returns it with a function that
+ * reads the problems it last reported to a connection.
+ */
+const watchFolderProblems = async () => {
+  const scope = Effect.runSync(Scope.make());
+  attachments.push(scope);
+  const tracker = await Effect.runPromise(makeFolderProblems().pipe(Scope.provide(scope)));
+  let latest: ReadonlyArray<FolderProblem> = [];
+  Effect.runFork(
+    tracker
+      .reportTo((list) =>
+        Effect.sync(() => {
+          latest = list;
+        }),
+      )
+      .pipe(Scope.provide(scope)),
+  );
+  return { tracker, reported: () => latest.map((problem) => problem.path) };
 };
 
 /**
@@ -956,6 +982,39 @@ describe("the images of an input", () => {
 
     expect(existsSync(dir)).toBe(true);
     expect(fake.contexts).toHaveLength(2);
+  });
+
+  it("report the directory to the tracker when its removal fails, and the next start takes it over", async () => {
+    const fake = createFake();
+    const { tracker, reported } = await watchFolderProblems();
+    const { supervisor, sent, machine } = buildConnection(
+      fake,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      tracker,
+    );
+    const dir = join(machine.attachmentsDir, SESSION);
+
+    try {
+      await runConnected(
+        fake,
+        supervisor,
+        Effect.gen(function* () {
+          yield* supervisor.start(START);
+          chmodSync(machine.attachmentsDir, 0o500);
+          yield* supervisor.stop({ _tag: "sessionStop", sessionId: SESSION });
+          yield* waitUntil("sent the exit", () => listSessionEvents(sent).length === 2);
+          yield* waitUntil("reported the folder", () => reported().includes(dir));
+          // The same id starts again and uses the folder as it is.
+          yield* supervisor.start(START);
+          yield* waitUntil("dropped the problem", () => !reported().includes(dir));
+        }),
+      );
+    } finally {
+      chmodSync(machine.attachmentsDir, 0o700);
+    }
   });
 
   it("refuse the input without reaching the adapter when one cannot be fetched", async () => {
@@ -5070,6 +5129,40 @@ describe("the skills a start names", () => {
     );
 
     await Effect.runPromise(waitForSessionSkillsFolders(under, []));
+  });
+
+  it("reports the session skills folder to the tracker when its removal fails after the session exits", async () => {
+    const fake = createFake();
+    const stub = serve(IMPLEMENT);
+    const { tracker, reported } = await watchFolderProblems();
+    const { supervisor, sent, under } = buildConnection(
+      fake,
+      undefined,
+      undefined,
+      stub.url,
+      undefined,
+      tracker,
+    );
+
+    try {
+      await runConnected(
+        fake,
+        supervisor,
+        Effect.gen(function* () {
+          yield* supervisor.start({
+            ...START,
+            skills: [buildTestLibrarySkillRevision("implement", IMPLEMENT)],
+          });
+          const folder = fake.contexts[0]?.librarySkillsFolder ?? "";
+          // A parent the runner may not write to makes the removal fail.
+          chmodSync(join(under, "session-skills"), 0o500);
+          yield* stopAndAwaitExit(supervisor, sent, SESSION);
+          yield* waitUntil("reported the folder", () => reported().includes(folder));
+        }),
+      );
+    } finally {
+      chmodSync(join(under, "session-skills"), 0o700);
+    }
   });
 
   it("gives a start that names no skills no folder", async () => {

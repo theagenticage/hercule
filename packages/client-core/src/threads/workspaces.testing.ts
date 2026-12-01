@@ -40,6 +40,7 @@ export const buildRunner = (id: string, name: string): Runner => ({
   },
   metrics: null,
   diskUsage: null,
+  problems: [],
   maxConcurrentSessions: 4,
   diskWatermarkBytes: 1024,
   lastSeenAt: AT,

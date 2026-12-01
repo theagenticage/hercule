@@ -62,6 +62,7 @@ const buildRunner = (id: string, name: string, over: Partial<Runner> = {}): Runn
   facts: FACTS,
   metrics: { diskFreeBytes: 200 * GIB, availableMemoryBytes: 24 * GIB },
   diskUsage: null,
+  problems: [],
   maxConcurrentSessions: 16,
   diskWatermarkBytes: 10 * GIB,
   lastSeenAt: "2026-11-02T13:59:00.000Z",
@@ -165,7 +166,10 @@ const openFleet = async ({
 
 /** Returns the card of the machine `name`: the element that holds its open button. */
 const getCard = (name: string): HTMLElement => {
-  const card = screen.getByRole("button", { name }).closest<HTMLElement>(".fleet-card");
+  // A machine with a Runner Problem has the dot's label at the end of its button's name.
+  const card = screen
+    .getByRole("button", { name: new RegExp(`^${name}( This machine needs attention.*)?$`) })
+    .closest<HTMLElement>(".fleet-card");
   if (card === null) throw new Error(`${name} has no card`);
   return card;
 };
@@ -230,6 +234,60 @@ describe("the Fleet page", () => {
     expect(within(row).getByText("87%")).toBeTruthy();
     expect(within(row).getByText("69.8 GB free")).toBeTruthy();
     expect(within(row).getByText("Disk 87% full")).toBeTruthy();
+  });
+
+  it("draws the red dot after the name of a machine with a Runner Problem, as a card and as a row, and does not count it as needing the user", async () => {
+    const user = userEvent.setup();
+    const calm = buildRunner("01a06d02-a000-7000-8000-000000000005", "calm", {
+      problems: [
+        {
+          kind: "folderNotRemoved",
+          since: "2026-11-02T09:12:00.000Z",
+          path: "/home/mara/.hercule/runner/scratch/01a1c4f9",
+          reason: "It holds folders owned by root, such as bin/Debug.",
+          fix: null,
+        },
+      ],
+    });
+    const DOT = { name: "This machine needs attention. Its page says why." };
+    await openFleet({ runners: [ATLAS, calm] });
+
+    expect((await screen.findByRole("heading", { level: 2, name: /needs? you/ })).textContent).toBe(
+      "One machine needs you.",
+    );
+    expect(within(getCard("calm")).getByRole("img", DOT)).toBeTruthy();
+    expect(within(getCard("atlas")).queryByRole("img", DOT)).toBeNull();
+    // The problem is no need: the card has no line for it.
+    expect(within(getCard("calm")).queryByText(/need|Offline/)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "List" }));
+    const rows = within(await screen.findByRole("table", { name: "Machines" })).getAllByRole("row");
+    expect(within(rows[2]!).getByRole("img", DOT)).toBeTruthy();
+    expect(within(rows[1]!).queryByRole("img", DOT)).toBeNull();
+  });
+
+  it("opens a machine's page when its Runner Problem dot is pressed", async () => {
+    const user = userEvent.setup();
+    const calm = buildRunner("01a06d02-a000-7000-8000-000000000005", "calm", {
+      problems: [
+        {
+          kind: "folderNotRemoved",
+          since: "2026-11-02T09:12:00.000Z",
+          path: "/home/mara/.hercule/runner/scratch/01a1c4f9",
+          reason: "It holds folders owned by root, such as bin/Debug.",
+          fix: null,
+        },
+      ],
+    });
+    const { router } = await openFleet({ runners: [calm] });
+
+    await user.click(
+      within(getCard("calm")).getByRole("img", {
+        name: "This machine needs attention. Its page says why.",
+      }),
+    );
+
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/fleet/${calm.id}`));
   });
 
   it("opens a machine's page from its card", async () => {

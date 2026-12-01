@@ -35,6 +35,7 @@ const buildRunner = (overrides: Partial<Runner> = {}): Runner => ({
   facts: null,
   metrics: { diskFreeBytes: 20 * GIB, availableMemoryBytes: 8 * GIB },
   diskUsage: null,
+  problems: [],
   maxConcurrentSessions: 16,
   diskWatermarkBytes: 10 * GIB,
   lastSeenAt: SEEN_TODAY,
@@ -684,6 +685,21 @@ describe("describeFleetPage lead", () => {
     expect(readText(lead.detail)).toBe("No machine is online.");
   });
 
+  it("does not count a machine for a Runner Problem alone, and counts a machine with a need and a problem once", () => {
+    const problem: Runner["problems"] = [
+      { kind: "exited", since: SEEN_TODAY, error: "Could not listen on port 4939." },
+    ];
+    const onlyProblem = healthy(1, { problems: problem });
+    const needAndProblem = buildMachine({ connectivity: "offline", problems: problem });
+
+    expect(readText(describePage([onlyProblem, healthy(1)]).lead.headline)).toBe(
+      "Every machine is healthy.",
+    );
+    expect(readText(describePage([onlyProblem, needAndProblem, healthy(1)]).lead.headline)).toBe(
+      "One machine needs you.",
+    );
+  });
+
   it("says so when no machine has joined", () => {
     const { lead } = describePage([]);
 
@@ -703,6 +719,49 @@ describe("describeFleetPage machinesSection", () => {
       text: "2",
       isYou: false,
     });
+  });
+});
+
+describe("describeFleetPage Runner Problems", () => {
+  const FOLDER: Runner["problems"] = [
+    {
+      kind: "folderNotRemoved",
+      since: SEEN_TODAY,
+      path: "/home/mara/.hercule/runner/scratch/01a1c4f9",
+      reason: "It holds folders owned by root, such as bin/Debug.",
+      fix: null,
+    },
+  ];
+
+  it("flags the machines that have a problem, with no need line and no count in the Machines link", () => {
+    const { machines, machinesSection } = describePage([
+      buildMachine({ problems: FOLDER }),
+      buildMachine(),
+    ]);
+
+    expect(machines.map((machine) => machine.hasProblem)).toEqual([true, false]);
+    expect(machines[0]!.need).toBeUndefined();
+    expect(machinesSection).toEqual({ text: "2", isYou: false });
+  });
+
+  it("counts a machine with a need and a problem once in the Machines link", () => {
+    const { machinesSection } = describePage([
+      buildMachine({ connectivity: "offline", problems: FOLDER }),
+      buildMachine({ problems: FOLDER }),
+      buildMachine(),
+    ]);
+
+    expect(machinesSection).toEqual({ text: "1 need you", isYou: true });
+  });
+
+  it("leaves a retired machine out, with its problem", () => {
+    const { machines, machinesSection } = describePage([
+      buildMachine({ lifecycle: "retired", problems: FOLDER }),
+      buildMachine(),
+    ]);
+
+    expect(machines).toHaveLength(1);
+    expect(machinesSection).toEqual({ text: "1", isYou: false });
   });
 });
 

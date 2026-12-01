@@ -34,6 +34,7 @@ import {
   buildHarnessNotInstalled,
   buildStartFailure,
 } from "../adapter-error-builders";
+import { RecordNotRemoved } from "../../recorded-folders";
 import type { HarnessRunnerContext } from "../index";
 import type { LoginCommand } from "../login";
 import { isExecutableNotFound, stopChild } from "../process";
@@ -332,9 +333,9 @@ const buildAccountFlags = (home: string, logFolder: string): ReadonlyArray<strin
  * Makes an empty folder for the log of a session or probe process, like the
  * login command's, in the Harness Home: readable by the runner's user only
  * (mode 0700), and removed with everything in it when the scope closes. A
- * failed removal is logged as a warning with the reason the operating system
- * gave and nothing of the folder's contents. Fails with an `AdapterFailed` when
- * the folder cannot be made. The runner records the folder, so a runner that
+ * folder that cannot be removed is reported as a folder problem
+ * (`RecordedFolders.remove`). Fails with an `AdapterFailed` when the folder
+ * cannot be made. The runner records the folder, so a runner that
  * crashes removes it at its next start.
  */
 const makeSessionLogFolder = (
@@ -348,12 +349,16 @@ const makeSessionLogFolder = (
           `Could not make a log folder for ${ANTIGRAVITY_NAME} on this runner: ${describeFileFailure(error)}`,
         ),
     }),
+    // A folder that cannot be removed is reported to the runner's
+    // `FolderProblems` by `remove`, which logs it. Its record stays, so the
+    // runner tries again when it starts. A record that cannot be removed is
+    // not a folder problem, so it is logged here.
     (folder) =>
       Effect.try(() => ctx.recordedFolders.remove(folder)).pipe(
         Effect.catch((error) =>
-          Effect.logWarning(
-            `Could not remove a log folder of ${ANTIGRAVITY_NAME}: ${describeFileFailure(error.cause)}. The runner tries again when it starts.`,
-          ),
+          error.cause instanceof RecordNotRemoved
+            ? Effect.logWarning(`${ANTIGRAVITY_NAME}: ${error.cause.message}`)
+            : Effect.void,
         ),
       ),
   );

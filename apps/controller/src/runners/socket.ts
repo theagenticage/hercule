@@ -35,6 +35,7 @@ import {
   ATTACHMENTS_CAPABILITY,
   DISK_USAGE_CAPABILITY,
   FILES_EDITED_CAPABILITY,
+  FOLDER_PROBLEMS_CAPABILITY,
   GITHUB_TOKEN_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
   REPOSITORY_SKILLS_CAPABILITY,
@@ -132,6 +133,8 @@ const RETIRED = "this runner was retired; run `hercule runner join` to join the 
  *   removal without the list, and the workspace gets a warning saying so.
  * - `DISK_USAGE_CAPABILITY`: this controller reads the `diskUsageReport` frame.
  *   A runner sends it only to a controller that lists this.
+ * - `FOLDER_PROBLEMS_CAPABILITY`: this controller reads the `folderProblemsReport`
+ *   frame. A runner sends it only to a controller that lists this.
  * - one MCP Servers capability for each harness a plugin registered
  *   (`buildMcpServersCapability`): this controller adds the MCP Gateway entry
  *   to the start frame's `SessionSpec.mcpServers` of a session of that
@@ -155,6 +158,7 @@ const FIXED_CAPABILITIES: ReadonlyArray<string> = [
   REPOSITORY_SKILLS_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FOLDER_PROBLEMS_CAPABILITY,
 ];
 
 const UNREADABLE = "that is not a message this controller can read";
@@ -369,6 +373,9 @@ const holdConnection = (runnerId: string, socket: Socket.Socket) =>
           case "diskUsageReport":
             if (!greeted) return;
             return yield* connections.reportedDiskUsage(runnerId, mine, message.diskUsage);
+          case "folderProblemsReport":
+            if (!greeted) return;
+            return yield* connections.reportedFolderProblems(runnerId, mine, message.problems);
           case "workspaceInspection":
           case "repositorySkillsInspection":
           case "probeReport":

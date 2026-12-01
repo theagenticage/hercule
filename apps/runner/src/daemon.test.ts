@@ -13,8 +13,9 @@
  *   with the credential stored there;
  * - the folders a crashed run left behind are wiped at start, including the
  *   scratch folders of token logins in the temp directory;
- * - a leftover the runner cannot delete is logged with its path and reason,
- *   and the runner starts anyway;
+ * - a leftover the runner cannot delete is logged with its own path (the
+ *   session's folder, not the folder that holds them all) and the reason, and
+ *   the runner starts anyway;
  * - the folders harness processes of a crashed run left in the temp directory
  *   are removed through the runner's record, and a folder with a matching name
  *   that the runner never recorded stays.
@@ -38,6 +39,7 @@ import { Effect, Logger } from "effect";
 import { locateRunnerDir } from "@hercule/home";
 import { buildSocketPath } from "./credentials";
 import { runDaemon } from "./daemon";
+import { unobservedFolderProblems } from "./folder-problems.testing";
 import { makeRecordedFolders } from "./recorded-folders";
 import { SETUP_TOKEN_FOLDER_PREFIX } from "./harnesses/setup-token-folder";
 
@@ -200,7 +202,14 @@ describe("runDaemon", () => {
     }
   });
 
-  it("starts anyway, and logs the path and reason, when a leftover cannot be deleted", async () => {
+  /**
+   * Starts the daemon in a new home against a controller that refuses it, after
+   * `prepare` has filled the runner's storage directory, and returns the
+   * warnings it logged by the time it dialled. Fails when it never dialled.
+   */
+  const startAndReadWarnings = async (
+    prepare: (storageDir: string) => void,
+  ): Promise<ReadonlyArray<string>> => {
     const seen: Array<string> = [];
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -214,26 +223,9 @@ describe("runDaemon", () => {
     const logger = Logger.make<unknown, void>((options) => {
       if (options.logLevel === "Warn") warnings.push(String(options.message));
     });
-
     try {
       const home = createEnrolledHome(`http://127.0.0.1:${String(server.port)}`);
-      // A file its owner cannot delete: the folder around it has no write
-      // permission. This is what a container running as root leaves in a
-      // session's scratch folder, without the test needing root.
-      const storageDir = join(locateRunnerDir(home), "deadbeefdeadbeef");
-      const blockedFolder = join(storageDir, "scratch", "0199e0e7-0000-7000-8000-0000000000aa");
-      mkdirSync(blockedFolder, { recursive: true });
-      writeFileSync(join(blockedFolder, "app.dll"), "");
-      chmodSync(blockedFolder, 0o500);
-      lockedFolders.push(blockedFolder);
-      // A later leftover must still be deleted after the blocked one.
-      const attachmentsFolder = join(
-        storageDir,
-        "attachments",
-        "0199e0e7-0000-7000-8000-0000000000bb",
-      );
-      mkdirSync(attachmentsFolder, { recursive: true });
-
+      prepare(join(locateRunnerDir(home), "deadbeefdeadbeef"));
       await Effect.runPromise(
         Effect.raceFirst(
           Effect.ignore(runDaemon(home)),
@@ -244,19 +236,63 @@ describe("runDaemon", () => {
           }),
         ).pipe(Effect.provide(Logger.layer([logger]))),
       );
-
       // The runner got as far as dialling the controller.
       expect(seen[0]).toBe("/api/v1/runners/socket");
-      expect(
-        warnings.some(
-          (line) => line.includes(join(storageDir, "scratch")) && line.includes("EACCES"),
-        ),
-      ).toBe(true);
-      expect(existsSync(join(storageDir, "attachments"))).toBe(false);
+      return warnings;
     } finally {
       await server.stop(true);
     }
+  };
+
+  /** Makes `<folder>/locked/app.dll` where `locked` cannot be written to, so `folder` cannot be removed. */
+  const createStuckFolder = (folder: string): void => {
+    mkdirSync(join(folder, "locked"), { recursive: true });
+    writeFileSync(join(folder, "locked", "app.dll"), "");
+    chmodSync(join(folder, "locked"), 0o500);
+    lockedFolders.push(join(folder, "locked"));
+  };
+
+  it("starts anyway, and logs the leftover's own path and the reason, when it cannot be deleted", async () => {
+    let blockedFolder = "";
+    let attachmentsDir = "";
+
+    const warnings = await startAndReadWarnings((storageDir) => {
+      // A folder its owner cannot delete: this is what a container running as
+      // root leaves in a session's scratch folder, without the test needing root.
+      blockedFolder = join(storageDir, "scratch", "0199e0e7-0000-7000-8000-0000000000aa");
+      createStuckFolder(blockedFolder);
+      // A later leftover must still be deleted after the blocked one.
+      attachmentsDir = join(storageDir, "attachments");
+      mkdirSync(join(attachmentsDir, "0199e0e7-0000-7000-8000-0000000000bb"), {
+        recursive: true,
+      });
+    });
+
+    expect(warnings.some((line) => line.includes(blockedFolder) && line.includes("EACCES"))).toBe(
+      true,
+    );
+    expect(existsSync(attachmentsDir)).toBe(false);
   });
+
+  it("never holds the folder the runner makes its marks folders in, only the stuck one inside it", async () => {
+    let stuck = "";
+
+    const warnings = await startAndReadWarnings((storageDir) => {
+      stuck = join(
+        storageDir,
+        "edit-marks",
+        "sessions",
+        "0199e0e7-0000-7000-8000-0000000000aa-abc123",
+      );
+      createStuckFolder(stuck);
+    });
+
+    const held = warnings
+      .map((line) => /^could not remove the folder (\S+)\./.exec(line)?.[1])
+      .filter((path) => path !== undefined);
+    expect(held).toEqual([stuck]);
+  });
+
   it("removes the folders a crashed run's harness processes left, found through the record, and keeps those of a runner that still runs", async () => {
     const seen: Array<string> = [];
     const server = Bun.serve({
@@ -279,7 +315,11 @@ describe("runDaemon", () => {
       const recordsDir = join(locateRunnerDir(home), "recorded-folders");
       // What a crashed run of this runner leaves: folders its adapters made and
       // never removed, in the temp directory and in a Harness Home.
-      const crashed = makeRecordedFolders(recordsDir, buildSocketPath(storageDir));
+      const crashed = makeRecordedFolders(
+        recordsDir,
+        buildSocketPath(storageDir),
+        unobservedFolderProblems,
+      );
       const harnessHome = join(storageDir, "providers", "0199e0e7-0000-7000-8000-0000000000cc");
       mkdirSync(harnessHome, { recursive: true });
       const tempFolder = crashed.make(tmpdir(), "hercule-agy-");
@@ -289,10 +329,11 @@ describe("runDaemon", () => {
       // new identity, say) that is running right now, with a session's folder.
       const otherSocket = join(locateRunnerDir(home), "0123456789abcdef.sock");
       await new Promise<void>((resolve) => otherRunner.listen(otherSocket, resolve));
-      const liveFolder = makeRecordedFolders(recordsDir, otherSocket).make(
-        tmpdir(),
-        "hercule-agy-",
-      );
+      const liveFolder = makeRecordedFolders(
+        recordsDir,
+        otherSocket,
+        unobservedFolderProblems,
+      ).make(tmpdir(), "hercule-agy-");
       homes.push(liveFolder);
       // A process of another runner on this machine: same name pattern, no record.
       const stranger = mkdtempSync(join(tmpdir(), "hercule-agy-"));

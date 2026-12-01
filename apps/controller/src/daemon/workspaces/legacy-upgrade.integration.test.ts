@@ -1,4 +1,5 @@
 /** Verifies pre-change workspace and native-session associations through migration and public resume. */
+import { unobservedFolderProblems } from "../../../../runner/src/folder-problems.testing";
 import { unrecordedFolders } from "../../../../runner/src/recorded-folders.testing";
 import {
   existsSync,
@@ -456,6 +457,7 @@ describe("pre-change controller and provider-state upgrade", () => {
                 claudePluginDir: join(fixture.storageDir, "claude-plugin"),
               },
               recordedFolders: unrecordedFolders,
+              folderProblems: unobservedFolderProblems,
               controllerUrl: controller.base,
               baseEnv: { PATH: process.env["PATH"] ?? "" },
               findBinary: () => "/fixture/claude",

@@ -21,8 +21,11 @@
  *   held in memory while frozen, because it is still true after the thaw.
  *   The controller daemon calls `recordHeldDepartures` each time the
  *   controller serves again. Once sealed, it is never written.
- * - The writes a frame causes while the connection is open (a pong, a facts
- *   report, a metrics report) are skipped. They are handled one at a time
+ * - A folder problems report is held in memory while frozen, like a departure,
+ *   and the controller daemon calls `recordHeldFolderProblems` when it serves
+ *   again. Once sealed, it is never written.
+ * - The other writes a frame causes while the connection is open (a pong, a
+ *   facts report, a metrics report) are skipped. They are handled one at a time
  *   with every other frame, so a write that waited would hold up the pongs,
  *   and the socket would close the connection as silent.
  * - The boot's correction of stranded rows is skipped on a sealed controller.
@@ -38,6 +41,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
@@ -79,6 +83,7 @@ import {
   type SessionsReport,
   type CredentialRequest,
   type GithubTokenRequest,
+  type FolderProblem,
   type RunnerDiskUsageReport,
   type WorkspaceReport,
   type WorkspaceStepResult,
@@ -355,6 +360,18 @@ const make = Effect.gen(function* () {
     string,
     { readonly connection: Connection; readonly departure: Departure }
   >();
+  // The folder problems a promotion freeze is holding back, by runner id. Each
+  // keeps the connection that reported them, like `heldDepartures`.
+  const heldFolderProblems = new Map<
+    string,
+    { readonly connection: Connection; readonly problems: ReadonlyArray<FolderProblem> }
+  >();
+  // Orders a hello with the writing of a folder problems report. A hello
+  // commits before `reachable` points at its connection, so without this a
+  // report from the replaced connection could pass its ownership check in
+  // between, and write the old connection's list over the one the hello
+  // cleared.
+  const membership = yield* Semaphore.make(1);
   // Unbounded, so a runner's hello never waits for a slow subscriber. It
   // replays recent arrivals, because the subscriber starts on a forked fiber
   // while the server is already starting to listen. Without the replay, a
@@ -530,6 +547,43 @@ const make = Effect.gen(function* () {
   );
 
   /**
+   * Writes the folder problems held in `heldFolderProblems`, in one
+   * transaction, for each runner whose reporting connection is still its
+   * current one, and announces the runners whose list changed. An entry of a
+   * connection that is no longer current is dropped without a write. Skipped
+   * while a promotion freezes the controller, and once it is sealed, leaving
+   * the entries held. Fails when the write fails, and the entries then stay
+   * held.
+   *
+   * After the commit, an entry is removed only if it is the very entry that was
+   * handled, because a newer report, even from the same connection, may have
+   * replaced it while the write ran, and that one is still to be written.
+   */
+  const recordHeldFolderProblems: Effect.Effect<void, SqlError> = promotion.runIfServing(
+    membership.withPermit(
+      Effect.gen(function* () {
+        const handled = yield* withTransaction(
+          sql,
+          Effect.gen(function* () {
+            const held = [...heldFolderProblems];
+            const at = yield* nowIso;
+            for (const [id, { connection, problems }] of held) {
+              if (reachable.get(id)?.connection !== connection) continue;
+              if (yield* runners.recordFolderProblems(id, problems, at)) {
+                yield* announce({ _tag: "record", topic: "runner", id, kind: "updated" });
+              }
+            }
+            return held;
+          }),
+        );
+        for (const [id, entry] of handled) {
+          if (heldFolderProblems.get(id) === entry) heldFolderProblems.delete(id);
+        }
+      }),
+    ),
+  );
+
+  /**
    * Sends a request to the runner and waits for its answer, up to `deadline`.
    * Returns `notSent`, sending nothing, when the runner has no connection or
    * has not negotiated the capability the request needs. Otherwise returns
@@ -592,40 +646,45 @@ const make = Effect.gen(function* () {
       connected: Connected,
       hello: RunnerHelloRecord,
     ): Effect.Effect<void, SqlError> =>
-      Effect.gen(function* () {
-        yield* withTransaction(
-          sql,
-          Effect.gen(function* () {
-            const at = yield* nowIso;
-            yield* runners.recordHello(id, hello, at);
-            yield* changeConnectivity(id, "online", at);
-            // The hello rewrites the version, capabilities and facts whether or
-            // not the connectivity changed, so the row can change without an
-            // audit entry. Announce it either way.
-            yield* announce({ _tag: "record", topic: "runner", id, kind: "updated" });
-            yield* announceProviderRunnerChange(id);
-            // A departure a freeze held for an earlier connection is no longer
-            // true. It is dropped inside the transaction, so that it is ordered
-            // with `recordHeldDepartures`, and after the writes, so that a
-            // write that fails leaves it held.
-            heldDepartures.delete(id);
-          }),
-        );
-        const previous = reachable.get(id);
-        reachable.set(id, {
-          connection,
-          ...connected,
-          capabilities: hello.negotiatedCapabilities,
-          pending: new Map(),
-          reported: false,
-        });
-        if (previous !== undefined) {
-          // The replaced connection will send nothing more, and its map entry
-          // is gone, so its waiting callers are released now.
-          abandon(previous);
-          previous.close(GOING_AWAY_CLOSE_CODE, DISPLACED_CLOSE_REASON);
-        }
-      }),
+      membership.withPermit(
+        Effect.gen(function* () {
+          yield* withTransaction(
+            sql,
+            Effect.gen(function* () {
+              const at = yield* nowIso;
+              yield* runners.recordHello(id, hello, at);
+              yield* changeConnectivity(id, "online", at);
+              // The hello rewrites the version, capabilities and facts whether or
+              // not the connectivity changed, so the row can change without an
+              // audit entry. Announce it either way.
+              yield* announce({ _tag: "record", topic: "runner", id, kind: "updated" });
+              yield* announceProviderRunnerChange(id);
+              // A departure a freeze held for an earlier connection is no longer
+              // true. It is dropped inside the transaction, so that it is ordered
+              // with `recordHeldDepartures`, and after the writes, so that a
+              // write that fails leaves it held.
+              heldDepartures.delete(id);
+              // Likewise a folder report held for an earlier connection: the hello
+              // cleared the list, and the new connection reports its own.
+              heldFolderProblems.delete(id);
+            }),
+          );
+          const previous = reachable.get(id);
+          reachable.set(id, {
+            connection,
+            ...connected,
+            capabilities: hello.negotiatedCapabilities,
+            pending: new Map(),
+            reported: false,
+          });
+          if (previous !== undefined) {
+            // The replaced connection will send nothing more, and its map entry
+            // is gone, so its waiting callers are released now.
+            abandon(previous);
+            previous.close(GOING_AWAY_CLOSE_CODE, DISPLACED_CLOSE_REASON);
+          }
+        }),
+      ),
 
     /**
      * Announces that a runner has connected, after the controller's hello was
@@ -984,6 +1043,35 @@ const make = Effect.gen(function* () {
           }
         }),
       ),
+
+    /**
+     * Stores the folders a runner reports it could not remove, as the
+     * runner's folder problems, and announces the runner only when the list
+     * changed. A report from a replaced connection is ignored, so an old
+     * connection cannot overwrite the current one's list.
+     *
+     * While a promotion freezes the controller, the report is held in memory
+     * and written by `recordHeldFolderProblems` when the controller serves
+     * again, because the runner sends its list only when it changes and after a
+     * hello, so a skipped report would otherwise never be sent again. Once
+     * sealed, it is never written.
+     */
+    reportedFolderProblems: (
+      id: string,
+      connection: Connection,
+      problems: ReadonlyArray<FolderProblem>,
+    ): Effect.Effect<void, SqlError> =>
+      Effect.suspend(() => {
+        // A connection the runner has replaced is refused before it is held:
+        // its entry would take the place of the current connection's.
+        if (reachable.get(id)?.connection !== connection) return Effect.void;
+        // Held before the phase is checked, so a thaw that lands in between
+        // finds it.
+        heldFolderProblems.set(id, { connection, problems });
+        return recordHeldFolderProblems;
+      }),
+
+    recordHeldFolderProblems,
 
     /**
      * Stores a runner's Runner Metrics as the runner's latest report, and

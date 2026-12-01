@@ -59,6 +59,7 @@ import {
   type MemoryEntry,
   type MemoryMatch,
   type ProviderAccount,
+  type Runner,
   type WikiPage,
   type WikiPageSummary,
   type WikiPageWithRevisions,
@@ -990,6 +991,16 @@ const renderProviderAccountList = (
 type ItemsRenderer = (items: ReadonlyArray<Record<string, unknown>>) => ReadonlyArray<string>;
 
 /**
+ * Returns a runner with its `problems` replaced by how many there are, so a
+ * list shows that a machine needs a look without a line of JSON per problem.
+ * `runner read` shows the problems themselves.
+ */
+const countProblems = (runner: Runner): Record<string, unknown> => ({
+  ...runner,
+  problems: runner.problems.length,
+});
+
+/**
  * The commands whose items are not printed as the generic table, by command
  * id. The derived client decoded each item with the operation's schema, so the
  * items of `run.query` are run summaries, those of `trigger.query` are
@@ -1020,6 +1031,8 @@ const ITEMS_RENDERERS: Partial<Record<OperationId, ItemsRenderer>> = {
   "harness.query": (items) => renderHarnessList(items as unknown as ReadonlyArray<Harness>),
   "providerAccount.query": (items) =>
     renderProviderAccountList(items as unknown as ReadonlyArray<ProviderAccount>),
+  "runner.query": (items) =>
+    renderTable((items as unknown as ReadonlyArray<Runner>).map(countProblems)),
 };
 
 /**

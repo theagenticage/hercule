@@ -3046,7 +3046,7 @@ export const CLI = {
 
   "runner.query": {
     command: "runner list",
-    help: "Lists the fleet: every Runner enrolled with this controller, by name. Each row shows whether the controller can reach the machine, and its lifecycle state. Use it to find the id the other `hercule runner` commands take.",
+    help: "Lists the fleet: every Runner enrolled with this controller, by name. Each row shows whether the controller can reach the machine, its lifecycle state, and how many problems it has (`problems`; `hercule runner read` lists them). Use it to find the id the other `hercule runner` commands take.",
     examples: [{ args: [] }, { args: ["--connectivity", "online", "--lifecycle", "active"] }],
     fields: {
       connectivity: {
@@ -3062,7 +3062,7 @@ export const CLI = {
   },
   "runner.read": {
     command: "runner read",
-    help: "Reads one runner in full: its Runner Facts and the capabilities it negotiated. Its disk watermark and its session cap come with it.",
+    help: "Reads one runner in full: its Runner Facts and the capabilities it negotiated. Its disk watermark and its session cap come with it, and so do its problems: what is wrong on the machine that Hercule cannot fix and you can. A `problems` entry is either `exited` (the controller's own local runner stopped, with its last error) or `folderNotRemoved` (a folder the runner could not remove, with its path, the reason and, when it is safe to offer one, a command to run on that machine). Each goes away by itself once its cause is gone.",
     examples: [{ args: ["1f3a9c2e"] }],
     fields: {
       id: {

@@ -15,6 +15,7 @@ const SILENT: Runner = {
   facts: null,
   metrics: null,
   diskUsage: null,
+  problems: [],
   maxConcurrentSessions: 1,
   diskWatermarkBytes: 10 * GIB,
   lastSeenAt: null,

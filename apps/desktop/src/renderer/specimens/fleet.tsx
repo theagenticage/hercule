@@ -7,6 +7,9 @@
  * - `?view=list`: the Fleet page with its machines as rows;
  * - `?machine=atlas`: the page of the machine called that. `capture:ui`
  *   captures atlas; `?machine=mini` shows the page of the offline machine;
+ * - `?machine=beelink&stopped`: the page of beelink, the controller's own
+ *   machine, after its runner stopped: offline, with the exit's block and the
+ *   two folders it could not remove, and no offline banner;
  * - `?machine=atlas&activity`: the Activity page of that machine, which lists
  *   the machine's audit log (fleet-activity-fixture.ts);
  * - `?cleanup`: the Fleet page where the controller plays a cleanup of studio's
@@ -26,13 +29,22 @@
 import "./fixed-clock";
 import { rememberMachineView } from "../screens/fleet/machine-view";
 import { buildCleanupAnswers } from "./fleet-cleanup-fixture";
-import { FLEET_ALONE_SIDEBAR_RECORDS, FLEET_RECORDS, FLEET_SIDEBAR_RECORDS } from "./fleet-fixture";
+import {
+  FLEET_ALONE_SIDEBAR_RECORDS,
+  FLEET_RECORDS,
+  FLEET_SIDEBAR_RECORDS,
+  FLEET_STOPPED_SIDEBAR_RECORDS,
+} from "./fleet-fixture";
 import { mountFleetSpecimen } from "./shell-page";
 import { markSheetReady } from "./sheet-page";
 
 const params = new URLSearchParams(location.search);
 const machineName = params.get("machine");
-const records = params.has("empty") ? FLEET_ALONE_SIDEBAR_RECORDS : FLEET_SIDEBAR_RECORDS;
+const records = params.has("empty")
+  ? FLEET_ALONE_SIDEBAR_RECORDS
+  : params.has("stopped")
+    ? FLEET_STOPPED_SIDEBAR_RECORDS
+    : FLEET_SIDEBAR_RECORDS;
 const machine =
   machineName === null ? undefined : records.runners.find((runner) => runner.name === machineName);
 if (machineName !== null && machine === undefined) {

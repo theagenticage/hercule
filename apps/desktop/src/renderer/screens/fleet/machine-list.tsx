@@ -64,7 +64,12 @@ export function MachineRow({
           <MachineIcon kind={machine.kind} size={14} />
         </span>
         <span className="fleet-row-name-text">
-          <OpenMachine runnerId={runnerId} name={machine.name} onOpen={onOpen} />
+          <OpenMachine
+            runnerId={runnerId}
+            name={machine.name}
+            hasProblem={machine.hasProblem}
+            onOpen={onOpen}
+          />
           <small>{status.label}</small>
         </span>
       </span>

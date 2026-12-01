@@ -121,6 +121,8 @@
 .machine-page-banner code {
   color: var(--ink);
   font-size: var(--t-11);
+  /* A command is never broken across two lines: the line wraps before it. */
+  white-space: nowrap;
 }
 
 /* ---------- Capacity: the room line and the three instruments ---------- */

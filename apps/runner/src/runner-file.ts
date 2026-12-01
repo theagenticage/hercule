@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 import { locateRunnerFile } from "@hercule/home";
 
 export const CONTROLLER_URL_SCHEMES: ReadonlyArray<string> = ["http:", "https:"];
@@ -63,6 +64,37 @@ export const writeRunnerFile = (path: string, contents: RunnerFile): void => {
   }
 };
 
+/**
+ * Formats a schema issue so that every leaf says only "invalid". The default
+ * messages quote the rejected value, and `runner.json` holds the runner's
+ * credential.
+ */
+const formatIssuePaths = SchemaIssue.makeFormatterStandardSchemaV1({
+  leafHook: () => "invalid",
+  checkHook: () => "invalid",
+});
+
+/**
+ * Returns the names of the fields of `runner.json` a decode failure is about,
+ * such as `credential, controllerUrl`, and never a value from the file. A
+ * failure about the whole file (for example, it is not an object) is named
+ * `the file`.
+ */
+const listInvalidFields = (issue: SchemaIssue.Issue): string => {
+  const fields = formatIssuePaths(issue).issues.map((entry) =>
+    (entry.path ?? [])
+      .map((segment) => String(typeof segment === "object" ? segment.key : segment))
+      .join("."),
+  );
+  return [...new Set(fields.map((field) => (field === "" ? "the file" : field)))].join(", ");
+};
+
+/**
+ * Reads `runner.json` from the Hercule Home. Fails with `NotEnrolled` when the
+ * file cannot be read, or does not decode. The message of a decode failure
+ * names the fields that failed and never their values, because it reaches the
+ * user's screen and the file holds the credential.
+ */
 export const readRunnerFile = (home: string): Effect.Effect<RunnerFile, NotEnrolled> =>
   Effect.gen(function* () {
     const path = locateRunnerFile(home);
@@ -77,7 +109,9 @@ export const readRunnerFile = (home: string): Effect.Effect<RunnerFile, NotEnrol
       Schema.decodeUnknownEffect(RunnerFile, { errors: "all" })(raw),
       (error) =>
         new NotEnrolled({
-          message: `${path} is not a valid runner configuration: ${error.message}`,
+          message:
+            `${path} is not a valid runner configuration: ${listInvalidFields(error.issue)}. ` +
+            "Run `hercule runner join <controller-url> --token <token>` again.",
         }),
     );
   });

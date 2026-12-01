@@ -65,6 +65,62 @@ describe("MachineCard", () => {
     expect(onOpen).toHaveBeenCalledExactlyOnceWith("runner-busy");
   });
 
+  describe("the dot of a machine with a Runner Problem", () => {
+    const FLAGGED: MachineSummary = { ...BUSY_MACHINE, hasProblem: true };
+    const DOT = { name: "This machine needs attention. Its page says why." };
+
+    it("keeps the keyboard focus on the machine's button when the problem appears and goes away", () => {
+      const { rerender } = render(
+        <MachineCard
+          machine={BUSY_MACHINE}
+          faces={undefined}
+          updatesText={undefined}
+          allow={null}
+          cleanUp={null}
+          onOpen={vi.fn()}
+        />,
+      );
+      const button = screen.getByRole("button", { name: "atlas" });
+      button.focus();
+
+      for (const machine of [FLAGGED, BUSY_MACHINE]) {
+        rerender(
+          <MachineCard
+            machine={machine}
+            faces={undefined}
+            updatesText={undefined}
+            allow={null}
+            cleanUp={null}
+            onOpen={vi.fn()}
+          />,
+        );
+        expect(document.activeElement).toBe(button);
+        expect(button.isConnected).toBe(true);
+      }
+    });
+
+    it("sits inside the machine's button, so pressing the dot opens the machine", async () => {
+      const onOpen = vi.fn();
+      renderCard(FLAGGED, onOpen);
+
+      await userEvent.setup().click(screen.getByRole("img", DOT));
+
+      expect(onOpen).toHaveBeenCalledExactlyOnceWith("runner-busy");
+      expect(
+        screen.getByRole("button", { name: /^atlas\b/ }).contains(screen.getByRole("img", DOT)),
+      ).toBe(true);
+    });
+
+    it("leaves the button of a machine without a problem as the bare name", () => {
+      renderCard(BUSY_MACHINE);
+
+      const button = screen.getByRole("button", { name: "atlas" });
+      expect(button.className).toBe("fleet-open");
+      expect([...button.children].map((child) => child.tagName)).toEqual(["SPAN"]);
+      expect(screen.queryByRole("img", DOT)).toBeNull();
+    });
+  });
+
   it("draws an online machine's status in words under its name, as every other status", () => {
     const card = renderCard(BUSY_MACHINE);
 

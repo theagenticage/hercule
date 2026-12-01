@@ -212,6 +212,26 @@ describe("hercule runner join --reserved", () => {
     }
   };
 
+  it("names only the origin of the controller in a failure, never a password or token in its URL", async () => {
+    const failing: typeof fetch = Object.assign(() => Promise.reject(new Error("refused")), {
+      preconnect: () => {},
+    });
+    const message = await Effect.runPromise(
+      Effect.flip(
+        join({
+          controllerUrl: "http://user:s3cret@127.0.0.1:4937/path?token=s3cret",
+          token: "a-join-token",
+          home: createTemporaryHome(),
+          reserved: false,
+          fetch: failing,
+        }),
+      ),
+    ).then((error) => error.message);
+
+    expect(message).toContain("http://127.0.0.1:4937");
+    expect(message).not.toContain("s3cret");
+  });
+
   it("sends reserved: true with the flag", async () => {
     const home = createTemporaryHome();
     expect(
