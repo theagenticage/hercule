@@ -73,6 +73,10 @@ export interface ObservedClaims {
 const LOOP_REASON = "Part of this would make a loop: the parent is already part of this thing.";
 const SELF_REASON = "A thing cannot be part of itself.";
 
+/** Returns why a conflicted `part-of` claim was refused: it names its own thing, or it closes a loop. */
+export const explainConflict = (fromRef: string, toRef: string): string =>
+  toRef === fromRef ? SELF_REASON : LOOP_REASON;
+
 /**
  * A stored `source` claim of the Connection. One with an empty `evidence_key`
  * is a parent or a peer the source reported. One with a key is a web address,
@@ -478,7 +482,7 @@ export const makeObservedClaims = (input: {
               fromRef,
               relation: row.relation,
               toRef: row.to_ref,
-              reason: row.to_ref === fromRef ? SELF_REASON : LOOP_REASON,
+              reason: explainConflict(fromRef, row.to_ref),
             })),
           ...(refusedByRef.get(fromRef) ?? []),
         );

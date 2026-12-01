@@ -122,7 +122,9 @@ const HTTP_DATE_FORMS: ReadonlyArray<{ readonly pattern: RegExp; readonly suffix
     suffix: "",
   },
   {
-    pattern: new RegExp(`^${DAY_NAME} ${MONTH_NAME} {1,2}(?<day>\\d{1,2}) ${TIME_OF_DAY} \\d{4}$`),
+    pattern: new RegExp(
+      `^${DAY_NAME} ${MONTH_NAME} (?: (?<day>[1-9])|(?<day2>[12]\\d|3[01])) ${TIME_OF_DAY} \\d{4}$`,
+    ),
     suffix: " GMT",
   },
 ];
@@ -134,7 +136,8 @@ const HTTP_DATE_FORMS: ReadonlyArray<{ readonly pattern: RegExp; readonly suffix
  */
 const parseHttpDate = (value: string): number | undefined => {
   for (const { pattern, suffix } of HTTP_DATE_FORMS) {
-    const day = pattern.exec(value)?.groups?.["day"];
+    const groups = pattern.exec(value)?.groups;
+    const day = groups?.["day"] ?? groups?.["day2"];
     if (day === undefined) continue;
     const millis = Date.parse(`${value}${suffix}`);
     // `Date.parse` rolls a day the month does not have, such as 31 Feb, into the next month.
@@ -212,8 +215,8 @@ const readOrigin = (url: string): string | undefined =>
  *   body, the query or the token.
  *
  * An error status with a body that is not JSON, such as the HTML page of a
- * 502 from GitHub's gateway, is returned with a null body, so the caller
- * still sees the status and the request id.
+ * 502 from GitHub's gateway, or whose body could not be read, is returned
+ * with a null body, so the caller still sees the status and the request id.
  *
  * `path` may also be a full URL, which is how a caller follows `nextPageUrl`.
  * The origin is checked after the URL is built, because the request carries
@@ -260,13 +263,17 @@ export const requestGithub = (
             new GithubUnreachable({ message: `GitHub could not be reached: ${error.message}` }),
         ),
       );
+      // The body of an error status is only GitHub's explanation: when it
+      // cannot be read, the status and headers still say what happened.
       const text = yield* response.text.pipe(
-        Effect.mapError(
-          (error) =>
-            new GithubUnreachable({
-              message: `GitHub's response could not be read: ${error.message}`,
-            }),
-        ),
+        response.status >= 200 && response.status < 300
+          ? Effect.mapError(
+              (error) =>
+                new GithubUnreachable({
+                  message: `GitHub's response could not be read: ${error.message}`,
+                }),
+            )
+          : Effect.orElseSucceed(() => ""),
       );
       return { response, text };
     }).pipe(

@@ -15,6 +15,7 @@ import {
   type GithubResponse,
 } from "./api";
 import { TEST_TOKEN } from "./actions/testing";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { runAgainstStub, stubGithub, stubHttpClient } from "./testing";
 
 /** Builds a response with this status, and these rate-limit headers and body, already parsed. */
@@ -72,6 +73,45 @@ describe("requestGithub", () => {
     expect(outcome.failure.message).toBe(
       "GitHub answered GET /search/issues with status 200 and a body that is not JSON (request id 0400:1A2B:3C4D).",
     );
+  });
+
+  it.each([
+    [502, true],
+    [200, false],
+  ])("keeps the status and headers of a %s whose body breaks off: %s", async (status, kept) => {
+    // A body whose connection resets before it is read.
+    const broken = new ReadableStream({
+      pull: (controller) => controller.error(new Error("connection reset")),
+    });
+    const stub = stubHttpClient((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(broken, {
+            status,
+            headers: { "x-github-request-id": "0400:1A2B:3C4D", "retry-after": "30" },
+          }),
+        ),
+      ),
+    );
+
+    const outcome = await runAgainstStub(
+      requestGithub({ method: "POST", path: "/graphql", token: TEST_TOKEN }),
+      stub,
+    );
+
+    if (kept) {
+      expect(outcome).toEqual(
+        Result.succeed({
+          status,
+          body: null,
+          requestId: "0400:1A2B:3C4D",
+          retryAfterSeconds: 30,
+        }),
+      );
+    } else {
+      expect(Result.isFailure(outcome) && outcome.failure._tag).toBe("GithubUnreachable");
+    }
   });
 
   it("returns an empty successful body as null", async () => {
@@ -261,6 +301,8 @@ describe("parseRetryAfter", () => {
     "",
     "99999999999999999999",
     "Tue, 31 Feb 2026 09:00:00 GMT",
+    "Sat Feb  28 09:00:00 2026",
+    "Sat Feb 7 09:00:00 2026",
   ])("ignores %j, which is neither seconds nor an HTTP date", (value) => {
     expect(parseRetryAfter(value, NOW)).toBeUndefined();
   });

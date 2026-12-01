@@ -79,7 +79,12 @@ import { buildWorkflowOfferTarget, makeEntityRowReads, readTargetRemote } from "
 import { makeWorkflowOfferReads } from "./workflow-offer-reads";
 import { makeInboxPopulation, RETAINED_ROOT_REFS_SQL, WANTED_REFS_SQL } from "./inbox-population";
 import { buildEligibleEntities } from "./inbox-relation";
-import { claimRepository, type ClaimChanges, type RecognizedEvidence } from "./claims";
+import {
+  claimRepository,
+  explainConflict,
+  type ClaimChanges,
+  type RecognizedEvidence,
+} from "./claims";
 import { computeRetryDelaySeconds } from "./retry-backoff";
 import { buildDetailSignalFields } from "./signal-lines";
 import type { EntitySlots, FullEntityObservation, StoredEntityStatus } from "./slots";
@@ -808,8 +813,9 @@ const make = Effect.gen(function* () {
       // rejected observation writes nothing.
       const sourceChanges: Array<EntityChangeRecord> = [];
       const acceptedFieldSets: Array<FieldSet> = [];
-      // The refs read at an older source time than the stored one: their
-      // texts and relations are as old as their facts, so they make no claim.
+      // The refs read at a known source time older than the stored one:
+      // their texts and relations are as old as their facts, so they make no
+      // claim.
       const olderReads = new Set<string>();
       for (const entry of observed) {
         const ref = entry.observation.ref;
@@ -822,9 +828,13 @@ const make = Effect.gen(function* () {
           incomingIsPartial,
           reporterId: input.connectionId,
         });
+        // Only when both times are known: a partial observation may carry
+        // no time at all, and its relations are not older for that.
         if (
           write.action === "rejected" &&
           existing !== undefined &&
+          incoming.source_updated_at != null &&
+          existing.source_updated_at !== null &&
           compareSourceTimes(incoming.source_updated_at, existing.source_updated_at) < 0
         ) {
           olderReads.add(ref);
@@ -878,6 +888,26 @@ const make = Effect.gen(function* () {
         now,
       });
       yield* recordNewLinks(claimChanges, now);
+      // A ref whose claims were skipped keeps the conflicts it has stored:
+      // they still stand, and the Connection's warning must not clear.
+      const keptConflicts: ReadonlyArray<EntityConflict> =
+        olderReads.size === 0
+          ? []
+          : (yield* sql<{
+              readonly from_ref: string;
+              readonly relation: EntityConflict["relation"];
+              readonly to_ref: string;
+            }>`
+              SELECT from_ref, relation, to_ref
+              FROM external_entity_relation_claims
+              WHERE connection_id = ${connection} AND state = 'conflicted'
+                AND from_ref IN (SELECT value FROM json_each(${refsJson([...olderReads])}))
+              ORDER BY id`).map((row) => ({
+              fromRef: row.from_ref,
+              relation: row.relation,
+              toRef: row.to_ref,
+              reason: explainConflict(row.from_ref, row.to_ref),
+            }));
 
       const afterWrite = yield* readRefStates(touched, environment);
       const becameWorkRecord = touched.filter((ref) => {
@@ -940,7 +970,7 @@ const make = Effect.gen(function* () {
           return entity === undefined ? [] : [uuidToString(entity.id)];
         }),
         affectedTaskIds,
-        conflicts: claimChanges.conflicts,
+        conflicts: [...claimChanges.conflicts, ...keptConflicts],
         signalIds,
       };
     });

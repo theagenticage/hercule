@@ -962,6 +962,34 @@ describe("observedAt with retained things and listed refs", () => {
     expect(claims).toEqual([]);
   });
 
+  it("takes the relations of a partial read with no source time, though its facts lose", async () => {
+    const claims = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 10 });
+        const partial: ObservedEntity = {
+          kind: TICKET_KIND,
+          slots: { noun: "Ticket", pace: "context" },
+          observation: {
+            kind: "ticket",
+            ref: ticketRef("t1"),
+            title: "Ticket t1",
+            partial: true,
+            relations: { complete: true, partOf: [epicRef("e1")], linked: [] },
+          },
+        };
+        yield* repository.refresh({
+          connectionId: ACCOUNT_A,
+          observed: [partial],
+          environment: environment(12),
+        });
+        return yield* sql<{ readonly to_ref: string }>`
+          SELECT to_ref FROM external_entity_relation_claims`;
+      }),
+    );
+
+    expect(claims.map(({ to_ref }) => to_ref)).toEqual([epicRef("e1")]);
+  });
+
   it("unlists, with an incomplete call, what is in none of the observed, retained and listed refs", async () => {
     const rows = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {

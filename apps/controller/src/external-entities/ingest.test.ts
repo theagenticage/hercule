@@ -731,6 +731,25 @@ describe("the Connection's warning", () => {
     );
     expect(warning).toContain("part of itself");
   });
+
+  it("keeps the warning of a conflict that still stands when a later report is older", async () => {
+    const warning = await run(({ ingest, sql }) =>
+      Effect.gen(function* () {
+        const selfPart = { complete: true, partOf: [ticketRef("a")], linked: [] };
+        yield* ingest.reconcile(
+          reporter,
+          complete([ticket("a", { relations: selfPart, sourceUpdatedAt: "2026-03-01T10:00:00Z" })]),
+        );
+        // A lagging read: its facts and claims lose to the stored ones.
+        yield* ingest.reconcile(
+          reporter,
+          complete([ticket("a", { relations: selfPart, sourceUpdatedAt: "2026-03-01T09:00:00Z" })]),
+        );
+        return yield* readWarning(sql);
+      }),
+    );
+    expect(warning).toContain("part of itself");
+  });
 });
 
 describe("the signals a new work record puts in front of Intake", () => {
