@@ -84,7 +84,7 @@ const toUsageError = (error: RequestError, command: Command): UsageError => {
           named.get(String(issue.path[0])));
     return label === undefined ? issue.message : `${label}: ${issue.message}`;
   });
-  return new UsageError(refused.join("; "), command.spelling);
+  return UsageError.ofProblems(refused, command.spelling);
 };
 
 /**
@@ -147,14 +147,9 @@ const runOperation = async (
   if (command.requires === "unauthenticated") {
     url = resolveUrl(home, io.env);
   } else if (command.requires === "setup-token") {
-    if (args.setupToken === undefined) {
-      throw new UsageError(
-        `${command.id} needs --setup-token <token>; \`hercule setup-url\` prints the URL that carries it`,
-        command.spelling,
-      );
-    }
+    // `parseArguments` refused a command line without it, before it read stdin.
     url = resolveUrl(home, io.env);
-    token = args.setupToken;
+    token = args.setupToken!;
   } else {
     const credential = resolveCredential(home, io.env);
     url = credential.url;
@@ -383,6 +378,9 @@ const formatValidationIssues = (error: ApiError): ReadonlyArray<string> =>
 const reportError = (error: unknown, json: boolean, io: Io): number => {
   if (error instanceof UsageError) {
     io.err(`hercule: ${error.message}`);
+    // With several problems the message only says there are some, as a
+    // `validation` error from the controller does, and each line follows.
+    if (error.problems.length > 1) for (const problem of error.problems) io.err(problem);
     io.err(
       error.help === undefined ? "run `hercule --help`" : `run \`hercule ${error.help} --help\``,
     );
