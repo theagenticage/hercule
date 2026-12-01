@@ -665,7 +665,8 @@ const describeGatewayFailure = (error: GithubHttpError): string =>
  *
  * - A thing whose key `cooldowns` holds is read without its check result.
  * - A request that fails at GitHub's gateway (502, 503 or 504) is split in
- *   two and each half read again.
+ *   two, and each half joins the end of the queue of requests, so the
+ *   halves are read breadth first.
  * - A single thing that still fails is read once more without its check
  *   result, when it has one. When that works, its key starts its wait in
  *   `cooldowns`. A warning is logged either way.
@@ -724,30 +725,41 @@ const readInBatches = <T, A>(
         return { status: "read", value: retried[0]! } as const;
       });
 
-    const readGroup = (
-      group: ReadonlyArray<BatchEntry<T>>,
-    ): Effect.Effect<ReadonlyArray<ItemRead<A>>, GraphqlError, HttpClient.HttpClient> =>
-      Effect.gen(function* () {
-        if (!budget.trySpend()) return group.map(() => ({ status: "deferred" }) as const);
-        const sent = yield* send(group);
-        if (!(sent instanceof GithubHttpError)) {
-          return sent.map((value) => ({ status: "read", value }) as const);
-        }
-        if (group.length === 1) return [yield* readAlone(group[0]!, sent)];
-        const middle = Math.ceil(group.length / 2);
-        return [
-          ...(yield* readGroup(group.slice(0, middle))),
-          ...(yield* readGroup(group.slice(middle))),
-        ];
-      });
-
     const entries = items.map((item) => {
       const key = reader.checksKey(item);
       return { item, withoutChecks: key !== undefined && cooldowns.isActive(key, now) };
     });
-    const reads: Array<ItemRead<A>> = [];
+    // Each item's read lands at its index, so the order holds whatever order
+    // the requests go in.
+    const reads: Array<ItemRead<A>> = entries.map(() => ({ status: "deferred" }));
+    // The groups wait in a queue, and the halves of a failed group join its
+    // end. So every healthy part of a batch is read before the halves of a
+    // failing part are split again, and one item that always fails cannot
+    // spend the poll's gateway failures before its neighbours are read.
+    const queue: Array<{ readonly start: number; readonly group: ReadonlyArray<BatchEntry<T>> }> =
+      [];
     for (let start = 0; start < entries.length; start += reader.batchSize) {
-      reads.push(...(yield* readGroup(entries.slice(start, start + reader.batchSize))));
+      queue.push({ start, group: entries.slice(start, start + reader.batchSize) });
+    }
+    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+      const { start, group } = next;
+      if (!budget.trySpend()) continue;
+      const sent = yield* send(group);
+      if (!(sent instanceof GithubHttpError)) {
+        for (const [offset, value] of sent.entries()) {
+          reads[start + offset] = { status: "read", value };
+        }
+        continue;
+      }
+      if (group.length === 1) {
+        reads[start] = yield* readAlone(group[0]!, sent);
+        continue;
+      }
+      const middle = Math.ceil(group.length / 2);
+      queue.push(
+        { start, group: group.slice(0, middle) },
+        { start: start + middle, group: group.slice(middle) },
+      );
     }
     return { reads, requests, lastGatewayFailure };
   });

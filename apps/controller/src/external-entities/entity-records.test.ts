@@ -1,7 +1,8 @@
 /**
  * Tests that the SQL condition `buildReadableCondition` selects the same
  * things as the TypeScript rule `deriveAccess`, on a migrated database, and
- * that the restricted places (`isRestrictedPlace`) are the things it leaves out.
+ * that the restricted places (`isRestrictedPlace`) are the things it leaves out,
+ * and which reads and scans date a thing's facts (`deriveObservedAt`).
  */
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
@@ -10,8 +11,10 @@ import { inTransaction, TestDatabase } from "../db/testing";
 import {
   buildReadableCondition,
   deriveAccess,
+  deriveObservedAt,
   isRestrictedPlace,
   type EntityAccess,
+  type ObservationRow,
 } from "./entity-records";
 
 const AT = "2026-03-01T00:00:00.000Z";
@@ -110,4 +113,33 @@ describe("isRestrictedPlace", () => {
       expect(isRestrictedPlace({ isWorkRecord, access })).toBe(restricted);
     },
   );
+});
+
+describe("deriveObservedAt", () => {
+  const row = (overrides: Partial<ObservationRow>): ObservationRow => ({
+    ref: "acme-tracker:ticket:t1",
+    connection_id: FIRST_CONNECTION,
+    concerns: "[]",
+    listed: 1,
+    owned_by_you: 0,
+    access: "ok",
+    last_refreshed_at: "2026-03-01T01:00:00.000Z",
+    next_attempt_at: null,
+    attempt_count: 0,
+    connection_status: "connected",
+    plugin_id: "acme-tracker",
+    last_complete_at: "2026-03-01T05:00:00.000Z",
+    ...overrides,
+  });
+
+  it("dates a listed thing by its Connection's newest complete scan", () => {
+    expect(deriveObservedAt([row({})], AT)).toBe("2026-03-01T05:00:00.000Z");
+  });
+
+  it.each([
+    ["no longer listed", { listed: 0 }],
+    ["not readable by the Connection", { access: "inaccessible" as const }],
+  ])("never dates a thing %s by a scan", (_, overrides) => {
+    expect(deriveObservedAt([row(overrides)], AT)).toBe("2026-03-01T01:00:00.000Z");
+  });
 });

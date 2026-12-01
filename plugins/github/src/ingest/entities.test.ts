@@ -267,9 +267,18 @@ interface Reported {
 }
 
 /**
+ * The refs `listWanted` returns, by kind: fixed, or worked out when the
+ * feed asks, as the host does from what is listed then.
+ */
+type Wanted =
+  | Readonly<Record<string, ReadonlyArray<string>>>
+  | ((kind: string) => ReadonlyArray<string>);
+
+/**
  * What a fake host lists for the Connection, by kind, across the polls of a
  * test, the way the real host keeps its `listed` flag: a complete inventory
- * lists exactly what it observed or retained, an incomplete one adds to it.
+ * lists exactly what it observed or retained, an incomplete one adds to it
+ * and, with `listedRefs`, unlists what is in none of them.
  */
 class HostListing {
   readonly listed = new Map<string, Set<string>>();
@@ -283,7 +292,12 @@ class HostListing {
     ];
     const before = this.listed.get(inventory.kind) ?? new Set<string>();
     if (!inventory.complete) {
-      this.listed.set(inventory.kind, new Set([...before, ...refs]));
+      const kept = new Set([...refs, ...(inventory.listedRefs ?? [...before])]);
+      this.unlisted.push(...[...before].filter((ref) => !kept.has(ref)));
+      this.listed.set(
+        inventory.kind,
+        new Set([...[...before].filter((ref) => kept.has(ref)), ...refs]),
+      );
       return;
     }
     this.unlisted.push(...[...before].filter((ref) => !refs.includes(ref)));
@@ -298,9 +312,10 @@ class HostListing {
  * would list.
  */
 const fakeEntities = (
-  wanted: Readonly<Record<string, ReadonlyArray<string>>> = {},
+  wanted: Wanted = {},
   tracked: ReadonlyArray<TrackedBranch> = [],
   listing: HostListing = new HostListing(),
+  refusedKind?: string,
 ): { readonly entities: IngestEntities; readonly reported: Reported } => {
   const reported: Reported = {
     reconciled: [],
@@ -325,6 +340,9 @@ const fakeEntities = (
         if (new Set(refs).size < refs.length) {
           return Effect.fail(new PluginError({ message: "one ref twice in one call" }));
         }
+        if (inventory.kind === refusedKind) {
+          return Effect.fail(new PluginError({ message: "the host refused the call" }));
+        }
         return Effect.sync(() => {
           reported.reconciled.push(inventory);
           listing.record(inventory);
@@ -337,7 +355,8 @@ const fakeEntities = (
       listWanted: (kind, limit) =>
         Effect.sync(() => {
           reported.listed.push({ kind, limit });
-          return (wanted[kind] ?? []).slice(0, limit);
+          const refs = typeof wanted === "function" ? wanted(kind) : (wanted[kind] ?? []);
+          return refs.slice(0, limit);
         }),
       // Like the host, returns at most `limit` branches.
       listTrackedBranches: (remotePrefix, limit) =>
@@ -368,7 +387,7 @@ const buildFixedClock = (millis: number): Clock.Clock => ({
 
 /** How one test poll runs. */
 interface PollOptions {
-  readonly wanted?: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly wanted?: Wanted;
   readonly tracked?: ReadonlyArray<TrackedBranch>;
   /** The memory of the ingest handle; a new handle's when absent. Pass one memory to poll the same handle twice. */
   readonly memory?: GithubIngestMemory;
@@ -376,6 +395,8 @@ interface PollOptions {
   readonly at?: number;
   /** What the host lists; pass one listing to follow it over several polls. */
   readonly listing?: HostListing;
+  /** A kind whose `reconcile` the host refuses. */
+  readonly refusedKind?: string;
 }
 
 /** Polls the entities feed once against `stub`, with a fake host, and returns what it reported and logged. */
@@ -387,7 +408,12 @@ const pollEntitiesFeed = async (
   readonly reported: Reported;
   readonly warnings: ReadonlyArray<string>;
 }> => {
-  const { entities, reported } = fakeEntities(options.wanted, options.tracked, options.listing);
+  const { entities, reported } = fakeEntities(
+    options.wanted,
+    options.tracked,
+    options.listing,
+    options.refusedKind,
+  );
   const context = { ...buildIngestHarness().context, entities };
   const warnings: Array<string> = [];
   const logger = Logger.make<unknown, void>(({ logLevel, message }) => {
@@ -1079,12 +1105,14 @@ describe("the entities feed's details between polls", () => {
     });
   });
 
-  it("observes an item again next poll when its details are older than the search listed", async () => {
+  it("never reports details older than the search listed, and reads them again next poll", async () => {
     const searches: Record<string, ReadonlyArray<unknown>> = {
       [ASSIGNED]: searchPages([{ nodes: [issueNode(1, { updatedAt: "2026-11-02T09:00:00Z" })] }]),
     };
     // GitHub's detail read lags behind its search.
-    const details: Array<TestNode> = [issueNode(1, { updatedAt: "2026-11-01T10:00:00Z" })];
+    const details: Array<TestNode> = [
+      issueNode(1, { updatedAt: "2026-11-01T10:00:00Z", title: "Lagging" }),
+    ];
     const stub = stubGraphql(searches, { details });
     const memory = makeGithubIngestMemory();
 
@@ -1093,12 +1121,33 @@ describe("the entities feed's details between polls", () => {
     stub.requests.length = 0;
     const second = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
 
-    expect(reconciledKind(first.reported, "issue")).toMatchObject({ complete: false });
-    expect(reconciledKind(first.reported, "issue").observations).toHaveLength(1);
+    expect(reconciledKind(first.reported, "issue")).toEqual({
+      kind: "issue",
+      complete: false,
+      observations: [],
+      listedRefs: ["github:issue:acme/storefront-web#1"],
+    });
     expect(stub.requests.filter(isTargetRead).map(readAskedKeys)).toEqual([
       ["acme/storefront-web#1"],
     ]);
     expect(reconciledKind(second.reported, "issue")).toMatchObject({ complete: true });
+    expect(reconciledKind(second.reported, "issue").observations[0]?.title).toBe("Issue 1");
+  });
+
+  it("observes an item again when the host refused the call that first reported it", async () => {
+    const stub = stubGraphql({ [ASSIGNED]: searchPages([{ nodes: [issueNode(4)] }]) });
+    const memory = makeGithubIngestMemory();
+
+    const refused = await pollEntitiesFeed(stub, { memory, refusedKind: "issue" });
+    const { result, reported } = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
+
+    expect(Result.isFailure(refused.result)).toBe(true);
+    expect(Result.isSuccess(result)).toBe(true);
+    const inventory = reconciledKind(reported, "issue");
+    expect(inventory.observations.map(({ ref }) => ref)).toEqual([
+      "github:issue:acme/storefront-web#4",
+    ]);
+    expect(inventory.retained).toBeUndefined();
   });
 
   it("reports the kind incomplete, and nothing missing, when GitHub answers null for an item its search listed", async () => {
@@ -1151,43 +1200,53 @@ describe("the entities feed's details between polls", () => {
     expect(afterComplete).toEqual(["acme/storefront-web#2"]);
   });
 
-  it("refreshes a pull request that left a complete search while its kind stays incomplete, once", async () => {
-    const SLOW = pullRequestNode(3);
-    const searches: Record<string, ReadonlyArray<unknown>> = {
-      [OPENED]: searchPages([{ nodes: [SLOW, pullRequestNode(5)] }]),
-    };
-    const details: Array<TestNode> = [];
-    const stub = stubGraphql(searches, {
-      details,
-      answer: (request) =>
-        isTargetRead(request) && readAskedKeys(request).includes(keyNode(SLOW))
-          ? { status: 502, text: "<html>Bad Gateway</html>" }
-          : undefined,
-    });
-    const memory = makeGithubIngestMemory();
-    const listing = new HostListing();
-    const first = await pollEntitiesFeed(stub, { memory, listing });
+  it.each([
+    ["the same handle", false],
+    ["a handle opened after a restart", true],
+  ])(
+    "unlists a pull request that left a complete search while its kind stays incomplete, on %s",
+    async (_, restarted) => {
+      const SLOW = pullRequestNode(3);
+      const MERGED = "github:pr:acme/storefront-web#5";
+      const searches: Record<string, ReadonlyArray<unknown>> = {
+        [OPENED]: searchPages([{ nodes: [SLOW, pullRequestNode(4), pullRequestNode(5)] }]),
+      };
+      const details: Array<TestNode> = [];
+      const stub = stubGraphql(searches, {
+        details,
+        answer: (request) =>
+          isTargetRead(request) && readAskedKeys(request).includes(keyNode(SLOW))
+            ? { status: 502, text: "<html>Bad Gateway</html>" }
+            : undefined,
+      });
+      const listing = new HostListing();
+      // Like the host for a pull request a Task links: wanted once it is no longer listed.
+      const wanted = (kind: string) =>
+        kind === "pull-request" && listing.unlisted.includes(MERGED) ? [MERGED] : [];
+      const memory = makeGithubIngestMemory();
+      await pollEntitiesFeed(stub, { memory, listing, wanted });
 
-    // #5 is merged, so it leaves the open search; #3 still has never been read.
-    details.push(pullRequestNode(5, { state: "MERGED", updatedAt: "2026-11-02T08:30:00Z" }));
-    searches[OPENED] = searchPages([{ nodes: [SLOW] }]);
-    stub.requests.length = 0;
-    const second = await pollEntitiesFeed(stub, { memory, listing, at: START + MINUTE });
-    stub.requests.length = 0;
-    const third = await pollEntitiesFeed(stub, { memory, listing, at: START + 2 * MINUTE });
+      // #5 is merged, so it leaves the open search; #3 has still never been read.
+      details.push(pullRequestNode(5, { state: "MERGED", updatedAt: "2026-11-02T08:30:00Z" }));
+      searches[OPENED] = searchPages([{ nodes: [SLOW, pullRequestNode(4)] }]);
+      const second = await pollEntitiesFeed(stub, {
+        memory: restarted ? makeGithubIngestMemory() : memory,
+        listing,
+        wanted,
+        at: START + 10 * MINUTE,
+      });
 
-    expect(reconciledKind(first.reported, "pull-request").complete).toBe(false);
-    expect(reconciledKind(second.reported, "pull-request").complete).toBe(false);
-    // The host still lists #5, so only this read tells it about the merge.
-    expect(listing.listed.get("pull-request")).toContain("github:pr:acme/storefront-web#5");
-    expect(second.reported.refreshed.flat().map(full)).toMatchObject([
-      { ref: "github:pr:acme/storefront-web#5", lifecycle: "completed", status: "merged" },
-    ]);
-    expect(third.reported.refreshed).toEqual([]);
-    expect(stub.requests.filter(isTargetRead).flatMap(readAskedKeys)).not.toContain(
-      "acme/storefront-web#5",
-    );
-  });
+      expect(reconciledKind(second.reported, "pull-request")).toMatchObject({
+        complete: false,
+        listedRefs: ["github:pr:acme/storefront-web#3", "github:pr:acme/storefront-web#4"],
+      });
+      expect(listing.unlisted).toEqual([MERGED]);
+      // Unlisted, the pull request is wanted, and read in the same poll.
+      expect(second.reported.refreshed.flat().map(full)).toMatchObject([
+        { ref: MERGED, lifecycle: "completed", status: "merged" },
+      ]);
+    },
+  );
 
   it("lists 400 pull requests over two polls on a cold start, and never unlists one", async () => {
     const nodes = Array.from({ length: 400 }, (_, index) => pullRequestNode(index + 1));
@@ -1301,6 +1360,28 @@ describe("the entities feed when GitHub's gateway fails", () => {
       "GitHub's gateway failed to read acme/storefront-web#3 (status 502 (request id 0400:1A2B:3C4D)), so it was read without its check result, and will be for 30 minutes.",
     ]);
     expectValidGraphqlFragments(stub);
+  });
+
+  it("reads the healthy neighbours of an item that always fails, and makes only that item wait", async () => {
+    const nodes = Array.from({ length: 15 }, (_, index) => pullRequestNode(index + 1));
+    const poisoned = keyNode(nodes[0]!);
+    const stub = stubGraphql(
+      { [OPENED]: searchPages([{ nodes }]) },
+      { answer: failAlways(poisoned) },
+    );
+    const memory = makeGithubIngestMemory();
+
+    const first = await pollEntitiesFeed(stub, { memory });
+    stub.requests.length = 0;
+    const second = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
+
+    expect(Result.isSuccess(first.result)).toBe(true);
+    expect(reconciledKind(first.reported, "pull-request")).toMatchObject({ complete: false });
+    expect(reconciledKind(first.reported, "pull-request").observations).toHaveLength(14);
+    // The next poll leaves the failing item alone, so nothing fails.
+    expect(Result.isSuccess(second.result)).toBe(true);
+    expect(stub.requests.filter(isTargetRead).flatMap(readAskedKeys)).not.toContain(poisoned);
+    expect(countReported(reconciledKind(second.reported, "pull-request"))).toBe(14);
   });
 
   it("reads a pull request without its check result for 30 minutes, however often it changes", async () => {
@@ -1483,8 +1564,8 @@ describe("the entities feed when GitHub's gateway fails", () => {
     const { result, reported } = await pollEntitiesFeed(stub);
 
     expect(Result.isFailure(result)).toBe(true);
-    // The six gateway failures one poll allows; then nothing more is asked of the host.
-    expect(stub.requests.filter(isTargetRead)).toHaveLength(6);
+    // The eight gateway failures one poll allows; then nothing more is asked of the host.
+    expect(stub.requests.filter(isTargetRead)).toHaveLength(8);
     expect(reported.listed).toEqual([]);
     expect(reported.listedBranches).toEqual([]);
   });
@@ -1558,6 +1639,66 @@ describe("the entities feed when GitHub's gateway fails", () => {
     // The failing request is never split or sent again.
     const failed = stub.requests.filter((request) => answer(request) !== undefined);
     expect(failed).toHaveLength(1);
+  });
+
+  it("waits until the date GitHub's gateway gives in Retry-After", async () => {
+    const stub = stubGraphql(
+      {},
+      {
+        answer: () => ({
+          status: 503,
+          text: "<html>Service Unavailable</html>",
+          headers: { "retry-after": new Date(START + 90_000).toUTCString() },
+        }),
+      },
+    );
+
+    const { result } = await pollEntitiesFeed(stub);
+
+    expect(result).toEqual(Result.succeed({ nextAfterSeconds: 90 }));
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it("keeps two requests for the tracked branches however the wanted reads split", async () => {
+    // 270 pull requests take the 18 requests the inventory may send, so 6 are left.
+    const nodes = Array.from({ length: 270 }, (_, index) => pullRequestNode(index + 1));
+    const wanted = Array.from(
+      { length: 25 },
+      (_, index) => `github:pr:acme/storefront-web#${String(index + 1000)}`,
+    );
+    const stub = stubGraphql(
+      {
+        [OPENED]: searchPages(
+          Array.from({ length: 6 }, (_, page) => ({
+            nodes: nodes.slice(page * 50, page * 50 + 50),
+            issueCount: 270,
+          })),
+        ),
+      },
+      {
+        answer: failAlways("acme/storefront-web#1000"),
+        branches: {
+          status: 200,
+          body: {
+            data: { viewer: VIEWER, b0: { pullRequests: { nodes: [pullRequestNode(12)] } } },
+          },
+        },
+      },
+    );
+
+    const { result, reported } = await pollEntitiesFeed(stub, {
+      wanted: { "pull-request": wanted },
+      tracked: [{ remote: "github.com/acme/storefront-web", branch: "feature/slots" }],
+    });
+
+    expect(Result.isSuccess(result)).toBe(true);
+    // The refresh may send 4: it asks for 20 refs, and its splits stop there.
+    expect(reported.listed[0]).toEqual({ kind: "pull-request", limit: 20 });
+    const wantedReads = stub.requests
+      .filter(isTargetRead)
+      .filter((request) => readAskedKeys(request).some((key) => Number(key.split("#")[1]) >= 1000));
+    expect(wantedReads).toHaveLength(4);
+    expect(stub.requests.filter(isBranchRead)).toHaveLength(1);
   });
 
   it("never splits a batch on a malformed answer", async () => {

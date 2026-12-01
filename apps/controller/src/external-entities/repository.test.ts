@@ -810,6 +810,114 @@ describe("access and Connections that go away", () => {
   });
 });
 
+describe("observedAt with retained things and listed refs", () => {
+  /** Reconciles as a two-step plugin does: what it read, what it retains, and what it lists. */
+  const reconcileRetaining = (
+    repository: Repository,
+    input: {
+      readonly minutes: number;
+      readonly complete: boolean;
+      readonly observed: ReadonlyArray<ObservedEntity>;
+      readonly retained: ReadonlyArray<string>;
+      readonly listedRefs?: ReadonlyArray<string>;
+    },
+  ) =>
+    repository.reconcile({
+      connectionId: ACCOUNT_A,
+      kind: TICKET_KIND,
+      complete: input.complete,
+      observed: input.observed,
+      retained: input.retained.map((ref) => ({ ref, concerns: ["assigned" as const] })),
+      ...(input.listedRefs === undefined ? {} : { listedRefs: input.listedRefs }),
+      actor: `plugin:${PLUGIN}`,
+      environment: environment(input.minutes),
+    });
+
+  /** Reads the observedAt of each thing on the Inbox, by ref. */
+  const readObservedAt = (minutes: number) =>
+    Effect.map(
+      readInbox(minutes),
+      (inbox) => new Map(inbox.things.map((thing) => [thing.ref, thing.observedAt])),
+    );
+
+  it.each([true, false])(
+    "dates a thing read now by the read, and leaves a retained one where it was (complete: %s)",
+    async (complete) => {
+      const times = await run(({ repository, reconcile }) =>
+        Effect.gen(function* () {
+          yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
+          yield* reconcileRetaining(repository, {
+            minutes: 10,
+            complete,
+            observed: [ticket("t2", { title: "Renamed" })],
+            retained: [ticketRef("t1")],
+          });
+          return yield* readObservedAt(11);
+        }),
+      );
+
+      expect(times.get(ticketRef("t1"))).toBe(at(1));
+      expect(times.get(ticketRef("t2"))).toBe(at(10));
+    },
+  );
+
+  it("never dates a retained thing the Connection could not read", async () => {
+    const times = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
+        yield* repository.reportMissing({
+          connectionId: ACCOUNT_A,
+          ref: ticketRef("t1"),
+          reason: "inaccessible",
+          environment: environment(5),
+        });
+        yield* reconcileRetaining(repository, {
+          minutes: 10,
+          complete: true,
+          observed: [ticket("t2")],
+          retained: [ticketRef("t1")],
+        });
+        return yield* readObservedAt(21);
+      }),
+    );
+
+    expect(times.get(ticketRef("t1"))).toBe(at(1));
+  });
+
+  it("unlists, with an incomplete call, what is in none of the observed, retained and listed refs", async () => {
+    const rows = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2"), ticket("t3")], { minutes: 1 });
+        yield* reconcileRetaining(repository, {
+          minutes: 10,
+          complete: false,
+          observed: [],
+          retained: [ticketRef("t1")],
+          listedRefs: [ticketRef("t1"), ticketRef("t2")],
+        });
+        return {
+          observations: yield* sql<{
+            readonly ref: string;
+            readonly listed: number;
+            readonly concerns: string;
+          }>`
+            SELECT ref, listed, concerns FROM external_entity_observations ORDER BY ref`,
+          scans: yield* sql<{ readonly last_complete_at: string }>`
+            SELECT last_complete_at FROM external_entity_scans`,
+        };
+      }),
+    );
+
+    expect(rows.observations).toEqual([
+      { ref: ticketRef("t1"), listed: 1, concerns: JSON.stringify(["assigned"]) },
+      { ref: ticketRef("t2"), listed: 1, concerns: JSON.stringify(["assigned"]) },
+      { ref: ticketRef("t3"), listed: 0, concerns: "[]" },
+    ]);
+    // Only the first, complete call wrote the scan.
+    expect(rows.scans).toEqual([{ last_complete_at: at(1) }]);
+  });
+});
+
 describe("observedAt of a listed record with no concerns", () => {
   it("is dated by the complete scan that lists it, with or without concerns, and by none once the inventory leaves it out", async () => {
     const times = await run(({ reconcile }) =>

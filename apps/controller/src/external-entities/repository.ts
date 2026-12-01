@@ -1199,6 +1199,12 @@ const make = Effect.gen(function* () {
      *   listing and ownership of it are written, when they changed: never its
      *   facts, its access or the time of its last read. A retained ref with
      *   no row of this Connection is skipped.
+     * - With retained things, a complete call stamps each observed row with
+     *   the time of the read and writes no scan row: the scan's time would
+     *   date every listed thing, the unread retained ones included.
+     * - `listedRefs`, read only with `complete: false`, unlists what this
+     *   Connection listed before and is in none of the observed, retained
+     *   and listed refs, as a complete call does, but writes no scan row.
      *
      * The caller has validated the observations (each ref appears once) and
      * runs this in a transaction.
@@ -1210,33 +1216,39 @@ const make = Effect.gen(function* () {
       readonly observed: ReadonlyArray<ObservedEntity>;
       /** What the inventory lists again unread; none when absent. */
       readonly retained?: ReadonlyArray<RetainedEntity>;
+      /** With `complete: false`, every ref the inventory holds now (`EntityInventory.listedRefs`). */
+      readonly listedRefs?: ReadonlyArray<string>;
       /** The actor of the plugin, `plugin:<id>`, stamped on the scan row. */
       readonly actor: string;
       readonly environment: EntityEnvironment;
     }): Effect.Effect<ReconcileChanges, SqlError> =>
       Effect.gen(function* () {
         const { now } = input.environment;
+        const retained = input.retained ?? [];
         const reported = new Set([
           ...input.observed.map((entry) => entry.observation.ref),
-          ...(input.retained ?? []).map(({ ref }) => ref),
+          ...retained.map(({ ref }) => ref),
+          ...(input.complete ? [] : (input.listedRefs ?? [])),
         ]);
-        const listed = input.complete
-          ? yield* sql<{ readonly ref: string }>`
+        const listed =
+          input.complete || input.listedRefs !== undefined
+            ? yield* sql<{ readonly ref: string }>`
               SELECT o.ref FROM external_entity_observations o
               JOIN external_entities e ON e.ref = o.ref
               WHERE o.connection_id = ${uuidFromString(input.connectionId)}
                 AND e.kind = ${input.kind} AND o.listed = 1`
-          : [];
+            : [];
+        const writesScan = input.complete && retained.length === 0;
         const written = yield* writeObservedEntities({
           connectionId: input.connectionId,
           isInventory: true,
-          stampsRead: !input.complete,
+          stampsRead: !writesScan,
           observed: input.observed,
-          retained: input.retained ?? [],
+          retained,
           leaving: listed.map((row) => row.ref).filter((ref) => !reported.has(ref)),
           environment: input.environment,
         });
-        if (input.complete) {
+        if (writesScan) {
           yield* sql`
             INSERT INTO external_entity_scans (connection_id, kind, last_complete_at, actor)
             VALUES (${uuidFromString(input.connectionId)}, ${input.kind}, ${now}, ${input.actor})

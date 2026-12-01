@@ -313,6 +313,16 @@ describe("a call that breaks a rule of the contract", () => {
       message: `more than the limit of ${MAX_ENTITY_OBSERVATIONS}`,
     },
     {
+      name: "a listed ref that fails the refPrefix of its kind",
+      call: (ingest: Ingest) =>
+        ingest.reconcile(reporter, {
+          ...complete([]),
+          complete: false,
+          listedRefs: [ticketRef("a"), "acme-tracker:project:harbour"],
+        }),
+      message: `must start with "${TICKET_PREFIX}"`,
+    },
+    {
       name: "the concern following in a refresh",
       call: (ingest: Ingest) =>
         ingest.refresh(reporter, [ticket("ok"), ticket("bad", { concerns: ["following"] })]),
@@ -582,7 +592,8 @@ describe("an inventory that retains things", () => {
       }),
     );
 
-    expect(written).toEqual({ entities: 0, observations: 0, scans: 1 });
+    // A complete call that retains things writes no scan row either: its time would date them.
+    expect(written).toEqual(NOTHING_WRITTEN);
   });
 
   it("writes nothing and announces nothing when retained concerns did not change", async () => {

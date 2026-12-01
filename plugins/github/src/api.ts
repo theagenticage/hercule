@@ -4,7 +4,7 @@
  * and returns what the response held, so every caller reads the same headers
  * the same way.
  */
-import { Duration, Effect, Option, Schema } from "effect";
+import { Clock, Duration, Effect, Option, Schema } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
@@ -63,7 +63,7 @@ export interface GithubResponse {
   readonly lastModified?: string;
   /** `X-Poll-Interval`: the shortest wait GitHub allows before the next poll, in seconds. */
   readonly pollIntervalSeconds?: number;
-  /** `Retry-After`, in seconds, sent with a rate limit or a server error. */
+  /** `Retry-After`, in seconds, sent with a rate limit or a server error. A date is turned into the seconds until it. */
   readonly retryAfterSeconds?: number;
   /** `X-RateLimit-Remaining`: how many requests the token has left in the current window. */
   readonly rateLimitRemaining?: number;
@@ -95,6 +95,22 @@ export class GithubUnreachable extends Schema.TaggedError<GithubUnreachable>()(
 const parseWholeNumber = (value: string | undefined): number | undefined => {
   if (value === undefined || !/^\d+$/.test(value.trim())) return undefined;
   return Number(value.trim());
+};
+
+/**
+ * Parses a `Retry-After` header into seconds to wait (RFC 9110 section
+ * 10.2.3): a whole number of seconds, or an HTTP date, counted from
+ * `nowMillis` and rounded up. A date already past is a wait of 0. Returns
+ * undefined for a header that is neither.
+ */
+export const parseRetryAfter = (
+  value: string | undefined,
+  nowMillis: number,
+): number | undefined => {
+  const seconds = parseWholeNumber(value);
+  if (seconds !== undefined || value === undefined) return seconds;
+  const date = Date.parse(value.trim());
+  return Number.isNaN(date) ? undefined : Math.max(0, Math.ceil((date - nowMillis) / 1000));
 };
 
 /**
@@ -221,7 +237,10 @@ export const requestGithub = (
     const etag = header("etag");
     const lastModified = header("last-modified");
     const pollIntervalSeconds = parseWholeNumber(header("x-poll-interval"));
-    const retryAfterSeconds = parseWholeNumber(header("retry-after"));
+    const retryAfterSeconds = parseRetryAfter(
+      header("retry-after"),
+      yield* Clock.currentTimeMillis,
+    );
     const rateLimitRemaining = parseWholeNumber(header("x-ratelimit-remaining"));
     const rateLimitResetAt = parseWholeNumber(header("x-ratelimit-reset"));
     const nextPageUrl = parseLinkUrl(header("link"), "next");

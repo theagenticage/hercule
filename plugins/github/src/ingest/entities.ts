@@ -16,8 +16,11 @@
  *    check result or a review can change without moving the update time.
  *    It reports what it read as observations, and lists again what did not
  *    change as `retained`, which never overwrites a newer read of the host.
- *    An item that left a complete search while the kind could not be
- *    reported complete is read once more, so its merge or close is seen.
+ *    When the searches were complete but the kind cannot be reported
+ *    complete, it names every listed ref (`listedRefs`), so the host unlists
+ *    an item that left them, such as a merged pull request, which the
+ *    refresh can then read. The memory keeps details only once the host
+ *    took them.
  * 3. The refresh. The host names the pull requests, issues and repositories
  *    it wants read although they are not in the inventory, such as a pull
  *    request that was merged since and so left the `is:open` searches.
@@ -26,8 +29,8 @@
  *    `is:open` searches, so the feed reads the pull requests of those
  *    branches and refreshes them.
  *
- * Steps 2 to 4 share one `ReadBudget`, of which step 2 leaves some for steps
- * 3 and 4. What a poll could not read is left for a later poll and never
+ * Steps 2 to 4 share one `ReadBudget`: step 2 leaves some for steps 3 and
+ * 4, and step 3 some for step 4. What a poll could not read is left for a later poll and never
  * reported missing. When a step sent requests and every one failed at
  * GitHub's gateway, the poll fails, so a GitHub that fails as a whole never
  * looks healthy.
@@ -95,13 +98,19 @@ const PULL_REQUESTS_REREAD_PER_POLL = 15;
 const DETAIL_REQUESTS_PER_POLL = 24;
 
 /** How many detail requests of one poll may fail at GitHub's gateway before the poll stops reading. */
-const GATEWAY_FAILURES_PER_POLL = 6;
+const GATEWAY_FAILURES_PER_POLL = 8;
 
 /**
  * How many of a poll's detail requests the inventory leaves for the refresh
  * and the tracked branches, so a large inventory cannot starve them.
  */
 const REQUESTS_KEPT_FOR_REFRESH = 6;
+
+/**
+ * How many of those the refresh leaves for the tracked branches, so the
+ * splits and retries of a failing refresh cannot starve them.
+ */
+const REQUESTS_KEPT_FOR_BRANCHES = 2;
 
 /**
  * How long an item whose read failed at GitHub's gateway, even alone, waits
@@ -158,7 +167,8 @@ const isOlderThanKept = (memory: EntityFeedMemory, ref: string, node: ItemNode):
 /**
  * Keeps a read of an item that is already in the memory, unless it is older
  * than the details kept. An item not in the memory is left out: only the
- * inventory adds items.
+ * inventory adds items. Call it only once the host took the read, so the
+ * memory never holds details the host does not have.
  */
 const keepRead = (memory: EntityFeedMemory, ref: string, node: ItemNode, now: number): void => {
   const cached = memory.details.get(ref);
@@ -368,16 +378,27 @@ const chooseItemsToRead = (
   return [...changed, ...reread];
 };
 
-/** What the poll knows of the inventory's details once it read them. */
+/** What the poll read of the inventory's details, not yet kept. */
 interface DetailReads {
-  /** The items whose details this poll read and kept: they are reported as observations. */
-  readonly fresh: ReadonlySet<string>;
-  /** The items this poll could not settle: GitHub answered `null` for them, or their read failed alone. */
+  /**
+   * The details read this poll that are as new as the listing and as what
+   * the memory keeps, by ref. They are reported as observations, and kept
+   * once the host took them.
+   */
+  readonly fresh: ReadonlyMap<string, ItemNode>;
+  /**
+   * The items this poll could not settle: GitHub answered `null` for them,
+   * their read failed alone, or the read was older than the listing.
+   */
   readonly unsettled: ReadonlySet<string>;
 }
 
 /**
- * Reads the details the poll needs (`chooseItemsToRead`) into the memory.
+ * Reads the details the poll needs (`chooseItemsToRead`). Keeps none of
+ * them yet: they are kept only once the host took them (`keepReported`), so
+ * a refused or interrupted report leaves them to be read and reported again.
+ * Only an item whose read failed alone is made to wait, in the memory.
+ *
  * Fails when every request failed at GitHub's gateway (`requireSomeRead`),
  * before any item is made to wait, and as `readTargetsInBatches` fails.
  */
@@ -402,27 +423,28 @@ const readDetails = (
       memory.checksCooldowns,
     );
     yield* requireSomeRead(outcome, "the inventory's details");
-    const fresh = new Set<string>();
+    const fresh = new Map<string, ItemNode>();
     const unsettled = new Set<string>();
     for (const [index, read] of outcome.reads.entries()) {
-      const { ref } = chosen[index]!;
+      const listed = chosen[index]!;
       if (read.status === "deferred") continue;
       if (read.status === "failed") {
-        unsettled.add(ref);
-        memory.details.set(ref, {
-          ...memory.details.get(ref)!,
+        unsettled.add(listed.ref);
+        memory.details.set(listed.ref, {
+          ...memory.details.get(listed.ref)!,
           failedUntil: now + FAILED_READ_WAIT_MILLIS,
         });
         continue;
       }
       const { found } = read.value;
       if (found === null || found.kind !== "item") {
-        unsettled.add(ref);
+        unsettled.add(listed.ref);
         continue;
       }
-      if (isOlderThanKept(memory, ref, found.item)) continue;
-      keepRead(memory, ref, found.item, now);
-      fresh.add(ref);
+      // A read older than the listing is left for the next poll; one older
+      // than what the memory keeps is ignored.
+      if (isLater(listed.node.updatedAt, found.item.updatedAt)) unsettled.add(listed.ref);
+      else if (!isOlderThanKept(memory, listed.ref, found.item)) fresh.set(listed.ref, found.item);
     }
     return { fresh, unsettled };
   });
@@ -432,6 +454,10 @@ interface KindReport {
   readonly complete: boolean;
   readonly observations: ReadonlyArray<EntityObservation>;
   readonly retained: ReadonlyArray<RetainedEntity>;
+  /** Every ref the kind's searches listed, sent when they were complete and the report is not. */
+  readonly listedRefs: ReadonlyArray<string> | undefined;
+  /** The details reported as observations, by ref, to keep once the host took them. */
+  readonly reported: ReadonlyMap<string, ItemNode>;
 }
 
 /**
@@ -443,7 +469,9 @@ interface KindReport {
  * - an item with no details, or details older than its listing, is left out.
  *
  * A kind is `complete` only when its searches were, and every item of it was
- * up to date and settled this poll.
+ * up to date and settled this poll. When its searches were complete but the
+ * report is not, the report names every listed ref (`listedRefs`), so the
+ * host unlists an item that left the searches all the same.
  */
 const buildKindReports = (
   inventory: Inventory,
@@ -454,21 +482,30 @@ const buildKindReports = (
     let complete = searchesComplete;
     const observations: Array<EntityObservation> = [];
     const retained: Array<RetainedEntity> = [];
+    const reported = new Map<string, ItemNode>();
+    const refs: Array<string> = [];
     for (const listed of inventory.items) {
       if ((listed.node.__typename === "PullRequest") !== isPullRequest) continue;
+      refs.push(listed.ref);
+      const fresh = reads.fresh.get(listed.ref);
       const cached = memory.details.get(listed.ref);
-      const upToDate = isUpToDate(cached, listed);
-      if (!upToDate || reads.unsettled.has(listed.ref)) complete = false;
-      if (cached?.node === undefined) continue;
-      if (reads.fresh.has(listed.ref)) {
-        observations.push(
-          buildItemObservation(cached.node, inventory.viewerLogin, listed.concerns),
-        );
-      } else if (upToDate) {
-        retained.push(buildRetainedItem(cached.node, inventory.viewerLogin, listed.concerns));
+      if (fresh !== undefined) {
+        observations.push(buildItemObservation(fresh, inventory.viewerLogin, listed.concerns));
+        reported.set(listed.ref, fresh);
+      } else if (isUpToDate(cached, listed)) {
+        retained.push(buildRetainedItem(cached!.node!, inventory.viewerLogin, listed.concerns));
+      } else {
+        complete = false;
       }
+      if (reads.unsettled.has(listed.ref)) complete = false;
     }
-    return { complete, observations, retained };
+    return {
+      complete,
+      observations,
+      retained,
+      listedRefs: searchesComplete && !complete ? refs : undefined,
+      reported,
+    };
   };
   return {
     pullRequests: build(true, inventory.pullRequestsComplete),
@@ -476,17 +513,29 @@ const buildKindReports = (
   };
 };
 
+/** Keeps the details the host took in a report or a refresh, as read now. */
+const keepReported = (
+  memory: EntityFeedMemory,
+  reported: ReadonlyMap<string, ItemNode>,
+  now: number,
+): void => {
+  for (const [ref, node] of reported) keepRead(memory, ref, node, now);
+};
+
 /**
  * Reports the inventory to the host: the repositories first, because the
  * pull requests and issues are part of them, then the pull requests, then
- * the issues, each kind in one call.
+ * the issues, each kind in one call. The details of a kind are kept once its
+ * call succeeded.
  */
 const reportInventory = (
   inventory: Inventory,
   reports: { readonly pullRequests: KindReport; readonly issues: KindReport },
   entities: IngestEntities,
+  memory: EntityFeedMemory,
 ): Effect.Effect<void, PluginError> =>
   Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
     const repositories = new Map<string, RepositoryNode>();
     for (const listed of inventory.items) {
       repositories.set(listed.node.repository.nameWithOwner.toLowerCase(), listed.node.repository);
@@ -523,101 +572,45 @@ const reportInventory = (
         complete: report.complete,
         observations: report.observations,
         ...(report.retained.length === 0 ? {} : { retained: report.retained }),
+        ...(report.listedRefs === undefined ? {} : { listedRefs: report.listedRefs }),
       });
+      keepReported(memory, report.reported, now);
     }
   });
 
 /**
- * Reads again the items the memory holds that a complete search no longer
- * lists, while their kind could not be reported complete. The host keeps
- * such an item listed until a complete report, so it would never ask for it,
- * and a merge or close would go unseen. Each read is refreshed. An item read
- * as closed or merged, or answered with `null`, is forgotten, so it is not
- * read again; one still open is read again next poll.
+ * The update time each item had in this poll's searches, by ref. A read
+ * older than it is never reported, whichever step made it.
  */
-const refreshDepartedItems = (
-  token: string,
-  refs: ReadonlyArray<string>,
-  entities: IngestEntities,
-  memory: EntityFeedMemory,
-  budget: ReadBudget,
-): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
-  Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    const due = refs.filter((ref) => (memory.details.get(ref)?.failedUntil ?? 0) <= now);
-    const targets = due.flatMap((ref) => {
-      const target = parseRefTarget(ref);
-      return target === undefined ? [] : [{ ref, target }];
-    });
-    if (targets.length === 0) return;
-    const outcome = yield* readTargetsInBatches(
-      token,
-      targets.map(({ target }) => target),
-      budget,
-      memory.checksCooldowns,
-    );
-    yield* requireSomeRead(outcome, "the items that left the inventory");
-    const observations: Array<EntityObservation> = [];
-    for (const [index, read] of outcome.reads.entries()) {
-      const { ref } = targets[index]!;
-      if (read.status === "deferred") continue;
-      if (read.status === "failed") {
-        memory.details.set(ref, {
-          ...memory.details.get(ref)!,
-          failedUntil: now + FAILED_READ_WAIT_MILLIS,
-        });
-        continue;
-      }
-      const { found, viewerLogin } = read.value;
-      if (found === null || found.kind !== "item") {
-        memory.details.delete(ref);
-        continue;
-      }
-      if (isOlderThanKept(memory, ref, found.item)) continue;
-      observations.push(buildFoundObservation(found, viewerLogin, []));
-      if (found.item.state === "OPEN") keepRead(memory, ref, found.item, now);
-      else memory.details.delete(ref);
-    }
-    if (observations.length > 0) yield* entities.refresh(observations);
-    yield* warnUnread(outcome, "items that left the inventory");
-  });
+type ListedUpdateTimes = ReadonlyMap<string, string>;
 
 /**
  * Searches, reads the details the poll needs, and reports the inventory.
- * Nothing is reported unless every page of every search was read. Then, for
- * each kind:
- *
- * - reported complete: the memory forgets the items no longer listed;
- * - its searches complete, but not the report: the items that left the
- *   listing are read again (`refreshDepartedItems`);
- * - its searches incomplete: the memory keeps everything, since an item
- *   may only have been left out of this poll's pages.
+ * Nothing is reported unless every page of every search was read. Once the
+ * report is taken, the memory forgets the items of each kind whose searches
+ * were complete and no longer list them: the host unlisted them, by a
+ * complete call or by `listedRefs`. Returns the update time of each listed
+ * item.
  */
 const reconcileInventory = (
   token: string,
   entities: IngestEntities,
   memory: EntityFeedMemory,
   budget: ReadBudget,
-): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<ListedUpdateTimes, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const inventory = yield* searchInventory(token);
     const reads = yield* readDetails(token, inventory, memory, budget);
-    const reports = buildKindReports(inventory, memory, reads);
-    yield* reportInventory(inventory, reports, entities);
+    yield* reportInventory(inventory, buildKindReports(inventory, memory, reads), entities, memory);
 
-    const listed = new Set(inventory.items.map(({ ref }) => ref));
-    const departed: Array<string> = [];
+    const listed = new Map(inventory.items.map(({ ref, node }) => [ref, node.updatedAt]));
     for (const ref of [...memory.details.keys()]) {
-      if (listed.has(ref)) continue;
-      const isPullRequest = isPullRequestRef(ref);
-      const report = isPullRequest ? reports.pullRequests : reports.issues;
-      const searchesComplete = isPullRequest
+      const searchesComplete = isPullRequestRef(ref)
         ? inventory.pullRequestsComplete
         : inventory.issuesComplete;
-      if (report.complete) memory.details.delete(ref);
-      else if (searchesComplete) departed.push(ref);
+      if (!listed.has(ref) && searchesComplete) memory.details.delete(ref);
     }
-    yield* refreshDepartedItems(token, departed, entities, memory, budget);
+    return listed;
   });
 
 // ---------------------------------------------------------------------------
@@ -625,31 +618,49 @@ const reconcileInventory = (
 // ---------------------------------------------------------------------------
 
 /**
+ * Checks whether a read of an item may be reported: it is not older than
+ * the update time this poll's searches listed, nor than the details the
+ * memory keeps.
+ */
+const isReportable = (
+  memory: EntityFeedMemory,
+  listedTimes: ListedUpdateTimes,
+  ref: string,
+  node: ItemNode,
+): boolean => {
+  const listedAt = listedTimes.get(ref);
+  return (
+    (listedAt === undefined || !isLater(listedAt, node.updatedAt)) &&
+    !isOlderThanKept(memory, ref, node)
+  );
+};
+
+/**
  * Asks the host which pull requests, issues and repositories it wants read
- * now, reads them, and hands over what was found. Asks for no more than the
- * budget left can read, and asks nothing when it can read nothing, because
- * the host moves its rotation on for whatever it hands out.
+ * now, reads them, and hands over what was found. Asks for no more than
+ * `budget` can read, and asks nothing when it can read nothing, because the
+ * host moves its rotation on for whatever it hands out.
  *
  * - A ref GitHub answers with `null` for, or that this plugin cannot read,
  *   is reported `inaccessible`, never `deleted`, because GitHub answers the
  *   same for a thing that is gone and for one the token lost access to.
  * - A ref left unread, because its read failed at GitHub's gateway or the
  *   budget was spent, is not reported: the host offers it again in its turn.
- * - A read older than the details the memory keeps is not reported.
+ * - A read that `isReportable` refuses is not reported.
  */
 const refreshWantedEntities = (
   token: string,
   entities: IngestEntities,
   memory: EntityFeedMemory,
   budget: ReadBudget,
+  listedTimes: ListedUpdateTimes,
 ): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const sendable = budget.countSendable();
     if (sendable === 0) return;
-    // Half of what is left, shared by the three kinds; the rest is the branches'.
     const perKind = Math.min(
       WANTED_REFS_PER_KIND,
-      Math.max(1, Math.floor((Math.ceil(sendable / 2) * MAX_TARGET_BATCH) / 3)),
+      Math.max(1, Math.floor((sendable * MAX_TARGET_BATCH) / 3)),
     );
     const refs: Array<string> = [];
     for (const kind of [PULL_REQUEST_KIND, ISSUE_KIND, REPOSITORY_KIND]) {
@@ -671,6 +682,7 @@ const refreshWantedEntities = (
     yield* requireSomeRead(outcome, "the wanted things");
     const now = yield* Clock.currentTimeMillis;
     const observations: Array<EntityObservation> = [];
+    const reported = new Map<string, ItemNode>();
     for (const [index, read] of outcome.reads.entries()) {
       if (read.status !== "read") continue;
       const { ref } = readable[index]!;
@@ -680,12 +692,13 @@ const refreshWantedEntities = (
         continue;
       }
       if (found.kind === "item") {
-        if (isOlderThanKept(memory, ref, found.item)) continue;
-        keepRead(memory, ref, found.item, now);
+        if (!isReportable(memory, listedTimes, ref, found.item)) continue;
+        reported.set(ref, found.item);
       }
       observations.push(buildFoundObservation(found, viewerLogin, []));
     }
     if (observations.length > 0) yield* entities.refresh(observations);
+    keepReported(memory, reported, now);
     for (const ref of missing) yield* entities.reportMissing(ref, "inaccessible");
     yield* warnUnread(outcome, "wanted things");
   });
@@ -694,14 +707,15 @@ const refreshWantedEntities = (
  * Asks the host which branches Tasks work on, reads the pull requests whose
  * head is one of them, and hands over what was found, so a pull request that
  * was opened and merged between two polls is still known. Asks for no more
- * branches than the budget left can read, and asks nothing when it can read
- * nothing. A read older than the details the memory keeps is not reported.
+ * branches than `budget` can read, and asks nothing when it can read
+ * nothing. A read that `isReportable` refuses is not reported.
  */
 const refreshTrackedBranches = (
   token: string,
   entities: IngestEntities,
   memory: EntityFeedMemory,
   budget: ReadBudget,
+  listedTimes: ListedUpdateTimes,
 ): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const sendable = budget.countSendable();
@@ -719,13 +733,15 @@ const refreshTrackedBranches = (
     yield* requireSomeRead(outcome, "the tracked branches");
     const now = yield* Clock.currentTimeMillis;
     const observations: Array<EntityObservation> = [];
+    const reported = new Map<string, ItemNode>();
     for (const { pullRequest, viewerLogin } of found) {
       const ref = buildNodeRef(pullRequest);
-      if (isOlderThanKept(memory, ref, pullRequest)) continue;
-      keepRead(memory, ref, pullRequest, now);
+      if (!isReportable(memory, listedTimes, ref, pullRequest)) continue;
+      reported.set(ref, pullRequest);
       observations.push(buildItemObservation(pullRequest, viewerLogin, []));
     }
     if (observations.length > 0) yield* entities.refresh(observations);
+    keepReported(memory, reported, now);
     yield* warnUnread(outcome, "tracked branches");
   });
 
@@ -739,7 +755,8 @@ const refreshTrackedBranches = (
  * branches. Fails as `fetchGraphql` fails, when every request of a step
  * failed at GitHub's gateway, and with the host's `PluginError` when it
  * refuses what was reported. The inventory is stored before the refresh
- * starts, so a refresh that fails leaves it in place.
+ * starts, so a refresh that fails, or a rate limit it meets, leaves it in
+ * place.
  */
 export const pollEntities = (
   token: string,
@@ -748,8 +765,19 @@ export const pollEntities = (
 ): Effect.Effect<PollResult, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const budget = ReadBudget.create(DETAIL_REQUESTS_PER_POLL, GATEWAY_FAILURES_PER_POLL);
-    yield* reconcileInventory(token, entities, memory, budget.keeping(REQUESTS_KEPT_FOR_REFRESH));
-    yield* refreshWantedEntities(token, entities, memory, budget);
-    yield* refreshTrackedBranches(token, entities, memory, budget);
+    const listedTimes = yield* reconcileInventory(
+      token,
+      entities,
+      memory,
+      budget.keeping(REQUESTS_KEPT_FOR_REFRESH),
+    );
+    yield* refreshWantedEntities(
+      token,
+      entities,
+      memory,
+      budget.keeping(REQUESTS_KEPT_FOR_BRANCHES),
+      listedTimes,
+    );
+    yield* refreshTrackedBranches(token, entities, memory, budget, listedTimes);
     return {};
   });

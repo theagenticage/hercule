@@ -330,6 +330,32 @@ export const prepareRetained = (
     return retained;
   });
 
+/**
+ * Checks the refs an incomplete inventory says it holds
+ * (`EntityInventory.listedRefs`), and returns them. Fails with a
+ * `PluginError` when there are more than `MAX_ENTITY_OBSERVATIONS`, or one
+ * does not start with the `refPrefix` of the inventory's kind.
+ */
+const prepareListedRefs = (
+  declaration: QualifiedEntityKindDeclaration,
+  input: ReadonlyArray<string> | undefined,
+): Effect.Effect<ReadonlyArray<string> | undefined, PluginError> => {
+  if (input === undefined) return Effect.succeed(undefined);
+  if (input.length > MAX_ENTITY_OBSERVATIONS) {
+    return Effect.fail(
+      refuse(
+        `${input.length} listed refs is more than the limit of ${MAX_ENTITY_OBSERVATIONS} in one call.`,
+      ),
+    );
+  }
+  const wrong = input.find((ref) => !ref.startsWith(declaration.refPrefix));
+  return wrong === undefined
+    ? Effect.succeed(input)
+    : Effect.fail(
+        refuse(`${wrong}: a ${declaration.word} ref must start with "${declaration.refPrefix}".`),
+      );
+};
+
 /** The most things one text may name. The rest of the text is not searched for more. */
 const MAX_TARGETS_PER_TEXT = 20;
 
@@ -561,6 +587,7 @@ const make = Effect.gen(function* () {
           recognize,
         );
         const retained = yield* prepareRetained(declaration, inventory.retained ?? [], observed);
+        const listedRefs = yield* prepareListedRefs(declaration, inventory.listedRefs);
         yield* writeAsReporter(reporter, (environment) =>
           Effect.gen(function* () {
             const changes = yield* recordingEntityFacts(
@@ -574,6 +601,7 @@ const make = Effect.gen(function* () {
                 complete: inventory.complete,
                 observed,
                 retained,
+                ...(inventory.complete || listedRefs === undefined ? {} : { listedRefs }),
                 actor: `plugin:${reporter.pluginId}`,
                 environment,
               }),

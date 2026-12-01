@@ -619,6 +619,16 @@ export interface EntityInventory {
    * retained.
    */
   readonly retained?: ReadonlyArray<RetainedEntity>;
+  /**
+   * Read only with `complete: false`: every ref the plugin knows the
+   * inventory holds now, though it could not observe or retain them all.
+   * The core then unlists what this Connection listed before and is in none
+   * of `observations`, `retained` and `listedRefs`, so a thing that left the
+   * inventory stops being listed even while the inventory stays incomplete.
+   * At most `MAX_ENTITY_OBSERVATIONS` refs, each starting with the kind's
+   * `refPrefix`.
+   */
+  readonly listedRefs?: ReadonlyArray<string>;
 }
 
 /** A branch on a remote that a Task's checkout is on. `remote` is the address as the core stores it. */
