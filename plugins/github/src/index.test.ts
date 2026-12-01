@@ -161,6 +161,10 @@ describe("what the github plugin registers", () => {
       ["issue", "github:issue:", "slow"],
       ["repository", "github:repo:", "context"],
     ]);
+    expect(source.feeds?.["repos"]).toEqual({
+      defaultIntervalSeconds: 60,
+      minIntervalSeconds: 60,
+    });
     expect(source.feeds?.["entities"]).toEqual({
       defaultIntervalSeconds: 60,
       minIntervalSeconds: 60,

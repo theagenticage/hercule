@@ -255,7 +255,10 @@ const make = Effect.gen(function* () {
      * A branch is listed when a joinable Task has a checkout of an ephemeral
      * workspace on it, the branch is not the checkout's default branch, it is
      * among the checkout's remote branches, and that Task does not link an
-     * entity whose head is exactly this `(remote, branch)`. A Task that links
+     * entity whose head is exactly this `(remote, branch)`. Only a session
+     * that is not archived counts, and only a checkout of a Resource bound to
+     * this Connection or to none: a Resource bound to another Connection is
+     * that Connection's to look up. A Task that links
      * something else, or whose pull request the user unlinked, still lists its
      * branch. A branch that several Tasks track is returned once.
      *
@@ -286,7 +289,9 @@ const make = Effect.gen(function* () {
               FROM (${buildTasksOnBranches(
                 sql,
                 sql`substr(r.canonical_remote, 1, ${prefixLength}) = ${input.remotePrefix}
-                  AND EXISTS (SELECT 1 FROM json_each(c.remote_branches) WHERE value = c.branch)`,
+                  AND EXISTS (SELECT 1 FROM json_each(c.remote_branches) WHERE value = c.branch)
+                  AND s.archived_at IS NULL
+                  AND (r.connection_id IS NULL OR r.connection_id = ${connection})`,
               )}) t
               WHERE NOT EXISTS (
                 SELECT 1 FROM task_entity_links l

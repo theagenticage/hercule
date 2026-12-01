@@ -146,6 +146,10 @@ interface ArrangedBranch {
   readonly createdAt?: string;
   /** The Tasks that have a session in the workspace: one session for each. */
   readonly taskIds: ReadonlyArray<string>;
+  /** Whether those sessions' Threads are archived. */
+  readonly archived?: boolean;
+  /** The Connection the remote's Resource is bound to, when it is created here; none by default. */
+  readonly connectionId?: string;
 }
 
 /** Writes a workspace with one checkout and a session for each Task, and returns the checkout's id. */
@@ -161,8 +165,10 @@ const arrangeBranch = (arranged: ArrangedBranch) =>
         const resource = existing[0]?.id ?? mintUuid();
         if (existing.length === 0) {
           yield* sql`INSERT INTO resources (id, kind, remote, canonical_remote, workspace_include,
-                                            created_at, updated_at)
-                     VALUES (${resource}, 'repo', ${`https://${remote}`}, ${remote}, 1, ${AT}, ${AT})`;
+                                            connection_id, created_at, updated_at)
+                     VALUES (${resource}, 'repo', ${`https://${remote}`}, ${remote}, 1,
+                             ${arranged.connectionId === undefined ? null : uuidFromString(arranged.connectionId)},
+                             ${AT}, ${AT})`;
         }
         const runner = mintUuid();
         const workspace = mintUuid();
@@ -181,10 +187,12 @@ const arrangeBranch = (arranged: ArrangedBranch) =>
         for (const taskId of arranged.taskIds) {
           yield* sql`INSERT INTO sessions (id, permission_profile_id, provider_account_id, runner_id,
                                            requested_access_mode, access_mode, spec, title, status,
-                                           created_at, last_activity_at, task_id, workspace_id)
+                                           created_at, last_activity_at, task_id, workspace_id,
+                                           archived_at, archived_by)
                      VALUES (${mintUuid()}, ${mintUuid()}, ${mintUuid()}, ${runner}, 'default', 'default',
                              '{}', 'thread', 'idle', ${AT}, ${AT}, ${uuidFromString(taskId)},
-                             ${workspace})`;
+                             ${workspace}, ${arranged.archived === true ? AT : null},
+                             ${arranged.archived === true ? "user" : null})`;
         }
         return uuidToString(checkout);
       }),
@@ -683,11 +691,27 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
   });
 });
 
-/** Asks for the branches of the Connection, as a plugin does. */
-const askTracked = (limit = 50, remotePrefix = "github.com/") =>
+/** Asks for the branches of the Connection, as a plugin does; `asker` asks as another Connection. */
+const askTracked = (limit = 50, remotePrefix = "github.com/", asker = reporter) =>
   Effect.flatMap(EntityObservations, (observed) =>
-    observed.listTrackedBranches(reporter, remotePrefix, limit),
+    observed.listTrackedBranches(asker, remotePrefix, limit),
   );
+
+/** A second Connection of the plugin, such as the user's personal account beside a work one. */
+const OTHER_CONNECTION = "0190c000-0000-7000-8000-0000000000a2";
+
+/** Writes `OTHER_CONNECTION`, and returns a reporter that asks as it. */
+const arrangeOtherConnection = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* withTransaction(
+    sql,
+    sql`INSERT INTO connections (id, plugin_id, type, label, display_name, account_id,
+          status, labels, config, created_at, updated_at)
+        VALUES (${uuidFromString(OTHER_CONNECTION)}, ${PLUGIN}, ${`${PLUGIN}/account`}, 'b', 'b', 'b',
+          'connected', '[]', '{}', ${AT}, ${AT})`,
+  );
+  return { ...reporter, connectionId: OTHER_CONNECTION } satisfies EntityReporter;
+});
 
 describe("the branches a plugin is asked to look up", () => {
   it("lists a branch that is on the remote and not the default branch, once for any number of Tasks", async () => {
@@ -783,6 +807,62 @@ describe("the branches a plugin is asked to look up", () => {
       }),
     );
     expect(asked).toEqual([{ remote: REMOTE, branch: "b" }]);
+  });
+
+  it("leaves out a branch whose only Thread on the Task is archived", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        const archived = yield* createTask("Archived");
+        const live = yield* createTask("Live");
+        yield* arrangeBranch({
+          branch: "archived-only",
+          remoteBranches: ["archived-only"],
+          taskIds: [archived.id],
+          archived: true,
+        });
+        yield* arrangeBranch({
+          branch: "shared",
+          remoteBranches: ["shared"],
+          taskIds: [archived.id],
+          archived: true,
+        });
+        yield* arrangeBranch({ branch: "shared", remoteBranches: ["shared"], taskIds: [live.id] });
+        return yield* askTracked();
+      }),
+    );
+    expect(asked).toEqual([{ remote: REMOTE, branch: "shared" }]);
+  });
+
+  it("lists a branch of a Resource bound to a Connection to that Connection alone, and an unbound one to every Connection", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        const other = yield* arrangeOtherConnection;
+        const task = yield* createTask("Fix login");
+        yield* arrangeBranch({
+          branch: "bound",
+          remoteBranches: ["bound"],
+          taskIds: [task.id],
+          connectionId: CONNECTION,
+        });
+        yield* arrangeBranch({
+          branch: "unbound",
+          remote: "github.com/northwind/api",
+          remoteBranches: ["unbound"],
+          taskIds: [task.id],
+        });
+        return {
+          bound: yield* askTracked(),
+          other: yield* askTracked(50, "github.com/", other),
+        };
+      }),
+    );
+    expect(asked).toEqual({
+      bound: [
+        { remote: "github.com/northwind/api", branch: "unbound" },
+        { remote: REMOTE, branch: "bound" },
+      ],
+      other: [{ remote: "github.com/northwind/api", branch: "unbound" }],
+    });
   });
 
   it("rotates through more branches than the limit, never-tried first and then the oldest", async () => {
