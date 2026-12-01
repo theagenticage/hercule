@@ -13,6 +13,7 @@ const createPeer = (onLine: (line: string, frame: unknown) => void = () => undef
   const stdout = createLines();
   const writes: Array<Record<string, unknown>> = [];
   const readErrors: Array<string> = [];
+  const warnings: Array<string> = [];
   const kills: Array<string | undefined> = [];
   const rpc = makeRpc(
     {
@@ -23,12 +24,15 @@ const createPeer = (onLine: (line: string, frame: unknown) => void = () => undef
       kill: (signal) => void kills.push(signal),
       exited: new Promise<number>(() => undefined),
     },
-    onLine,
-    (message) => void readErrors.push(message),
+    {
+      onLine,
+      onWarning: (message) => void warnings.push(message),
+      onReadError: (message) => void readErrors.push(message),
+    },
   );
   const respondToLast = (): void =>
     stdout.push(JSON.stringify({ type: "response", id: writes.at(-1)!["id"], success: true }));
-  return { rpc, respondToLast, stdout, readErrors, kills, writes };
+  return { rpc, respondToLast, stdout, readErrors, warnings, kills, writes };
 };
 
 describe("the time pi gets to respond to a command", () => {
@@ -125,26 +129,35 @@ describe("an output that cannot be read", () => {
     expect(kills).toEqual([]);
   });
 
-  it("stops pi, with its own cause, when the handler of a line throws", async () => {
-    const { rpc, stdout, readErrors, kills, writes } = createPeer(() => {
-      throw new Error("boom");
+  it("warns with the cause and reads on, without stopping pi, when the handler of a line throws", async () => {
+    const handled: Array<string> = [];
+    const { rpc, stdout, readErrors, warnings, kills, writes } = createPeer((line) => {
+      handled.push(line);
+      if (handled.length === 1) throw new Error("boom");
     });
 
-    const failure = await Effect.runPromise(
+    const answer = await Effect.runPromise(
       Effect.gen(function* () {
         const pumping = yield* Effect.forkChild(rpc.pump);
-        const sent = yield* Effect.forkChild(Effect.flip(rpc.send({ type: "get_state" })));
+        const sent = yield* Effect.forkChild(rpc.send({ type: "get_state" }));
         yield* Effect.promise(() => waitUntil("wrote the command", () => writes.length === 1));
         // An event, not a response, so it goes to the handler that throws.
         stdout.push('{"type":"agent_start"}');
+        // The line after it is read, and so is the response that follows.
+        stdout.push('{"type":"agent_settled"}');
+        stdout.push(JSON.stringify({ type: "response", id: writes[0]!["id"], success: true }));
+        const response = yield* Fiber.join(sent);
+        stdout.end();
         yield* Fiber.join(pumping);
-        return yield* Fiber.join(sent);
+        return response;
       }),
     );
 
     // Not a read failure: the pipe is fine, so the message does not blame it.
-    expect(readErrors).toEqual(["pi sent a line this build could not handle: boom"]);
-    expect(kills).toEqual(["SIGTERM"]);
-    expect(failure._tag).toBe("PiExited");
+    expect(warnings).toEqual(["pi sent a line this build could not handle: boom"]);
+    expect(handled).toEqual(['{"type":"agent_start"}', '{"type":"agent_settled"}']);
+    expect(answer["success"]).toBe(true);
+    expect(readErrors).toEqual([]);
+    expect(kills).toEqual([]);
   });
 });

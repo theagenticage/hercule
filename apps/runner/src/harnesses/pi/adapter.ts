@@ -1292,11 +1292,11 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     const state = buildSubagentState(held.root.state, subagentId);
     const subagent: Subagent = {
       child,
-      rpc: makeRpc(
-        child,
-        (line, frame) => onLine(held, subagent, line, frame),
-        (message) => void (subagent.readFailure = message),
-      ),
+      rpc: makeRpc(child, {
+        onLine: (line, frame) => onLine(held, subagent, line, frame),
+        onWarning: (message) => warn(held.binding.sessionId, message),
+        onReadError: (message) => void (subagent.readFailure = message),
+      }),
       state,
       depth,
       subagentId,
@@ -1953,9 +1953,8 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           const reportUnknownMessage = yield* captureUnknownItemReporter("Pi", id);
           const agent: RunningAgent = {
             child,
-            rpc: makeRpc(
-              child,
-              (line, frame) => {
+            rpc: makeRpc(child, {
+              onLine: (line, frame) => {
                 const violation = findTextGenerationViolation(frame);
                 if (violation !== undefined) {
                   Deferred.doneUnsafe(
@@ -1984,8 +1983,12 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
                   Effect.runFork(abortTurn(agent, "schema"));
                 }
               },
-              (message) => void (agent.readFailure = message),
-            ),
+              // A text generation has no thread to warn. The runner's log
+              // holds it, and the call's own deadline ends a call that lost
+              // the line it waited for.
+              onWarning: (message) => void Effect.runFork(Effect.logWarning(message)),
+              onReadError: (message) => void (agent.readFailure = message),
+            }),
             state: buildNormalizingState(
               id,
               id,
@@ -2150,11 +2153,11 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
         };
         const root: RunningAgent = {
           child,
-          rpc: makeRpc(
-            child,
-            (line, frame) => onLine(held, root, line, frame),
-            (message) => void (root.readFailure = message),
-          ),
+          rpc: makeRpc(child, {
+            onLine: (line, frame) => onLine(held, root, line, frame),
+            onWarning: (message) => warn(sessionId, message),
+            onReadError: (message) => void (root.readFailure = message),
+          }),
           state,
           depth: 0,
         };
