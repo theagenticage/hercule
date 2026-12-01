@@ -49,7 +49,7 @@ import {
 import type { AccountKind } from "@hercule/plugin-host";
 import type { HarnessAccount, LoginMethod } from "@hercule/protocol";
 import { currentStamp, requireGrant } from "../actor";
-import { announce, nowIso, runAfterCommit, withTransaction } from "../db";
+import { announce, nowIso, runAfterCommitUninterruptibly, withTransaction } from "../db";
 import { AuditLog } from "../events";
 import { formatInlineCode, Notifier } from "../notifications";
 import {
@@ -916,7 +916,7 @@ const make = Effect.gen(function* () {
               patch.defaultHarnessId !== undefined &&
               patch.defaultHarnessId !== before.defaultHarnessId
             ) {
-              yield* runAfterCommit(observer.defaultHarnessChanged());
+              yield* runAfterCommitUninterruptibly(observer.defaultHarnessChanged());
             }
             // Read back rather than merged in memory, so the caller gets the
             // row as it was written, whatever the update changed.

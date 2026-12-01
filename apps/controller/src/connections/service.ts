@@ -86,7 +86,7 @@ import {
   buildPageInputFields,
   refuseCursor,
   resolveSortKeys,
-  runAfterCommit,
+  runAfterCommitUninterruptibly,
   withTransaction,
   type ResolvedSortKey,
 } from "../db";
@@ -1587,7 +1587,7 @@ const make = Effect.gen(function* () {
               record: { topic: "connection", id },
               at,
             });
-            yield* runAfterCommit(observer.connectionDeleted());
+            yield* runAfterCommitUninterruptibly(observer.connectionDeleted());
           }),
         );
         return {};

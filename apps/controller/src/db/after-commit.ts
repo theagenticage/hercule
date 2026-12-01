@@ -31,6 +31,7 @@
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import type { InvalidateKind, MutableLiveTopic, TapItem } from "@hercule/contract";
 import type { SubagentId } from "@hercule/protocol";
@@ -191,11 +192,18 @@ export const afterCommit = (settle: () => void): Effect.Effect<void> =>
  * Only once the commit has started does an interrupt wait until `work` has
  * finished. So `work` must be short, and must never wait for the caller.
  *
+ * Every registered work runs, in order, even when an earlier one dies: the
+ * commit cannot be taken back, so a later follow-up must not be lost with it.
+ * When any work died, the transaction's call then fails with the first
+ * defect, which tells the caller that something went wrong after the commit.
+ * Work that must not fail the call handles its own failures, as the
+ * observer ports do.
+ *
  * Never use it in a `withFinalTransaction`: that holds the writer while the
  * work runs, so `work` could not write. `work` outside any transaction runs
  * at once.
  */
-export const runAfterCommit = (work: Effect.Effect<void>): Effect.Effect<void> =>
+export const runAfterCommitUninterruptibly = (work: Effect.Effect<void>): Effect.Effect<void> =>
   Effect.flatMap(
     Effect.serviceOption(Pending),
     Option.match({
@@ -209,7 +217,7 @@ export const runAfterCommit = (work: Effect.Effect<void>): Effect.Effect<void> =
 
 /**
  * Runs an effect with its own list of changes, then runs the settle callbacks,
- * publishes the changes and runs the work of {@link runAfterCommit}. An effect that already runs inside such a list
+ * publishes the changes and runs the work of {@link runAfterCommitUninterruptibly}. An effect that already runs inside such a list
  * adds to the outer list instead, so only the outermost transaction, the one
  * that commits, publishes.
  *
@@ -238,7 +246,11 @@ export const withAnnouncements = <A, E, R>(
           // the commit has made stale.
           for (const settle of settles) settle();
           yield* publishNow(changes);
-          for (const work of works) yield* work;
+          // Every work runs; the first one that died fails the call afterwards.
+          const exits: Array<Exit.Exit<void>> = [];
+          for (const work of works) exits.push(yield* Effect.exit(work));
+          const died = exits.find(Exit.isFailure);
+          if (died !== undefined) return yield* Effect.failCause(died.cause);
           return value;
         }),
       onSome: (outer) =>

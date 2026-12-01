@@ -11,7 +11,7 @@ import type * as Effect from "effect/Effect";
  * workflows domain depends on this one.
  *
  * It is called once the delete has committed, as part of the commit
- * (`runAfterCommit`), so it never fails: the implementation logs its own failure.
+ * (`runAfterCommitUninterruptibly`), so it never fails: the implementation logs its own failure.
  */
 export class ConnectionObserver extends Context.Service<
   ConnectionObserver,

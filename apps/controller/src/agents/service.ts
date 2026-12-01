@@ -63,7 +63,7 @@ import {
   buildPageInputFields,
   refuseCursor,
   resolveSortDirection,
-  runAfterCommit,
+  runAfterCommitUninterruptibly,
   withTransaction,
 } from "../db";
 import { AuditLog } from "../events";
@@ -328,7 +328,7 @@ const make = Effect.gen(function* () {
             });
             const updated = yield* readAgentOrFail(id);
             if (updated.effectiveHarnessId !== current.effectiveHarnessId) {
-              yield* runAfterCommit(observer.agentHarnessChanged());
+              yield* runAfterCommitUninterruptibly(observer.agentHarnessChanged());
             }
             return updated;
           }),
@@ -391,7 +391,7 @@ const make = Effect.gen(function* () {
               payload: { agentId: id, name: agent.name },
               at,
             });
-            yield* runAfterCommit(observer.agentDeleted());
+            yield* runAfterCommitUninterruptibly(observer.agentDeleted());
           }),
         );
         return {};

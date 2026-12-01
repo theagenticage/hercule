@@ -10,7 +10,7 @@ import type * as Effect from "effect/Effect";
  * controller daemon, because the workflows domain depends on this one.
  *
  * It is called once the change has committed, as part of the commit
- * (`runAfterCommit`), so it never fails: the implementation logs its own failure.
+ * (`runAfterCommitUninterruptibly`), so it never fails: the implementation logs its own failure.
  */
 export class ProviderAccountObserver extends Context.Service<
   ProviderAccountObserver,

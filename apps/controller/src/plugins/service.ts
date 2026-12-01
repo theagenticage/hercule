@@ -34,7 +34,7 @@ import {
   type Validation,
   type WorkflowAction,
 } from "@hercule/contract";
-import { announce, nowIso, runAfterCommit, withTransaction } from "../db";
+import { announce, nowIso, runAfterCommitUninterruptibly, withTransaction } from "../db";
 import { currentStamp, requireGrant } from "../actor";
 import { connectionStateRepository } from "../connections";
 import { AuditLog } from "../events";
@@ -200,8 +200,16 @@ const make = Effect.gen(function* () {
    * so the stored workflows are validated against the status the plugin has
    * now. Both run in the commit's own tail, which an interrupt cannot cut: a
    * client that hangs up at the commit would otherwise leave the plugin out of
-   * step with its stored state and the workflows marked by the old status. A
-   * failure of `refresh` is a defect, because it only reads the database.
+   * step with its stored state and the workflows marked by the old status.
+   *
+   * The call to `PluginObserver` runs even when `refresh` fails, because that
+   * call is the one this tail exists to guarantee. A failure of `refresh` is
+   * a failed database statement, since `refresh` itself catches whatever the
+   * plugin's `activate` does wrong and records it as the plugin's status. The
+   * operation then dies, after the change has committed. `refresh` may write
+   * (it records an errored plugin), so it is bounded: `activate` is cut after
+   * `ACTIVATE_TIMEOUT_SECONDS`, so this tail cannot hold the lifecycle lock
+   * for long.
    */
   const writeLifecycleChange = (
     id: string,
@@ -212,7 +220,9 @@ const make = Effect.gen(function* () {
     writePluginChange(id, kind, (at) =>
       Effect.andThen(
         change(at),
-        runAfterCommit(Effect.orDie(Effect.andThen(refresh, observer.pluginStatusChanged()))),
+        runAfterCommitUninterruptibly(
+          Effect.orDie(Effect.ensuring(refresh, observer.pluginStatusChanged())),
+        ),
       ),
     );
 

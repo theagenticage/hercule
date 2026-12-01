@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -12,7 +13,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
-import { AfterCommit, afterCommit, announce, runAfterCommit } from "./after-commit";
+import { AfterCommit, afterCommit, announce, runAfterCommitUninterruptibly } from "./after-commit";
 import {
   createDatabaseError,
   holdWriter,
@@ -557,7 +558,7 @@ describe("withTransaction", () => {
     expect(finished.done).toBe(true);
   });
 
-  describe("work given to runAfterCommit", () => {
+  describe("work given to runAfterCommitUninterruptibly", () => {
     it("runs to the end, and may write, when the caller is interrupted as the transaction commits", async () => {
       const result = await run(
         Effect.gen(function* () {
@@ -568,7 +569,7 @@ describe("withTransaction", () => {
               sql,
               Effect.andThen(
                 insert(sql, 7),
-                runAfterCommit(
+                runAfterCommitUninterruptibly(
                   Effect.andThen(
                     Deferred.succeed(started, undefined),
                     Effect.andThen(
@@ -594,6 +595,60 @@ describe("withTransaction", () => {
       expect(result.written).toBe(1);
     });
 
+    it("all run when one of them dies, and the call then fails with that defect", async () => {
+      const order: Array<string> = [];
+      const result = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const exit = yield* Effect.exit(
+            withTransaction(
+              sql,
+              Effect.gen(function* () {
+                yield* insert(sql, 5);
+                yield* runAfterCommitUninterruptibly(Effect.sync(() => void order.push("first")));
+                yield* runAfterCommitUninterruptibly(Effect.die("the second work broke"));
+                yield* runAfterCommitUninterruptibly(Effect.sync(() => void order.push("third")));
+              }),
+            ),
+          );
+          return { exit, committed: yield* countRows(sql, 5) };
+        }),
+      );
+
+      expect(order).toEqual(["first", "third"]);
+      // The change stays committed: only the call reports the failure.
+      expect(result.committed).toBe(1);
+      expect(Exit.isFailure(result.exit) && Cause.hasDies(result.exit.cause)).toBe(true);
+    });
+
+    it("is dropped with the savepoint that registered it when that savepoint rolls back", async () => {
+      const ran: Array<string> = [];
+      const committed = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* withTransaction(
+            sql,
+            Effect.gen(function* () {
+              yield* runAfterCommitUninterruptibly(Effect.sync(() => void ran.push("outer")));
+              yield* Effect.ignore(
+                withTransaction(
+                  sql,
+                  Effect.andThen(
+                    runAfterCommitUninterruptibly(Effect.sync(() => void ran.push("inner"))),
+                    Effect.fail("the inner write failed"),
+                  ),
+                ),
+              );
+            }),
+          );
+          return true;
+        }),
+      );
+
+      expect(committed).toBe(true);
+      expect(ran).toEqual(["outer"]);
+    });
+
     it("does not run, and writes nothing, when the caller is interrupted while it waits for the writer", async () => {
       let ran = false;
       const result = await run(
@@ -607,7 +662,7 @@ describe("withTransaction", () => {
               sql,
               Effect.andThen(
                 insert(sql, 2),
-                runAfterCommit(
+                runAfterCommitUninterruptibly(
                   Effect.sync(() => {
                     ran = true;
                   }),
@@ -639,7 +694,7 @@ describe("withTransaction", () => {
               sql,
               Effect.gen(function* () {
                 yield* insert(sql, 3);
-                yield* runAfterCommit(
+                yield* runAfterCommitUninterruptibly(
                   Effect.sync(() => {
                     ran = true;
                   }),
