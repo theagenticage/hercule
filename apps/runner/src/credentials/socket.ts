@@ -137,7 +137,7 @@ const answerQuestionLine = async (line: string, handlers: SocketHandlers): Promi
 
 /**
  * Checks whether a daemon is already listening at `path`, in which case the socket file must not be
- * removed.
+ * removed. Never rejects: a path nobody listens at, or that cannot be reached, is "not listening".
  */
 const isDaemonListening = (path: string): Promise<boolean> =>
   new Promise((resolve) => {
@@ -149,6 +149,40 @@ const isDaemonListening = (path: string): Promise<boolean> =>
     probe.on("error", () => {
       probe.destroy();
       resolve(false);
+    });
+  });
+
+/** How long `isDaemonGone` waits for the connection to be refused or accepted. */
+const DAEMON_PROBE_TIMEOUT_MS = 5000;
+
+/** The errors that say nothing listens at a path: no file, a file that is not a socket, or no one behind the socket. */
+const ABSENT_SOCKET_CODES = new Set(["ENOENT", "ENOTDIR", "ENOTSOCK", "ECONNREFUSED"]);
+
+/**
+ * Checks that no daemon listens at `path`, for a caller that deletes things
+ * when it is true. Resolves true only when the connection fails in a way that
+ * proves it: the path does not exist, is not a socket, or is a socket nobody
+ * listens on. Resolves false when a daemon accepts, and also when the answer is
+ * unknown (a full accept queue, a path the runner may not enter, no answer
+ * within 5 seconds), because deleting under a live daemon is worse than
+ * keeping a folder until the next start. Never rejects.
+ */
+export const isDaemonGone = (path: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    const probe = createConnection({ path });
+    const timer = setTimeout(() => {
+      probe.destroy();
+      resolve(false);
+    }, DAEMON_PROBE_TIMEOUT_MS);
+    probe.on("connect", () => {
+      clearTimeout(timer);
+      probe.destroy();
+      resolve(false);
+    });
+    probe.on("error", (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      probe.destroy();
+      resolve(ABSENT_SOCKET_CODES.has(error.code ?? ""));
     });
   });
 
