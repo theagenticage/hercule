@@ -1,6 +1,6 @@
 /**
  * The runner's record of the private folders its harness adapters make for one
- * process (pi's agent folder, Antigravity's log folder and temporary folder).
+ * process (pi's agent folder and Antigravity's log folder).
  * An adapter removes its folder when the process ends. A runner that crashes
  * never gets there, and the folder stays with what is in it: model files that
  * may hold an API key, the account's email address in a log, whatever the

@@ -347,7 +347,11 @@ export const fetchCatalog = (
       catch: (error) => (error instanceof Error ? error.message : String(error)),
     }),
     ({ child }) => {
-      const rpc = makeRpc(child, () => undefined);
+      const rpc = makeRpc(child, {
+        onLine: () => undefined,
+        onWarning: () => undefined,
+        onReadError: () => undefined,
+      });
       Effect.runFork(rpc.pump);
       // A pi just spawned is still loading, so its first command gets the
       // startup deadline and not the one for a pi that is already running.

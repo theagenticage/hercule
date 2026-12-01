@@ -6,7 +6,6 @@
  */
 import { writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -35,7 +34,7 @@ import {
   buildHarnessNotInstalled,
   buildStartFailure,
 } from "../adapter-error-builders";
-import { RecordNotRemoved, type RecordedFolders } from "../../recorded-folders";
+import { RecordNotRemoved } from "../../recorded-folders";
 import type { HarnessRunnerContext } from "../index";
 import type { LoginCommand } from "../login";
 import { isExecutableNotFound, stopChild } from "../process";
@@ -294,19 +293,13 @@ const STDERR_WAIT = Duration.seconds(1);
  *   it. A process without it gets the hook that denies every edit and search,
  *   because the hook reads a missing value as a setup that is wrong. Only the
  *   sign-in and `agy --version` give none, and they run no tools.
- * - `TMPDIR` is `tempFolder` when one is given. In its `default` mode `agy`
- *   lets the agent write under the system's temporary folder without asking,
- *   and `agy` finds that folder through `$TMPDIR`. Pointing it at a private
- *   folder (`makeAgyTempFolder`) makes that folder the only place the agent
- *   writes to unasked. The sign-in and `agy --version` run no tools, so they
- *   pass no folder and keep the runner's own `TMPDIR`.
  *
- * `HOME` stays: `agy` writes nothing below it when it is given `--gemini-dir`
- * and `--log-file`.
+ * `TMPDIR` stays the runner's own, as it is for every other harness, in a
+ * session too. `HOME` stays: `agy` writes nothing below it when it is given
+ * `--gemini-dir` and `--log-file`.
  */
 const buildAgyEnv = (
   ctx: HarnessRunnerContext,
-  tempFolder?: string,
   sessionMarksDir?: string,
   hookRules?: HookRules,
 ): Record<string, string | undefined> => {
@@ -316,7 +309,6 @@ const buildAgyEnv = (
   }
   env["SSH_CONNECTION"] = "127.0.0.1 0 127.0.0.1 0";
   env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
-  if (tempFolder !== undefined) env["TMPDIR"] = tempFolder;
   if (sessionMarksDir !== undefined) env[SESSION_MARKS_DIR_VARIABLE] = sessionMarksDir;
   if (hookRules !== undefined) env[HOOK_RULES_VARIABLE] = encodeHookRules(hookRules);
   return env;
@@ -338,25 +330,23 @@ const buildAccountFlags = (home: string, logFolder: string): ReadonlyArray<strin
 ];
 
 /**
- * Makes an empty folder named `prefix` plus random characters in `parent`,
- * readable by the runner's user only (mode 0700), and removes it with
- * everything in it when the scope closes. A failed removal is reported as a
- * folder problem (`RecordedFolders.remove`). Fails with an `AdapterFailed`
- * that names `what` when the folder cannot be made. The runner records the
- * folder, so a runner that crashes removes it at its next start.
+ * Makes an empty folder for the log of a session or probe process, like the
+ * login command's, in the Harness Home: readable by the runner's user only
+ * (mode 0700), and removed with everything in it when the scope closes. A
+ * folder that cannot be removed is reported as a folder problem
+ * (`RecordedFolders.remove`). Fails with an `AdapterFailed` when the folder
+ * cannot be made. The runner records the folder, so a runner that
+ * crashes removes it at its next start.
  */
-const makeScopedFolder = (
-  recordedFolders: RecordedFolders,
-  parent: string,
-  prefix: string,
-  what: string,
+const makeSessionLogFolder = (
+  ctx: HarnessRunnerContext,
 ): Effect.Effect<string, AdapterFailed, Scope.Scope> =>
   Effect.acquireRelease(
     Effect.try({
-      try: () => recordedFolders.make(parent, prefix),
+      try: () => ctx.recordedFolders.make(ctx.home, LOG_FOLDER_PREFIX),
       catch: (error) =>
         buildAdapterFailed(
-          `Could not make ${what} for ${ANTIGRAVITY_NAME} on this runner: ${describeFileFailure(error)}`,
+          `Could not make a log folder for ${ANTIGRAVITY_NAME} on this runner: ${describeFileFailure(error)}`,
         ),
     }),
     // A folder that cannot be removed is reported to the runner's
@@ -364,7 +354,7 @@ const makeScopedFolder = (
     // runner tries again when it starts. A record that cannot be removed is
     // not a folder problem, so it is logged here.
     (folder) =>
-      Effect.try(() => recordedFolders.remove(folder)).pipe(
+      Effect.try(() => ctx.recordedFolders.remove(folder)).pipe(
         Effect.catch((error) =>
           error.cause instanceof RecordNotRemoved
             ? Effect.logWarning(`${ANTIGRAVITY_NAME}: ${error.cause.message}`)
@@ -372,31 +362,6 @@ const makeScopedFolder = (
         ),
       ),
   );
-
-/**
- * Makes an empty folder for the log of a session or probe process, like
- * the login command's, and removes it when the scope closes (see
- * `makeScopedFolder`).
- */
-const makeSessionLogFolder = (
-  ctx: HarnessRunnerContext,
-): Effect.Effect<string, AdapterFailed, Scope.Scope> =>
-  makeScopedFolder(ctx.recordedFolders, ctx.home, LOG_FOLDER_PREFIX, "a log folder");
-
-/**
- * Makes the temporary folder of one `agy` process and removes it with
- * everything in it when the scope closes, so the agent's temporary files end
- * with the process. `buildAgyEnv` hands it to `agy` as `TMPDIR`, which is
- * what makes it the only folder the agent may write to without asking.
- *
- * The path is short on purpose: programs the agent runs create Unix sockets
- * below `TMPDIR`, and a socket path of more than about 104 bytes fails on
- * macOS, where the system's temporary folder is already long.
- */
-const makeAgyTempFolder = (
-  ctx: HarnessRunnerContext,
-): Effect.Effect<string, AdapterFailed, Scope.Scope> =>
-  makeScopedFolder(ctx.recordedFolders, tmpdir(), "hercule-agy-", "a temporary folder");
 
 /**
  * Builds the command that signs the account in. `agy` prints a link, reads one
@@ -666,10 +631,7 @@ const authenticateAccount = (
  *
  * The process runs in `options.cwd`, with its own log in a private folder of
  * the Harness Home. When the scope closes, the connection is closed first, then
- * the process is stopped and awaited, and then its temporary folder and its
- * log folder are removed. The temporary folder is the process's `TMPDIR`: it
- * is the only folder the agent may write to without asking, and the agent's
- * temporary files end with the process (`makeAgyTempFolder`). A
+ * the process is stopped and awaited, and then its log folder is removed. A
  * failure leaves what was started in place until the scope closes, so the
  * caller runs this in a scope that closes on failure.
  *
@@ -720,14 +682,12 @@ export const openSignedInAgy = (
         : []),
       ...buildAccountFlags(ctx.home, folder),
     ];
-    // The log folder is private to this process and ends with it. The agent's
-    // own TMPDIR is writable by the agent, and the marks folder is read by the
-    // edit watch, which takes every file in it for a mark.
+    // The log folder is private to this process and ends with it. The system's
+    // temporary folder is writable by the agent, and the marks folder is read
+    // by the edit watch, which takes every file in it for a mark.
     const conversationIdFile = join(folder, CONVERSATION_ID_FILE);
-    const tempFolder = yield* makeAgyTempFolder(ctx);
     const env = buildAgyEnv(
       ctx,
-      tempFolder,
       options.purpose.kind === "session" ? ctx.editMarks?.sessionMarksDir : undefined,
       {
         // A probe runs no tools, so it gets the strictest rules.

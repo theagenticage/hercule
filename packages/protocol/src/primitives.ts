@@ -62,9 +62,7 @@ export const HERCULE_ID_PATTERN =
 
 /**
  * The name of a folder a harness adapter makes through the runner's recorded
- * folders: a prefix that starts with `hercule-`, and six hex characters. Six
- * characters, because a folder the agent's programs make Unix sockets in has to
- * keep its path short.
+ * folders: a prefix that starts with `hercule-`, and six hex characters.
  */
 export const RECORDED_FOLDER_NAME_PATTERN = /^hercule-[a-z-]+-[0-9a-f]{6}$/;
 
