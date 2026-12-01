@@ -4,6 +4,7 @@
  */
 export {
   afterCommit,
+  runAfterCommitUninterruptibly,
   AfterCommit,
   announce,
   announceTaskCardChange,

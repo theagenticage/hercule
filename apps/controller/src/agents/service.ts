@@ -63,6 +63,7 @@ import {
   buildPageInputFields,
   refuseCursor,
   resolveSortDirection,
+  runAfterCommitUninterruptibly,
   withTransaction,
 } from "../db";
 import { AuditLog } from "../events";
@@ -284,7 +285,7 @@ const make = Effect.gen(function* () {
           );
         }
         const composeRecord = yield* buildAgentRecordComposer;
-        const { stored, harnessChanged } = yield* withTransaction(
+        const stored = yield* withTransaction(
           sql,
           Effect.gen(function* () {
             // Read first, so that an unknown id fails with `not_found` instead
@@ -326,13 +327,12 @@ const make = Effect.gen(function* () {
               at,
             });
             const updated = yield* readAgentOrFail(id);
-            return {
-              stored: updated,
-              harnessChanged: updated.effectiveHarnessId !== current.effectiveHarnessId,
-            };
+            if (updated.effectiveHarnessId !== current.effectiveHarnessId) {
+              yield* runAfterCommitUninterruptibly(observer.agentHarnessChanged());
+            }
+            return updated;
           }),
         );
-        if (harnessChanged) yield* observer.agentHarnessChanged();
         return composeRecord(stored);
       }),
 
@@ -391,9 +391,9 @@ const make = Effect.gen(function* () {
               payload: { agentId: id, name: agent.name },
               at,
             });
+            yield* runAfterCommitUninterruptibly(observer.agentDeleted());
           }),
         );
-        yield* observer.agentDeleted();
         return {};
       }),
   };

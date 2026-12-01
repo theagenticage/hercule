@@ -9,7 +9,9 @@
  * filters that listing.
  *
  * Each change that starts or stops a plugin ends by telling `PluginObserver`,
- * so the stored workflows that use the plugin are validated again.
+ * so the stored workflows that use the plugin are validated again. The call is
+ * part of the change's commit, so a client that hangs up at the commit does not
+ * skip it.
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -32,7 +34,7 @@ import {
   type Validation,
   type WorkflowAction,
 } from "@hercule/contract";
-import { announce, nowIso, withTransaction } from "../db";
+import { announce, nowIso, runAfterCommitUninterruptibly, withTransaction } from "../db";
 import { currentStamp, requireGrant } from "../actor";
 import { connectionStateRepository } from "../connections";
 import { AuditLog } from "../events";
@@ -191,6 +193,39 @@ const make = Effect.gen(function* () {
       announce({ _tag: "record", topic: "plugin", id, kind: "updated" }),
     );
 
+  /**
+   * Writes a change that starts or stops a plugin, as `writePluginChange`
+   * does. Once the write commits, it runs `refresh`, which starts or stops
+   * the plugin to match the new stored state, and then tells `PluginObserver`,
+   * so the stored workflows are validated against the status the plugin has
+   * now. Both run in the commit's own tail, which an interrupt cannot cut: a
+   * client that hangs up at the commit would otherwise leave the plugin out of
+   * step with its stored state and the workflows marked by the old status.
+   *
+   * The call to `PluginObserver` runs even when `refresh` fails, because that
+   * call is the one this tail exists to guarantee. A failure of `refresh` is
+   * a failed database statement, since `refresh` itself catches whatever the
+   * plugin's `activate` does wrong and records it as the plugin's status. The
+   * operation then dies, after the change has committed. `refresh` may write
+   * (it records an errored plugin), so it is bounded: `activate` is cut after
+   * `ACTIVATE_TIMEOUT_SECONDS`, so this tail cannot hold the lifecycle lock
+   * for long.
+   */
+  const writeLifecycleChange = (
+    id: string,
+    kind: PluginWriteKind,
+    change: (at: string) => Effect.Effect<void, SqlError>,
+    refresh: Effect.Effect<void, SqlError> = Effect.void,
+  ): Effect.Effect<void, SqlError> =>
+    writePluginChange(id, kind, (at) =>
+      Effect.andThen(
+        change(at),
+        runAfterCommitUninterruptibly(
+          Effect.orDie(Effect.ensuring(refresh, observer.pluginStatusChanged())),
+        ),
+      ),
+    );
+
   return {
     query: (): Effect.Effect<ReadonlyArray<PluginDetail>, ReadError> =>
       Effect.gen(function* () {
@@ -230,11 +265,12 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const detail = yield* readRestartablePluginOrFail(id);
             if (detail.enabled) return detail;
-            yield* writePluginChange(id, "plugin.enabled", (at) =>
-              repository.setEnabled(id, true, at),
+            yield* writeLifecycleChange(
+              id,
+              "plugin.enabled",
+              (at) => repository.setEnabled(id, true, at),
+              refreshPlugin(id),
             );
-            yield* refreshPlugin(id);
-            yield* observer.pluginStatusChanged();
             return yield* readPluginOrFail(id);
           }),
         );
@@ -259,10 +295,9 @@ const make = Effect.gen(function* () {
             const detail = yield* readMovablePluginOrFail(id);
             if (!detail.enabled) return detail;
             yield* host.stop(id);
-            yield* writePluginChange(id, "plugin.disabled", (at) =>
+            yield* writeLifecycleChange(id, "plugin.disabled", (at) =>
               repository.setEnabled(id, false, at),
             );
-            yield* observer.pluginStatusChanged();
             return yield* readPluginOrFail(id);
           }),
         );
@@ -289,11 +324,12 @@ const make = Effect.gen(function* () {
             yield* readRestartablePluginOrFail(id);
             yield* host.validate(id, config);
             const stopped = yield* host.stop(id);
-            yield* writePluginChange(id, "plugin.configured", (at) =>
-              repository.setConfig(id, config, at),
+            yield* writeLifecycleChange(
+              id,
+              "plugin.configured",
+              (at) => repository.setConfig(id, config, at),
+              stopped ? refreshPlugin(id) : Effect.void,
             );
-            if (stopped) yield* refreshPlugin(id);
-            yield* observer.pluginStatusChanged();
             return yield* readPluginOrFail(id);
           }),
         );
@@ -347,9 +383,7 @@ const make = Effect.gen(function* () {
               const message = `the plugin ${id} is not errored, so there is nothing to retry`;
               return yield* Effect.fail(createValidationError([{ path: [], message }], message));
             }
-            yield* writePluginChange(id, "plugin.retried", () => Effect.void);
-            yield* refreshPlugin(id);
-            yield* observer.pluginStatusChanged();
+            yield* writeLifecycleChange(id, "plugin.retried", () => Effect.void, refreshPlugin(id));
             return yield* readPluginOrFail(id);
           }),
         );
@@ -371,11 +405,12 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             yield* readRestartablePluginOrFail(id);
             const stopped = yield* host.stop(id);
-            yield* writePluginChange(id, "plugin.stateReset", () =>
-              Effect.andThen(repository.kvWipe(id), connectionState.wipePluginState(id)),
+            yield* writeLifecycleChange(
+              id,
+              "plugin.stateReset",
+              () => Effect.andThen(repository.kvWipe(id), connectionState.wipePluginState(id)),
+              stopped ? refreshPlugin(id) : Effect.void,
             );
-            if (stopped) yield* refreshPlugin(id);
-            yield* observer.pluginStatusChanged();
             return yield* readPluginOrFail(id);
           }),
         );

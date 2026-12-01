@@ -86,6 +86,7 @@ import {
   buildPageInputFields,
   refuseCursor,
   resolveSortKeys,
+  runAfterCommitUninterruptibly,
   withTransaction,
   type ResolvedSortKey,
 } from "../db";
@@ -1586,9 +1587,9 @@ const make = Effect.gen(function* () {
               record: { topic: "connection", id },
               at,
             });
+            yield* runAfterCommitUninterruptibly(observer.connectionDeleted());
           }),
         );
-        yield* observer.connectionDeleted();
         return {};
       }).pipe(Effect.catchTag("SecretNameError", Effect.die)),
   };

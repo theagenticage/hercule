@@ -9,8 +9,8 @@ import type * as Effect from "effect/Effect";
  * or start validating again. It is declared here and implemented in the
  * controller daemon, because the workflows domain depends on this one.
  *
- * It is called after the change has committed, so it never fails: the
- * implementation logs its own failure.
+ * It is called once the change has committed, as part of the commit
+ * (`runAfterCommitUninterruptibly`), so it never fails: the implementation logs its own failure.
  */
 export class ProviderAccountObserver extends Context.Service<
   ProviderAccountObserver,

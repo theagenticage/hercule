@@ -31,6 +31,7 @@
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import type { InvalidateKind, MutableLiveTopic, TapItem } from "@hercule/contract";
 import type { SubagentId } from "@hercule/protocol";
@@ -115,10 +116,14 @@ export class AfterCommit extends Context.Service<AfterCommit, AfterCommitListene
   "hercule/controller/db/AfterCommit",
 ) {}
 
-/** The changes and settle callbacks collected by the transaction in progress. */
+/** What the transaction in progress collected to run once it commits. */
 class Pending extends Context.Service<
   Pending,
-  { readonly changes: Array<Change>; readonly settles: Array<() => void> }
+  {
+    readonly changes: Array<Change>;
+    readonly settles: Array<() => void>;
+    readonly works: Array<Effect.Effect<void>>;
+  }
 >()("hercule/controller/db/Pending") {}
 
 const publishNow = (changes: ReadonlyArray<Change>): Effect.Effect<void> =>
@@ -175,8 +180,44 @@ export const afterCommit = (settle: () => void): Effect.Effect<void> =>
   );
 
 /**
- * Runs an effect with its own list of changes, then runs the settle callbacks
- * and publishes the changes. An effect that already runs inside such a list
+ * Runs `work` once the transaction it is part of commits, and not at all if
+ * that transaction rolls back. `work` runs after the settle callbacks and the
+ * published changes, once the writer is free, so it may write. The caller
+ * stays inside the transaction's call until `work` is done, so the operation
+ * answers only after it.
+ *
+ * Use it for a follow-up that must not be lost when the caller is interrupted
+ * at the commit, such as a client that hangs up. The write set stays
+ * interruptible and rolls back as usual, and so does the wait for the writer.
+ * Only once the commit has started does an interrupt wait until `work` has
+ * finished. So `work` must be short, and must never wait for the caller.
+ *
+ * Every registered work runs, in order, even when an earlier one dies: the
+ * commit cannot be taken back, so a later follow-up must not be lost with it.
+ * When any work died, the transaction's call then fails with the first
+ * defect, which tells the caller that something went wrong after the commit.
+ * Work that must not fail the call handles its own failures, as the
+ * observer ports do.
+ *
+ * Never use it in a `withFinalTransaction`: that holds the writer while the
+ * work runs, so `work` could not write. `work` outside any transaction runs
+ * at once.
+ */
+export const runAfterCommitUninterruptibly = (work: Effect.Effect<void>): Effect.Effect<void> =>
+  Effect.flatMap(
+    Effect.serviceOption(Pending),
+    Option.match({
+      onNone: () => work,
+      onSome: (pending) =>
+        Effect.sync(() => {
+          pending.works.push(work);
+        }),
+    }),
+  );
+
+/**
+ * Runs an effect with its own list of changes, then runs the settle callbacks,
+ * publishes the changes and runs the work of {@link runAfterCommitUninterruptibly}. An effect that already runs inside such a list
  * adds to the outer list instead, so only the outermost transaction, the one
  * that commits, publishes.
  *
@@ -195,11 +236,21 @@ export const withAnnouncements = <A, E, R>(
         Effect.gen(function* () {
           const changes: Array<Change> = [];
           const settles: Array<() => void> = [];
-          const value = yield* Effect.provideService(effect, Pending, { changes, settles });
+          const works: Array<Effect.Effect<void>> = [];
+          const value = yield* Effect.provideService(effect, Pending, {
+            changes,
+            settles,
+            works,
+          });
           // The settle callbacks run first, so a listener can never read state
           // the commit has made stale.
           for (const settle of settles) settle();
           yield* publishNow(changes);
+          // Every work runs; the first one that died fails the call afterwards.
+          const exits: Array<Exit.Exit<void>> = [];
+          for (const work of works) exits.push(yield* Effect.exit(work));
+          const died = exits.find(Exit.isFailure);
+          if (died !== undefined) return yield* Effect.failCause(died.cause);
           return value;
         }),
       onSome: (outer) =>
@@ -208,10 +259,12 @@ export const withAnnouncements = <A, E, R>(
         Effect.suspend(() => {
           const changes = outer.changes.length;
           const settles = outer.settles.length;
+          const works = outer.works.length;
           return Effect.onError(effect, () =>
             Effect.sync(() => {
               outer.changes.length = changes;
               outer.settles.length = settles;
+              outer.works.length = works;
             }),
           );
         }),

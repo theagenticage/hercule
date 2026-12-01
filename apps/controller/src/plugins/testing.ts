@@ -273,6 +273,8 @@ export const createPluginFixture = (options: {
   readonly deactivateFails?: string;
   /** Whether the returned deactivate never returns, like a plugin stuck on a lock. */
   readonly deactivateHangs?: boolean;
+  /** Whether `activate` never returns, like a plugin waiting on a network connection. */
+  readonly activateHangs?: boolean;
   /** Whether the hooks yield, so a second caller can interleave with them. */
   readonly slow?: boolean;
   /** A hook that misbehaves in a way the options above cannot express. */
@@ -314,6 +316,7 @@ export const createPluginFixture = (options: {
       Effect.suspend(() => {
         calls.push("activate");
         contexts.push(ctx);
+        if (options.activateHangs === true) return Effect.never;
         if (remainingFailures > 0) {
           remainingFailures -= 1;
           return Effect.fail(new PluginError({ message: `${options.id} could not start` }));

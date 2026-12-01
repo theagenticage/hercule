@@ -10,6 +10,8 @@
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import type * as JsonSchema from "effect/JsonSchema";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -120,6 +122,14 @@ const IMPLEMENTED: ReadonlyArray<PluginCapability> = [
  * shutting down. A timeout counts as a failed deactivate.
  */
 export const DEACTIVATE_TIMEOUT_SECONDS = 10;
+
+/**
+ * How long a plugin's `activate` may run, in seconds. `activate` opens the
+ * plugin's channel connections, so it may wait on the network. One that hangs
+ * would otherwise hold the host's gate, and with it every other lifecycle
+ * change and the controller's shutdown. A timeout counts as a failed activate.
+ */
+export const ACTIVATE_TIMEOUT_SECONDS = 30;
 
 /** The body of a `core.plugin-error` notification. */
 const PLUGIN_ERROR_BODY = "The error is shown on the plugin's card under Settings > Plugins.";
@@ -789,14 +799,29 @@ const make = Effect.gen(function* () {
       }
 
       const config = yield* decodeAgainst(entry.manifest.configSchema, state.config);
-      yield* Effect.suspend(() =>
-        entry.plugin.activate(buildActivationContext(entry.manifest, config)),
-      ).pipe(
-        Effect.matchCauseEffect({
-          onSuccess: (deactivate) => patchEntry(id, { status: { _tag: "active" }, deactivate }),
-          onFailure: (cause) => markErrored(id, "activate", summarizeCause(cause)),
-        }),
+      // `activate` runs in a child fiber and only the wait for it is timed out.
+      // A caller that was interrupted while this ran as part of a commit has
+      // its interrupt held back until the commit is done, and a child fiber
+      // does not see it: `activate` is cut by the timeout, never by the hang-up.
+      const activation = yield* Effect.forkChild(
+        Effect.suspend(() => entry.plugin.activate(buildActivationContext(entry.manifest, config))),
       );
+      const finished = yield* Fiber.await(activation).pipe(
+        Effect.timeoutOption(Duration.seconds(ACTIVATE_TIMEOUT_SECONDS)),
+      );
+      if (Option.isNone(finished)) {
+        // Do not wait for the child to stop: a plugin that ignores the interrupt would hold the gate again.
+        yield* Effect.forkDetach(Fiber.interrupt(activation));
+        return yield* markErrored(
+          id,
+          "activate",
+          `activate did not return within ${ACTIVATE_TIMEOUT_SECONDS} seconds`,
+        );
+      }
+      const exit = finished.value;
+      yield* Exit.isSuccess(exit)
+        ? patchEntry(id, { status: { _tag: "active" }, deactivate: exit.value })
+        : markErrored(id, "activate", summarizeCause(exit.cause));
     }).pipe(
       Effect.catchTag("SchemaError", (error) =>
         markErrored(id, "activate", describeFieldIssues(error)),
