@@ -113,8 +113,13 @@ export function UpdatesLine({ text }: { readonly text: string | undefined }): JS
  * buttons sit above that cover.
  *
  * A machine with a Runner Problem (`hasProblem`) has the red dot after its
- * name. The dot sits above the cover as the buttons do, so its tooltip shows.
- * A machine without one is the bare button, so its name is laid out as before.
+ * name, inside the button: it is one more thing the button's cover presses,
+ * and the button is the same element with or without it, so a keyboard focus
+ * on it survives the problem appearing or going away. The dot sits above the
+ * cover so its tooltip shows, and a press on it bubbles to the button. The
+ * button's accessible name then ends in the dot's label. A machine without a
+ * problem has the bare name and nothing else in the button, so its name is
+ * laid out as before.
  */
 export function OpenMachine({
   runnerId,
@@ -127,17 +132,14 @@ export function OpenMachine({
   readonly hasProblem: boolean;
   readonly onOpen: (runnerId: string) => void;
 }): JSX.Element {
-  const button = (
-    <button type="button" className="fleet-open" onClick={() => onOpen(runnerId)}>
+  return (
+    <button
+      type="button"
+      className={hasProblem ? "fleet-open fleet-open--flagged" : "fleet-open"}
+      onClick={() => onOpen(runnerId)}
+    >
       <span>{name}</span>
+      {hasProblem && <AttentionDot label={MACHINE_ATTENTION} />}
     </button>
-  );
-  return hasProblem ? (
-    <span className="fleet-open-line">
-      {button}
-      <AttentionDot label={MACHINE_ATTENTION} />
-    </span>
-  ) : (
-    button
   );
 }

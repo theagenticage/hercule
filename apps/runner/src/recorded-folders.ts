@@ -27,8 +27,25 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import * as Effect from "effect/Effect";
+import { RECORDED_FOLDER_NAME_PATTERN } from "@hercule/protocol";
 import { isDaemonGone } from "./credentials";
 import { removeFolder, type FolderProblems } from "./folder-problems";
+
+/**
+ * The folder was removed, and its record could not be. The record then points
+ * at a folder that is gone, which the next start of the runner drops. This is
+ * not a folder problem, so it is not reported to `FolderProblems`: the caller
+ * logs it.
+ */
+export class RecordNotRemoved extends Error {
+  constructor(folder: string, cause: unknown) {
+    super(
+      `could not remove the record of the folder ${folder}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+    this.name = "RecordNotRemoved";
+  }
+}
 
 /** What an adapter uses to make and remove the folders the runner records. */
 export interface RecordedFolders {
@@ -44,17 +61,11 @@ export interface RecordedFolders {
    * Removes a folder made by `make`, with everything in it, and then its
    * record. Throws when the folder cannot be removed. The record then stays,
    * so the next runner start tries again. The failure is also reported to
-   * the runner's `FolderProblems`, which logs it and tells the user.
+   * the runner's `FolderProblems`, which logs it and tells the user. Throws
+   * `RecordNotRemoved` when the folder is gone and its record is not.
    */
   readonly remove: (path: string) => void;
 }
-
-/**
- * The name of a folder `make` creates: the caller's prefix, which starts with
- * `hercule-`, and six hex characters. Six characters, because a folder the
- * agent's programs make Unix sockets in has to keep its path short.
- */
-const FOLDER_NAME_PATTERN = /^hercule-[a-z-]+-[0-9a-f]{6}$/;
 
 /** How long an empty record file is taken for one that `make` is still writing. */
 const EMPTY_RECORD_GRACE_MS = 60_000;
@@ -112,7 +123,11 @@ export const makeRecordedFolders = (
     // A few retries cover a process that has just been killed and is still
     // closing a file in the folder.
     removeFolder(folderProblems, path, { recursive: true, force: true, maxRetries: 3 });
-    rmSync(recordFile(recordsDir, path), { force: true });
+    try {
+      rmSync(recordFile(recordsDir, path), { force: true });
+    } catch (error) {
+      throw new RecordNotRemoved(path, error);
+    }
   },
 });
 
@@ -153,7 +168,7 @@ const readWholeRecord = (recordsDir: string, name: string): FolderRecord | undef
   const whole =
     isAbsolute(folder) &&
     recordFile(recordsDir, folder) === join(recordsDir, name) &&
-    FOLDER_NAME_PATTERN.test(basename(folder));
+    RECORDED_FOLDER_NAME_PATTERN.test(basename(folder));
   return whole ? { folder, owner: resolve(recordsDir, owner) } : undefined;
 };
 

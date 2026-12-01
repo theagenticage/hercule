@@ -1,5 +1,5 @@
 import { makeTestWorkspaces } from "./testing";
-import { unobservedFolderProblems } from "../folder-problems";
+import { unobservedFolderProblems } from "../folder-problems.testing";
 import { unrecordedFolders } from "../recorded-folders.testing";
 import {
   existsSync,

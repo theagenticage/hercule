@@ -367,6 +367,9 @@ export const resolveSessionContext = (
         const dir = joinPath(machine.attachmentsDir, frame.sessionId);
         made.push(dir);
         mkdirSync(dir, { recursive: true, mode: 0o700 });
+        // An earlier teardown may have failed to remove this folder, and the
+        // start takes it over as it is: it is in use, not a leftover to remove.
+        machine.folderProblems.reused(dir);
         return dir;
       });
       // Created before the harness starts, because its gate writes into it from

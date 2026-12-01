@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest";
 import { Effect, Schema, Struct } from "effect";
 import {
   AdapterFailed,
+  buildFolderFix,
   ControllerToRunner,
   JoinAnswer,
   LocalAnnouncement,
   LocalEnrolment,
   MAX_CHECKOUTS,
   MAX_DISK_USAGE_ERROR_LENGTH,
-  MAX_FOLDER_FIX_LENGTH,
   MAX_FOLDER_PROBLEMS,
   MAX_FRAME_BYTES,
   MAX_MESSAGE_LENGTH,
@@ -227,13 +227,13 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
         path: "/home/rogier/.hercule/runner/scratch/0199e0e7-2222-7000-8000-000000000000",
         since: "2026-12-01T12:14:00.000Z",
         reason: "It holds folders owned by root, such as bin/Debug.",
-        fix: "sudo rm -rf -- '/home/rogier/.hercule/runner/scratch/0199e0e7-2222-7000-8000-000000000000'",
+        fixable: true,
       },
       {
         path: "/data/attachments/0199e0e7-3333-7000-8000-000000000000",
         since: "2026-12-01T12:15:00.000Z",
         reason: "EBUSY: resource busy or locked",
-        fix: null,
+        fixable: false,
       },
     ],
   },
@@ -757,11 +757,11 @@ describe("the runner-to-controller catalogue", () => {
   });
 
   describe("folder problems report", () => {
-    const problem = (path: string, fix: string | null, reason = "x") => ({
+    const problem = (path: string, reason = "x") => ({
       path,
       since: "2026-12-01T12:14:00.000Z",
       reason,
-      fix,
+      fixable: false,
     });
     const reportOf = (problems: ReadonlyArray<ReturnType<typeof problem>>) => ({
       _tag: "folderProblemsReport",
@@ -769,28 +769,76 @@ describe("the runner-to-controller catalogue", () => {
     });
 
     it("fits the largest report in a frame", () => {
-      // The longest path whose shell-quoted fix is the longest too: every character a single quote.
-      const path = `/${"'".repeat(4095)}`;
-      const fix = `sudo rm -rf -- '${path.replaceAll("'", "'\\''")}'`;
-      expect(fix.length).toBeLessThanOrEqual(MAX_FOLDER_FIX_LENGTH);
       const report = reportOf(
         Array.from({ length: MAX_FOLDER_PROBLEMS }, () =>
-          problem(path, fix, "\u6F22".repeat(MAX_MESSAGE_LENGTH)),
+          problem(`/${"\u6F22".repeat(4095)}`, "\u6F22".repeat(MAX_MESSAGE_LENGTH)),
         ),
       );
       const encoded = JSON.stringify(Schema.encodeUnknownSync(RunnerToController)(report));
       expect(Buffer.byteLength(encoded, "utf8")).toBeLessThan(MAX_FRAME_BYTES);
     });
 
-    it("refuses more than 20 folders, a relative path and a fix with no text", () => {
+    it("refuses more than 20 folders, a relative path and a command in place of the flag", () => {
       expect(
         decodeFromRunner(
-          reportOf(Array.from({ length: MAX_FOLDER_PROBLEMS + 1 }, () => problem("/a", null))),
+          reportOf(Array.from({ length: MAX_FOLDER_PROBLEMS + 1 }, () => problem("/a"))),
         )._tag,
       ).toBe("Failure");
-      expect(decodeFromRunner(reportOf([problem("scratch/a", null)]))._tag).toBe("Failure");
-      expect(decodeFromRunner(reportOf([problem("/a", "")]))._tag).toBe("Failure");
+      expect(decodeFromRunner(reportOf([problem("scratch/a")]))._tag).toBe("Failure");
+      expect(
+        decodeFromRunner(reportOf([{ ...problem("/a"), fixable: "sudo rm -rf /" as never }]))._tag,
+      ).toBe("Failure");
       expect(decodeFromRunner(reportOf([]))._tag).toBe("Success");
+    });
+  });
+
+  describe("the command that removes a folder", () => {
+    const SESSION = "0199e0e7-2222-7000-8000-000000000000";
+    const SKILLS_START = "5b2e4c1a-9d3f-4a6b-8c7d-0e1f2a3b4c5d";
+
+    it.each([
+      ["a session's scratch folder", `/home/me/.hercule/runner/abc/scratch/${SESSION}`],
+      ["a session's attachments folder", `/data/attachments/${SESSION}`],
+      ["a recorded folder under a Harness Home", "/home/me/.hercule/homes/hercule-log-1a2b3c"],
+      ["a recorded folder directly under /tmp", "/tmp/hercule-pi-agent-0f9e8d"],
+      ["a start's marks folder", `/data/edit-marks/sessions/${SESSION}-aB3dE9`],
+      ["a start's session skills folder", `/data/session-skills/${SESSION}-${SKILLS_START}`],
+    ])("builds it for %s, quoting the path", (_name, path) => {
+      expect(buildFolderFix(path)).toBe(`sudo rm -rf -- '${path}'`);
+    });
+
+    it("escapes a single quote in the path", () => {
+      expect(buildFolderFix(`/data/it's here/scratch/${SESSION}`)).toBe(
+        `sudo rm -rf -- '/data/it'\\''s here/scratch/${SESSION}'`,
+      );
+    });
+
+    it.each([
+      ["a relative path", `data/scratch/${SESSION}`],
+      ["the root", "/"],
+      ["a top folder", "/home"],
+      ["a folder below a top folder", "/home/rogier"],
+      ["a folder of an unrelated name", "/data/projects/webshop"],
+      ["a start folder itself", "/data/runner/scratch"],
+      [
+        "a session id with a suffix that is neither six characters nor a uuid",
+        `/data/x/${SESSION}-abc`,
+      ],
+      ["a session id with a seven-character suffix", `/data/x/${SESSION}-aB3dE9f`],
+      ["an id that is not a UUIDv7", "/data/scratch/0199e0e7-2222-4000-8000-000000000000"],
+      ["a name that only ends like a recorded folder", "/data/x/not-hercule-pi-1a2b3c"],
+      ["an empty segment", `/data//scratch/${SESSION}`],
+      ["a trailing slash", `/data/scratch/${SESSION}/`],
+      ["a dot segment", `/data/./scratch/${SESSION}`],
+      ["a dot-dot segment", `/data/../scratch/${SESSION}`],
+      ["a newline", `/data/a\nrm -rf ~/scratch/${SESSION}`],
+      ["a C0 control", `/data/a\u0001/scratch/${SESSION}`],
+      ["DEL", `/data/a\u007f/scratch/${SESSION}`],
+      ["a C1 control", `/data/a\u009b/scratch/${SESSION}`],
+      ["a right-to-left override", `/data/a\u202e/scratch/${SESSION}`],
+      ["a bidirectional isolate", `/data/a\u2066/scratch/${SESSION}`],
+    ])("offers none for %s", (_name, path) => {
+      expect(buildFolderFix(path)).toBeNull();
     });
   });
 

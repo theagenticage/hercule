@@ -27,7 +27,8 @@ import { join } from "node:path";
 import { Effect, Logger } from "effect";
 import type { FolderProblem } from "@hercule/protocol";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeFolderProblems, unobservedFolderProblems } from "./folder-problems";
+import { makeFolderProblems } from "./folder-problems";
+import { readReportedProblems, unobservedFolderProblems } from "./folder-problems.testing";
 import { makeRecordedFolders, sweepRecordedFolders } from "./recorded-folders";
 
 /** The credential socket of the daemon that makes the folders in these tests. Nobody listens at it. */
@@ -71,7 +72,7 @@ const sweepAndReadLog = async (
       Effect.gen(function* () {
         const tracker = yield* makeFolderProblems();
         yield* sweepRecordedFolders(recordsDir, OWNER, tracker);
-        return yield* tracker.current;
+        return yield* readReportedProblems(tracker);
       }),
     ).pipe(Effect.provide(Logger.layer([logger]))),
   );
@@ -112,13 +113,13 @@ describe("making and removing a recorded folder", () => {
           locked.push(lockedParent);
 
           expect(() => folders.remove(folder)).toThrow();
-          const whileStuck = (yield* problems.current).map((problem) => problem.path);
+          const whileStuck = (yield* readReportedProblems(problems)).map((problem) => problem.path);
           expect(readdirSync(recordsDir)).toHaveLength(1);
 
           chmodSync(lockedParent, 0o700);
           folders.remove(folder);
           expect(readdirSync(recordsDir)).toEqual([]);
-          return { whileStuck, folder, after: yield* problems.current };
+          return { whileStuck, folder, after: yield* readReportedProblems(problems) };
         }),
       ),
     );

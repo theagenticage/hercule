@@ -54,6 +54,14 @@ export interface StartMark {
 }
 
 /**
+ * Returns the folder inside `editMarksDir` that holds the marks directory of
+ * every session start. The runner makes it while it runs, so it is a folder in
+ * use, never one to hold as a leftover.
+ */
+export const buildSessionMarksRoot = (editMarksDir: string): string =>
+  join(editMarksDir, "sessions");
+
+/**
  * Creates a new, empty marks directory for one start of a session under
  * `editMarksDir`, and returns its path. Each start gets its own directory, so
  * a mark left by an earlier start never counts as a tool of this one, and the
@@ -61,7 +69,7 @@ export interface StartMark {
  * cannot be made.
  */
 export const createSessionMarksDir = (editMarksDir: string, sessionId: string): string => {
-  const sessionsDir = join(editMarksDir, "sessions");
+  const sessionsDir = buildSessionMarksRoot(editMarksDir);
   mkdirSync(sessionsDir, { recursive: true, mode: 0o700 });
   return mkdtempSync(join(sessionsDir, `${sessionId}-`));
 };

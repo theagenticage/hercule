@@ -1,6 +1,7 @@
 /**
- * The driver that writes the runner departures a promotion freeze held back
- * (spec 03 section 8.2).
+ * The driver that writes what a promotion freeze held back about runners
+ * (spec 03 section 8.2): their departures, and the folder problems they
+ * reported.
  *
  * A runner whose connection ends while the controller is frozen must not be
  * written off `online` then, because the copy the new machine takes would miss
@@ -16,8 +17,8 @@ import { RunnerConnections } from "../../runners";
 import { absorbFailures } from "../../absorbing";
 
 /**
- * Writes the held runner departures each time the controller starts serving
- * again, after a freeze ends without a seal. Never returns. A write that fails
+ * Writes the held runner departures and folder problems each time the
+ * controller starts serving again, after a freeze ends without a seal. Never returns. A write that fails
  * is logged, and its departures stay held for a later pass.
  *
  * The phase stream starts with the current phase, so the first pass runs at
@@ -35,9 +36,15 @@ export const recordDeparturesAfterThaws: Effect.Effect<
   yield* promotion.phaseChanges.pipe(
     Stream.filter((phase) => phase._tag === "Serving"),
     Stream.runForEach(() =>
-      absorbFailures(
-        "Moving runners that disconnected during a promotion freeze off online failed",
-        connections.recordHeldDepartures,
+      Effect.andThen(
+        absorbFailures(
+          "Moving runners that disconnected during a promotion freeze off online failed",
+          connections.recordHeldDepartures,
+        ),
+        absorbFailures(
+          "Storing the folder problems runners reported during a promotion freeze failed",
+          connections.recordHeldFolderProblems,
+        ),
       ),
     ),
   );

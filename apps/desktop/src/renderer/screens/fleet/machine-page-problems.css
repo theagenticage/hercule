@@ -45,6 +45,7 @@
 .machine-page-problem p code {
   color: var(--ink);
   font-size: var(--t-11);
+  white-space: nowrap;
 }
 /* The error, a path or a command: mono, on the page's surface, wrapped anywhere so a long one
    never widens the page, and selectable. */

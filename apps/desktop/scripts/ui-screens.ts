@@ -187,7 +187,7 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       { selector: ".fleet-meter i", kind: "mark" },
       // The red dot after the name of the machine with a Runner Problem, and the one on the
       // sidebar's Fleet row.
-      { selector: ".fleet-open-line > .dot", kind: "mark" },
+      { selector: ".fleet-open > .dot", kind: "mark" },
       { selector: ".nav-row .dot", kind: "mark" },
     ],
   },
@@ -196,7 +196,7 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     path: "fleet.html?view=list",
     contentSelector: ".fleet-list .fleet-row",
     nonTextParts: [
-      { selector: ".fleet-open-line > .dot", kind: "mark" },
+      { selector: ".fleet-open > .dot", kind: "mark" },
       { selector: ".nav-row .dot", kind: "mark" },
     ],
   },

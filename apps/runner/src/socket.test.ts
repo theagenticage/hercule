@@ -10,7 +10,8 @@
  * This package must not import controller code, so the stub is `Bun.serve`
  * with an Ed25519 key pair generated here.
  */
-import { makeFolderProblems, unobservedFolderProblems } from "./folder-problems";
+import { makeFolderProblems } from "./folder-problems";
+import { unobservedFolderProblems } from "./folder-problems.testing";
 import { unrecordedFolders } from "./recorded-folders.testing";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

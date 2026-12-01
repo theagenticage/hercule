@@ -205,16 +205,19 @@
   inset: 0;
   z-index: 1;
 }
-/* A machine with a Runner Problem draws the red dot after its name, on one line with it. The name
-   gives way to the dot, so a long name is cut with its ellipsis and the dot always shows. The dot
-   sits above the cover like the buttons do, so its tooltip shows. */
-.fleet-open-line {
+/* A machine with a Runner Problem draws the red dot after its name, inside the button and on one
+   line with the name. The name gives way to the dot, so a long name is cut with its ellipsis and the
+   dot always shows. The dot sits above the cover like the buttons do, so its tooltip shows, and a
+   press on it bubbles to the button. */
+.fleet-open--flagged {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.fleet-open--flagged > span {
   min-width: 0;
 }
-.fleet-open-line > .dot {
+.fleet-open > .dot {
   position: relative;
   z-index: 2;
 }

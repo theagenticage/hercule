@@ -42,16 +42,24 @@ const describePage = (
   overrides: Partial<Runner> = {},
   counts: Partial<SessionCountsByRunner[string]> = {},
   controllerVersion = BARE.version ?? "0.4.2",
+  localRunnerId: string | null = null,
 ): MachinePage => {
   const runner = { ...BARE, name: "atlas", ...overrides };
   return describeMachinePage(
     runner,
     { [runner.id]: { running: 0, waiting: 0, waitingThreads: 0, openThreads: 0, ...counts } },
     controllerVersion,
+    localRunnerId,
     TIMEZONE,
     TODAY,
   );
 };
+
+/** Names what the page draws between its head and its instruments, in order, where it draws it. */
+const placeItems = ({ beforeCapacity, capacityTop }: MachinePage) => ({
+  beforeCapacity: beforeCapacity.map((item) => item.kind),
+  capacityTop: capacityTop.map((item) => item.kind),
+});
 
 const readText = (parts: readonly { readonly text: string }[]): string =>
   parts.map((part) => part.text).join("");
@@ -162,17 +170,17 @@ describe("describeMachinePage head", () => {
 
 describe("describeMachinePage top", () => {
   const line = (overrides: Partial<Runner> = {}, counts = {}) => {
-    const { top } = describePage(overrides, counts);
-    if (top.kind !== "room") throw new Error("expected a room line");
-    return top.line;
+    const [item] = describePage(overrides, counts).capacityTop;
+    if (item?.kind !== "room") throw new Error("expected a room line");
+    return item.line;
   };
   const banner = (overrides: Partial<Runner> = {}, openThreads = 0) => {
-    const { top } = describePage(
+    const [item] = describePage(
       { connectivity: "offline", lastSeenAt: "2026-11-02T09:12:00.000Z", ...overrides },
       { openThreads },
-    );
-    if (top.kind !== "away") throw new Error("expected a banner");
-    return top.banner;
+    ).beforeCapacity;
+    if (item?.kind !== "banner") throw new Error("expected a banner");
+    return item.banner;
   };
   const readBanner = (offline: OfflineBanner) => `${offline.headline} ${readText(offline.detail)}`;
 
@@ -231,7 +239,10 @@ describe("describeMachinePage top", () => {
   it.each(["offline", "unreachable"] as const)(
     "shows the banner and no room line while the machine is %s",
     (connectivity) => {
-      expect(describePage({ connectivity }).top.kind).toBe("away");
+      expect(placeItems(describePage({ connectivity }))).toEqual({
+        beforeCapacity: ["banner"],
+        capacityTop: [],
+      });
     },
   );
 
@@ -243,6 +254,32 @@ describe("describeMachinePage top", () => {
         error: "Could not listen on port 4939.",
       },
     ];
+
+    it("draws its problem blocks and no offline banner or room line, because the exit block takes the banner's place", () => {
+      expect(placeItems(describePage({ connectivity: "offline", problems: EXITED }))).toEqual({
+        beforeCapacity: ["problems"],
+        capacityTop: [],
+      });
+    });
+
+    it("says the controller starts the runner again only for the runner it supervises", () => {
+      const exitedText = (localRunnerId: string | null) => {
+        const [item] = describePage(
+          { connectivity: "offline", problems: EXITED },
+          {},
+          "0.4.2",
+          localRunnerId,
+        ).beforeCapacity;
+        if (item?.kind !== "problems") throw new Error("expected the problem blocks");
+        return item.blocks[0]?.kind === "exited" ? item.blocks[0].text : "";
+      };
+
+      expect(exitedText(BARE.id)).toContain("Hercule keeps starting it again.");
+      expect(exitedText(null)).not.toContain("keeps starting");
+    });
+  });
+
+  describe("a machine with a folder it could not remove", () => {
     const FOLDER: Runner["problems"] = [
       {
         kind: "folderNotRemoved",
@@ -253,18 +290,25 @@ describe("describeMachinePage top", () => {
       },
     ];
 
-    it("draws no offline banner and no room line, because its problem block takes the banner's place", () => {
-      expect(describePage({ connectivity: "offline", problems: EXITED }).top).toEqual({
-        kind: "stopped",
+    it("draws the blocks before the offline banner when the machine is away", () => {
+      expect(placeItems(describePage({ connectivity: "offline", problems: FOLDER }))).toEqual({
+        beforeCapacity: ["problems", "banner"],
+        capacityTop: [],
       });
     });
 
-    it("keeps the banner when only a folder could not be removed", () => {
-      expect(describePage({ connectivity: "offline", problems: FOLDER }).top.kind).toBe("away");
+    it("draws the blocks after the room line when the machine is online, because the room line belongs to the head", () => {
+      expect(placeItems(describePage({ problems: FOLDER }))).toEqual({
+        beforeCapacity: [],
+        capacityTop: ["room", "problems"],
+      });
     });
 
-    it("keeps the room line of a machine that is online, whatever it still records", () => {
-      expect(describePage({ problems: EXITED }).top.kind).toBe("room");
+    it("draws no blocks for a machine with none", () => {
+      expect(placeItems(describePage())).toEqual({
+        beforeCapacity: [],
+        capacityTop: ["room"],
+      });
     });
   });
 

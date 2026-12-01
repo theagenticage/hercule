@@ -1,5 +1,5 @@
 /** Verifies pre-change workspace and native-session associations through migration and public resume. */
-import { unobservedFolderProblems } from "../../../../runner/src/folder-problems";
+import { unobservedFolderProblems } from "../../../../runner/src/folder-problems.testing";
 import { unrecordedFolders } from "../../../../runner/src/recorded-folders.testing";
 import {
   existsSync,

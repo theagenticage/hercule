@@ -67,12 +67,12 @@ const requestJoin = (options: JoinOptions): Effect.Effect<JoinAnswer, JoinError>
     const call = options.fetch ?? fetch;
     const url = yield* Effect.try({
       try: () => new URL(JOIN_PATH, options.controllerUrl).toString(),
+      // The URL as typed is not echoed: it can hold a password or a token, and
+      // a message reaches logs. The messages below name only its origin.
       catch: () =>
-        new JoinError({
-          message: `${options.controllerUrl} is not a controller URL`,
-          retryable: false,
-        }),
+        new JoinError({ message: "the controller URL is not a valid URL", retryable: false }),
     });
+    const origin = new URL(url).origin;
     const response = yield* Effect.tryPromise({
       try: () =>
         call(url, {
@@ -84,13 +84,13 @@ const requestJoin = (options: JoinOptions): Effect.Effect<JoinAnswer, JoinError>
           body: JSON.stringify({ reserved: options.reserved }),
         }),
       catch: (cause) =>
-        new JoinError({ message: `cannot reach ${url}: ${String(cause)}`, retryable: true }),
+        new JoinError({ message: `cannot reach ${origin}: ${String(cause)}`, retryable: true }),
     });
     const body = yield* Effect.tryPromise({
       try: () => response.text(),
       catch: (cause) =>
         new JoinError({
-          message: `cannot read the response from ${url}: ${String(cause)}`,
+          message: `cannot read the response from ${origin}: ${String(cause)}`,
           retryable: true,
         }),
     });
@@ -106,13 +106,14 @@ const requestJoin = (options: JoinOptions): Effect.Effect<JoinAnswer, JoinError>
     }
     const parsed = yield* Effect.try({
       try: () => JSON.parse(body) as unknown,
-      catch: () => new JoinError({ message: `${url} did not respond with JSON`, retryable: false }),
+      catch: () =>
+        new JoinError({ message: `${origin} did not respond with JSON`, retryable: false }),
     });
     return yield* Effect.mapError(
       decodeAnswer(parsed),
       () =>
         new JoinError({
-          message: `${url} sent a join response this version of the runner cannot parse`,
+          message: `${origin} sent a join response this version of the runner cannot parse`,
           retryable: false,
         }),
     );

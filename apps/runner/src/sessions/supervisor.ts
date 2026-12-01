@@ -60,7 +60,7 @@ import {
   buildSessionNotRunning,
   buildSessionStopping,
 } from "../harnesses/adapter-error-builders";
-import { unobservedFolderProblems, type FolderProblems } from "../folder-problems";
+import type { FolderProblems } from "../folder-problems";
 import { describeCause, endSentence, now } from "../report";
 import {
   buildLoadedSkills,
@@ -176,6 +176,12 @@ interface Live {
    * It holds the start's library skills and its staged repository skills.
    */
   readonly sessionSkillsFolder: string | undefined;
+  /**
+   * Told about each folder of the session that cannot be removed. It is the
+   * tracker of the connection the session started on, which is the runner's
+   * one tracker, so a teardown after that connection ended still reports.
+   */
+  readonly folderProblems: FolderProblems;
   /**
    * The skills this session's process loaded when it started, which a message
    * may reference. A repository skill added to a checkout later is not in it.
@@ -330,6 +336,8 @@ interface ArrivedStart {
    * ends before the entry exists.
    */
   sessionSkillsFolder: string | undefined;
+  /** Told about each folder of the start that cannot be removed. See `Live.folderProblems`. */
+  readonly folderProblems: FolderProblems;
   /**
    * Releases the start's hold on its GitHub Connection's token. The start
    * takes the hold once it knows it is not a duplicate and the earlier entry
@@ -492,12 +500,6 @@ export interface Supervising {
    * supervisor. A second call replaces the first observer.
    */
   readonly observeWorkspaceSessions: (observer: WorkspaceChangeObserver) => void;
-  /**
-   * Makes the supervisor tell `folderProblems` about each session folder it
-   * removes at teardown, from now on. Lives as long as the process, like this
-   * supervisor. Until it is called, removals are not reported.
-   */
-  readonly observeFolderProblems: (folderProblems: FolderProblems) => void;
 }
 
 /**
@@ -613,8 +615,6 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
   let attached: Connection | undefined;
   // Told when a session starts or exits in a workspace. Set by `observeWorkspaceSessions`.
   let workspaceSessions: WorkspaceChangeObserver | undefined;
-  // Told which session folders could not be removed. Set by `observeFolderProblems`.
-  let folderProblems: FolderProblems = unobservedFolderProblems;
   // Whether the attached controller reads `filesEdited` frames. Set with `attached`.
   let attachedReadsFilesEdited = false;
   // The edit watch of each workspace that has one, by workspace id. A watch
@@ -660,14 +660,17 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
 
   /**
    * Removes a start's session skills folder in the background, and reports a
-   * failure to `folderProblems`. Returns at once, so the caller's teardown stays one step that
-   * nothing can run in the middle of. A session skills folder can hold many
+   * failure to `folderProblems`. Returns at once, so the caller's teardown
+   * stays one step that nothing can run in the middle of. A session skills folder can hold many
    * files, and removing them synchronously would hold up the events of every
    * other session on the runner. No other start uses the folder, because its path
    * is unique to its start, so nothing waits for the removal. A removal cut
    * short by the runner exiting is finished by the wipe at the next boot.
    */
-  const removeSessionSkillsFolder = (path: string | undefined): Effect.Effect<void> =>
+  const removeSessionSkillsFolder = (
+    folderProblems: FolderProblems,
+    path: string | undefined,
+  ): Effect.Effect<void> =>
     path === undefined
       ? Effect.void
       : Effect.asVoid(
@@ -707,6 +710,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
 
   /** Removes the scratch, image and marks directories of a session, those it has. */
   const removeSessionDirectories = (
+    folderProblems: FolderProblems,
     directories: SessionDirectories | undefined,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
@@ -727,8 +731,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
       if (held.inactivity !== undefined) yield* Fiber.interrupt(held.inactivity);
       if (held.absolute !== undefined) yield* Fiber.interrupt(held.absolute);
       yield* cancelIdleUnload(held);
-      yield* removeSessionDirectories(held);
-      yield* removeSessionSkillsFolder(held.sessionSkillsFolder);
+      yield* removeSessionDirectories(held.folderProblems, held);
+      yield* removeSessionSkillsFolder(held.folderProblems, held.sessionSkillsFolder);
       held.releaseGithubToken();
       if (held.workspaceStartReported && held.workspaceId !== null) {
         held.workspaceStartReported = false;
@@ -1683,6 +1687,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
           // The entry owns the start's hold from here on, so every way the
           // entry ends releases it.
           releaseGithubToken: arrived.releaseGithubToken,
+          folderProblems: arrived.folderProblems,
           step: undefined,
           // The report was made while the start was prepared. The entry owns
           // its end from here on.
@@ -1916,6 +1921,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
           directories: undefined,
           librarySkills: frame.skills ?? [],
           sessionSkillsFolder: undefined,
+          folderProblems: connection.machine.folderProblems,
           releaseGithubToken: () => undefined,
           workspaceStartReported: false,
         };
@@ -1958,8 +1964,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
               // A start that ended before the session's entry existed leaves
               // its place in the edit watch behind.
               arrived.editWatch?.removeSession(frame.sessionId);
-              yield* removeSessionDirectories(arrived.directories);
-              yield* removeSessionSkillsFolder(arrived.sessionSkillsFolder);
+              yield* removeSessionDirectories(arrived.folderProblems, arrived.directories);
+              yield* removeSessionSkillsFolder(arrived.folderProblems, arrived.sessionSkillsFolder);
               arrived.releaseGithubToken();
               // A start that ended before the session's entry existed still
               // owes the observer the end of its report.
@@ -2207,9 +2213,6 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
     shutdown,
     observeWorkspaceSessions: (observer) => {
       workspaceSessions = observer;
-    },
-    observeFolderProblems: (observer) => {
-      folderProblems = observer;
     },
   };
 };

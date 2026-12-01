@@ -5,7 +5,7 @@
  * here reads a clock or a store; the caller passes the runner and `today`
  * (see `fleet.ts` for what `today` is).
  */
-import type { Runner, RunnerProblem } from "@hercule/contract";
+import { MAX_FOLDER_PROBLEMS, type Runner, type RunnerProblem } from "@hercule/contract";
 import { formatShortMoment } from "../time-context";
 import { buildPlainPart, type FleetTextPart } from "./machine";
 
@@ -92,9 +92,10 @@ const describeFolders = (
           ? { kind: "by-hand", text: "Remove it by hand." }
           : { kind: "run", intro: `Run this on ${runner.name}:`, command: fix },
     })),
+    // A runner reports at most MAX_FOLDER_PROBLEMS folders, so a full list is not a total.
     foot: [
       buildPlainPart(
-        `Since ${since}. This goes away by itself once ${count === 1 ? "the folder is" : "the folders are"} gone.`,
+        `Since ${since}. This goes away by itself once ${count === 1 ? "the folder is" : "the folders are"} gone.${count === MAX_FOLDER_PROBLEMS ? " More may show once these are gone." : ""}`,
       ),
     ],
   };
@@ -107,6 +108,9 @@ const describeFolders = (
  *
  * - The exit says "Hercule keeps starting it again." only for the controller's
  *   own runner (`localRunnerId`), the only runner Hercule starts.
+ * - A list of `MAX_FOLDER_PROBLEMS` folders, the most a runner reports, adds
+ *   "More may show once these are gone." to the foot, so the count is not read
+ *   as a total.
  * - A folder with a `fix` offers the command to run on the machine; one
  *   without says to remove it by hand.
  * - Times are worded in `timezone`, relative to `today`.

@@ -9,12 +9,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
-import {
-  MAX_RUNNER_EXIT_ERROR_LENGTH,
-  RunnerCapabilities,
-  RunnerFacts,
-  RunnerMetrics,
-} from "@hercule/contract";
+import { RunnerCapabilities, RunnerFacts, RunnerMetrics } from "@hercule/contract";
 import type {
   Runner,
   RunnerDiskUsage,
@@ -23,7 +18,13 @@ import type {
   RunnerLifecycle,
   SortDirection,
 } from "@hercule/contract";
-import { FOLDER_PROBLEMS_CAPABILITY, FolderProblem, Timestamp } from "@hercule/protocol";
+import {
+  buildFolderFix,
+  FOLDER_PROBLEMS_CAPABILITY,
+  FolderProblem,
+  MAX_RUNNER_FAILURE_LENGTH,
+  Timestamp,
+} from "@hercule/protocol";
 import {
   decodeCursor,
   encodeCursor,
@@ -175,7 +176,7 @@ const decodeCapabilities = buildDocumentDecoder(RunnerCapabilities, "negotiated 
 /** The `exit_problem` column: why the local runner last stopped, and since when. */
 const ExitProblem = Schema.Struct({
   since: Timestamp,
-  error: Schema.String.check(Schema.isBetweenLength(1, MAX_RUNNER_EXIT_ERROR_LENGTH)),
+  error: Schema.String.check(Schema.isBetweenLength(1, MAX_RUNNER_FAILURE_LENGTH)),
 });
 
 type ExitProblem = Schema.Schema.Type<typeof ExitProblem>;
@@ -192,12 +193,21 @@ const mergeProblems = (
   folders: ReadonlyArray<FolderProblem> | null,
 ): Runner["problems"] => [
   ...(exit === null ? [] : [{ kind: "exited" as const, ...exit }]),
-  ...(folders ?? []).map((folder) => ({ kind: "folderNotRemoved" as const, ...folder })),
+  ...(folders ?? []).map(({ path, since, reason, fixable }) => ({
+    kind: "folderNotRemoved" as const,
+    path,
+    since,
+    reason,
+    // The command is built here, from the path, so a runner cannot choose it.
+    fix: fixable ? buildFolderFix(path) : null,
+  })),
 ];
 
 /** Returns the folder problems in the one key order the column is stored in, so two equal lists compare equal as text. */
 const serializeFolderProblems = (problems: ReadonlyArray<FolderProblem>): string =>
-  JSON.stringify(problems.map(({ path, since, reason, fix }) => ({ path, since, reason, fix })));
+  JSON.stringify(
+    problems.map(({ path, since, reason, fixable }) => ({ path, since, reason, fixable })),
+  );
 
 const toRunner = (row: RunnerRow): Effect.Effect<Runner> =>
   Effect.gen(function* () {
@@ -503,20 +513,21 @@ const make = Effect.gen(function* () {
       id: string,
       hello: RunnerHelloRecord,
       at: string,
-    ): Effect.Effect<void, SqlError> =>
-      Effect.asVoid(sql`
+    ): Effect.Effect<void, SqlError> => {
+      const keepsFolderProblems = hello.negotiatedCapabilities.includes(FOLDER_PROBLEMS_CAPABILITY);
+      return Effect.asVoid(sql`
         UPDATE runners SET
           binary_version = ${hello.binaryVersion},
           protocol_version = ${hello.protocolVersion},
           negotiated_capabilities = ${JSON.stringify(hello.negotiatedCapabilities)},
           facts = ${JSON.stringify(hello.facts)},
           exit_problem = NULL,
-          folder_problems = CASE WHEN ${hello.negotiatedCapabilities.includes(FOLDER_PROBLEMS_CAPABILITY) ? 1 : 0} = 1
-                                 THEN folder_problems ELSE '[]' END,
+          folder_problems = ${keepsFolderProblems ? sql`folder_problems` : sql`'[]'`},
           last_seen_at = ${at},
           updated_at = ${at}
         WHERE id = ${uuidFromString(id)}
-      `),
+      `);
+    },
 
     /**
      * Records that the local runner stopped without being asked. The `since` of
@@ -534,7 +545,7 @@ const make = Effect.gen(function* () {
         const previous = yield* decodeExitProblem(id, rows[0].exit_problem);
         const next: ExitProblem = {
           since: previous?.since ?? at,
-          error: error.slice(0, MAX_RUNNER_EXIT_ERROR_LENGTH),
+          error: error.slice(0, MAX_RUNNER_FAILURE_LENGTH),
         };
         if (previous?.error === next.error) return false;
         yield* sql`UPDATE runners SET exit_problem = ${JSON.stringify(next)}, updated_at = ${at}

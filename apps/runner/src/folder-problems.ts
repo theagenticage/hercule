@@ -9,10 +9,12 @@
  *
  * The tracker never deletes anything. Deleting stays with the code that owns a
  * folder's lifetime: `scratch/<sessionId>` and the start folders are reused, so
- * a retry on a timer could delete live files. A problem therefore clears in two
- * ways only:
+ * a retry on a timer could delete live files. A problem therefore clears in
+ * three ways only:
  *
  * - a removal of the path, or of a folder above it, succeeds (`removed`);
+ * - the runner takes the path into use again (`reused`), so a held path is
+ *   never one in use;
  * - the path is seen to be gone: every minute, while any problem is held, the
  *   tracker looks at each held path.
  *
@@ -20,19 +22,33 @@
  * included, so a problem that was cleared can never be added again by a
  * failure that finished earlier.
  */
-import { lstatSync, readdirSync, readFileSync, rmSync, type Dirent, type RmOptions } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import {
+  lstatSync,
+  opendirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  type Dir,
+  type RmOptions,
+} from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import { MAX_FOLDER_PROBLEMS, MAX_MESSAGE_LENGTH, type FolderProblem } from "@hercule/protocol";
+import {
+  buildFolderFix,
+  FolderProblem,
+  MAX_FOLDER_PROBLEMS,
+  MAX_MESSAGE_LENGTH,
+} from "@hercule/protocol";
 
 /** The most problems the runner holds. A removal that fails with more held is logged and not held. */
 const MAX_HELD_PROBLEMS = 1000;
 
-/** The most entries the search for a folder owned by another user looks at. */
+/** The most entries the search for a folder owned by another user reads. */
 const MAX_SEARCHED_ENTRIES = 2000;
 
 /** How long the tracker waits between two looks at the held paths. */
@@ -51,6 +67,14 @@ export interface FolderProblems {
    */
   readonly removed: (path: string) => void;
   /**
+   * Tells the tracker that the runner uses `path` again without having removed
+   * it, for example a start that takes over a session's existing folder. Clears
+   * every held problem at `path` and below it, because a folder in use is not
+   * one for the user to remove. The teardown that ends the use reports again
+   * if it fails again.
+   */
+  readonly reused: (path: string) => void;
+  /**
    * Tells the tracker that removing `path` failed with `error`. Diagnoses the
    * failure, holds the problem (keeping its first `since` when the path was
    * held already), logs it and signals the connection. Never throws.
@@ -60,27 +84,19 @@ export interface FolderProblems {
    * the user is offered never targets a folder in use.
    */
   readonly couldNotRemove: (path: string, error: unknown) => void;
-  /** The held problems, oldest first, all of them. */
-  readonly current: Effect.Effect<ReadonlyArray<FolderProblem>>;
   /**
    * Sends the oldest `MAX_FOLDER_PROBLEMS` problems at once (the empty list
    * too), and again after each change, with changes that arrive together
    * sent once. The list sent is the latest at the time of sending: nothing is
-   * buffered. Runs until interrupted, and fails when `send` fails. A newer
-   * call replaces the slot of an older one.
+   * buffered. A held problem that does not fit the protocol's schema is left
+   * out and logged once, so one bad item can never close the connection. Runs
+   * until interrupted, and fails when `send` fails. A newer call replaces the
+   * slot of an older one.
    */
   readonly reportTo: <E>(
     send: (problems: ReadonlyArray<FolderProblem>) => Effect.Effect<void, E>,
   ) => Effect.Effect<never, E>;
 }
-
-/** The tracker for tests that do not look at problems: it holds nothing and reports nothing. */
-export const unobservedFolderProblems: FolderProblems = {
-  removed: () => {},
-  couldNotRemove: () => {},
-  current: Effect.succeed([]),
-  reportTo: () => Effect.never,
-};
 
 /** Returns the error's `code` (`EACCES`, `ENOENT`...), or undefined when it has none. */
 const readErrorCode = (error: unknown): string | undefined => {
@@ -96,14 +112,11 @@ const describeError = (error: unknown): string =>
 const isAtOrUnder = (outer: string, inner: string): boolean =>
   inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
 
-/** Quotes `text` for a POSIX shell: single quotes around it, each inner single quote written `'\''`. */
-const quoteForShell = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
-
 /**
  * Returns how the user reads a user id: `root` for 0, else the name in
  * `passwd` (the text of `/etc/passwd`), else `user <uid>`.
  */
-export const describeOwner = (uid: number, passwd: string): string => {
+const describeOwner = (uid: number, passwd: string): string => {
   if (uid === 0) return "root";
   for (const line of passwd.split("\n")) {
     const [name, , id] = line.split(":");
@@ -122,20 +135,28 @@ const readPasswd = (): string => {
 };
 
 /** Control characters (C0, DEL, C1) and the bidirectional embedding, override and isolate controls. */
-const UNSAFE_REASON_CHARACTERS = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu;
+const UNSAFE_CHARACTERS = /[\p{Cc}‪-‮⁦-⁩]/gu;
 
 /**
- * Returns `text` with each unsafe character replaced by U+FFFD. A reason holds
- * names an agent created, and a newline or a direction override in one would
- * disguise what the user reads on the page and in the log.
+ * Returns `text` with each unsafe character replaced by U+FFFD. A reason and a
+ * path hold names an agent created, and a newline or a direction override in
+ * one would disguise what the user reads on the page and in the log.
  */
-const replaceUnsafeCharacters = (text: string): string =>
-  text.replace(UNSAFE_REASON_CHARACTERS, "\uFFFD");
+const replaceUnsafeCharacters = (text: string): string => text.replace(UNSAFE_CHARACTERS, "�");
 
-/** What the tracker tells the user about a path it could not remove. */
+/** Returns `text` cut to at most `limit` UTF-16 units, never between the halves of a surrogate pair. */
+const cutText = (text: string, limit: number): string => {
+  if (text.length <= limit) return text;
+  const last = text.charCodeAt(limit - 1);
+  const splitsPair = last >= 0xd800 && last <= 0xdbff;
+  return text.slice(0, splitsPair ? limit - 1 : limit);
+};
+
+/** What the tracker found out about a path it could not remove. */
 interface Diagnosis {
   readonly reason: string;
-  readonly fix: string | null;
+  /** Whether the runner verified the cause, so that `sudo rm` is the right command. */
+  readonly verified: boolean;
 }
 
 /** A folder below the one that could not be removed, and the user who owns it. */
@@ -147,31 +168,38 @@ interface ForeignFolder {
 /**
  * Returns the first folder in the tree under `path`, looking level by level,
  * that is not owned by `runnerUid`. Returns undefined when it finds none in
- * the first `MAX_SEARCHED_ENTRIES` entries it looks at. A folder it cannot
- * read is skipped.
+ * the first `MAX_SEARCHED_ENTRIES` entries it reads. A folder it cannot read
+ * is skipped.
+ *
+ * It reads a folder one entry at a time and stops at the budget in the middle
+ * of a listing. Listing a whole folder first would read a hundred thousand
+ * entries of a checkout to look at 2,000.
  */
 const searchForeignFolder = (path: string, runnerUid: number): ForeignFolder | undefined => {
   const queue = [path];
   let looked = 0;
   for (let next = 0; next < queue.length; next++) {
-    let entries: Array<Dirent>;
+    const parent = queue[next]!;
+    let dir: Dir;
     try {
-      entries = readdirSync(queue[next]!, { withFileTypes: true });
+      dir = opendirSync(parent);
     } catch {
       continue;
     }
-    for (const entry of entries) {
-      if (++looked > MAX_SEARCHED_ENTRIES) return undefined;
-      // `isDirectory` is false for a link, so the search never leaves the tree.
-      if (!entry.isDirectory()) continue;
-      const folder = join(queue[next]!, entry.name);
-      try {
+    try {
+      for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+        if (++looked > MAX_SEARCHED_ENTRIES) return undefined;
+        // `isDirectory` is false for a link, so the search never leaves the tree.
+        if (!entry.isDirectory()) continue;
+        const folder = join(parent, entry.name);
         const { uid } = lstatSync(folder);
         if (uid !== runnerUid) return { folder, uid };
         queue.push(folder);
-      } catch {
-        continue;
       }
+    } catch {
+      // A folder that cannot be read, or an entry that went away: skip it.
+    } finally {
+      dir.closeSync();
     }
   }
   return undefined;
@@ -184,9 +212,10 @@ const searchForeignFolder = (path: string, runnerUid: number): ForeignFolder | u
  * Node names the entry that failed in the error's `path`, so its parent is
  * the answer to check. Bun names the folder it was asked to remove instead, so
  * the failing entry is unknown and the tree is searched. The search runs only
- * after a failure, and is bounded by `MAX_SEARCHED_ENTRIES`: the folder is a
- * session's work area and can hold a checkout with a hundred thousand files,
- * and a failed removal that is retried must not turn into a long walk of it.
+ * after a failure, and is bounded by `MAX_SEARCHED_ENTRIES` entries read: the
+ * folder is a session's work area and can hold a checkout with a hundred
+ * thousand files, and a failed removal that is retried must not turn into a
+ * long walk of it.
  */
 const findForeignFolder = (
   path: string,
@@ -209,19 +238,20 @@ const findForeignFolder = (
 /**
  * Works out why `error` stopped the removal of `path`.
  *
- * The answer names a cause and offers a fix only for one verified case: the
- * failure is `EACCES`, and a folder under `path` is owned by another user than
- * `runnerUid` (`findForeignFolder`). A folder like that, such as `bin/Debug`
- * made by a container that ran as root, cannot be emptied by this user, and
- * `sudo rm -rf` removes it. In every other case the error's own message is
- * the reason, and no command is offered. `EPERM` is one of those: it also
- * comes from flags and mounts, which `sudo rm` may not fix.
+ * The answer is verified, and the user is offered a command, only for one
+ * case: the failure is `EACCES`, and a folder under `path` is owned by another
+ * user than `runnerUid` (`findForeignFolder`). A folder like that, such as
+ * `bin/Debug` made by a container that ran as root, cannot be emptied by this
+ * user, and `sudo rm -rf` removes it. The reason then says what the runner saw
+ * (it holds a folder owned by that user), not that this folder is the one that
+ * failed. In every other case the error's own message is the reason.
+ * `EPERM` is one of those: it also comes from flags and mounts, which `sudo
+ * rm` may not fix.
  */
 const diagnose = (path: string, error: unknown, runnerUid: number): Diagnosis => {
-  const message = describeError(error).slice(0, MAX_MESSAGE_LENGTH);
   const foreign =
     readErrorCode(error) === "EACCES" ? findForeignFolder(path, error, runnerUid) : undefined;
-  if (foreign === undefined) return { reason: message, fix: null };
+  if (foreign === undefined) return { reason: describeError(error), verified: false };
   const owner = describeOwner(foreign.uid, readPasswd());
   const inside = relative(path, foreign.folder);
   return {
@@ -229,9 +259,12 @@ const diagnose = (path: string, error: unknown, runnerUid: number): Diagnosis =>
       inside === ""
         ? `It is owned by ${owner}.`
         : `It holds folders owned by ${owner}, such as ${inside}.`,
-    fix: `sudo rm -rf -- ${quoteForShell(path)}`,
+    verified: true,
   };
 };
+
+/** Returns whether the protocol accepts `value` as a folder problem. */
+const isReportable = (value: unknown): boolean => Schema.is(FolderProblem)(value);
 
 /**
  * Makes the tracker. It lives as long as the scope: the daemon makes one and
@@ -248,6 +281,8 @@ export const makeFolderProblems = (
     const runnerUid = options.runnerUid ?? process.getuid?.() ?? -1;
     // Insertion order is the order of `since`: a refreshed problem keeps its place.
     const held = new Map<string, FolderProblem>();
+    // The held paths whose problem did not fit the protocol, so each is logged once.
+    const unreportable = new Set<string>();
     let reportChanged: Queue.Queue<void> | undefined;
     let existenceCheck: Fiber.Fiber<void> | undefined;
     yield* Effect.addFinalizer(() =>
@@ -264,6 +299,7 @@ export const makeFolderProblems = (
       for (const path of [...held.keys()]) {
         if (isGone(path)) {
           held.delete(path);
+          unreportable.delete(path);
           changed = true;
         }
       }
@@ -305,27 +341,62 @@ export const makeFolderProblems = (
       void Effect.runForkWith(services)(Effect.logWarning(line));
     };
 
-    const couldNotRemove = (path: string, error: unknown): void => {
-      const diagnosis = diagnose(path, error, runnerUid);
-      const reason = replaceUnsafeCharacters(diagnosis.reason);
-      const { fix } = diagnosis;
+    const clearAtAndUnder = (path: string): void => {
+      const folder = resolve(path);
+      clearWhere((heldPath) => isAtOrUnder(folder, heldPath));
+    };
+
+    const couldNotRemove = (rawPath: string, error: unknown): void => {
+      const path = resolve(rawPath);
       const existing = held.get(path);
+      const shownPath = replaceUnsafeCharacters(path);
+      // A full tracker holds nothing more, so it does not spend a search on it.
+      if (existing === undefined && held.size >= MAX_HELD_PROBLEMS) {
+        logWarning(
+          `could not remove the folder ${shownPath}. ${replaceUnsafeCharacters(describeError(error))} ` +
+            "The runner already holds 1,000 folders it could not remove, so this one is not listed for the user.",
+        );
+        return;
+      }
+      const diagnosis = diagnose(path, error, runnerUid);
+      const reason = cutText(replaceUnsafeCharacters(diagnosis.reason), MAX_MESSAGE_LENGTH);
+      const fix = diagnosis.verified ? buildFolderFix(path) : null;
       logWarning(
-        `could not remove the folder ${path}. ${reason} ` +
+        `could not remove the folder ${shownPath}. ${reason} ` +
           (fix === null ? "Remove it by hand." : `To remove it, run: ${fix}`),
       );
-      if (existing === undefined && held.size >= MAX_HELD_PROBLEMS) return;
-      held.set(path, { path, since: existing?.since ?? new Date().toISOString(), reason, fix });
+      held.set(path, {
+        path,
+        since: existing?.since ?? new Date().toISOString(),
+        reason,
+        fixable: fix !== null,
+      });
+      unreportable.delete(path);
       signalChange();
       scheduleExistenceCheck();
     };
 
-    const current = Effect.sync((): ReadonlyArray<FolderProblem> => [...held.values()]);
+    /** Returns the oldest problems the protocol accepts, at most `MAX_FOLDER_PROBLEMS`, and logs each one it leaves out once. */
+    const listReportable = (): ReadonlyArray<FolderProblem> => {
+      const listed: Array<FolderProblem> = [];
+      for (const problem of held.values()) {
+        if (isReportable(problem)) {
+          if (listed.length < MAX_FOLDER_PROBLEMS) listed.push(problem);
+        } else if (!unreportable.has(problem.path)) {
+          unreportable.add(problem.path);
+          logWarning(
+            `left the folder ${replaceUnsafeCharacters(problem.path)} out of the report to the controller: ` +
+              "it does not fit the protocol (its path is too long, for example). Remove it by hand.",
+          );
+        }
+      }
+      return listed;
+    };
 
     return {
-      removed: (path) => clearWhere((heldPath) => isAtOrUnder(path, heldPath)),
+      removed: clearAtAndUnder,
+      reused: clearAtAndUnder,
       couldNotRemove,
-      current,
       reportTo: (send) =>
         Effect.gen(function* () {
           const changed = yield* Queue.sliding<void>(1);
@@ -335,8 +406,7 @@ export const makeFolderProblems = (
           return yield* Effect.forever(
             Effect.gen(function* () {
               yield* Queue.take(changed);
-              const problems = yield* current;
-              yield* send(problems.slice(0, MAX_FOLDER_PROBLEMS));
+              yield* Effect.suspend(() => send(listReportable()));
             }),
           ).pipe(
             Effect.ensuring(
@@ -376,11 +446,34 @@ export const removeFolder = (
  * the folders a runner wipes at start, which each hold one child per session:
  * a failure is held against the child, never against `root`, so the command
  * the user is offered never targets a folder the runner is about to use.
- * A `root` that cannot be listed is the exception: it is held as a whole.
+ *
+ * - A `root` that is not a real folder (a link, or a file) is removed as one
+ *   entry and never listed: listing a link would delete what it points to.
+ * - A `root` that cannot be listed is held as a whole.
+ * - `nested` names folders inside `root` that the runner makes folders in
+ *   while it runs (the edit marks' `sessions` folder). Each is wiped child by
+ *   child with a call of its own, after `root` itself is found to be a real
+ *   folder: a `root` that is a link is removed as one entry and its nested
+ *   folders are never reached. They are then skipped when `root` is wiped, and
+ *   `root` stays while one remains: a failure to remove a folder the runner
+ *   then makes things in would hold a folder in use.
  */
-export const removeFolderChildren = (problems: FolderProblems, root: string): void => {
+export const removeFolderChildren = (
+  problems: FolderProblems,
+  root: string,
+  nested: ReadonlyArray<string> = [],
+): void => {
   let names: Array<string>;
   try {
+    if (!lstatSync(root).isDirectory()) {
+      try {
+        removeFolder(problems, root);
+      } catch {
+        // Reported by `removeFolder`.
+      }
+      return;
+    }
+    for (const folder of nested) removeFolderChildren(problems, folder);
     names = readdirSync(root);
   } catch (error) {
     if (readErrorCode(error) !== "ENOENT") problems.couldNotRemove(root, error);
@@ -388,8 +481,13 @@ export const removeFolderChildren = (problems: FolderProblems, root: string): vo
   }
   let allRemoved = true;
   for (const name of names) {
+    const child = join(root, name);
+    if (nested.includes(child)) {
+      allRemoved = false;
+      continue;
+    }
     try {
-      removeFolder(problems, join(root, name));
+      removeFolder(problems, child);
     } catch {
       allRemoved = false;
     }

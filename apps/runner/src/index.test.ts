@@ -6,9 +6,11 @@
  * - the same holds when plain code on the start path throws, which is not a
  *   typed failure;
  * - a stop on SIGTERM writes no error line to the log;
- * - a local runner that fails with a typed failure writes it as a `failed`
- *   line on stdout, cut to 1,000 characters, and nothing else does: not a
- *   defect and not a runner that was not started with `--local`.
+ * - a local runner that fails with one of its typed start failures writes the
+ *   message as a `failed` line on stdout, cut to 1,000 characters, without a
+ *   password or token from the controller URL;
+ * - a defect, and a configuration that cannot be read, leave a fixed sentence;
+ * - a runner that was not started with `--local` writes nothing.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -172,7 +174,7 @@ describe("hercule runner", () => {
     expect(written).toEqual([]);
   });
 
-  it("writes no failed line for a defect, whose text Hercule did not build", async () => {
+  it("leaves a fixed sentence for a defect, whose text Hercule did not build", async () => {
     const home = mkdtempSync(join(tmpdir(), "hercule-runner-entry-"));
     homes.push(home);
     mkdirSync(locateRunnerDir(home), { recursive: true });
@@ -194,7 +196,66 @@ describe("hercule runner", () => {
 
     await run(["--local", "--home", home]).catch(() => undefined);
 
-    // Only the runner id announcement: no line carries a failure.
-    expect(written.join("")).not.toContain("failed");
+    // The runner id announcement, then the fixed sentence: never the exception's text.
+    const failed = written.map((line) => (JSON.parse(line) as { failed?: string }).failed);
+    expect(failed.at(-1)).toBe("It stopped with an error. Its log has more.");
+    expect(written.join("")).not.toContain("EEXIST");
+  });
+
+  it("never lets a password or token in the stored controller URL reach the line", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hercule-runner-entry-"));
+    homes.push(home);
+    mkdirSync(locateRunnerDir(home), { recursive: true });
+    writeFileSync(
+      join(locateRunnerDir(home), "runner.json"),
+      JSON.stringify({
+        runnerId: "0199e0e7-0000-7000-8000-000000000000",
+        credential: "x",
+        controllerUrl: "ftp://user:s3cret@controller.example/?token=s3cret",
+        controllerIdentityId: "0199e0e7-1111-7000-8000-000000000000",
+        controllerPublicKey: "AAAA",
+        storageDirectory: "deadbeefdeadbeef",
+      }),
+    );
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const written = captureStdout();
+
+    await run(["--local", "--home", home]);
+
+    const failed = written.map((line) => (JSON.parse(line) as { failed?: string }).failed);
+    expect(failed.at(-1)).toContain("is not http or https");
+    expect(written.join("")).not.toContain("s3cret");
+  });
+
+  it("leaves a fixed sentence for a refused join, whose message can carry the controller's reply", async () => {
+    // No runner.json, so the runner asks to join and reads the request from
+    // stdin, which closes at once: a `JoinError`, whose message names stdin.
+    const home = mkdtempSync(join(tmpdir(), "hercule-runner-entry-"));
+    homes.push(home);
+    vi.spyOn(Bun.stdin, "stream").mockReturnValue(
+      new ReadableStream({ start: (controller) => controller.close() }) as never,
+    );
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const written = captureStdout();
+
+    await run(["--local", "--home", home]);
+
+    const failed = written.map((line) => (JSON.parse(line) as { failed?: string }).failed);
+    expect(failed.at(-1)).toBe("It stopped with an error. Its log has more.");
+    expect(written.join("")).not.toContain("stdin");
+  });
+
+  it("leaves a line, too, when the configuration cannot be read", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hercule-runner-entry-"));
+    homes.push(home);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const written = captureStdout();
+
+    await run(["--local", "--home", home, "-c", "log.level=not-a-level"]);
+
+    expect(process.exitCode).toBe(1);
+    expect(written).toHaveLength(1);
+    expect((JSON.parse(written[0]!) as { failed: string }).failed).toContain("configuration");
+    expect(written[0]).not.toContain("not-a-level");
   });
 });

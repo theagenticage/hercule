@@ -616,7 +616,15 @@ describe("a folder problems report", () => {
     path: "/home/rogier/.hercule/runner/scratch/0199e0e7-2222-7000-8000-000000000000",
     since: "2026-12-01T12:14:00.000Z",
     reason: "It holds folders owned by root, such as bin/Debug.",
-    fix: "sudo rm -rf -- '/home/rogier/.hercule/runner/scratch/0199e0e7-2222-7000-8000-000000000000'",
+    fixable: true,
+  };
+  /** What the contract shows for `STUCK`: the controller builds the command from the path. */
+  const STUCK_AS_PROBLEM = {
+    kind: "folderNotRemoved",
+    path: STUCK.path,
+    since: STUCK.since,
+    reason: STUCK.reason,
+    fix: `sudo rm -rf -- '${STUCK.path}'`,
   };
   const HELLO_WITH_FOLDER_PROBLEMS = {
     ...HELLO,
@@ -706,7 +714,7 @@ describe("a folder problems report", () => {
       }),
     );
 
-    expect(problems).toEqual([{ kind: "folderNotRemoved", ...STUCK }]);
+    expect(problems).toEqual([STUCK_AS_PROBLEM]);
   });
 
   it("is dropped when it comes from a connection the runner has replaced", async () => {
@@ -746,8 +754,78 @@ describe("a folder problems report", () => {
       }),
     );
 
-    expect(kept).toEqual([{ kind: "folderNotRemoved", ...STUCK }]);
+    expect(kept).toEqual([STUCK_AS_PROBLEM]);
     expect(cleared).toEqual([]);
+  });
+
+  it("offers a command only for a folder the runner marked fixable, and only a safe leftover it builds itself", async () => {
+    const SESSION = "0199e0e7-2222-7000-8000-000000000000";
+    const problems = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection) =>
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        yield* connections.reportedFolderProblems(runnerId, connection, [
+          { ...STUCK, path: `/data/scratch/${SESSION}`, fixable: false },
+          // A runner that is not to be trusted asks for a folder that is not a leftover.
+          { ...STUCK, path: "/home", fixable: true },
+          { ...STUCK, path: "/data/projects/webshop", fixable: true },
+          { ...STUCK, path: `/data/a\nrm -rf ~/scratch/${SESSION}`, fixable: true },
+          { ...STUCK, path: `/data/it's/scratch/${SESSION}`, fixable: true },
+        ]);
+        return (yield* readProblems(runnerId)).map((problem) =>
+          problem.kind === "folderNotRemoved" ? problem.fix : undefined,
+        );
+      }),
+    );
+
+    expect(problems).toEqual([
+      null,
+      null,
+      null,
+      null,
+      `sudo rm -rf -- '/data/it'\\''s/scratch/${SESSION}'`,
+    ]);
+  });
+
+  it("from a replaced connection cannot overwrite the list a hello cleared, even when it is written between the hello's commit and the new connection", async () => {
+    // While the second hello's changes are published, which happens after its
+    // commit and before the new connection is registered, the replaced
+    // connection's report is started. It is given 50 ms to finish: it does
+    // when nothing orders it with the hello.
+    let betweenCommitAndRegistration: Effect.Effect<void> = Effect.void;
+    let report: Fiber.Fiber<void, unknown> | undefined;
+    const problems = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
+        const older = mintConnection();
+        yield* connections.greeted(runner!.id, older, HELD, HELLO_WITH_FOLDER_PROBLEMS);
+
+        betweenCommitAndRegistration = Effect.gen(function* () {
+          betweenCommitAndRegistration = Effect.void;
+          report = yield* Effect.forkDetach(
+            connections.reportedFolderProblems(runner!.id, older, [STUCK]),
+          );
+          yield* Effect.orDie(
+            Effect.asVoid(Effect.race(Fiber.join(report), Effect.sleep(Duration.millis(50)))),
+          );
+        });
+        yield* connections.greeted(runner!.id, mintConnection(), HELD, HELLO_WITH_FOLDER_PROBLEMS);
+        yield* Fiber.join(report!);
+        return yield* readProblems(runner!.id);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layer,
+            Layer.succeed(AfterCommit)({
+              publish: () => Effect.suspend(() => betweenCommitAndRegistration),
+            }),
+          ),
+        ),
+        Effect.orDie,
+      ),
+    );
+
+    expect(problems).toEqual([]);
   });
 
   it("reads a stored document this build cannot read as no problem", async () => {
@@ -782,9 +860,9 @@ describe("a folder problems report", () => {
 
     expect(before).toEqual([
       { kind: "exited", since: "2026-12-01T12:10:00.000Z", error: "It exited with code 1." },
-      { kind: "folderNotRemoved", ...STUCK },
+      STUCK_AS_PROBLEM,
     ]);
-    expect(after).toEqual([{ kind: "folderNotRemoved", ...STUCK }]);
+    expect(after).toEqual([STUCK_AS_PROBLEM]);
   });
 });
 
@@ -1121,5 +1199,149 @@ describe("a connection that ends during a promotion freeze", () => {
     );
 
     expect(connectivity).toEqual({ now: "online", changes: ["online"] });
+  });
+});
+
+describe("a folder problems report during a promotion freeze", () => {
+  const REPORTED = [
+    {
+      path: "/data/scratch/a",
+      since: "2026-12-01T12:14:00.000Z",
+      reason: "EBUSY: resource busy or locked",
+      fixable: false,
+    },
+  ];
+  const readFolders = (id: string) =>
+    Effect.gen(function* () {
+      const runners = yield* runnerRepository;
+      return Option.getOrThrow(yield* runners.read(id)).problems.map((problem) =>
+        problem.kind === "folderNotRemoved" ? problem.path : problem.kind,
+      );
+    });
+
+  it("is written once the freeze ends, because the runner reports only a change", async () => {
+    const { frozen, thawed } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const connection = mintConnection();
+        const id = yield* connectRunner(connection);
+        yield* freeze;
+
+        yield* connections.reportedFolderProblems(id, connection, REPORTED);
+        const frozen = yield* readFolders(id);
+        yield* thawAndRecordHeldDepartures;
+        yield* connections.recordHeldFolderProblems;
+        return { frozen, thawed: yield* readFolders(id) };
+      }).pipe(Effect.provide(promotableLayer), Effect.orDie),
+    );
+
+    expect(frozen, "the copy the new machine took has no folder problem").toEqual([]);
+    expect(thawed).toEqual(["/data/scratch/a"]);
+  });
+
+  it("is dropped when the runner connects again before the freeze ends", async () => {
+    const thawed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const promotion = yield* PromotionState;
+        const first = mintConnection();
+        const id = yield* connectRunner(first);
+        yield* freeze;
+        yield* connections.reportedFolderProblems(id, first, REPORTED);
+
+        expect(yield* promotion.thaw(PROMOTION_TOKEN)).toBe(true);
+        yield* connections.greeted(id, mintConnection(), HELD, HELLO);
+        yield* connections.recordHeldFolderProblems;
+        return yield* readFolders(id);
+      }).pipe(Effect.provide(promotableLayer), Effect.orDie),
+    );
+
+    expect(thawed).toEqual([]);
+  });
+
+  it("from a replaced connection does not take the place of the one the current connection holds", async () => {
+    const written = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const promotion = yield* PromotionState;
+        const older = mintConnection();
+        const id = yield* connectRunner(older);
+        const current = mintConnection();
+        yield* connections.greeted(id, current, HELD, HELLO);
+        yield* freeze;
+
+        yield* connections.reportedFolderProblems(id, current, REPORTED);
+        // A frame the replaced connection had already sent arrives late.
+        yield* connections.reportedFolderProblems(id, older, [
+          { ...REPORTED[0]!, path: "/data/scratch/stale" },
+        ]);
+        expect(yield* promotion.thaw(PROMOTION_TOKEN)).toBe(true);
+        yield* connections.recordHeldFolderProblems;
+        return yield* readFolders(id);
+      }).pipe(Effect.provide(promotableLayer), Effect.orDie),
+    );
+
+    expect(written).toEqual(["/data/scratch/a"]);
+  });
+
+  it("is not lost when the same connection sends a newer one while the held one is being written", async () => {
+    const newer = [{ ...REPORTED[0]!, path: "/data/scratch/newer" }];
+    let whileWriting: Effect.Effect<void> = Effect.void;
+    const written = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const promotion = yield* PromotionState;
+        const connection = mintConnection();
+        const id = yield* connectRunner(connection);
+        yield* freeze;
+        yield* connections.reportedFolderProblems(id, connection, REPORTED);
+
+        // The write announces the runner after its commit, and before the held
+        // report is taken off the list. The newer report arrives then; it waits
+        // for the write to end, as every report does.
+        whileWriting = Effect.gen(function* () {
+          whileWriting = Effect.void;
+          yield* Effect.forkDetach(
+            Effect.orDie(connections.reportedFolderProblems(id, connection, newer)),
+            { startImmediately: true },
+          );
+        });
+        expect(yield* promotion.thaw(PROMOTION_TOKEN)).toBe(true);
+        yield* connections.recordHeldFolderProblems;
+        // The newer report's own write follows the first one's.
+        yield* Effect.sleep(Duration.millis(100));
+        return yield* readFolders(id);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            promotableLayer,
+            Layer.succeed(AfterCommit)({
+              publish: () => Effect.suspend(() => whileWriting),
+            }),
+          ),
+        ),
+        Effect.orDie,
+      ),
+    );
+
+    expect(written).toEqual(["/data/scratch/newer"]);
+  });
+
+  it("is never written once the controller is sealed", async () => {
+    const sealed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const promotion = yield* PromotionState;
+        const connection = mintConnection();
+        const id = yield* connectRunner(connection);
+        yield* freeze;
+        yield* connections.reportedFolderProblems(id, connection, REPORTED);
+        yield* promotion.seal(PROMOTION_TOKEN, "http://b.test:4937");
+        yield* connections.recordHeldFolderProblems;
+        return yield* readFolders(id);
+      }).pipe(Effect.provide(promotableLayer), Effect.orDie),
+    );
+
+    expect(sealed).toEqual([]);
   });
 });

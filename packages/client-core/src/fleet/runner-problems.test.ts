@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Runner } from "@hercule/contract";
+import { MAX_FOLDER_PROBLEMS, type Runner } from "@hercule/contract";
 import { describeRunnerProblems } from "./runner-problems";
 
 const TIMEZONE = "UTC";
@@ -149,6 +149,25 @@ describe("describeRunnerProblems", () => {
         },
       ]);
     });
+  });
+
+  it("says more may show when the runner reports as many folders as it ever does", () => {
+    const folders = (count: number) =>
+      Array.from({ length: count }, (_, index): Problem => ({
+        ...FOLDER_WITHOUT_FIX,
+        path: `${OTHER_FOLDER}-${String(index)}`,
+      }));
+    const readFoot = (problems: readonly Problem[]) => {
+      const [block] = describeProblems(problems);
+      return block?.foot.map((part) => part.text).join("");
+    };
+
+    expect(readFoot(folders(MAX_FOLDER_PROBLEMS))).toBe(
+      "Since 13:30. This goes away by itself once the folders are gone. More may show once these are gone.",
+    );
+    expect(readFoot(folders(MAX_FOLDER_PROBLEMS - 1))).toBe(
+      "Since 13:30. This goes away by itself once the folders are gone.",
+    );
   });
 
   it("puts the exit before the folders", () => {

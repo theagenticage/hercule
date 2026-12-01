@@ -39,7 +39,7 @@ import { Effect, Logger } from "effect";
 import { locateRunnerDir } from "@hercule/home";
 import { buildSocketPath } from "./credentials";
 import { runDaemon } from "./daemon";
-import { unobservedFolderProblems } from "./folder-problems";
+import { unobservedFolderProblems } from "./folder-problems.testing";
 import { makeRecordedFolders } from "./recorded-folders";
 import { SETUP_TOKEN_FOLDER_PREFIX } from "./harnesses/setup-token-folder";
 
@@ -202,7 +202,14 @@ describe("runDaemon", () => {
     }
   });
 
-  it("starts anyway, and logs the leftover's own path and the reason, when it cannot be deleted", async () => {
+  /**
+   * Starts the daemon in a new home against a controller that refuses it, after
+   * `prepare` has filled the runner's storage directory, and returns the
+   * warnings it logged by the time it dialled. Fails when it never dialled.
+   */
+  const startAndReadWarnings = async (
+    prepare: (storageDir: string) => void,
+  ): Promise<ReadonlyArray<string>> => {
     const seen: Array<string> = [];
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -216,26 +223,9 @@ describe("runDaemon", () => {
     const logger = Logger.make<unknown, void>((options) => {
       if (options.logLevel === "Warn") warnings.push(String(options.message));
     });
-
     try {
       const home = createEnrolledHome(`http://127.0.0.1:${String(server.port)}`);
-      // A file its owner cannot delete: the folder around it has no write
-      // permission. This is what a container running as root leaves in a
-      // session's scratch folder, without the test needing root.
-      const storageDir = join(locateRunnerDir(home), "deadbeefdeadbeef");
-      const blockedFolder = join(storageDir, "scratch", "0199e0e7-0000-7000-8000-0000000000aa");
-      mkdirSync(blockedFolder, { recursive: true });
-      writeFileSync(join(blockedFolder, "app.dll"), "");
-      chmodSync(blockedFolder, 0o500);
-      lockedFolders.push(blockedFolder);
-      // A later leftover must still be deleted after the blocked one.
-      const attachmentsFolder = join(
-        storageDir,
-        "attachments",
-        "0199e0e7-0000-7000-8000-0000000000bb",
-      );
-      mkdirSync(attachmentsFolder, { recursive: true });
-
+      prepare(join(locateRunnerDir(home), "deadbeefdeadbeef"));
       await Effect.runPromise(
         Effect.raceFirst(
           Effect.ignore(runDaemon(home)),
@@ -246,17 +236,63 @@ describe("runDaemon", () => {
           }),
         ).pipe(Effect.provide(Logger.layer([logger]))),
       );
-
       // The runner got as far as dialling the controller.
       expect(seen[0]).toBe("/api/v1/runners/socket");
-      expect(warnings.some((line) => line.includes(blockedFolder) && line.includes("EACCES"))).toBe(
-        true,
-      );
-      expect(existsSync(join(storageDir, "attachments"))).toBe(false);
+      return warnings;
     } finally {
       await server.stop(true);
     }
+  };
+
+  /** Makes `<folder>/locked/app.dll` where `locked` cannot be written to, so `folder` cannot be removed. */
+  const createStuckFolder = (folder: string): void => {
+    mkdirSync(join(folder, "locked"), { recursive: true });
+    writeFileSync(join(folder, "locked", "app.dll"), "");
+    chmodSync(join(folder, "locked"), 0o500);
+    lockedFolders.push(join(folder, "locked"));
+  };
+
+  it("starts anyway, and logs the leftover's own path and the reason, when it cannot be deleted", async () => {
+    let blockedFolder = "";
+    let attachmentsDir = "";
+
+    const warnings = await startAndReadWarnings((storageDir) => {
+      // A folder its owner cannot delete: this is what a container running as
+      // root leaves in a session's scratch folder, without the test needing root.
+      blockedFolder = join(storageDir, "scratch", "0199e0e7-0000-7000-8000-0000000000aa");
+      createStuckFolder(blockedFolder);
+      // A later leftover must still be deleted after the blocked one.
+      attachmentsDir = join(storageDir, "attachments");
+      mkdirSync(join(attachmentsDir, "0199e0e7-0000-7000-8000-0000000000bb"), {
+        recursive: true,
+      });
+    });
+
+    expect(warnings.some((line) => line.includes(blockedFolder) && line.includes("EACCES"))).toBe(
+      true,
+    );
+    expect(existsSync(attachmentsDir)).toBe(false);
   });
+
+  it("never holds the folder the runner makes its marks folders in, only the stuck one inside it", async () => {
+    let stuck = "";
+
+    const warnings = await startAndReadWarnings((storageDir) => {
+      stuck = join(
+        storageDir,
+        "edit-marks",
+        "sessions",
+        "0199e0e7-0000-7000-8000-0000000000aa-abc123",
+      );
+      createStuckFolder(stuck);
+    });
+
+    const held = warnings
+      .map((line) => /^could not remove the folder (\S+)\./.exec(line)?.[1])
+      .filter((path) => path !== undefined);
+    expect(held).toEqual([stuck]);
+  });
+
   it("removes the folders a crashed run's harness processes left, found through the record, and keeps those of a runner that still runs", async () => {
     const seen: Array<string> = [];
     const server = Bun.serve({

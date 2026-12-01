@@ -1,33 +1,44 @@
 /**
- * Tests the tracker of the folders the runner could not remove. These tests
- * check that:
+ * Tests the tracker of the folders the runner could not remove, through what
+ * it reports to a connection and what it logs. These tests check that:
  *
  * - a failure with `EACCES` is diagnosed by finding a folder owned by another
  *   user, from the error's path or, as on Bun, by searching the tree: it gives
- *   the reason and a quoted `sudo rm` command, and every other failure gives the
- *   error's message and no command;
+ *   the reason and marks the problem fixable, and every other failure gives the
+ *   error's message and is not fixable;
+ * - the reason and the logged path hold no control or direction character, and
+ *   the reason fits the protocol;
  * - a problem clears when a removal of its path or of a folder above it
- *   succeeds, and by path component, never by text prefix;
- * - a held path that is seen to be gone clears after a minute, and one that
- *   merely cannot be looked at does not;
- * - the oldest 20 problems are reported after hello and after each change, and
- *   changes that arrive together are reported once;
- * - the start folders are removed child by child, so every stuck leftover is
- *   held against its own path and never against the folder in use.
+ *   succeeds, when the runner takes the path into use again, and when the path
+ *   is seen to be gone a minute later, and not before;
+ * - the oldest 20 problems are reported after hello and after each change,
+ *   changes that arrive together are reported once, and a problem the protocol
+ *   would refuse is left out and logged once;
+ * - the start folders are removed child by child, never through a link, and
+ *   never in a way that holds a folder the runner uses.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Duration, Effect, Fiber, type Scope } from "effect";
+import { Duration, Effect, Fiber, Logger, Schema, type Scope } from "effect";
 import { TestClock } from "effect/testing";
+import { FolderProblem } from "@hercule/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  describeOwner,
   makeFolderProblems,
   removeFolder,
   removeFolderChildren,
   type FolderProblems,
 } from "./folder-problems";
+import { readReportedProblems } from "./folder-problems.testing";
 
 const isRoot = process.getuid?.() === 0;
 const OWN_UID = process.getuid?.() ?? 1000;
@@ -57,16 +68,26 @@ const createStuckFolder = (parent: string, name: string): string => {
   return folder;
 };
 
-/** Runs `body` with a tracker that lives until the body ends, on a clock the test moves. */
+/**
+ * Runs `body` with a tracker that lives until the body ends, on a clock the
+ * test moves. `logs` receives each warning the tracker writes.
+ */
 const withTracker = <A>(
   body: (problems: FolderProblems) => Effect.Effect<A, never, Scope.Scope>,
-  options: { readonly runnerUid?: number } = {},
-): Promise<A> =>
-  Effect.runPromise(
-    Effect.scoped(Effect.flatMap(makeFolderProblems(options), body)).pipe(
-      Effect.provide(TestClock.layer()),
-    ),
+  options: { readonly runnerUid?: number; readonly logs?: Array<string> } = {},
+): Promise<A> => {
+  const logger = Logger.make<unknown, void>((entry) => {
+    options.logs?.push(String(entry.message));
+  });
+  return Effect.runPromise(
+    Effect.scoped(
+      Effect.flatMap(
+        makeFolderProblems(options.runnerUid === undefined ? {} : { runnerUid: options.runnerUid }),
+        body,
+      ),
+    ).pipe(Effect.provide(TestClock.layer()), Effect.provide(Logger.layer([logger]))),
   );
+};
 
 /** Removes `path` with the tracker and returns the error that stopped it, or undefined. */
 const tryRemove = (problems: FolderProblems, path: string): unknown => {
@@ -78,29 +99,39 @@ const tryRemove = (problems: FolderProblems, path: string): unknown => {
   }
 };
 
-describe("describeOwner", () => {
-  const passwd = [
-    "root:x:0:0:root:/root:/bin/bash",
-    "rogier:x:1001:1001::/home/rogier:/bin/zsh",
-    "broken",
-  ].join("\n");
+/** The name of a session's folder, which is the kind of leftover a command is offered for. */
+const SESSION_FOLDER = "0199e0e7-2222-7000-8000-000000000000";
 
-  it.each([
-    { uid: 0, passwd: "", expected: "root" },
-    { uid: 1001, passwd, expected: "rogier" },
-    { uid: 1002, passwd, expected: "user 1002" },
-    { uid: 1001, passwd: "", expected: "user 1001" },
-  ])("reads uid $uid as $expected", ({ uid, passwd: text, expected }) => {
-    expect(describeOwner(uid, text)).toBe(expected);
-  });
-});
+const failure = (path: string): unknown => Object.assign(new Error("busy"), { path });
 
 describe.skipIf(isRoot)("the diagnosis of a folder that cannot be removed", () => {
-  it("offers a quoted command when a folder inside is owned by another user", async () => {
+  it("finds the folder by searching when the error names only the folder that was removed, as Bun's does", async () => {
     const root = createRoot();
-    // A single quote in the path, which the command has to escape.
-    const stuck = createStuckFolder(root, "it's here");
-    // The error names the entry that could not be removed, as Node's does.
+    // A single quote in a parent, which the command has to quote.
+    const stuck = createStuckFolder(join(root, "it's here"), SESSION_FOLDER);
+    const logs: Array<string> = [];
+
+    // A real failing removal: on Bun the error's path is the folder itself.
+    const [problem] = await withTracker(
+      (problems) =>
+        Effect.gen(function* () {
+          expect(tryRemove(problems, stuck)).toBeInstanceOf(Error);
+          return yield* readReportedProblems(problems);
+        }),
+      // The folders are the test user's own. Another uid makes them look foreign.
+      { runnerUid: OWN_UID + 1, logs },
+    );
+
+    expect(problem).toMatchObject({ path: stuck, fixable: true });
+    expect(problem?.reason).toMatch(/^It holds folders owned by .+, such as locked\.$/);
+    expect(logs).toEqual([
+      `could not remove the folder ${stuck}. ${problem?.reason} To remove it, run: sudo rm -rf -- '${root}/it'\\''s here/${SESSION_FOLDER}'`,
+    ]);
+  });
+
+  it("checks the parent of the entry that Node names in the error", async () => {
+    const root = createRoot();
+    const stuck = createStuckFolder(root, SESSION_FOLDER);
     const error = Object.assign(new Error("EACCES: permission denied, unlink"), {
       code: "EACCES",
       path: join(stuck, "locked", "file"),
@@ -110,56 +141,59 @@ describe.skipIf(isRoot)("the diagnosis of a folder that cannot be removed", () =
       (problems) =>
         Effect.gen(function* () {
           problems.couldNotRemove(stuck, error);
-          return yield* problems.current;
+          return yield* readReportedProblems(problems);
         }),
-      // The folder is the test user's own. Another uid makes it look foreign.
       { runnerUid: OWN_UID + 1 },
     );
 
-    expect(problem?.path).toBe(stuck);
-    expect(problem?.reason).toMatch(/^It holds folders owned by .+, such as locked\.$/);
-    expect(problem?.fix).toBe(`sudo rm -rf -- '${root}/it'\\''s here'`);
-    expect(problem?.since).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(problem).toMatchObject({ path: stuck, fixable: true });
+    expect(problem?.reason).toMatch(/such as locked\.$/);
   });
 
-  it("gives the error's message and no command when the folder is the runner's own", async () => {
+  it("gives the error's message, not fixable, when every folder is the runner's own", async () => {
     const root = createRoot();
     const stuck = createStuckFolder(root, "own");
 
     const [problem] = await withTracker((problems) =>
       Effect.gen(function* () {
         tryRemove(problems, stuck);
-        return yield* problems.current;
+        return yield* readReportedProblems(problems);
       }),
     );
 
     expect(problem?.reason).toContain("EACCES");
-    expect(problem?.fix).toBeNull();
+    expect(problem?.fixable).toBe(false);
   });
 
-  it("finds the folder by searching when the error names only the folder that was removed, as Bun's does", async () => {
+  it.each([
+    { name: "EPERM", code: "EPERM" },
+    { name: "an error that is not about permission", code: "EBUSY" },
+  ])("is not fixable for $name, even when another user owns a folder inside", async (scenario) => {
     const root = createRoot();
-    const stuck = createStuckFolder(root, "it's here");
-    // A real failing removal: on Bun the error's path is the folder itself.
+    const target = join(root, "target");
+    mkdirSync(join(target, "inner"), { recursive: true });
+    const error = Object.assign(new Error("not allowed"), {
+      code: scenario.code,
+      path: join(target, "inner", "file"),
+    });
+
     const [problem] = await withTracker(
       (problems) =>
         Effect.gen(function* () {
-          expect(tryRemove(problems, stuck)).toBeInstanceOf(Error);
-          return yield* problems.current;
+          problems.couldNotRemove(target, error);
+          return yield* readReportedProblems(problems);
         }),
-      // The folders are the test user's own. Another uid makes them look foreign.
       { runnerUid: OWN_UID + 1 },
     );
 
-    expect(problem?.reason).toMatch(/^It holds folders owned by .+, such as locked\.$/);
-    expect(problem?.fix).toBe(`sudo rm -rf -- '${root}/it'\\''s here'`);
+    expect(problem).toMatchObject({ path: target, reason: "not allowed", fixable: false });
   });
 
-  it("replaces control and direction characters in the reason with U+FFFD, and leaves the path and the command alone", async () => {
+  it("replaces control and direction characters in the reason with U+FFFD", async () => {
     const root = createRoot();
     const stuck = join(root, "target");
     // A folder named by an agent: a newline and a right-to-left override.
-    const sneaky = "line\nbreak\u202Eevil";
+    const sneaky = "line\nbreak‮evil";
     mkdirSync(join(stuck, sneaky, "locked"), { recursive: true });
     writeFileSync(join(stuck, sneaky, "locked", "file"), "");
     chmodSync(join(stuck, sneaky, "locked"), 0o500);
@@ -169,45 +203,53 @@ describe.skipIf(isRoot)("the diagnosis of a folder that cannot be removed", () =
       (problems) =>
         Effect.gen(function* () {
           tryRemove(problems, stuck);
-          return yield* problems.current;
+          return yield* readReportedProblems(problems);
         }),
       { runnerUid: OWN_UID + 1 },
     );
 
-    expect(problem?.reason).toMatch(/such as line\uFFFDbreak\uFFFDevil\.$/);
-    expect(problem?.fix).toBe(`sudo rm -rf -- '${stuck}'`);
+    expect(problem?.reason).toMatch(/such as line�break�evil\.$/);
   });
 
-  it.each([
-    { name: "EPERM", code: "EPERM" },
-    { name: "an error that is not about permission", code: "EBUSY" },
-  ])(
-    "gives no command for $name, even when another user owns a folder inside",
-    async (scenario) => {
-      const root = createRoot();
-      const target = join(root, "target");
-      mkdirSync(join(target, "inner"), { recursive: true });
-      const error = Object.assign(new Error("not allowed"), {
-        code: scenario.code,
-        path: join(target, "inner", "file"),
-      });
+  it("writes a path with control characters to the log with U+FFFD, and does not make it fixable", async () => {
+    const root = createRoot();
+    const stuck = createStuckFolder(root, "line\nbreak");
+    const logs: Array<string> = [];
 
-      const [problem] = await withTracker(
-        (problems) =>
-          Effect.gen(function* () {
-            problems.couldNotRemove(target, error);
-            return yield* problems.current;
-          }),
-        { runnerUid: OWN_UID + 1 },
-      );
+    const [problem] = await withTracker(
+      (problems) =>
+        Effect.gen(function* () {
+          tryRemove(problems, stuck);
+          return yield* readReportedProblems(problems);
+        }),
+      { runnerUid: OWN_UID + 1, logs },
+    );
 
-      expect(problem).toMatchObject({ path: target, reason: "not allowed", fix: null });
-    },
-  );
+    expect(problem).toMatchObject({ path: stuck, fixable: false });
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("line�break");
+    expect(logs[0]).not.toContain("\n");
+    expect(logs[0]).toContain("Remove it by hand.");
+  });
+});
+
+describe("the reason", () => {
+  it("is cut to the protocol's bound, and the problem still fits the protocol", async () => {
+    const [problem] = await withTracker((problems) =>
+      Effect.gen(function* () {
+        problems.couldNotRemove("/data/one", new Error("x".repeat(5000)));
+        return yield* readReportedProblems(problems);
+      }),
+    );
+
+    expect(problem?.reason).toHaveLength(4096);
+    expect(Schema.is(FolderProblem)(problem)).toBe(true);
+  });
 });
 
 describe("clearing a problem", () => {
-  const failure = (path: string): unknown => Object.assign(new Error("busy"), { path });
+  const reportedPaths = (problems: FolderProblems) =>
+    Effect.map(readReportedProblems(problems), (report) => report.map((problem) => problem.path));
 
   it("clears the paths at and under a removed path, by component, and keeps its siblings", async () => {
     const remaining = await withTracker((problems) =>
@@ -216,7 +258,7 @@ describe("clearing a problem", () => {
           problems.couldNotRemove(path, failure(path));
         }
         problems.removed("/data/a/b");
-        return (yield* problems.current).map((problem) => problem.path);
+        return yield* reportedPaths(problems);
       }),
     );
 
@@ -224,15 +266,42 @@ describe("clearing a problem", () => {
     expect(remaining).toEqual(["/data/a/bc", "/data/a"]);
   });
 
+  it("clears the paths at and under a folder the runner takes into use again", async () => {
+    const remaining = await withTracker((problems) =>
+      Effect.gen(function* () {
+        for (const path of ["/data/a/b", "/data/a/b/c", "/data/a/bc"]) {
+          problems.couldNotRemove(path, failure(path));
+        }
+        problems.reused("/data/a/b");
+        return yield* reportedPaths(problems);
+      }),
+    );
+
+    expect(remaining).toEqual(["/data/a/bc"]);
+  });
+
+  it("holds and clears a path by its normalized form", async () => {
+    const held = await withTracker((problems) =>
+      Effect.gen(function* () {
+        problems.couldNotRemove("/data/./a/../b", failure("/data/b"));
+        const before = yield* reportedPaths(problems);
+        problems.removed("/data/b");
+        return { before, after: yield* reportedPaths(problems) };
+      }),
+    );
+
+    expect(held).toEqual({ before: ["/data/b"], after: [] });
+  });
+
   it("keeps the first `since` and the place of a path that fails again", async () => {
     const [first, second] = await withTracker((problems) =>
       Effect.gen(function* () {
         problems.couldNotRemove("/data/one", failure("/data/one"));
-        const before = yield* problems.current;
+        const before = yield* readReportedProblems(problems);
         yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 5)));
         problems.couldNotRemove("/data/two", failure("/data/two"));
         problems.couldNotRemove("/data/one", new Error("changed"));
-        const after = yield* problems.current;
+        const after = yield* readReportedProblems(problems);
         expect(after[0]?.since).toBe(before[0]?.since);
         return after;
       }),
@@ -247,20 +316,20 @@ describe("clearing a problem", () => {
     const folder = join(root, "stuck");
     mkdirSync(folder);
 
-    const paths = await withTracker((problems) =>
+    const counts = await withTracker((problems) =>
       Effect.gen(function* () {
         problems.couldNotRemove(folder, failure(folder));
         yield* TestClock.adjust(Duration.seconds(60));
-        const whileThere = (yield* problems.current).length;
+        const whileThere = (yield* readReportedProblems(problems)).length;
         rmSync(folder, { recursive: true });
         yield* TestClock.adjust(Duration.seconds(59));
-        const justBefore = (yield* problems.current).length;
+        const justBefore = (yield* readReportedProblems(problems)).length;
         yield* TestClock.adjust(Duration.seconds(1));
-        return { whileThere, justBefore, after: (yield* problems.current).length };
+        return { whileThere, justBefore, after: (yield* readReportedProblems(problems)).length };
       }),
     );
 
-    expect(paths).toEqual({ whileThere: 1, justBefore: 1, after: 0 });
+    expect(counts).toEqual({ whileThere: 1, justBefore: 1, after: 0 });
   });
 
   it.skipIf(isRoot)("does not take a path for gone when it cannot be looked at", async () => {
@@ -275,26 +344,31 @@ describe("clearing a problem", () => {
       Effect.gen(function* () {
         problems.couldNotRemove(folder, failure(folder));
         yield* TestClock.adjust(Duration.seconds(60));
-        return (yield* problems.current).length;
+        return (yield* readReportedProblems(problems)).length;
       }),
     );
 
     expect(held).toBe(1);
   });
 
-  it("holds at most 1,000 problems and keeps the oldest", async () => {
-    const held = await withTracker((problems) =>
-      Effect.gen(function* () {
-        for (let index = 0; index < 1001; index++) {
-          problems.couldNotRemove(`/data/${index}`, failure(`/data/${index}`));
-        }
-        return (yield* problems.current).map((problem) => problem.path);
-      }),
+  it("holds at most 1,000 problems and keeps the oldest, without diagnosing the one it drops", async () => {
+    const logs: Array<string> = [];
+
+    const reported = await withTracker(
+      (problems) =>
+        Effect.gen(function* () {
+          for (let index = 0; index < 1001; index++) {
+            problems.couldNotRemove(`/data/${index}`, failure(`/data/${index}`));
+          }
+          // 981 removed leaves 19 of the first 1,000, and `/data/1000` if it was held.
+          for (let index = 0; index <= 980; index++) problems.removed(`/data/${index}`);
+          return yield* reportedPaths(problems);
+        }),
+      { logs },
     );
 
-    expect(held).toHaveLength(1000);
-    expect(held[0]).toBe("/data/0");
-    expect(held).not.toContain("/data/1000");
+    expect(reported).toEqual(Array.from({ length: 19 }, (_, index) => `/data/${index + 981}`));
+    expect(logs.at(-1)).toContain("already holds 1,000");
   });
 });
 
@@ -356,6 +430,26 @@ describe("reporting the problems", () => {
 
     expect(sent).toEqual([[]]);
   });
+
+  it("leaves out a problem the protocol would refuse, logs it once, and still sends the others", async () => {
+    const tooLong = `/${"a".repeat(5000)}`;
+    const logs: Array<string> = [];
+
+    const sent = await withTracker(
+      (problems) =>
+        Effect.gen(function* () {
+          problems.couldNotRemove(tooLong, new Error("busy"));
+          problems.couldNotRemove("/data/fine", new Error("busy"));
+          const first = yield* readReportedProblems(problems);
+          const second = yield* readReportedProblems(problems);
+          return [first, second].map((report) => report.map((problem) => problem.path));
+        }),
+      { logs },
+    );
+
+    expect(sent).toEqual([["/data/fine"], ["/data/fine"]]);
+    expect(logs.filter((line) => line.startsWith("left the folder"))).toHaveLength(1);
+  });
 });
 
 describe.skipIf(isRoot)("removing the folders of a start", () => {
@@ -369,12 +463,13 @@ describe.skipIf(isRoot)("removing the folders of a start", () => {
     const held = await withTracker((problems) =>
       Effect.gen(function* () {
         removeFolderChildren(problems, start);
-        return (yield* problems.current).map((problem) => problem.path);
+        return (yield* readReportedProblems(problems)).map((problem) => problem.path);
       }),
     );
 
     expect([...held].sort()).toEqual([stuckOne, stuckTwo]);
     expect(existsSync(join(start, "free"))).toBe(false);
+    expect(existsSync(start)).toBe(true);
   });
 
   it("removes the root when every child went, and does nothing for a root that is not there", async () => {
@@ -386,12 +481,62 @@ describe.skipIf(isRoot)("removing the folders of a start", () => {
       Effect.gen(function* () {
         removeFolderChildren(problems, start);
         removeFolderChildren(problems, start);
-        return yield* problems.current;
+        return yield* readReportedProblems(problems);
       }),
     );
 
     expect(held).toEqual([]);
     expect(existsSync(start)).toBe(false);
+  });
+
+  it("removes a root that is a link as one entry, and leaves what the link points to", async () => {
+    const root = createRoot();
+    const target = join(root, "elsewhere");
+    mkdirSync(target);
+    writeFileSync(join(target, "sentinel"), "must survive");
+    const start = join(root, "scratch");
+    symlinkSync(target, start);
+
+    await withTracker((problems) => Effect.sync(() => removeFolderChildren(problems, start)));
+
+    expect(existsSync(join(target, "sentinel"))).toBe(true);
+    expect(existsSync(start)).toBe(false);
+  });
+
+  it("never reaches a nested start folder through a root that is a link", async () => {
+    const root = createRoot();
+    const target = join(root, "elsewhere");
+    mkdirSync(join(target, "sessions", "one"), { recursive: true });
+    writeFileSync(join(target, "sessions", "one", "sentinel"), "must survive");
+    const marks = join(root, "edit-marks");
+    symlinkSync(target, marks);
+
+    await withTracker((problems) =>
+      Effect.sync(() => removeFolderChildren(problems, marks, [join(marks, "sessions")])),
+    );
+
+    expect(existsSync(join(target, "sessions", "one", "sentinel"))).toBe(true);
+    expect(existsSync(marks)).toBe(false);
+  });
+
+  it("skips a nested start folder, and keeps the root while it remains", async () => {
+    const root = createRoot();
+    const marks = join(root, "edit-marks");
+    const sessions = join(marks, "sessions");
+    const stuck = createStuckFolder(sessions, "one");
+    mkdirSync(join(marks, "leftover"));
+
+    const held = await withTracker((problems) =>
+      Effect.gen(function* () {
+        removeFolderChildren(problems, marks, [sessions]);
+        return (yield* readReportedProblems(problems)).map((problem) => problem.path);
+      }),
+    );
+
+    // The folder the runner makes marks folders in is never held, only the stuck one inside it.
+    expect(held).toEqual([stuck]);
+    expect(existsSync(join(marks, "leftover"))).toBe(false);
+    expect(existsSync(sessions)).toBe(true);
   });
 
   it("clears a held child when a later removal of it succeeds", async () => {
@@ -400,11 +545,10 @@ describe.skipIf(isRoot)("removing the folders of a start", () => {
 
     const held = await withTracker((problems) =>
       Effect.gen(function* () {
-        const error = tryRemove(problems, stuck);
-        expect(error).toBeInstanceOf(Error);
+        expect(tryRemove(problems, stuck)).toBeInstanceOf(Error);
         chmodSync(join(stuck, "locked"), 0o700);
         tryRemove(problems, stuck);
-        return yield* problems.current;
+        return yield* readReportedProblems(problems);
       }),
     );
 

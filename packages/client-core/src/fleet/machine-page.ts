@@ -43,10 +43,10 @@ import {
   type SessionCountsByRunner,
   type SessionsDrawing,
 } from "./machine";
+import { describeRunnerProblems, type RunnerProblemBlock } from "./runner-problems";
 import { compareReleaseVersions } from "./versions";
 
 export {
-  describeRunnerProblems,
   type ExitedProblemBlock,
   type FolderAction,
   type FolderProblemRow,
@@ -165,18 +165,14 @@ export interface MachineHead {
 }
 
 /**
- * What a machine's page draws under its head. An online machine shows its room
- * line; a machine that is offline or unreachable shows the banner instead,
- * unless its runner stopped (a Runner Problem of kind `exited`): the page then
- * draws that problem's block in the banner's place, and this draws nothing.
- * The banner would say the machine "has not been heard from" and advise
- * `hercule service start`, which is wrong for the controller's own runner, the
- * only one that can have stopped.
+ * One thing a machine's page draws between its head and its instruments: the
+ * room line, the offline banner, or the blocks of the machine's Runner
+ * Problems.
  */
-export type MachinePageTop =
+export type MachinePageItem =
   | { readonly kind: "room"; readonly line: readonly FleetTextPart[] }
-  | { readonly kind: "away"; readonly banner: OfflineBanner }
-  | { readonly kind: "stopped" };
+  | { readonly kind: "banner"; readonly banner: OfflineBanner }
+  | { readonly kind: "problems"; readonly blocks: readonly RunnerProblemBlock[] };
 
 /**
  * An instrument drawn as a meter: the gauge, and the line under the meter. A
@@ -291,45 +287,80 @@ const describeMachineInstruments = (machine: FleetMachine): MachineInstruments =
   };
 };
 
-/** Everything a machine's page draws above its Software and Settings. */
+/**
+ * Everything a machine's page draws above its Software and Settings.
+ *
+ * The page draws `beforeCapacity` between the head and the Capacity section,
+ * then `capacityTop` at the top of that section, above the instruments, each
+ * item in order. Which item goes where is decided once, by
+ * `describeMachinePage`.
+ */
 export interface MachinePage {
   readonly head: MachineHead;
-  readonly top: MachinePageTop;
+  readonly beforeCapacity: readonly MachinePageItem[];
+  readonly capacityTop: readonly MachinePageItem[];
   readonly instruments: MachineInstruments;
 }
 
-/** Decides what the page draws under the head: the room line, the offline banner, or, for a runner that stopped, nothing. */
-const describePageTop = (
+/**
+ * Decides what the page draws between the head and the instruments, and where.
+ *
+ * - An online machine has its room line, the head's last line, at the top of
+ *   the Capacity section, and its Runner Problem blocks after it.
+ * - A machine that is offline or unreachable has its blocks, then the offline
+ *   banner, before the Capacity section.
+ * - A machine whose runner stopped (a problem of kind `exited`) has its blocks
+ *   and no banner: the exit block takes the banner's place, because the banner
+ *   would say the machine "has not been heard from" and advise `hercule
+ *   service start`, which is wrong for the controller's own runner, the only
+ *   one that can have stopped.
+ */
+const describePageItems = (
   machine: FleetMachine,
-  room: ReturnType<typeof describeRoom>,
+  localRunnerId: string | null,
   timezone: string,
   today: Date,
-): MachinePageTop => {
-  if (room !== null) return { kind: "room", line: room.line };
+): Pick<MachinePage, "beforeCapacity" | "capacityTop"> => {
   const { runner } = machine;
-  if (runner.problems.some((problem) => problem.kind === "exited")) return { kind: "stopped" };
+  const blocks = describeRunnerProblems(runner, localRunnerId, timezone, today);
+  const problems: readonly MachinePageItem[] =
+    blocks.length === 0 ? [] : [{ kind: "problems", blocks }];
+  const room = describeRoom(machine);
+  if (room !== null) {
+    return { beforeCapacity: [], capacityTop: [{ kind: "room", line: room.line }, ...problems] };
+  }
+  const isStopped = runner.problems.some((problem) => problem.kind === "exited");
   return {
-    kind: "away",
-    banner: describeOfflineBanner(runner, machine.openThreads, timezone, today),
+    beforeCapacity: isStopped
+      ? problems
+      : [
+          ...problems,
+          {
+            kind: "banner",
+            banner: describeOfflineBanner(runner, machine.openThreads, timezone, today),
+          },
+        ],
+    capacityTop: [],
   };
 };
 
 /**
- * Builds the head and the room line or banner of the page of `runner`.
- * `counts` holds the session counts of the runners (the runner's own entry is
- * used; none means no sessions). `controllerVersion` is what the runner's
- * version is compared with. Times are worded in `timezone`, relative to
- * `today`.
+ * Builds the head, the room line or banner, the Runner Problem blocks and the
+ * instruments of the page of `runner`. `counts` holds the session counts of
+ * the runners (the runner's own entry is used; none means no sessions).
+ * `controllerVersion` is what the runner's version is compared with, and
+ * `localRunnerId` is the controller's own runner, or `null` when it has none.
+ * Times are worded in `timezone`, relative to `today`.
  */
 export const describeMachinePage = (
   runner: Runner,
   counts: SessionCountsByRunner,
   controllerVersion: string,
+  localRunnerId: string | null,
   timezone: string,
   today: Date,
 ): MachinePage => {
   const machine = buildFleetMachine(runner, counts);
-  const room = describeRoom(machine);
   return {
     head: {
       name: runner.name,
@@ -346,7 +377,7 @@ export const describeMachinePage = (
                 : null,
             },
     },
-    top: describePageTop(machine, room, timezone, today),
+    ...describePageItems(machine, localRunnerId, timezone, today),
     instruments: describeMachineInstruments(machine),
   };
 };

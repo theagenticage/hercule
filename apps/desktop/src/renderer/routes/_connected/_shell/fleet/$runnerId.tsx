@@ -7,7 +7,7 @@ import {
   buildMachineFiveMinuteScope,
   FLEET_HOUR_METRICS_SCOPE,
 } from "@hercule/client-core/metrics-history";
-import { describeMachinePage, describeRunnerProblems } from "@hercule/client-core/machine-page";
+import { describeMachinePage } from "@hercule/client-core/machine-page";
 import { listMachineRunIds } from "@hercule/client-core/machine-work";
 import type { Runner } from "@hercule/contract";
 import { throwScreenNotFound } from "../../../../app/last-screen";
@@ -27,9 +27,8 @@ import {
 import { AddMachineDialog } from "../../../../screens/fleet/add-machine-dialog";
 import { FleetHeader } from "../../../../screens/fleet/fleet-header";
 import { FleetScroll } from "../../../../screens/fleet/fleet-scroll";
-import { MachinePageBanner } from "../../../../screens/fleet/machine-page-banner";
-import { MachinePageHead, MachinePageRoomLine } from "../../../../screens/fleet/machine-page-head";
-import { MachinePageProblems } from "../../../../screens/fleet/machine-page-problems";
+import { MachinePageHead } from "../../../../screens/fleet/machine-page-head";
+import { MachinePageItems } from "../../../../screens/fleet/machine-page-items";
 import { MachinePageInstruments } from "../../../../screens/fleet/machine-page-instruments";
 import { useFleetToday } from "../../../../screens/fleet/use-fleet-today";
 import { useSectionInView } from "../../../../screens/fleet/use-section-in-view";
@@ -71,9 +70,10 @@ const SECTIONS = [
 ];
 
 /**
- * One machine's page (spec 17 §Fleet, A machine's page): its head and room
- * line, or the banner of a machine that is away, with the blocks of its Runner
- * Problems after the room line or before the banner, then its instruments, the
+ * One machine's page (spec 17 §Fleet, A machine's page): its head, then what
+ * `describeMachinePage` puts before and at the top of the Capacity section
+ * (the room line, or the banner of a machine that is away, and the blocks of
+ * its Runner Problems), then its instruments, the
  * work running on it, its Storage, its Software, its Recent activity and its
  * Settings. Its loader reads everything the page draws before it renders, as
  * the Fleet page's does (`fleet/index.tsx`), including the machine's
@@ -184,10 +184,10 @@ function MachineFrame({ runner }: { readonly runner: Runner }): JSX.Element {
     runner,
     sessionCounts,
     controllerRecord.version,
+    controllerRecord.localRunnerId,
     timezone,
     today,
   );
-  const problems = describeRunnerProblems(runner, controllerRecord.localRunnerId, timezone, today);
   const graphs = describeMachineGraphs(runner, fiveMinutes);
 
   return (
@@ -205,17 +205,11 @@ function MachineFrame({ runner }: { readonly runner: Runner }): JSX.Element {
       <FleetScroll scrollRef={scrollRef}>
         <div className="machine-page">
           <MachinePageHead runnerId={runner.id} head={page.head} />
-          {/* The room line belongs to the head, so on an online machine the blocks follow it, in the
-              capacity section. Otherwise they come first and the offline banner, if any, after them. */}
-          {page.top.kind !== "room" && <MachinePageProblems blocks={problems} />}
-          {page.top.kind === "away" && (
-            <MachinePageBanner banner={page.top.banner} onRetire={() => setRetiring(true)} />
-          )}
+          <MachinePageItems items={page.beforeCapacity} onRetire={() => setRetiring(true)} />
           {/* The section has no visible heading: the room line and the numbers
               need none. Its label names it for the jump link and for screen readers. */}
           <section id={MACHINE_CAPACITY_ID} className="machine-page-capacity" aria-label="Capacity">
-            {page.top.kind === "room" && <MachinePageRoomLine line={page.top.line} />}
-            {page.top.kind === "room" && <MachinePageProblems blocks={problems} />}
+            <MachinePageItems items={page.capacityTop} onRetire={() => setRetiring(true)} />
             <MachinePageInstruments instruments={page.instruments} graphs={graphs} />
           </section>
           <MachineRunningHere

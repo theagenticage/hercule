@@ -18,8 +18,10 @@ import {
   HarnessAccount,
   HarnessCredential,
   HarnessHome,
+  HERCULE_ID_PATTERN,
   ModelArgument,
   ProviderAccountId,
+  RECORDED_FOLDER_NAME_PATTERN,
   MAX_FACT_ITEMS,
   MAX_FACT_LENGTH,
   MAX_MESSAGE_LENGTH,
@@ -96,8 +98,10 @@ export {
   HarnessAccount,
   HarnessCredential,
   HarnessHome,
+  HERCULE_ID_PATTERN,
   ModelArgument,
   ProviderAccountId,
+  RECORDED_FOLDER_NAME_PATTERN,
   MAX_FACT_ITEMS,
   MAX_FACT_LENGTH,
   MAX_MESSAGE_LENGTH,
@@ -401,6 +405,13 @@ export const JoinAnswer = Schema.Struct({
 export type JoinAnswer = Schema.Schema.Type<typeof JoinAnswer>;
 
 /**
+ * The most characters of the message a stopped local runner leaves for its
+ * controller (the `failed` line) and of the exit problem the controller records
+ * from it. A `failed` line is therefore at most about one kilobyte.
+ */
+export const MAX_RUNNER_FAILURE_LENGTH = 1000;
+
+/**
  * The first line a runner started by a controller writes to its stdout: the id
  * it already holds, or a request to be enrolled. No stored record tells the
  * controller which runner is the local one, and `runner.json` belongs to the
@@ -416,7 +427,9 @@ export type JoinAnswer = Schema.Schema.Type<typeof JoinAnswer>;
 export const LocalAnnouncement = Schema.Union([
   Schema.Struct({ runnerId: Fact }),
   Schema.Struct({ join: Schema.Literal(true) }),
-  Schema.Struct({ failed: Schema.String.check(Schema.isBetweenLength(1, 1000)) }),
+  Schema.Struct({
+    failed: Schema.String.check(Schema.isBetweenLength(1, MAX_RUNNER_FAILURE_LENGTH)),
+  }),
 ]);
 
 export type LocalAnnouncement = Schema.Schema.Type<typeof LocalAnnouncement>;

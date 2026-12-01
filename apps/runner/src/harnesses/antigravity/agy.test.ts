@@ -7,6 +7,7 @@
  * the worker logs the way `agy` does. The real `agy` is never started.
  */
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -23,6 +24,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
@@ -39,7 +41,7 @@ import {
 } from "@hercule/protocol";
 import { ANTIGRAVITY_VERSION } from "@hercule/home/version";
 import type { AdapterError, ModelDescriptor } from "@hercule/protocol";
-import { unobservedFolderProblems } from "../../folder-problems";
+import { unobservedFolderProblems } from "../../folder-problems.testing";
 import { makeRecordedFolders, sweepRecordedFolders } from "../../recorded-folders";
 import type { Run } from "../process";
 import { cleanupHomes, createScratchHome, settle, waitUntil } from "../testing";
@@ -942,6 +944,49 @@ describe("closing the scope", () => {
     expect(listLogFolders(home)).toEqual([]);
     expect(await Effect.runPromise(signedIn.connection.awaitClosed)).toBeInstanceOf(AcpError);
   });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "logs a record that cannot be removed with its folder, and still removes the folder",
+    async () => {
+      const { home, fake } = setUp();
+      const recordsDir = createScratchHome("agy-records");
+      const ctx = {
+        ...buildContext(home),
+        recordedFolders: makeRecordedFolders(recordsDir, OWNER, unobservedFolderProblems),
+      };
+      const scope = Effect.runSync(Scope.make());
+      await Effect.runPromise(
+        Effect.provideService(
+          openSignedInAgy(fake.spawn, ctx, BINARY, {
+            cwd: createScratchHome("agy-work"),
+            handlers: NO_HANDLERS,
+            purpose: { kind: "probe" },
+          }),
+          Scope.Scope,
+          scope,
+        ),
+      );
+      const warnings: Array<string> = [];
+      const logger = Logger.make<unknown, void>((options) => {
+        if (options.logLevel === "Warn") warnings.push(String(options.message));
+      });
+
+      // The record's folder cannot be changed, so removing a record fails.
+      chmodSync(recordsDir, 0o500);
+      try {
+        await Effect.runPromise(
+          Scope.close(scope, Exit.void).pipe(Effect.provide(Logger.layer([logger]))),
+        );
+      } finally {
+        chmodSync(recordsDir, 0o700);
+      }
+
+      expect(listLogFolders(home)).toEqual([]);
+      expect(
+        warnings.filter((line) => line.includes("could not remove the record of")),
+      ).toHaveLength(2);
+    },
+  );
 
   it("leaves the log folder and the temporary folder of a crashed runner for the next start to remove, and nothing else", async () => {
     const { home, fake } = setUp();

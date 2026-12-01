@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { unobservedFolderProblems } from "../../folder-problems";
+import { unobservedFolderProblems } from "../../folder-problems.testing";
 import { makeRecordedFolders, sweepRecordedFolders } from "../../recorded-folders";
 import { unrecordedFolders } from "../../recorded-folders.testing";
 import { createAgentFolder, makeModelFilesBuilder, removeAgentFolder } from "./agent-folder";

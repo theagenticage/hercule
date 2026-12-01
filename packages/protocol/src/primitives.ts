@@ -52,6 +52,22 @@ export const Message = Schema.String.check(Schema.isMaxLength(MAX_MESSAGE_LENGTH
 /** A name, a version or a path a peer reports about itself, and never a document. */
 export const Fact = Schema.String.check(Schema.isBetweenLength(1, MAX_FACT_LENGTH));
 
+/**
+ * What every Hercule id looks like: a canonical lowercase UUIDv7. The public
+ * contract's `Id` uses this pattern, and the folders a runner names after a
+ * session carry such an id.
+ */
+export const HERCULE_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * The name of a folder a harness adapter makes through the runner's recorded
+ * folders: a prefix that starts with `hercule-`, and six hex characters. Six
+ * characters, because a folder the agent's programs make Unix sockets in has to
+ * keep its path short.
+ */
+export const RECORDED_FOLDER_NAME_PATTERN = /^hercule-[a-z-]+-[0-9a-f]{6}$/;
+
 /** A size in bytes: a whole number, never negative. */
 export const Bytes = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 

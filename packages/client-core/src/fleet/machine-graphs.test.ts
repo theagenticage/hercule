@@ -226,6 +226,7 @@ describe("describeMachineGraphs unavailable graphs", () => {
       runner,
       {},
       "0.4.2",
+      null,
       "UTC",
       new Date("2026-11-03T12:00:00.000Z"),
     );

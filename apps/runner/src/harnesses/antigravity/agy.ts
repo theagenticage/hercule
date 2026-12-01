@@ -35,7 +35,7 @@ import {
   buildHarnessNotInstalled,
   buildStartFailure,
 } from "../adapter-error-builders";
-import type { RecordedFolders } from "../../recorded-folders";
+import { RecordNotRemoved, type RecordedFolders } from "../../recorded-folders";
 import type { HarnessRunnerContext } from "../index";
 import type { LoginCommand } from "../login";
 import { isExecutableNotFound, stopChild } from "../process";
@@ -361,8 +361,16 @@ const makeScopedFolder = (
     }),
     // A folder that cannot be removed is reported to the runner's
     // `FolderProblems` by `remove`, which logs it. Its record stays, so the
-    // runner tries again when it starts.
-    (folder) => Effect.try(() => recordedFolders.remove(folder)).pipe(Effect.ignore),
+    // runner tries again when it starts. A record that cannot be removed is
+    // not a folder problem, so it is logged here.
+    (folder) =>
+      Effect.try(() => recordedFolders.remove(folder)).pipe(
+        Effect.catch((error) =>
+          error.cause instanceof RecordNotRemoved
+            ? Effect.logWarning(`${ANTIGRAVITY_NAME}: ${error.cause.message}`)
+            : Effect.void,
+        ),
+      ),
   );
 
 /**

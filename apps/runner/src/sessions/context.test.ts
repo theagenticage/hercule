@@ -10,7 +10,8 @@ import { makeTestWorkspaces } from "../workspaces/testing";
  * - a credential that reaches the environment before the adapter puts it
  *   there.
  */
-import { makeFolderProblems, unobservedFolderProblems } from "../folder-problems";
+import { makeFolderProblems } from "../folder-problems";
+import { readReportedProblems, unobservedFolderProblems } from "../folder-problems.testing";
 import { unrecordedFolders } from "../recorded-folders.testing";
 import {
   chmodSync,
@@ -253,7 +254,7 @@ describe.skipIf(process.getuid?.() === 0)("a session folder the runner cannot re
           Effect.gen(function* () {
             const folderProblems = yield* makeFolderProblems();
             yield* removeSessionDirectory(folderProblems, stuck);
-            return (yield* folderProblems.current).map((problem) => problem.path);
+            return (yield* readReportedProblems(folderProblems)).map((problem) => problem.path);
           }),
         ),
       );
@@ -275,12 +276,19 @@ describe.skipIf(process.getuid?.() === 0)("a session folder the runner cannot re
           const failed = yield* Effect.result(
             resolveSessionContext(buildSessionStart(), { ...machine, folderProblems }, "claude"),
           );
-          const whileStuck = (yield* folderProblems.current).map((problem) => problem.path);
+          const whileStuck = (yield* readReportedProblems(folderProblems)).map(
+            (problem) => problem.path,
+          );
           chmodSync(join(stuck, "locked"), 0o700);
           const retried = yield* Effect.result(
             resolveSessionContext(buildSessionStart(), { ...machine, folderProblems }, "claude"),
           );
-          return { failed, whileStuck, retried, after: yield* folderProblems.current };
+          return {
+            failed,
+            whileStuck,
+            retried,
+            after: yield* readReportedProblems(folderProblems),
+          };
         }),
       ),
     );
@@ -290,6 +298,30 @@ describe.skipIf(process.getuid?.() === 0)("a session folder the runner cannot re
     expect(outcome.whileStuck).toEqual([stuck]);
     expect(outcome.retried._tag).toBe("Success");
     expect(outcome.after).toEqual([]);
+  });
+
+  it("drops the problem of an attachments folder the next start of the session takes over", async () => {
+    const machine = buildMachine();
+    const attachments = join(machine.attachmentsDir, SESSION);
+    mkdirSync(attachments, { recursive: true });
+
+    const held = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const folderProblems = yield* makeFolderProblems();
+          // A teardown that failed to remove the folder held it.
+          folderProblems.couldNotRemove(attachments, new Error("busy"));
+          const started = yield* Effect.result(
+            resolveSessionContext(buildSessionStart(), { ...machine, folderProblems }, "claude"),
+          );
+          expect(started._tag).toBe("Success");
+          return yield* readReportedProblems(folderProblems);
+        }),
+      ),
+    );
+
+    // The folder is in use again, so it is not one for the user to remove.
+    expect(held).toEqual([]);
   });
 });
 

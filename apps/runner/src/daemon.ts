@@ -20,7 +20,7 @@ import {
 } from "./credentials";
 import { makeAttachmentCache, makeAttachmentUploader } from "./attachments";
 import { makeDiskMeasurements, makeFolderMeasurer } from "./disk-usage";
-import { openFileClock } from "./edit-marks";
+import { buildSessionMarksRoot, openFileClock } from "./edit-marks";
 import { makeFolderProblems, removeFolderChildren } from "./folder-problems";
 import { makeRecordedFolders, sweepRecordedFolders } from "./recorded-folders";
 import { serveIdentity } from "./identity";
@@ -70,7 +70,9 @@ const validateControllerUrl = (
   return Effect.fail(
     new NotEnrolled({
       message:
-        `controllerUrl in ${locateRunnerFile(home)} ${wrong}: ${controllerUrl}. ` +
+        // The URL is not echoed: a hand-edited one can hold a password or a token,
+        // and this message reaches the log and the local runner's controller.
+        `controllerUrl in ${locateRunnerFile(home)} ${wrong}. ` +
         "Run `hercule runner set-controller <controller-url>` to point this machine at a valid controller URL.",
     }),
   );
@@ -206,7 +208,6 @@ export const runDaemon = (
       // The folders this runner could not remove. Every place that removes
       // folders tells it the outcome, and each connection reports its list.
       const folderProblems = yield* makeFolderProblems();
-      sessions.observeFolderProblems(folderProblems);
       const recordedFolders = makeRecordedFolders(recordedFoldersDir, socketPath, folderProblems);
       // The runner's own git gets its credentials the same way a session's git
       // does: through this socket, with nothing written to disk.
@@ -264,9 +265,16 @@ export const runDaemon = (
       // root) is found, and each is reported with its path and the reason
       // (`removeFolderChildren`). None stops the start: leftovers are
       // cleanup, not a precondition.
-      for (const leftovers of [scratchDir, attachmentsDir, editMarksDir, sessionSkillsDir]) {
-        removeFolderChildren(folderProblems, leftovers);
-      }
+      //
+      // The runner makes folders inside `edit-marks/sessions` while it runs,
+      // so that folder is wiped child by child on its own, inside the wipe of
+      // `edit-marks`, which then leaves it alone. The other three hold one unrelated
+      // folder per session, with nothing the runner makes things in.
+      const sessionMarksRoot = buildSessionMarksRoot(editMarksDir);
+      removeFolderChildren(folderProblems, scratchDir);
+      removeFolderChildren(folderProblems, attachmentsDir);
+      removeFolderChildren(folderProblems, editMarksDir, [sessionMarksRoot]);
+      removeFolderChildren(folderProblems, sessionSkillsDir);
       // The folders harness processes had when the last run ended. They are in
       // the machine's temp directory and the Harness Homes, so they are found
       // through the record the adapters keep, never by name.
@@ -289,6 +297,9 @@ export const runDaemon = (
             message: `could not open the file clock at ${fileClockPath}: ${error instanceof Error ? error.message : String(error)}`,
           }),
       });
+      // The wipe above may have failed on the clock's file of the last run,
+      // and opening it took the file into use again.
+      folderProblems.reused(fileClockPath);
       // Install, once per start, the link and skill every session on this
       // machine uses to call Hercule. Doing it at every start means an upgraded
       // binary replaces the previous build's symlink and skill text

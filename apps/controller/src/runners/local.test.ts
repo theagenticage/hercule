@@ -13,7 +13,7 @@
  * - the stdout and stdin handshake;
  * - the first boot's join token and the join that follows;
  * - that the second boot sends no token;
- * - that an unreadable first line stops the boot;
+ * - that an unreadable first line stops the boot, and a first spawn that fails does not;
  * - the restart schedule and the crash-loop record;
  * - what a stop does to a child that exits on SIGTERM, and to one that does
  *   not.
@@ -756,6 +756,26 @@ describe("recording why the local runner stopped", () => {
     expect(spawns).toBeGreaterThanOrEqual(2);
   }, 30_000);
 
+  it("starts again after the first spawn fails, and the failure does not stop the boot", async () => {
+    const home = createTemporaryHome();
+    const port = await findFreePort();
+    const runnerId = Bun.randomUUIDv7();
+    // The script is not there yet, so the first spawn fails.
+    const script = join(home, "late-local-runner.sh");
+
+    const problems = await bootAndHold(home, port, { ...FAST, command: [script] }, () =>
+      Effect.gen(function* () {
+        yield* insertRunnerRow(runnerId);
+        writeFileSync(script, `#!/bin/sh\necho '${JSON.stringify({ runnerId })}'\nexit 3\n`, {
+          mode: 0o755,
+        });
+        return yield* waitForProblems(runnerId, (found) => found.length > 0);
+      }),
+    );
+
+    expect(withoutTimes(problems)).toEqual([{ kind: "exited", error: "It exited with code 3." }]);
+  }, 30_000);
+
   it("records a start that fails, and starts again after the backoff", async () => {
     const home = createTemporaryHome();
     const port = await findFreePort();
@@ -775,7 +795,11 @@ describe("recording why the local runner stopped", () => {
         yield* waitForProblems(runnerId, (found) => found.length > 0);
         rmSync(script);
         const failedStart = yield* waitForProblems(runnerId, (found) =>
-          found.some((problem) => problem.kind === "exited" && problem.error.includes("ENOENT")),
+          found.some(
+            (problem) =>
+              problem.kind === "exited" &&
+              problem.error === "It could not be started. The controller's log has more.",
+          ),
         );
         writeScript();
         // The child runs again: the exit it ends with replaces the spawn failure.
@@ -959,6 +983,30 @@ describe("reading the child's stdout", () => {
   it("forwards a final line that has no line break", async () => {
     const result = await readChunks([`${KNOWN}\nlog one\nlast words`]);
     expect(result.forwarded).toBe("log one\nlast words");
+  });
+
+  it("passes on a line that has not ended after 4 KB, so a child that never ends a line costs no memory", async () => {
+    const stdout = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        const encoder = new TextEncoder();
+        controller.enqueue(encoder.encode(`${KNOWN}\n`));
+        for (let chunk = 0; chunk < 3; chunk++)
+          controller.enqueue(encoder.encode("x".repeat(5000)));
+        controller.close();
+      },
+    });
+    const pieces: Array<number> = [];
+
+    await Effect.runPromise(
+      Effect.flatMap(makeChildAnnouncements, (announcements) =>
+        readChildOutput(stdout, announcements, (text) => {
+          pieces.push(text.length);
+        }),
+      ),
+    );
+
+    // Each 5,000 characters went on as they came, rather than as one piece at the end.
+    expect(pieces).toEqual([5000, 5000, 5000]);
   });
 
   it("returns the first line even when it is not an announcement", async () => {
