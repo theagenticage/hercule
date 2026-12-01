@@ -48,23 +48,13 @@ import { join } from "node:path";
 import { Effect, Scope, Exit } from "effect";
 import { makeWorkspaces } from "./apps/runner/src/workspaces/index.ts";
 import { resolveSessionContext } from "./apps/runner/src/sessions/context.ts";
-import { openFileClock } from "./apps/runner/src/edit-marks/index.ts";
-import { makeAttachmentCache, makeAttachmentUploader } from "./apps/runner/src/attachments/index.ts";
+import { buildFixtureMachine } from "./apps/runner/src/sessions/machine.testing.ts";
 import { PROTOCOL_VERSION, WORKSPACE_LIFECYCLE_CAPABILITY } from "./packages/protocol/src/index.ts";
 const options = JSON.parse(process.env.WORKSPACE_JOURNEY_RUNNER);
 const scope = Effect.runSync(Scope.make());
 const workspaces = Effect.runSync(makeWorkspaces({ storageDir: options.home, gitEnv: options.gitEnv }).pipe(Scope.provide(scope)));
 process.once("SIGTERM", async () => { await Effect.runPromise(Scope.close(scope, Exit.void)); process.exit(0); });
-const machine = {
-  storageDir: options.home, scratchDir: join(options.home, "scratch"),
-  attachmentsDir: join(options.home, "attachments"),
-  editMarksDir: join(options.home, "edit-marks"), fileClock: openFileClock(join(options.home, "edit-marks", "clock")),
-  attachments: makeAttachmentCache({ controllerUrl: options.url, credential: options.credential }),
-  attachmentUploader: makeAttachmentUploader({ controllerUrl: options.url, credential: options.credential }),
-  binDir: join(options.home, "bin"), herculeTool: { skill: "# fixture", claudePluginDir: join(options.home, "plugin") },
-  controllerUrl: options.url, baseEnv: { PATH: process.env.PATH }, findBinary: () => "/fixture/never-executed",
-  workspaces, socketPath: join(options.home, "credentials.sock"),
-};
+const machine = buildFixtureMachine({ home: options.home, controllerUrl: options.url, credential: options.credential, workspaces });
 const sessions = new Map();
 let socket;
 const send = (frame) => socket.send(JSON.stringify(frame));
