@@ -9,7 +9,6 @@
 import {
   appendFileSync,
   cpSync,
-  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -17,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -957,34 +956,27 @@ describe("a token that agy streams in pieces", () => {
 });
 
 describe("the temporary folder of a process", () => {
-  it("is private, directly in the system's temporary folder, the process's TMPDIR, and removed when the session ends", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        yield* h.start();
-        const folder = h.fake.spawns[0]?.env["TMPDIR"];
+  it("is the runner's own, so a file the agent wrote there is still there for the next process of the thread", () => {
+    // Stands in for the runner's own temporary folder.
+    const runnerTemp = createScratchHome("agy-runner-tmp");
+    return run(
+      (h) =>
+        Effect.gen(function* () {
+          yield* h.start();
+          const first = h.fake.spawns[0]?.env["TMPDIR"];
+          expect(first).toBe(runnerTemp);
+          writeFileSync(join(first!, "note.txt"), "4817");
 
-        expect(dirname(folder!)).toBe(tmpdir());
-        expect(basename(folder!).startsWith("hercule-agy-")).toBe(true);
-        expect(lstatSync(folder!).mode & 0o777).toBe(0o700);
+          yield* h.adapter.stopSession(SESSION, "stopped");
+          yield* h.start();
 
-        yield* h.adapter.stopSession(SESSION, "stopped");
-        expect(() => lstatSync(folder!)).toThrow();
-      }),
-    ));
-
-  it("is new for every process", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        yield* h.start();
-        yield* h.adapter.stopSession(SESSION, "stopped");
-        yield* h.start();
-
-        const [first, second] = h.fake.spawns.map((spawned) => spawned.env["TMPDIR"]);
-        expect(first).toBeDefined();
-        expect(second).toBeDefined();
-        expect(first).not.toBe(second);
-      }),
-    ));
+          const second = h.fake.spawns[1]?.env["TMPDIR"];
+          expect(second).toBe(runnerTemp);
+          expect(readFileSync(join(second!, "note.txt"), "utf8")).toBe("4817");
+        }),
+      { env: { PATH: "/usr/bin", HERCULE_TOKEN: TEST_SESSION_TOKEN, TMPDIR: runnerTemp } },
+    );
+  });
 });
 
 describe("the model and level of a start", () => {

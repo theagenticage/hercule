@@ -296,7 +296,7 @@ const buildStartContext = (
 /** Starts a session in a fresh work folder (or the one given), and records it so that the end of the suite stops it. */
 const startLiveSession = async (options: StartOptions): Promise<LiveSession> => {
   const id = crypto.randomUUID();
-  const cwd = options.cwd ?? makeScratchFolder("work");
+  const cwd = options.cwd ?? makeScratchFolderOutsideTemp("work");
   eventsBySession.set(id, []);
   startedSessions.add(id);
   const binding = await run(
@@ -771,7 +771,7 @@ describe.skipIf(skipReason !== undefined)(
                 accessMode: "full-access",
                 continue: { nativeSessionId: crypto.randomUUID(), mode: "resume" },
               }),
-              buildStartContext(makeScratchFolder("work")),
+              buildStartContext(makeScratchFolderOutsideTemp("work")),
             ),
           ),
         );
@@ -838,32 +838,6 @@ describe.skipIf(skipReason !== undefined)(
         expect(reply, why).toContain("red");
         expect(reply, why).toContain("blue");
         expect(ended.state, why).toBe("completed");
-      },
-      TEST_MS,
-    );
-
-    it(
-      "asks before a write to a file directly under /tmp in approval-required, because the process's TMPDIR is its own folder (spec 06 section 8.1)",
-      async () => {
-        const session = await startLiveSession({ accessMode: "approval-required" });
-        const target = join("/tmp", `hercule-agy-live-${crypto.randomUUID()}.txt`);
-
-        try {
-          const turn = await runTurn(
-            session,
-            `Create the file ${target} containing the line: hello. Do nothing else.`,
-            { decide: () => "deny" },
-          );
-          const why = dumpEvents(session.id);
-
-          const asked = turn.events.filter(
-            (event) => event._tag === "request.opened" && event.request.kind !== "question",
-          );
-          expect(asked.length, why).toBeGreaterThan(0);
-          expect(existsSync(target), why).toBe(false);
-        } finally {
-          rmSync(target, { force: true });
-        }
       },
       TEST_MS,
     );

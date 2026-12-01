@@ -139,6 +139,7 @@ describe("how the process is started", () => {
     PATH: "/usr/bin",
     HOME: "/home/runner",
     HERCULE_RUNNER: "runner-1",
+    TMPDIR: "/var/folders/runner/T",
     GEMINI_API_KEY: "key",
     GOOGLE_APPLICATION_CREDENTIALS: "/etc/google.json",
     GOOGLE_CLOUD_PROJECT: "project",
@@ -151,6 +152,7 @@ describe("how the process is started", () => {
     PATH: "/usr/bin",
     HOME: "/home/runner",
     HERCULE_RUNNER: "runner-1",
+    TMPDIR: "/var/folders/runner/T",
     SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   };
@@ -179,7 +181,7 @@ describe("how the process is started", () => {
     expect(spawned.cwd).toBe(cwd);
   });
 
-  it("gives the sign-in, the version command and a session the same environment: the runner's own agy settings and credentials dropped, the two variables set, and a TMPDIR of its own only for the process that runs tools", async () => {
+  it("gives the sign-in, the version command and a session the same environment: the runner's own agy settings and credentials dropped, the two variables set, and the runner's own TMPDIR also for the process that runs tools", async () => {
     const { home, fake } = setUp();
     const ctx = buildContext(home, BINARY, RUNNER_ENV);
     const versionEnvs: Array<Readonly<Record<string, string | undefined>>> = [];
@@ -200,8 +202,7 @@ describe("how the process is started", () => {
     await Effect.runPromise(readAgyVersion(run, ctx, BINARY));
     const login = buildLoginCommand(ctx, BINARY);
 
-    const { TMPDIR, HERCULE_AGY_HOOK_RULES, ...sessionEnv } = fake.spawns[0]!.env;
-    expect(TMPDIR).toContain("hercule-agy-");
+    const { HERCULE_AGY_HOOK_RULES, ...sessionEnv } = fake.spawns[0]!.env;
     expect(HERCULE_AGY_HOOK_RULES).toBeDefined();
     expect(sessionEnv).toEqual(AGY_ENV);
     expect(versionEnvs).toEqual([AGY_ENV]);
@@ -939,7 +940,7 @@ describe("closing the scope", () => {
     expect(await Effect.runPromise(signedIn.connection.awaitClosed)).toBeInstanceOf(AcpError);
   });
 
-  it("leaves the log folder and the temporary folder of a crashed runner for the next start to remove, and nothing else", async () => {
+  it("leaves the log folder of a crashed runner for the next start to remove, and nothing else", async () => {
     const { home, fake } = setUp();
     const recordsDir = createScratchHome("agy-records");
     const ctx = { ...buildContext(home), recordedFolders: makeRecordedFolders(recordsDir, OWNER) };
@@ -958,18 +959,15 @@ describe("closing the scope", () => {
         scope,
       ),
     );
-    const tempFolder = fake.spawns[0]!.env["TMPDIR"]!;
     const logFolder = join(
       home,
       listLogFolders(home).find((name) => name !== "hercule-log-someoneelse")!,
     );
-    expect(existsSync(tempFolder)).toBe(true);
-    expect(readdirSync(recordsDir)).toHaveLength(2);
+    expect(readdirSync(recordsDir)).toHaveLength(1);
 
     // The runner crashes here: its scope never closes. The next start sweeps.
     await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER));
 
-    expect(existsSync(tempFolder)).toBe(false);
     expect(existsSync(logFolder)).toBe(false);
     expect(existsSync(strangerLog)).toBe(true);
     expect(readdirSync(recordsDir)).toEqual([]);
