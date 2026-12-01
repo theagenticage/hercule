@@ -414,6 +414,7 @@ export { listUrgentSignals, type UrgentSignal } from "./urgent-signals";
 export { describeIgnoreRuleCatches, listPluginIgnoreRules } from "./ignore-rules";
 export { describeRefusalReason } from "./plugin-refusal";
 export { describeCapacity, listQueuedSessions, RUNNING_STATUSES } from "./runner-capacity";
+export { runnerNeedsAttention } from "./runner-attention";
 export {
   listProviderAccountHarnessChoices,
   type ProviderAccountHarnessChoice,

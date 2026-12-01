@@ -93,7 +93,12 @@ export function MachineCard({
           <MachineIcon kind={machine.kind} size={16} />
         </span>
         <span className="fleet-card-title">
-          <OpenMachine runnerId={runnerId} name={machine.name} onOpen={onOpen} />
+          <OpenMachine
+            runnerId={runnerId}
+            name={machine.name}
+            hasProblem={machine.hasProblem}
+            onOpen={onOpen}
+          />
           <span className="fleet-card-state">
             <StatusDot status={status} />
             {status.label}

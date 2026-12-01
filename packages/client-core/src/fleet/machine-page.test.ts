@@ -235,6 +235,39 @@ describe("describeMachinePage top", () => {
     },
   );
 
+  describe("a runner that stopped", () => {
+    const EXITED: Runner["problems"] = [
+      {
+        kind: "exited",
+        since: "2026-11-02T09:12:00.000Z",
+        error: "Could not listen on port 4939.",
+      },
+    ];
+    const FOLDER: Runner["problems"] = [
+      {
+        kind: "folderNotRemoved",
+        since: "2026-11-02T09:00:00.000Z",
+        path: "/home/mara/.hercule/runner/scratch/01a1c4f9",
+        reason: "It holds folders owned by root, such as bin/Debug.",
+        fix: null,
+      },
+    ];
+
+    it("draws no offline banner and no room line, because its problem block takes the banner's place", () => {
+      expect(describePage({ connectivity: "offline", problems: EXITED }).top).toEqual({
+        kind: "stopped",
+      });
+    });
+
+    it("keeps the banner when only a folder could not be removed", () => {
+      expect(describePage({ connectivity: "offline", problems: FOLDER }).top.kind).toBe("away");
+    });
+
+    it("keeps the room line of a machine that is online, whatever it still records", () => {
+      expect(describePage({ problems: EXITED }).top.kind).toBe("room");
+    });
+  });
+
   it("words the spec's banner, with the time the runner was last heard from", () => {
     expect(readBanner(banner({}, 3))).toBe(
       "atlas has not been heard from since 09:12. It may be asleep, off the network, or without power. Its 3 threads can carry on once it is back, and work waiting for it starts then. If it does not come back by itself, start Hercule on it again: hercule service start. What you see below is from 09:12.",

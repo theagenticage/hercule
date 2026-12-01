@@ -45,6 +45,15 @@ import {
 } from "./machine";
 import { compareReleaseVersions } from "./versions";
 
+export {
+  describeRunnerProblems,
+  type ExitedProblemBlock,
+  type FolderAction,
+  type FolderProblemRow,
+  type FolderProblemsBlock,
+  type RunnerProblemBlock,
+} from "./runner-problems";
+
 /**
  * Checks whether the runner runs an older release than its controller, which
  * is when a runner can be updated to the controller's version.
@@ -157,11 +166,17 @@ export interface MachineHead {
 
 /**
  * What a machine's page draws under its head. An online machine shows its room
- * line; a machine that is offline or unreachable shows the banner instead.
+ * line; a machine that is offline or unreachable shows the banner instead,
+ * unless its runner stopped (a Runner Problem of kind `exited`): the page then
+ * draws that problem's block in the banner's place, and this draws nothing.
+ * The banner would say the machine "has not been heard from" and advise
+ * `hercule service start`, which is wrong for the controller's own runner, the
+ * only one that can have stopped.
  */
 export type MachinePageTop =
   | { readonly kind: "room"; readonly line: readonly FleetTextPart[] }
-  | { readonly kind: "away"; readonly banner: OfflineBanner };
+  | { readonly kind: "away"; readonly banner: OfflineBanner }
+  | { readonly kind: "stopped" };
 
 /**
  * An instrument drawn as a meter: the gauge, and the line under the meter. A
@@ -283,6 +298,22 @@ export interface MachinePage {
   readonly instruments: MachineInstruments;
 }
 
+/** Decides what the page draws under the head: the room line, the offline banner, or, for a runner that stopped, nothing. */
+const describePageTop = (
+  machine: FleetMachine,
+  room: ReturnType<typeof describeRoom>,
+  timezone: string,
+  today: Date,
+): MachinePageTop => {
+  if (room !== null) return { kind: "room", line: room.line };
+  const { runner } = machine;
+  if (runner.problems.some((problem) => problem.kind === "exited")) return { kind: "stopped" };
+  return {
+    kind: "away",
+    banner: describeOfflineBanner(runner, machine.openThreads, timezone, today),
+  };
+};
+
 /**
  * Builds the head and the room line or banner of the page of `runner`.
  * `counts` holds the session counts of the runners (the runner's own entry is
@@ -315,13 +346,7 @@ export const describeMachinePage = (
                 : null,
             },
     },
-    top:
-      room === null
-        ? {
-            kind: "away",
-            banner: describeOfflineBanner(runner, machine.openThreads, timezone, today),
-          }
-        : { kind: "room", line: room.line },
+    top: describePageTop(machine, room, timezone, today),
     instruments: describeMachineInstruments(machine),
   };
 };

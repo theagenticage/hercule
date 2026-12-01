@@ -185,6 +185,19 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       { selector: ".fleet-sessions i.is-run", kind: "mark" },
       { selector: ".fleet-sessions i.is-wait", kind: "mark" },
       { selector: ".fleet-meter i", kind: "mark" },
+      // The red dot after the name of the machine with a Runner Problem, and the one on the
+      // sidebar's Fleet row.
+      { selector: ".fleet-open-line > .dot", kind: "mark" },
+      { selector: ".nav-row .dot", kind: "mark" },
+    ],
+  },
+  {
+    name: "fleet-list",
+    path: "fleet.html?view=list",
+    contentSelector: ".fleet-list .fleet-row",
+    nonTextParts: [
+      { selector: ".fleet-open-line > .dot", kind: "mark" },
+      { selector: ".nav-row .dot", kind: "mark" },
     ],
   },
   {
@@ -203,6 +216,15 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       // across a graph cannot do (three of the four lines and the waiting band
       // fail it).
     ],
+  },
+  // The page of the controller's own machine after its runner stopped: the exit's block, which takes
+  // the offline banner's place, and the two folders it could not remove, one with a command to copy
+  // and one to remove by hand.
+  {
+    name: "machine-problems",
+    path: "fleet.html?machine=beelink&stopped",
+    contentSelector: ".machine-page-problems",
+    nonTextParts: [],
   },
   {
     name: "work",

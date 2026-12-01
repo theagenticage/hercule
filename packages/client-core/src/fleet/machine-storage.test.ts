@@ -45,6 +45,7 @@ const buildRunner = (over: Partial<Runner> = {}): Runner => ({
     harnessHomeBytes: 5 * GB,
     measuredAt: daysAgo(0),
   },
+  problems: [],
   maxConcurrentSessions: 16,
   diskWatermarkBytes: 100 * GB,
   lastSeenAt: daysAgo(0),

@@ -62,6 +62,7 @@ const buildRunner = (id: string, name: string, over: Partial<Runner> = {}): Runn
   facts: FACTS,
   metrics: { diskFreeBytes: 200 * GIB, availableMemoryBytes: 24 * GIB },
   diskUsage: null,
+  problems: [],
   maxConcurrentSessions: 16,
   diskWatermarkBytes: 10 * GIB,
   lastSeenAt: "2026-11-02T13:59:00.000Z",
@@ -230,6 +231,36 @@ describe("the Fleet page", () => {
     expect(within(row).getByText("87%")).toBeTruthy();
     expect(within(row).getByText("69.8 GB free")).toBeTruthy();
     expect(within(row).getByText("Disk 87% full")).toBeTruthy();
+  });
+
+  it("draws the red dot after the name of a machine with a Runner Problem, as a card and as a row, and counts it as needing the user", async () => {
+    const user = userEvent.setup();
+    const calm = buildRunner("01a06d02-a000-7000-8000-000000000005", "calm", {
+      problems: [
+        {
+          kind: "folderNotRemoved",
+          since: "2026-11-02T09:12:00.000Z",
+          path: "/home/mara/.hercule/runner/scratch/01a1c4f9",
+          reason: "It holds folders owned by root, such as bin/Debug.",
+          fix: null,
+        },
+      ],
+    });
+    const DOT = { name: "This machine needs attention. Its page says why." };
+    await openFleet({ runners: [ATLAS, calm] });
+
+    expect((await screen.findByRole("heading", { level: 2, name: /need you/ })).textContent).toBe(
+      "Two machines need you.",
+    );
+    expect(within(getCard("calm")).getByRole("img", DOT)).toBeTruthy();
+    expect(within(getCard("atlas")).queryByRole("img", DOT)).toBeNull();
+    // The problem is no need: the card has no line for it.
+    expect(within(getCard("calm")).queryByText(/need|Offline/)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "List" }));
+    const rows = within(await screen.findByRole("table", { name: "Machines" })).getAllByRole("row");
+    expect(within(rows[2]!).getByRole("img", DOT)).toBeTruthy();
+    expect(within(rows[1]!).queryByRole("img", DOT)).toBeNull();
   });
 
   it("opens a machine's page from its card", async () => {

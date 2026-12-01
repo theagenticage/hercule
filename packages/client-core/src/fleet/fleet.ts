@@ -13,6 +13,7 @@
  * re-exported from the package index, so the first screen does not carry it.
  */
 import type { Runner, RunnerMetricsPoint, Session } from "@hercule/contract";
+import { runnerNeedsAttention } from "../runner-attention";
 import { RUNNING_STATUSES } from "../runner-capacity";
 import { forecastDiskLimit, type DiskForecast } from "./disk-forecast";
 import {
@@ -96,9 +97,9 @@ const COUNT_WORDS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eig
  * Builds the lead of the Fleet page from its machines, such as "Three
  * machines need you." over "93 sessions running on 5 machines, 3 waiting. Room
  * for 40 more right now." `needing` is the number of machines with at least
- * one need.
+ * one need or Runner Problem.
  *
- * - The headline counts the machines that need the user. With none it is
+ * - The headline counts the machines that need the user or have a Runner Problem. With none it is
  *   "Every machine is healthy.". The count is a word up to ten ("Three"),
  *   digits after that.
  * - With no machine at all the headline is "No machine has joined yet." and
@@ -165,6 +166,11 @@ export interface MachineSummary {
   /** The most serious need, or `undefined` when the machine needs nothing. */
   readonly need: MachineNeed | undefined;
   /**
+   * Whether the machine has a Runner Problem. Its card and row draw a dot after
+   * the name, and its page says what is wrong. A problem adds no need line.
+   */
+  readonly hasProblem: boolean;
+  /**
    * The disk as a gauge: the percentage full, or the free space while the
    * runner does not report its total disk size (spec 17 §Graphs). Its `level`
    * is `fail` while the free space is below the machine's disk limit, else
@@ -201,6 +207,7 @@ const summarizeMachine = (
     drawing: buildSessionsDrawing(machine),
     roomText: describeRoom(machine)?.short ?? null,
     need,
+    hasProblem: runnerNeedsAttention(runner),
     disk,
     diskCaption:
       forecast === null
@@ -215,7 +222,8 @@ export interface FleetPage {
   readonly lead: FleetLead;
   /**
    * The Machines section's jump link in the page header: "2 need you" with
-   * `isYou` set while some machines need the user, else the number of machines.
+   * `isYou` set while some machines need the user or have a Runner Problem,
+   * else the number of machines.
    */
   readonly machinesSection: { readonly text: string; readonly isYou: boolean };
   /**
@@ -282,7 +290,10 @@ export const describeFleetPage = (
     return { machine, forecast, need: decideMachineNeed(machine, forecast, timezone, today) };
   });
   const machines = entries.map((entry) => entry.machine);
-  const needing = entries.filter((entry) => entry.need !== undefined).length;
+  // A machine with a need and a problem counts once.
+  const needing = entries.filter(
+    (entry) => entry.need !== undefined || runnerNeedsAttention(entry.machine.runner),
+  ).length;
   return {
     lead: describeLead(machines, needing),
     machinesSection:

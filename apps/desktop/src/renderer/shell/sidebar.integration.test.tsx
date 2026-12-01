@@ -14,7 +14,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { describePose } from "@hercule/client-core";
 import { buildInboxCounts } from "@hercule/client-core/inbox/testing";
-import type { Session } from "@hercule/contract";
+import type { Runner, Session } from "@hercule/contract";
 import {
   buildErrorBody,
   buildFixtureAssistant,
@@ -1317,6 +1317,46 @@ describe("the sidebar's faces", () => {
     const row = within(nav).getByRole("link", { name: /Connections/ });
     expect(within(row).getByRole("img", { name: "A Connection needs attention" })).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "Fleet" })).toBeTruthy();
+  });
+
+  describe("the Fleet row's dot", () => {
+    const [RUNNER] = SINGLE_THREADS_FIXTURE.runners;
+    const STOPPED: Runner["problems"] = [
+      {
+        kind: "exited",
+        since: "2026-11-02T09:12:00.000Z",
+        error: "Could not listen on 127.0.0.1:4939 (EADDRINUSE).",
+      },
+    ];
+
+    /** Opens the Hercule face with the controller holding `runners`, and returns its Fleet row. */
+    const openFleetRow = async (runners: readonly Runner[]): Promise<HTMLElement> => {
+      await startSidebar({ handlers: { "GET /api/v1/runners": { body: { items: runners } } } });
+      await userEvent.click(getSegment("Work"));
+      return within(screen.getByRole("navigation", { name: "Work" })).getByRole("link", {
+        name: /Fleet/,
+      });
+    };
+
+    it("marks the row while a machine has a Runner Problem", async () => {
+      const row = await openFleetRow([{ ...RUNNER!, problems: STOPPED }]);
+
+      expect(within(row).getByRole("img", { name: "A machine needs attention" })).toBeTruthy();
+    });
+
+    it("leaves the row bare when no machine has one, and when only a retired machine does", async () => {
+      const row = await openFleetRow([
+        { ...RUNNER!, problems: [] },
+        {
+          ...RUNNER!,
+          id: "01a06d02-7200-7000-8000-0000000000f9",
+          lifecycle: "retired",
+          problems: STOPPED,
+        },
+      ]);
+
+      expect(within(row).queryByRole("img")).toBeNull();
+    });
   });
 
   it("keeps the app on screen when the Hercule face opens long after the Connections were last drawn", async () => {

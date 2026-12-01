@@ -17,7 +17,12 @@ import { SystemIcon } from "../../icons/system";
 import { ThreadsIcon } from "../../icons/threads";
 import { ToolsIcon } from "../../icons/tools";
 import { UserIcon } from "../../icons/user";
-import { CONNECTIONS_SECTION, MACHINES_SECTION, SettingsNavRow } from "./settings-nav-row";
+import {
+  CONNECTION_ATTENTION,
+  CONNECTIONS_SECTION,
+  MACHINES_SECTION,
+  SettingsNavRow,
+} from "./settings-nav-row";
 
 /** One row of the Settings list. */
 interface SettingsListRow {
@@ -107,8 +112,10 @@ export function SettingsList({
               label={label}
               Icon={Icon}
               to={to}
-              someConnectionNeedsAttention={
+              attentionLabel={
                 carriesConnectionDot === true && someConnectionNeedsAttention
+                  ? CONNECTION_ATTENTION
+                  : undefined
               }
             />
           ))}
