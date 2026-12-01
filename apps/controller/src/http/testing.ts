@@ -768,16 +768,21 @@ export const withServer = (
         // screen. The listener runs while the transaction's after-commit work
         // is still uninterruptible, so the interrupt lands on the caller's
         // next step, which is the moment a hung-up client reaches it.
-        const interruptingListener = {
-          publish: () =>
-            Effect.withFiber<void>((fiber) =>
-              Effect.sync(() => {
-                fiber.interruptUnsafe();
-              }),
-            ),
-        };
-        const runInterruptedAtCommit: InterruptedAtCommitRunner = (effect) =>
-          Effect.runPromiseExit(
+        const runInterruptedAtCommit: InterruptedAtCommitRunner = (effect) => {
+          // Only the first publication: the operation's own commit, not the
+          // commit of the re-validation that follows it.
+          let interrupted = false;
+          const interruptingListener = {
+            publish: () =>
+              Effect.withFiber<void>((fiber) =>
+                Effect.sync(() => {
+                  if (interrupted) return;
+                  interrupted = true;
+                  fiber.interruptUnsafe();
+                }),
+              ),
+          };
+          return Effect.runPromiseExit(
             Effect.provideContext(
               Effect.provideService(
                 Effect.provideService(effect, AfterCommit, interruptingListener),
@@ -787,6 +792,7 @@ export const withServer = (
               workflowChangingServices,
             ),
           );
+        };
         const drain = yield* ListenerDrain;
         const secrets = yield* Secrets;
         const promotion = yield* PromotionState;

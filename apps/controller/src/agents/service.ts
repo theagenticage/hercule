@@ -63,6 +63,7 @@ import {
   buildPageInputFields,
   refuseCursor,
   resolveSortDirection,
+  runAfterCommit,
   withTransaction,
 } from "../db";
 import { AuditLog } from "../events";
@@ -284,7 +285,7 @@ const make = Effect.gen(function* () {
           );
         }
         const composeRecord = yield* buildAgentRecordComposer;
-        const { stored } = yield* withTransaction(
+        const stored = yield* withTransaction(
           sql,
           Effect.gen(function* () {
             // Read first, so that an unknown id fails with `not_found` instead
@@ -326,19 +327,11 @@ const make = Effect.gen(function* () {
               at,
             });
             const updated = yield* readAgentOrFail(id);
-            return {
-              stored: updated,
-              harnessChanged: updated.effectiveHarnessId !== current.effectiveHarnessId,
-            };
+            if (updated.effectiveHarnessId !== current.effectiveHarnessId) {
+              yield* runAfterCommit(observer.agentHarnessChanged());
+            }
+            return updated;
           }),
-        ).pipe(
-          // The commit and the call that follows it cannot be interrupted
-          // apart: a client that hangs up at the commit would leave the
-          // workflows marked by the old harness.
-          Effect.tap(({ harnessChanged }) =>
-            harnessChanged ? observer.agentHarnessChanged() : Effect.void,
-          ),
-          Effect.uninterruptible,
         );
         return composeRecord(stored);
       }),
@@ -398,13 +391,8 @@ const make = Effect.gen(function* () {
               payload: { agentId: id, name: agent.name },
               at,
             });
+            yield* runAfterCommit(observer.agentDeleted());
           }),
-        ).pipe(
-          // The commit and the call that follows it cannot be interrupted
-          // apart: a client that hangs up at the commit would leave the
-          // workflows that name the agent marked valid.
-          Effect.andThen(observer.agentDeleted()),
-          Effect.uninterruptible,
         );
         return {};
       }),

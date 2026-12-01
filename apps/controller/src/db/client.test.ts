@@ -12,7 +12,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
-import { AfterCommit, afterCommit, announce } from "./after-commit";
+import { AfterCommit, afterCommit, announce, runAfterCommit } from "./after-commit";
 import {
   createDatabaseError,
   holdWriter,
@@ -555,6 +555,109 @@ describe("withTransaction", () => {
     expect(result.rows).toBe(1);
     expect(settled).toBe(true);
     expect(finished.done).toBe(true);
+  });
+
+  describe("work given to runAfterCommit", () => {
+    it("runs to the end, and may write, when the caller is interrupted as the transaction commits", async () => {
+      const result = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const started = yield* Deferred.make<void>();
+          const caller = yield* Effect.forkChild(
+            withTransaction(
+              sql,
+              Effect.andThen(
+                insert(sql, 7),
+                runAfterCommit(
+                  Effect.andThen(
+                    Deferred.succeed(started, undefined),
+                    Effect.andThen(
+                      Effect.sleep("30 millis"),
+                      Effect.orDie(Effect.asVoid(withTransaction(sql, insert(sql, 8)))),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          // The commit is done and the work is running: hang up now.
+          yield* Deferred.await(started);
+          const exit = yield* Fiber.interrupt(caller).pipe(
+            Effect.flatMap(() => Fiber.await(caller)),
+          );
+          return { exit, committed: yield* countRows(sql, 7), written: yield* countRows(sql, 8) };
+        }),
+      );
+
+      expect(Exit.hasInterrupts(result.exit)).toBe(true);
+      expect(result.committed).toBe(1);
+      expect(result.written).toBe(1);
+    });
+
+    it("does not run, and writes nothing, when the caller is interrupted while it waits for the writer", async () => {
+      let ran = false;
+      const result = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const release = yield* Deferred.make<void>();
+          const holder = yield* openHolder(sql, 1, release);
+
+          const waiter = yield* Effect.forkChild(
+            withTransaction(
+              sql,
+              Effect.andThen(
+                insert(sql, 2),
+                runAfterCommit(
+                  Effect.sync(() => {
+                    ran = true;
+                  }),
+                ),
+              ),
+            ),
+          );
+          yield* Effect.sleep("20 millis");
+          yield* Fiber.interrupt(waiter).pipe(Effect.timeout("500 millis"));
+
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(holder);
+          return yield* countRows(sql, 2);
+        }),
+      );
+
+      expect(result).toBe(0);
+      expect(ran).toBe(false);
+    });
+
+    it("does not run, and its transaction rolls back, when the caller is interrupted during the write set", async () => {
+      let ran = false;
+      const result = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const inside = yield* Deferred.make<void>();
+          const caller = yield* Effect.forkChild(
+            withTransaction(
+              sql,
+              Effect.gen(function* () {
+                yield* insert(sql, 3);
+                yield* runAfterCommit(
+                  Effect.sync(() => {
+                    ran = true;
+                  }),
+                );
+                yield* Deferred.succeed(inside, undefined);
+                yield* Effect.never;
+              }),
+            ),
+          );
+          yield* Deferred.await(inside);
+          yield* Fiber.interrupt(caller);
+          return yield* countRows(sql, 3);
+        }),
+      );
+
+      expect(result).toBe(0);
+      expect(ran).toBe(false);
+    });
   });
 
   it("lets the next writer start while the after-commit work of the last one still runs", async () => {

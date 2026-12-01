@@ -4,6 +4,7 @@
  */
 export {
   afterCommit,
+  runAfterCommit,
   AfterCommit,
   announce,
   announceTaskCardChange,

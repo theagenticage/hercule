@@ -10,10 +10,8 @@ import type * as Effect from "effect/Effect";
  * declared here and implemented in the controller daemon, because the
  * workflows domain depends on this one.
  *
- * It is called after the change has committed, so it never fails: the
- * implementation logs its own failure.
- * The caller runs the commit and this call as one step that an interrupt
- * cannot cut, so a client that hangs up at the commit leaves no stale mark.
+ * It is called once the change has committed, as part of the commit
+ * (`runAfterCommit`), so it never fails: the implementation logs its own failure.
  */
 export class AgentObserver extends Context.Service<
   AgentObserver,

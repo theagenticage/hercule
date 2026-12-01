@@ -86,6 +86,7 @@ import {
   buildPageInputFields,
   refuseCursor,
   resolveSortKeys,
+  runAfterCommit,
   withTransaction,
   type ResolvedSortKey,
 } from "../db";
@@ -1586,13 +1587,8 @@ const make = Effect.gen(function* () {
               record: { topic: "connection", id },
               at,
             });
+            yield* runAfterCommit(observer.connectionDeleted());
           }),
-        ).pipe(
-          // The commit and the call that follows it cannot be interrupted
-          // apart: a client that hangs up at the commit would leave the
-          // workflows that name the Connection marked valid.
-          Effect.andThen(observer.connectionDeleted()),
-          Effect.uninterruptible,
         );
         return {};
       }).pipe(Effect.catchTag("SecretNameError", Effect.die)),

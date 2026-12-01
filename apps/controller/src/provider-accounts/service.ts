@@ -49,7 +49,7 @@ import {
 import type { AccountKind } from "@hercule/plugin-host";
 import type { HarnessAccount, LoginMethod } from "@hercule/protocol";
 import { currentStamp, requireGrant } from "../actor";
-import { announce, nowIso, withTransaction } from "../db";
+import { announce, nowIso, runAfterCommit, withTransaction } from "../db";
 import { AuditLog } from "../events";
 import { formatInlineCode, Notifier } from "../notifications";
 import {
@@ -854,7 +854,7 @@ const make = Effect.gen(function* () {
           const { provider, kind } = yield* validateCredentials(existing, patch.credentials);
           yield* checkKey(provider, kind, patch.credentials);
         }
-        const { updated } = yield* withTransaction(
+        const updated = yield* withTransaction(
           sql,
           Effect.gen(function* () {
             const at = yield* nowIso;
@@ -912,27 +912,19 @@ const make = Effect.gen(function* () {
               record: { topic: "provider", id },
               at,
             });
+            if (
+              patch.defaultHarnessId !== undefined &&
+              patch.defaultHarnessId !== before.defaultHarnessId
+            ) {
+              yield* runAfterCommit(observer.defaultHarnessChanged());
+            }
             // Read back rather than merged in memory, so the caller gets the
             // row as it was written, whatever the update changed.
-            return {
-              updated: yield* readProviderAccountOrFail(id),
-              defaultHarnessChanged:
-                patch.defaultHarnessId !== undefined &&
-                patch.defaultHarnessId !== before.defaultHarnessId,
-            };
+            return yield* readProviderAccountOrFail(id);
           }),
           // Field names come from the kind's declaration, which the plugin host
           // rejects at registration if one contains `|`, so this cannot fail.
-        ).pipe(
-          Effect.catchTag("SecretNameError", Effect.die),
-          // The commit and the call that follows it cannot be interrupted
-          // apart: a client that hangs up at the commit would leave the
-          // workflows marked by the old default harness.
-          Effect.tap(({ defaultHarnessChanged }) =>
-            defaultHarnessChanged ? observer.defaultHarnessChanged() : Effect.void,
-          ),
-          Effect.uninterruptible,
-        );
+        ).pipe(Effect.catchTag("SecretNameError", Effect.die));
         return updated;
       }),
 

@@ -9,9 +9,9 @@
  * filters that listing.
  *
  * Each change that starts or stops a plugin ends by telling `PluginObserver`,
- * so the stored workflows that use the plugin are validated again. The write,
- * the start or stop that follows it, and that call cannot be interrupted
- * apart, so a client that hangs up never leaves a stale mark behind.
+ * so the stored workflows that use the plugin are validated again. The call is
+ * part of the change's commit, so a client that hangs up at the commit does not
+ * skip it.
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -34,7 +34,7 @@ import {
   type Validation,
   type WorkflowAction,
 } from "@hercule/contract";
-import { announce, nowIso, withTransaction } from "../db";
+import { announce, nowIso, runAfterCommit, withTransaction } from "../db";
 import { currentStamp, requireGrant } from "../actor";
 import { connectionStateRepository } from "../connections";
 import { AuditLog } from "../events";
@@ -194,14 +194,27 @@ const make = Effect.gen(function* () {
     );
 
   /**
-   * Runs the write of a plugin change, the start or stop that follows it, and
-   * the call to `PluginObserver` as one step that an interrupt cannot cut. An
-   * interrupt that arrives while the write commits would otherwise take
-   * effect as soon as the write returns, leaving the plugin out of step with
-   * its stored state and the stored workflows marked by the old status.
+   * Writes a change that starts or stops a plugin, as `writePluginChange`
+   * does. Once the write commits, it runs `refresh`, which starts or stops
+   * the plugin to match the new stored state, and then tells `PluginObserver`,
+   * so the stored workflows are validated against the status the plugin has
+   * now. Both run in the commit's own tail, which an interrupt cannot cut: a
+   * client that hangs up at the commit would otherwise leave the plugin out of
+   * step with its stored state and the workflows marked by the old status. A
+   * failure of `refresh` is a defect, because it only reads the database.
    */
-  const changeAndReport = (change: Effect.Effect<void, SqlError>): Effect.Effect<void, SqlError> =>
-    Effect.uninterruptible(Effect.andThen(change, observer.pluginStatusChanged()));
+  const writeLifecycleChange = (
+    id: string,
+    kind: PluginWriteKind,
+    change: (at: string) => Effect.Effect<void, SqlError>,
+    refresh: Effect.Effect<void, SqlError> = Effect.void,
+  ): Effect.Effect<void, SqlError> =>
+    writePluginChange(id, kind, (at) =>
+      Effect.andThen(
+        change(at),
+        runAfterCommit(Effect.orDie(Effect.andThen(refresh, observer.pluginStatusChanged()))),
+      ),
+    );
 
   return {
     query: (): Effect.Effect<ReadonlyArray<PluginDetail>, ReadError> =>
@@ -242,13 +255,11 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const detail = yield* readRestartablePluginOrFail(id);
             if (detail.enabled) return detail;
-            yield* changeAndReport(
-              Effect.andThen(
-                writePluginChange(id, "plugin.enabled", (at) =>
-                  repository.setEnabled(id, true, at),
-                ),
-                refreshPlugin(id),
-              ),
+            yield* writeLifecycleChange(
+              id,
+              "plugin.enabled",
+              (at) => repository.setEnabled(id, true, at),
+              refreshPlugin(id),
             );
             return yield* readPluginOrFail(id);
           }),
@@ -274,10 +285,8 @@ const make = Effect.gen(function* () {
             const detail = yield* readMovablePluginOrFail(id);
             if (!detail.enabled) return detail;
             yield* host.stop(id);
-            yield* changeAndReport(
-              writePluginChange(id, "plugin.disabled", (at) =>
-                repository.setEnabled(id, false, at),
-              ),
+            yield* writeLifecycleChange(id, "plugin.disabled", (at) =>
+              repository.setEnabled(id, false, at),
             );
             return yield* readPluginOrFail(id);
           }),
@@ -305,13 +314,11 @@ const make = Effect.gen(function* () {
             yield* readRestartablePluginOrFail(id);
             yield* host.validate(id, config);
             const stopped = yield* host.stop(id);
-            yield* changeAndReport(
-              Effect.andThen(
-                writePluginChange(id, "plugin.configured", (at) =>
-                  repository.setConfig(id, config, at),
-                ),
-                stopped ? refreshPlugin(id) : Effect.void,
-              ),
+            yield* writeLifecycleChange(
+              id,
+              "plugin.configured",
+              (at) => repository.setConfig(id, config, at),
+              stopped ? refreshPlugin(id) : Effect.void,
             );
             return yield* readPluginOrFail(id);
           }),
@@ -366,12 +373,7 @@ const make = Effect.gen(function* () {
               const message = `the plugin ${id} is not errored, so there is nothing to retry`;
               return yield* Effect.fail(createValidationError([{ path: [], message }], message));
             }
-            yield* changeAndReport(
-              Effect.andThen(
-                writePluginChange(id, "plugin.retried", () => Effect.void),
-                refreshPlugin(id),
-              ),
-            );
+            yield* writeLifecycleChange(id, "plugin.retried", () => Effect.void, refreshPlugin(id));
             return yield* readPluginOrFail(id);
           }),
         );
@@ -393,13 +395,11 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             yield* readRestartablePluginOrFail(id);
             const stopped = yield* host.stop(id);
-            yield* changeAndReport(
-              Effect.andThen(
-                writePluginChange(id, "plugin.stateReset", () =>
-                  Effect.andThen(repository.kvWipe(id), connectionState.wipePluginState(id)),
-                ),
-                stopped ? refreshPlugin(id) : Effect.void,
-              ),
+            yield* writeLifecycleChange(
+              id,
+              "plugin.stateReset",
+              () => Effect.andThen(repository.kvWipe(id), connectionState.wipePluginState(id)),
+              stopped ? refreshPlugin(id) : Effect.void,
             );
             return yield* readPluginOrFail(id);
           }),

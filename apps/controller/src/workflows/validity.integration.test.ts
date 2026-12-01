@@ -12,6 +12,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import type { Notification, Workflow } from "@hercule/contract";
 import type { ModelDescriptor, RunnerFacts } from "@hercule/protocol";
 import { AgentService } from "../agents";
@@ -490,9 +491,11 @@ describe("a client that hangs up at the commit of a change that invalidates a wo
     await withNotesController(async (controller) => {
       const workflowId = await saveEnabledWorkflow(controller, NOTE_SOURCE);
 
-      await controller.harness.runInterruptedAtCommit(
+      const exit = await controller.harness.runInterruptedAtCommit(
         Effect.flatMap(Plugins, (plugins) => plugins.disable("notes")),
       );
+
+      expect(Exit.hasInterrupts(exit)).toBe(true);
 
       expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
     });
@@ -504,9 +507,11 @@ describe("a client that hangs up at the commit of a change that invalidates a wo
       await disablePlugin(controller.base, controller.token, "notes");
       expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
 
-      await controller.harness.runInterruptedAtCommit(
+      const exit = await controller.harness.runInterruptedAtCommit(
         Effect.flatMap(Plugins, (plugins) => plugins.enable("notes")),
       );
+
+      expect(Exit.hasInterrupts(exit)).toBe(true);
 
       expect((await readWorkflow(controller, workflowId)).invalidSince).toBeUndefined();
     });
@@ -528,9 +533,11 @@ describe("a client that hangs up at the commit of a change that invalidates a wo
         ),
       );
 
-      await controller.harness.runInterruptedAtCommit(
+      const exit = await controller.harness.runInterruptedAtCommit(
         Effect.flatMap(AgentService, (agents) => agents.delete(agentId)),
       );
+
+      expect(Exit.hasInterrupts(exit)).toBe(true);
 
       expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
     });
@@ -558,9 +565,11 @@ describe("a client that hangs up at the commit of a change that invalidates a wo
         ].join("\n"),
       );
 
-      await controller.harness.runInterruptedAtCommit(
+      const exit = await controller.harness.runInterruptedAtCommit(
         Effect.flatMap(ConnectionService, (connections) => connections.delete(connectionId)),
       );
+
+      expect(Exit.hasInterrupts(exit)).toBe(true);
 
       expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
     });
@@ -585,11 +594,13 @@ describe("a client that hangs up at the commit of a change that invalidates a wo
         );
         const providerAccountId = await createStructuredOutputAccount(base, token);
 
-        await controller.harness.runInterruptedAtCommit(
+        const exit = await controller.harness.runInterruptedAtCommit(
           Effect.flatMap(AgentService, (agents) =>
             agents.update({ id: agentId, providerAccountId }),
           ),
         );
+
+        expect(Exit.hasInterrupts(exit)).toBe(true);
 
         expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(
           expect.any(String),
@@ -631,11 +642,13 @@ describe("a client that hangs up at the commit of a change that invalidates a wo
           ].join("\n"),
         });
 
-        await arranged.harness.runInterruptedAtCommit(
+        const exit = await arranged.harness.runInterruptedAtCommit(
           Effect.flatMap(ProviderAccountService, (accounts) =>
             accounts.update({ id: accountId, defaultHarnessId: WITHOUT_RESULTS_HARNESS_ID }),
           ),
         );
+
+        expect(Exit.hasInterrupts(exit)).toBe(true);
 
         expect((await readWorkflow(controller, workflow.id)).invalidSince).toEqual(
           expect.any(String),
