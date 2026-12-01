@@ -186,11 +186,12 @@ const sumCounts = (counts: ReadonlyArray<{ readonly count: number }>): number =>
   counts.reduce((total, { count }) => total + count, 0);
 
 /**
- * Returns the verdict of a commit's checks, or undefined while it has none:
- * when the commit has no checks, when any check run or commit status has not
- * finished, or when GitHub's breakdown by state does not account for every
- * check it counts. The breakdowns are the verdict's only source, so one that
- * is missing or short could hide a failure. The conclusion is:
+ * Returns the verdict of a commit's checks; `running` while its breakdown by
+ * state accounts for every check and some check run or commit status has not
+ * finished; or undefined when the commit has no checks or the breakdown does
+ * not account for every check GitHub counts. The breakdowns are the
+ * verdict's only source, so one that is missing or short could hide a
+ * failure or a running check. The conclusion is:
  *
  * - `failure` when any check run or status ended in a state that needs a
  *   person's attention, such as `FAILURE`, `TIMED_OUT`, `CANCELLED` or
@@ -203,7 +204,7 @@ const sumCounts = (counts: ReadonlyArray<{ readonly count: number }>): number =>
  * checks, gives a new digest, and a commit whose checks did not change keeps
  * its digest.
  */
-export const rollUpVerdict = (rollup: CheckRollup): Verdict | undefined => {
+export const rollUpVerdict = (rollup: CheckRollup): Verdict | "running" | undefined => {
   if (rollup === null) return undefined;
   const { contexts } = rollup;
   if (contexts.checkRunCount + contexts.statusContextCount === 0) return undefined;
@@ -211,11 +212,15 @@ export const rollUpVerdict = (rollup: CheckRollup): Verdict | undefined => {
   const statuses = (contexts.statusContextCountsByState ?? []).filter(({ count }) => count > 0);
   if (
     sumCounts(runs) < contexts.checkRunCount ||
-    sumCounts(statuses) < contexts.statusContextCount ||
+    sumCounts(statuses) < contexts.statusContextCount
+  ) {
+    return undefined;
+  }
+  if (
     runs.some(({ state }) => ACTIVE_CHECK_RUN_STATES.has(state)) ||
     statuses.some(({ state }) => ACTIVE_STATUS_STATES.has(state))
   ) {
-    return undefined;
+    return "running";
   }
   const failed =
     runs.some(({ state }) => FAILED_CHECK_RUN_STATES.has(state)) ||
@@ -437,7 +442,12 @@ const settleHead = (
 ): Effect.Effect<HeadState, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const verdict = rollUpVerdict(rollup);
-    if (verdict === undefined) return head?.verdict === undefined ? {} : { verdict: head.verdict };
+    // A head an older version stored that is seen running again loses its
+    // old digest, so the verdict the run ends with emits as a new one.
+    if (verdict === "running" && head?.verdict?.startsWith(ROLLUP_PREFIX) === false) return {};
+    if (verdict === undefined || verdict === "running") {
+      return head?.verdict === undefined ? {} : { verdict: head.verdict };
+    }
     if (verdict.digest === head?.verdict) return { verdict: verdict.digest };
     const emits =
       !settling.baseline &&
@@ -665,12 +675,14 @@ const fetchOwnPullRequestRollups = (
  *
  * A pull request not checked keeps its state, so its checks are not treated
  * as new when it is checked again: one past `MAX_OWN_PULL_REQUESTS_PER_POLL`,
- * or one in a batch that fails with a `PluginError`. Such a failure is logged
- * as a warning, so it cannot set the Connection to `error`: these pull
- * requests are not on the watch list the user set up. On a first poll such a
- * failure returns `undefined` instead, so nothing is stored and the next poll
- * is a first poll again: a pull request left unrecorded would otherwise
- * emit every verdict it already had.
+ * one in a batch whose read fails with a `PluginError`, and one whose own
+ * settling fails so, such as when its failed check runs cannot be read; the
+ * others in its batch are still settled. Each failure is logged as a
+ * warning, so it cannot set the Connection to `error`: these pull requests
+ * are not on the watch list the user set up. On a first poll a failed batch
+ * read returns `undefined` instead, so nothing is stored and the next poll is
+ * a first poll again: a pull request left unrecorded would otherwise emit
+ * every verdict it already had.
  */
 const checkOwnPullRequests = (
   token: string,
@@ -711,23 +723,11 @@ const checkOwnPullRequests = (
         `The GitHub checks feed found ${String(own.length)} of the user's own open pull requests outside the watch list and checks the ${String(MAX_OWN_PULL_REQUESTS_PER_POLL)} most recently updated each poll. The others are checked once they are updated again.`,
       );
     }
+    const isPluginError = (error: unknown): error is PluginError => error instanceof PluginError;
     for (const batch of splitIntoBatches(own.slice(0, MAX_OWN_PULL_REQUESTS_PER_POLL))) {
-      yield* Effect.gen(function* () {
-        for (const { snapshot, rollup } of yield* fetchOwnPullRequestRollups(token, batch)) {
-          const headKey = `${snapshot.repo}@${snapshot.headSha}`;
-          heads[headKey] = yield* settleHead(
-            { repo: snapshot.repo, token, emit },
-            { ...snapshot, author: identity.login, onYourPullRequest: true },
-            rollup,
-            stored.heads[headKey],
-            settling,
-          );
-          pullRequests.push(snapshot);
-        }
-      }).pipe(
-        Effect.catchIf(
-          (error): error is PluginError => error instanceof PluginError,
-          (error) =>
+      const reads = yield* fetchOwnPullRequestRollups(token, batch).pipe(
+        Effect.catchIf(isPluginError, (error) =>
+          Effect.as(
             Effect.andThen(
               Effect.logWarning(
                 `The GitHub checks feed could not check ${batch.map(buildItemPlace).join(", ")}, the user's own pull requests: ${error.message}`,
@@ -737,8 +737,35 @@ const checkOwnPullRequests = (
                 keepStored(batch);
               }),
             ),
+            [],
+          ),
         ),
       );
+      // Each pull request is settled on its own, so one whose failed check
+      // runs cannot be read does not hold back the others.
+      for (const { snapshot, rollup } of reads) {
+        const headKey = `${snapshot.repo}@${snapshot.headSha}`;
+        yield* settleHead(
+          { repo: snapshot.repo, token, emit },
+          { ...snapshot, author: identity.login, onYourPullRequest: true },
+          rollup,
+          stored.heads[headKey],
+          settling,
+        ).pipe(
+          Effect.map((head) => {
+            heads[headKey] = head;
+            pullRequests.push(snapshot);
+          }),
+          Effect.catchIf(isPluginError, (error) =>
+            Effect.andThen(
+              Effect.logWarning(
+                `The GitHub checks feed could not check ${buildItemPlace(snapshot)}, one of the user's own pull requests: ${error.message}`,
+              ),
+              Effect.sync(() => keepStored([snapshot])),
+            ),
+          ),
+        );
+      }
     }
     return failed && settling.baseline ? undefined : { pullRequests, heads };
   });

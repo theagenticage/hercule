@@ -31,7 +31,7 @@ const fromNow = (offsetMs: number): string => new Date(Date.now() + offsetMs).to
 type Counts = Readonly<Record<string, number>>;
 
 /** A commit's `statusCheckRollup`, as GitHub's GraphQL API returns it. */
-type Rollup = ReturnType<typeof buildRollup>;
+type Rollup = NonNullable<Parameters<typeof rollUpVerdict>[0]>;
 
 /** The check run states that are not finished, and the failed ones, as GitHub names them. */
 const ACTIVE = new Set(["QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "EXPECTED"]);
@@ -644,6 +644,37 @@ describe("the checks feed", () => {
     expect(harness.events).toEqual([]);
   });
 
+  it("emits the verdict of a head an older version stored that is seen running again", async () => {
+    const repository = buildRepository();
+    repository.rollups["sha-a"] = buildRollup({ IN_PROGRESS: 1 });
+    repository.checkRuns["sha-a"] = [buildCheckRun("test", "failure")];
+    const harness = buildIngestHarness();
+    storeOlderState(harness, { "sha-a": { verdict: "0a1b2c3d" } });
+    await poll(harness, repository);
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
+
+    await poll(harness, repository);
+
+    expect(listConclusions(harness)).toEqual(["failure"]);
+  });
+
+  it("keeps the digest an older version stored while a rollup does not account for every check", async () => {
+    const repository = buildRepository();
+    const incomplete = buildRollup({ IN_PROGRESS: 1 });
+    repository.rollups["sha-a"] = {
+      ...incomplete,
+      contexts: { ...incomplete.contexts, checkRunCountsByState: null },
+    };
+    const harness = buildIngestHarness();
+    storeOlderState(harness, { "sha-a": { verdict: "0a1b2c3d" } });
+
+    await poll(harness, repository);
+
+    expect(harness.state.get(`checks/${REPO}`)).toMatchObject({
+      heads: { "sha-a": { verdict: "0a1b2c3d" } },
+    });
+  });
+
   it("emits the first verdict of a head an older version stored while its checks ran", async () => {
     const repository = buildRepository();
     repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
@@ -817,6 +848,40 @@ describe("the checks feed, for the user's own pull requests outside the watch li
     expect(listConclusions(harness)).toEqual(["success"]);
   });
 
+  it("settles the others in a batch when one's failed check runs cannot be read", async () => {
+    const repository = buildRepository();
+    repository.pulls.push({
+      number: 8,
+      title: "Fix a bug",
+      sha: "sha-b",
+      updatedAt: fromNow(-3_600_000),
+    });
+    repository.rollups["sha-b"] = buildRollup({ IN_PROGRESS: 1 });
+    const harness = buildIngestHarness();
+    await pollOwn(harness, repository);
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
+    repository.rollups["sha-b"] = buildRollup({ SUCCESS: 1 });
+    repository.checkRuns["sha-a"] = [buildCheckRun("test", "failure")];
+    repository.checkRunsFailure = 500;
+
+    await pollOwn(harness, repository);
+
+    expect(harness.events.map((event) => event.dedupKey.split(":")[1])).toEqual([
+      `${OTHER_REPO}#8`,
+    ]);
+    expect(harness.state.get("checks-own")).toMatchObject({
+      heads: {
+        [`${OTHER_REPO}@sha-a`]: {},
+        [`${OTHER_REPO}@sha-b`]: { verdict: expect.stringMatching(/^rollup:/) as unknown },
+      },
+    });
+
+    delete repository.checkRunsFailure;
+    await pollOwn(harness, repository);
+
+    expect(listConclusions(harness)).toEqual(["success", "failure"]);
+  });
+
   it("checks nothing on one the search lists as open that GitHub says is closed", async () => {
     const repository = buildRepository();
     const harness = buildIngestHarness();
@@ -832,8 +897,12 @@ describe("the checks feed, for the user's own pull requests outside the watch li
 });
 
 describe("rollUpVerdict", () => {
-  const conclude = (runs: Counts, statuses: Counts = {}) =>
-    rollUpVerdict(buildRollup(runs, statuses))?.conclusion;
+  /** Returns the finished verdict of these counts, or undefined when there is none. */
+  const finish = (runs: Counts, statuses: Counts = {}) => {
+    const verdict = rollUpVerdict(buildRollup(runs, statuses));
+    return typeof verdict === "object" ? verdict : undefined;
+  };
+  const conclude = (runs: Counts, statuses: Counts = {}) => finish(runs, statuses)?.conclusion;
 
   it("is success when one check succeeded and the rest were neutral or skipped", () => {
     expect(conclude({ SUCCESS: 1, NEUTRAL: 1, SKIPPED: 1 })).toBe("success");
@@ -890,9 +959,14 @@ describe("rollUpVerdict", () => {
     ).toBeUndefined();
   });
 
+  it("is running while a counted check run or status has not finished", () => {
+    expect(rollUpVerdict(buildRollup({ SUCCESS: 1, IN_PROGRESS: 1 }))).toBe("running");
+    expect(rollUpVerdict(buildRollup({ SUCCESS: 1 }, { EXPECTED: 1 }))).toBe("running");
+  });
+
   it("keeps its digest for the same counts in any order", () => {
-    expect(rollUpVerdict(buildRollup({ SUCCESS: 2, FAILURE: 1 }))?.digest).toBe(
-      rollUpVerdict(buildRollup({ FAILURE: 1, SUCCESS: 2 }))?.digest,
+    expect(finish({ SUCCESS: 2, FAILURE: 1 })?.digest).toBe(
+      finish({ FAILURE: 1, SUCCESS: 2 })?.digest,
     );
   });
 });
