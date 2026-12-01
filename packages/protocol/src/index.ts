@@ -35,6 +35,7 @@ import {
   UsageWindow,
   WorkspaceStepKey,
 } from "./primitives";
+import { FolderProblemsReport } from "./folder-problems";
 import { ModelDescriptor } from "./models";
 import {
   AccountUsageReported,
@@ -76,6 +77,7 @@ import {
 
 export * from "./adapter-errors";
 export * from "./attachments";
+export * from "./folder-problems";
 export * from "./image-signatures";
 export * from "./identity-port";
 export * from "./models";
@@ -406,10 +408,15 @@ export type JoinAnswer = Schema.Schema.Type<typeof JoinAnswer>;
  *
  * After a request to be enrolled, the child writes a second line once the join
  * succeeds: the `runnerId` form, with the id the join gave it.
+ *
+ * When the child exits on a failure, it writes one last line, the `failed`
+ * form, with the failure's message. The controller shows it to the user as the
+ * reason the local runner keeps stopping.
  */
 export const LocalAnnouncement = Schema.Union([
   Schema.Struct({ runnerId: Fact }),
   Schema.Struct({ join: Schema.Literal(true) }),
+  Schema.Struct({ failed: Schema.String.check(Schema.isBetweenLength(1, 1000)) }),
 ]);
 
 export type LocalAnnouncement = Schema.Schema.Type<typeof LocalAnnouncement>;
@@ -750,6 +757,7 @@ export const RunnerToController = Schema.Union([
   RunnerFactsReport,
   MetricsReport,
   DiskUsageReport,
+  FolderProblemsReport,
   ProbeReport,
   InstallResult,
   LoginUrl,

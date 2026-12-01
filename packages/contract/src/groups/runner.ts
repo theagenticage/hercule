@@ -9,8 +9,16 @@
  * The reported fields are nullable rather than absent, so a client renders one
  * shape whichever runner it is looking at.
  */
-import { Schema } from "effect";
-import { Capabilities, Fact, RunnerDiskUsage, RunnerFacts, RunnerMetrics } from "@hercule/protocol";
+import { Effect, Schema } from "effect";
+import {
+  Capabilities,
+  Fact,
+  FolderProblem,
+  MAX_FOLDER_PROBLEMS,
+  RunnerDiskUsage,
+  RunnerFacts,
+  RunnerMetrics,
+} from "@hercule/protocol";
 import { CapabilitySnapshot } from "./provider-account";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -85,6 +93,36 @@ const RunnerName = bounded(1, MAX_RUNNER_NAME_LENGTH);
 
 const RunnerLabel = bounded(1, MAX_RUNNER_LABEL_LENGTH);
 
+/** The longest error text of an `exited` Runner Problem. */
+export const MAX_RUNNER_EXIT_ERROR_LENGTH = 1000;
+
+/**
+ * Something wrong on a runner's machine that Hercule cannot fix by itself and
+ * the user can. Each kind clears by itself once its cause is gone.
+ *
+ * - `exited`: the controller's own local runner stopped without being asked.
+ *   `since` is the first such exit since its last hello. `error` is the
+ *   runner's own failure sentence, or, when it printed none, "It exited with
+ *   code 1." or "It was killed by signal SIGKILL.".
+ * - `folderNotRemoved`: the runner could not remove `path`, a folder that should
+ *   be gone. `reason` is one sentence, and `fix` a shell command to run on that
+ *   machine, offered only when the runner verified the cause. `since` is the
+ *   runner's clock at the first failure.
+ */
+export const RunnerProblem = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("exited"),
+    since: Timestamp,
+    error: bounded(1, MAX_RUNNER_EXIT_ERROR_LENGTH),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("folderNotRemoved"),
+    ...FolderProblem.fields,
+  }),
+]);
+
+export type RunnerProblem = Schema.Schema.Type<typeof RunnerProblem>;
+
 export const Runner = Schema.Struct({
   id: Id,
   name: RunnerName,
@@ -101,6 +139,16 @@ export const Runner = Schema.Struct({
    * report, and on a runner built before it measured disk usage.
    */
   diskUsage: Schema.NullOr(RunnerDiskUsage),
+  /**
+   * What is wrong on this machine and the user can fix: the local runner's last
+   * exits first, then the folders it could not remove, oldest first. Empty when
+   * nothing is wrong. A `Runner` from a controller built before this field
+   * existed has no `problems` key and decodes as `[]`, so a newer desktop can
+   * still read an older controller.
+   */
+  problems: atMost(RunnerProblem, MAX_FOLDER_PROBLEMS + 1).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
   /** The effective cap: the owner's override, or the one derived from the facts. */
   maxConcurrentSessions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   /** The effective watermark: the owner's override, or the shipped ten gibibytes. */

@@ -1881,6 +1881,27 @@ describe("a list returned as an array", () => {
   });
 });
 
+describe("hercule runner list", () => {
+  it("shows how many problems a machine has, not the problems themselves", () => {
+    const lines = renderHuman(
+      {
+        kind: "items",
+        items: [
+          {
+            name: "beelink",
+            problems: [{ kind: "exited", since: "2026-12-01T12:14:00.000Z", error: "boom" }],
+          },
+          { name: "nuc", problems: [] },
+        ],
+      },
+      lookUpCommand("runner", "list"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual(["name     problems", "beelink  1", "nuc      0"]);
+  });
+});
+
 describe("hercule wiki-page", () => {
   const PAGE_ID = "0199e0e7-1111-7000-8000-00000000a9e1";
   const page = {

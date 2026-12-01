@@ -8,7 +8,10 @@ import {
   LocalEnrolment,
   MAX_CHECKOUTS,
   MAX_DISK_USAGE_ERROR_LENGTH,
+  MAX_FOLDER_FIX_LENGTH,
+  MAX_FOLDER_PROBLEMS,
   MAX_FRAME_BYTES,
+  MAX_MESSAGE_LENGTH,
   MAX_MEASURED_WORKSPACES,
   MAX_LOGIN_CODE_SECONDS,
   MAX_PROBE_MODELS,
@@ -216,6 +219,23 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
         measuredAt: "2026-11-03T10:00:00.000Z",
       },
     },
+  },
+  {
+    _tag: "folderProblemsReport",
+    problems: [
+      {
+        path: "/home/rogier/.hercule/runner/scratch/0199e0e7-2222-7000-8000-000000000000",
+        since: "2026-12-01T12:14:00.000Z",
+        reason: "It holds folders owned by root, such as bin/Debug.",
+        fix: "sudo rm -rf -- '/home/rogier/.hercule/runner/scratch/0199e0e7-2222-7000-8000-000000000000'",
+      },
+      {
+        path: "/data/attachments/0199e0e7-3333-7000-8000-000000000000",
+        since: "2026-12-01T12:15:00.000Z",
+        reason: "EBUSY: resource busy or locked",
+        fix: null,
+      },
+    ],
   },
   {
     _tag: "probeReport",
@@ -733,6 +753,44 @@ describe("the runner-to-controller catalogue", () => {
       expect(decodeFromRunner(reportWith([entryWith("Cannot read \u6F22 \u{1F600}")]))._tag).toBe(
         "Success",
       );
+    });
+  });
+
+  describe("folder problems report", () => {
+    const problem = (path: string, fix: string | null, reason = "x") => ({
+      path,
+      since: "2026-12-01T12:14:00.000Z",
+      reason,
+      fix,
+    });
+    const reportOf = (problems: ReadonlyArray<ReturnType<typeof problem>>) => ({
+      _tag: "folderProblemsReport",
+      problems,
+    });
+
+    it("fits the largest report in a frame", () => {
+      // The longest path whose shell-quoted fix is the longest too: every character a single quote.
+      const path = `/${"'".repeat(4095)}`;
+      const fix = `sudo rm -rf -- '${path.replaceAll("'", "'\\''")}'`;
+      expect(fix.length).toBeLessThanOrEqual(MAX_FOLDER_FIX_LENGTH);
+      const report = reportOf(
+        Array.from({ length: MAX_FOLDER_PROBLEMS }, () =>
+          problem(path, fix, "\u6F22".repeat(MAX_MESSAGE_LENGTH)),
+        ),
+      );
+      const encoded = JSON.stringify(Schema.encodeUnknownSync(RunnerToController)(report));
+      expect(Buffer.byteLength(encoded, "utf8")).toBeLessThan(MAX_FRAME_BYTES);
+    });
+
+    it("refuses more than 20 folders, a relative path and a fix with no text", () => {
+      expect(
+        decodeFromRunner(
+          reportOf(Array.from({ length: MAX_FOLDER_PROBLEMS + 1 }, () => problem("/a", null))),
+        )._tag,
+      ).toBe("Failure");
+      expect(decodeFromRunner(reportOf([problem("scratch/a", null)]))._tag).toBe("Failure");
+      expect(decodeFromRunner(reportOf([problem("/a", "")]))._tag).toBe("Failure");
+      expect(decodeFromRunner(reportOf([]))._tag).toBe("Success");
     });
   });
 
@@ -1256,11 +1314,15 @@ describe("the messages a controller and the runner it started exchange over thei
   const decodeEnrolment = (input: unknown) =>
     Effect.runSyncExit(Schema.decodeUnknownEffect(LocalEnrolment)(input));
 
-  it("accepts the two things a child can announce, and nothing else", () => {
+  it("accepts the three things a child can announce, and nothing else", () => {
     const enrolled = { runnerId: "0199e0e7-1111-7000-8000-000000000000" };
     expect(decodeAnnouncement(enrolled)._tag).toBe("Success");
     expect(Effect.runSync(Schema.encodeEffect(LocalAnnouncement)(enrolled))).toEqual(enrolled);
     expect(decodeAnnouncement({ join: true })._tag).toBe("Success");
+    // The last line of a child that failed, with the failure's message.
+    expect(decodeAnnouncement({ failed: "this runner was retired" })._tag).toBe("Success");
+    expect(decodeAnnouncement({ failed: "" })._tag).toBe("Failure");
+    expect(decodeAnnouncement({ failed: "x".repeat(1001) })._tag).toBe("Failure");
     // An empty announcement, `join: false` or an empty runner id leaves the
     // controller unable to place the child, so none of them decodes.
     expect(decodeAnnouncement({})._tag).toBe("Failure");
