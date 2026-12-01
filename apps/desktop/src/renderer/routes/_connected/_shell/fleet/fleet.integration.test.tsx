@@ -236,7 +236,7 @@ describe("the Fleet page", () => {
     expect(within(row).getByText("Disk 87% full")).toBeTruthy();
   });
 
-  it("draws the red dot after the name of a machine with a Runner Problem, as a card and as a row, and counts it as needing the user", async () => {
+  it("draws the red dot after the name of a machine with a Runner Problem, as a card and as a row, and does not count it as needing the user", async () => {
     const user = userEvent.setup();
     const calm = buildRunner("01a06d02-a000-7000-8000-000000000005", "calm", {
       problems: [
@@ -252,8 +252,8 @@ describe("the Fleet page", () => {
     const DOT = { name: "This machine needs attention. Its page says why." };
     await openFleet({ runners: [ATLAS, calm] });
 
-    expect((await screen.findByRole("heading", { level: 2, name: /need you/ })).textContent).toBe(
-      "Two machines need you.",
+    expect((await screen.findByRole("heading", { level: 2, name: /needs? you/ })).textContent).toBe(
+      "One machine needs you.",
     );
     expect(within(getCard("calm")).getByRole("img", DOT)).toBeTruthy();
     expect(within(getCard("atlas")).queryByRole("img", DOT)).toBeNull();

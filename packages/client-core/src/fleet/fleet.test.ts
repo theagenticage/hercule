@@ -685,7 +685,7 @@ describe("describeFleetPage lead", () => {
     expect(readText(lead.detail)).toBe("No machine is online.");
   });
 
-  it("counts a machine that has a Runner Problem and no need, and a machine with both once", () => {
+  it("does not count a machine for a Runner Problem alone, and counts a machine with a need and a problem once", () => {
     const problem: Runner["problems"] = [
       { kind: "exited", since: SEEN_TODAY, error: "Could not listen on port 4939." },
     ];
@@ -693,10 +693,10 @@ describe("describeFleetPage lead", () => {
     const needAndProblem = buildMachine({ connectivity: "offline", problems: problem });
 
     expect(readText(describePage([onlyProblem, healthy(1)]).lead.headline)).toBe(
-      "One machine needs you.",
+      "Every machine is healthy.",
     );
     expect(readText(describePage([onlyProblem, needAndProblem, healthy(1)]).lead.headline)).toBe(
-      "Two machines need you.",
+      "One machine needs you.",
     );
   });
 
@@ -733,7 +733,7 @@ describe("describeFleetPage Runner Problems", () => {
     },
   ];
 
-  it("flags the machines that have a problem, and adds no need line for it", () => {
+  it("flags the machines that have a problem, with no need line and no count in the Machines link", () => {
     const { machines, machinesSection } = describePage([
       buildMachine({ problems: FOLDER }),
       buildMachine(),
@@ -741,6 +741,16 @@ describe("describeFleetPage Runner Problems", () => {
 
     expect(machines.map((machine) => machine.hasProblem)).toEqual([true, false]);
     expect(machines[0]!.need).toBeUndefined();
+    expect(machinesSection).toEqual({ text: "2", isYou: false });
+  });
+
+  it("counts a machine with a need and a problem once in the Machines link", () => {
+    const { machinesSection } = describePage([
+      buildMachine({ connectivity: "offline", problems: FOLDER }),
+      buildMachine({ problems: FOLDER }),
+      buildMachine(),
+    ]);
+
     expect(machinesSection).toEqual({ text: "1 need you", isYou: true });
   });
 
