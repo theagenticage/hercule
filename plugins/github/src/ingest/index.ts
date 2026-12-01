@@ -5,8 +5,7 @@
  * Every poll reads the token and the watch list afresh, so a refreshed token
  * or a newly linked repository is used from the next poll on. The handle
  * keeps one thing in memory between polls: the details the `entities` feed
- * read last, and which it reads without their check result
- * (`EntityFeedMemory`).
+ * reported last (`EntityDetailCache`).
  */
 import { Effect, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -23,7 +22,7 @@ import { DEFAULT_CHECKS_WINDOW_DAYS, GithubConnectionConfig } from "../connectio
 import type { GithubIdentity } from "../identity";
 import { readWatchList } from "../watch-list";
 import { pollChecks } from "./checks";
-import { makeEntityFeedMemory, pollEntities, type EntityFeedMemory } from "./entities";
+import { makeEntityDetailCache, pollEntities, type EntityDetailCache } from "./entities";
 import { pollNotifications } from "./notifications";
 import { pollRepos } from "./repos";
 import { convertHttpError, type GraphqlError } from "./requests";
@@ -51,12 +50,12 @@ export const readConnectionToken = (
 
 /** What one ingest handle keeps in memory between polls. */
 export interface GithubIngestMemory {
-  readonly entities: EntityFeedMemory;
+  readonly entityDetails: EntityDetailCache;
 }
 
 /** Creates the memory of a newly opened ingest handle: empty. */
 export const makeGithubIngestMemory = (): GithubIngestMemory => ({
-  entities: makeEntityFeedMemory(),
+  entityDetails: makeEntityDetailCache(),
 });
 
 /**
@@ -99,7 +98,7 @@ const FEED_POLLS: Record<"notifications" | "repos" | "checks" | "entities", Feed
               "The host gave the GitHub plugin no way to report entities, so the entities feed cannot run.",
           }),
         )
-      : pollEntities(token, context.entities, memory.entities),
+      : pollEntities(token, context.entities, memory.entityDetails),
 };
 
 /** The name of one of the event source's feeds, such as `repos`. */

@@ -854,15 +854,15 @@ describe("the entities feed's inventory", () => {
       [ASSIGNED]: searchOf((n) => issueNode(n, { repository: inRepository(n) }), 2000),
     });
 
-    // The inventory reads at most 270 items a poll, so the 3,000 take twelve polls.
+    // The inventory reads at most 150 items a poll, so the 3,000 take twenty polls.
     const memory = makeGithubIngestMemory();
     const listing = new HostListing();
     const polls = [];
-    for (let minute = 0; minute < 12; minute++) {
+    for (let minute = 0; minute < 20; minute++) {
       polls.push(await pollEntitiesFeed(stub, { memory, listing, at: START + minute * 60_000 }));
     }
     expect(polls.map((poll) => reconciledKind(poll.reported, "issue").complete)).toEqual([
-      ...Array.from({ length: 11 }, () => false),
+      ...Array.from({ length: 19 }, () => false),
       true,
     ]);
     expect(listing.unlisted).toEqual([]);
@@ -977,87 +977,86 @@ describe("the entities feed's request count", () => {
 
     expect(stub.requests).toHaveLength(3);
     expect(reported.listed).toEqual([
-      { kind: "pull-request", limit: 25 },
-      { kind: "issue", limit: 25 },
-      { kind: "repository", limit: 25 },
+      { kind: "pull-request", limit: 20 },
+      { kind: "issue", limit: 20 },
+      { kind: "repository", limit: 20 },
     ]);
   });
 });
 
 describe("the entities feed's details between polls", () => {
-  /** 120 open pull requests, in three pages of the `opened` search. */
-  const manyPullRequests = Array.from({ length: 120 }, (_, index) => pullRequestNode(index + 1));
-  const manySearches = () => ({
-    [OPENED]: searchPages([
-      { nodes: manyPullRequests.slice(0, 50), issueCount: 120 },
-      { nodes: manyPullRequests.slice(50, 100), issueCount: 120 },
-      { nodes: manyPullRequests.slice(100), issueCount: 120 },
-    ]),
-  });
   const MINUTE = 60 * 1000;
 
-  it("reads 120 unchanged pull requests once, then only the 15 read longest ago each poll", async () => {
-    const stub = stubGraphql(manySearches());
+  /** The pages of the `opened` search for these pull requests, 50 a page. */
+  const openedPages = (nodes: ReadonlyArray<TestNode>) =>
+    searchPages(
+      Array.from({ length: Math.max(1, Math.ceil(nodes.length / 50)) }, (_, page) => ({
+        nodes: nodes.slice(page * 50, page * 50 + 50),
+        issueCount: nodes.length,
+      })),
+    );
+
+  it("reads 120 unchanged pull requests once, then retains them and reads 10 again each poll", async () => {
+    const nodes = Array.from({ length: 120 }, (_, index) => pullRequestNode(index + 1));
+    const stub = stubGraphql({ [OPENED]: openedPages(nodes) });
     const memory = makeGithubIngestMemory();
 
     const first = await pollEntitiesFeed(stub, { memory });
-    const firstReads = stub.requests.filter(isTargetRead);
+    const firstReads = stub.requests.filter(isTargetRead).map(readAskedKeys);
     stub.requests.length = 0;
     const second = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
-    const secondReads = stub.requests.filter(isTargetRead);
-    stub.requests.length = 0;
-    const third = await pollEntitiesFeed(stub, { memory, at: START + 2 * MINUTE });
-    const thirdReads = stub.requests.filter(isTargetRead);
 
-    // The first poll reads every pull request, 15 per request.
-    expect(firstReads).toHaveLength(8);
-    expect(firstReads.every((request) => readAskedKeys(request).length <= 15)).toBe(true);
-    // Later polls send the five search pages and one request of 15.
-    expect(stub.requests).toHaveLength(5 + 1);
-    expect(secondReads.map(readAskedKeys)).toEqual([
-      manyPullRequests.slice(0, 15).map((node) => keyNode(node)),
-    ]);
-    expect(thirdReads.map(readAskedKeys)).toEqual([
-      manyPullRequests.slice(15, 30).map((node) => keyNode(node)),
-    ]);
-    // What was read is observed; what did not change is retained, with its concerns.
-    expect(reconciledKind(first.reported, "pull-request")).toMatchObject({ complete: true });
+    expect(firstReads).toHaveLength(12);
+    expect(firstReads.every((keys) => keys.length === 10)).toBe(true);
     expect(reconciledKind(first.reported, "pull-request").observations).toHaveLength(120);
-    for (const poll of [second, third]) {
-      const inventory = reconciledKind(poll.reported, "pull-request");
-      expect(inventory.complete).toBe(true);
-      expect(inventory.observations).toHaveLength(15);
-      expect(inventory.retained).toHaveLength(105);
-      expect(inventory.retained?.[0]?.ref).toMatch(/^github:pr:/);
-      expect(inventory.retained?.[0]).toMatchObject({ concerns: ["opened"], ownedByYou: true });
-    }
+    // The search pages, and one request for the 10 read longest ago.
+    expect(stub.requests).toHaveLength(3 + 2 + 1);
+    const inventory = reconciledKind(second.reported, "pull-request");
+    expect(inventory.complete).toBe(true);
+    expect(inventory.observations).toHaveLength(10);
+    expect(inventory.retained).toHaveLength(110);
+    expect(inventory.retained?.[0]).toMatchObject({ concerns: ["opened"], ownedByYou: true });
   });
 
-  it("reads a changed pull request in the poll that lists the change, before the ones read again", async () => {
-    const searches = manySearches();
+  it("lists 400 pull requests over three polls on a cold start, and never unlists one", async () => {
+    const nodes = Array.from({ length: 400 }, (_, index) => pullRequestNode(index + 1));
+    const stub = stubGraphql({ [OPENED]: openedPages(nodes) });
+    const memory = makeGithubIngestMemory();
+    const listing = new HostListing();
+
+    const polls = [];
+    for (let minute = 0; minute < 3; minute++) {
+      polls.push(await pollEntitiesFeed(stub, { memory, listing, at: START + minute * MINUTE }));
+    }
+
+    expect(
+      polls.map(({ reported }) => countReported(reconciledKind(reported, "pull-request"))),
+    ).toEqual([150, 300, 400]);
+    expect(polls.map(({ reported }) => reconciledKind(reported, "pull-request").complete)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    expect(reconciledKind(polls[0]!.reported, "pull-request").listedRefs).toHaveLength(400);
+    expect(listing.unlisted).toEqual([]);
+  });
+
+  it("reads a changed pull request in the poll that lists the change", async () => {
+    const searches: Record<string, ReadonlyArray<unknown>> = {
+      [OPENED]: searchPages([{ nodes: [pullRequestNode(1), pullRequestNode(2)] }]),
+    };
     const stub = stubGraphql(searches);
     const memory = makeGithubIngestMemory();
     await pollEntitiesFeed(stub, { memory });
-    stub.requests.length = 0;
 
-    const changed = pullRequestNode(77, { updatedAt: "2026-11-02T09:00:30Z", title: "Renamed" });
-    const added = pullRequestNode(500);
-    searches[OPENED] = searchPages([
-      { nodes: manyPullRequests.slice(0, 50), issueCount: 121 },
-      {
-        nodes: [...manyPullRequests.slice(50, 76), changed, ...manyPullRequests.slice(77, 100)],
-        issueCount: 121,
-      },
-      { nodes: [...manyPullRequests.slice(100), added], issueCount: 121 },
-    ]);
+    const changed = pullRequestNode(2, { updatedAt: "2026-11-02T09:00:30Z", title: "Renamed" });
+    searches[OPENED] = searchPages([{ nodes: [pullRequestNode(1), changed] }]);
+    stub.requests.length = 0;
     const { reported } = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
 
-    const reads = stub.requests.filter(isTargetRead).map(readAskedKeys);
-    expect(reads[0]?.slice(0, 2)).toEqual([keyNode(changed), keyNode(added)]);
-    const inventory = reconciledKind(reported, "pull-request");
-    expect(countReported(inventory)).toBe(121);
-    expect(inventory.observations.map(full).find(({ ref }) => ref.endsWith("#77"))?.title).toBe(
-      "Renamed",
+    expect(stub.requests.filter(isTargetRead).map(readAskedKeys)[0]?.[0]).toBe(keyNode(changed));
+    expect(reconciledKind(reported, "pull-request").observations.map(full)).toContainEqual(
+      expect.objectContaining({ title: "Renamed" }),
     );
   });
 
@@ -1070,7 +1069,6 @@ describe("the entities feed's details between polls", () => {
     const memory = makeGithubIngestMemory();
     await pollEntitiesFeed(stub, { memory });
 
-    // The same update time, but the checks failed and a review was asked of the user.
     details.push(
       pullRequestNode(1, {
         commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] },
@@ -1086,7 +1084,7 @@ describe("the entities feed's details between polls", () => {
     });
   });
 
-  it("retains an unchanged issue with the concerns of this poll, and never observes it again", async () => {
+  it("retains an unchanged issue with the concerns of this poll, and reads nothing", async () => {
     const stub = stubGraphql({ [ASSIGNED]: searchPages([{ nodes: [issueNode(4)] }]) });
     const memory = makeGithubIngestMemory();
     await pollEntitiesFeed(stub, { memory });
@@ -1118,7 +1116,6 @@ describe("the entities feed's details between polls", () => {
 
     const first = await pollEntitiesFeed(stub, { memory });
     details.length = 0;
-    stub.requests.length = 0;
     const second = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
 
     expect(reconciledKind(first.reported, "issue")).toEqual({
@@ -1127,9 +1124,6 @@ describe("the entities feed's details between polls", () => {
       observations: [],
       listedRefs: ["github:issue:acme/storefront-web#1"],
     });
-    expect(stub.requests.filter(isTargetRead).map(readAskedKeys)).toEqual([
-      ["acme/storefront-web#1"],
-    ]);
     expect(reconciledKind(second.reported, "issue")).toMatchObject({ complete: true });
     expect(reconciledKind(second.reported, "issue").observations[0]?.title).toBe("Issue 1");
   });
@@ -1185,12 +1179,10 @@ describe("the entities feed's details between polls", () => {
     };
     await readKeysAt(0);
 
-    // An incomplete search leaves #2 out, and it comes back unchanged: nothing is read.
     searches[ASSIGNED] = searchPages([{ nodes: [issueNode(1)], issueCount: 2 }]);
     await readKeysAt(1);
     searches[ASSIGNED] = searchPages([{ nodes: [issueNode(1), issueNode(2)] }]);
     const afterIncomplete = await readKeysAt(2);
-    // A complete search leaves it out, and it comes back: it is read as new.
     searches[ASSIGNED] = searchPages([{ nodes: [issueNode(1)] }]);
     await readKeysAt(3);
     searches[ASSIGNED] = searchPages([{ nodes: [issueNode(1), issueNode(2)] }]);
@@ -1206,17 +1198,19 @@ describe("the entities feed's details between polls", () => {
   ])(
     "unlists a pull request that left a complete search while its kind stays incomplete, on %s",
     async (_, restarted) => {
-      const SLOW = pullRequestNode(3);
       const MERGED = "github:pr:acme/storefront-web#5";
       const searches: Record<string, ReadonlyArray<unknown>> = {
-        [OPENED]: searchPages([{ nodes: [SLOW, pullRequestNode(4), pullRequestNode(5)] }]),
+        [OPENED]: searchPages([{ nodes: [pullRequestNode(3), pullRequestNode(5)] }]),
       };
-      const details: Array<TestNode> = [];
+      const details: Array<TestNode> = [pullRequestNode(5)];
+      // GitHub never answers for #3, so the kind stays incomplete.
       const stub = stubGraphql(searches, {
-        details,
         answer: (request) =>
-          isTargetRead(request) && readAskedKeys(request).includes(keyNode(SLOW))
-            ? { status: 502, text: "<html>Bad Gateway</html>" }
+          isTargetRead(request)
+            ? answerTargets(
+                readGraphqlBody(request),
+                new Map(details.map((node) => [keyNode(node), node])),
+              )
             : undefined,
       });
       const listing = new HostListing();
@@ -1226,59 +1220,29 @@ describe("the entities feed's details between polls", () => {
       const memory = makeGithubIngestMemory();
       await pollEntitiesFeed(stub, { memory, listing, wanted });
 
-      // #5 is merged, so it leaves the open search; #3 has still never been read.
-      details.push(pullRequestNode(5, { state: "MERGED", updatedAt: "2026-11-02T08:30:00Z" }));
-      searches[OPENED] = searchPages([{ nodes: [SLOW, pullRequestNode(4)] }]);
+      details.splice(
+        0,
+        1,
+        pullRequestNode(5, { state: "MERGED", updatedAt: "2026-11-02T08:30:00Z" }),
+      );
+      searches[OPENED] = searchPages([{ nodes: [pullRequestNode(3)] }]);
       const second = await pollEntitiesFeed(stub, {
         memory: restarted ? makeGithubIngestMemory() : memory,
         listing,
         wanted,
-        at: START + 10 * MINUTE,
+        at: START + MINUTE,
       });
 
       expect(reconciledKind(second.reported, "pull-request")).toMatchObject({
         complete: false,
-        listedRefs: ["github:pr:acme/storefront-web#3", "github:pr:acme/storefront-web#4"],
+        listedRefs: ["github:pr:acme/storefront-web#3"],
       });
       expect(listing.unlisted).toEqual([MERGED]);
-      // Unlisted, the pull request is wanted, and read in the same poll.
       expect(second.reported.refreshed.flat().map(full)).toMatchObject([
         { ref: MERGED, lifecycle: "completed", status: "merged" },
       ]);
     },
   );
-
-  it("lists 400 pull requests over two polls on a cold start, and never unlists one", async () => {
-    const nodes = Array.from({ length: 400 }, (_, index) => pullRequestNode(index + 1));
-    const stub = stubGraphql({
-      [OPENED]: searchPages(
-        Array.from({ length: 8 }, (_, page) => ({
-          nodes: nodes.slice(page * 50, page * 50 + 50),
-          issueCount: 400,
-        })),
-      ),
-    });
-    const memory = makeGithubIngestMemory();
-    const listing = new HostListing();
-
-    const first = await pollEntitiesFeed(stub, {
-      memory,
-      listing,
-      wanted: { "pull-request": ["github:pr:acme/storefront-web#9000"] },
-    });
-    const firstReads = stub.requests.filter(isTargetRead).map(readAskedKeys);
-    const second = await pollEntitiesFeed(stub, { memory, listing, at: START + MINUTE });
-
-    // The inventory leaves six requests of the poll's 24 to the refresh, which still runs.
-    expect(firstReads.slice(0, 18).flat()).toHaveLength(270);
-    expect(firstReads.at(-1)).toEqual(["acme/storefront-web#9000"]);
-    expect(reconciledKind(first.reported, "pull-request")).toMatchObject({ complete: false });
-    expect(countReported(reconciledKind(first.reported, "pull-request"))).toBe(270);
-    expect(reconciledKind(second.reported, "pull-request")).toMatchObject({ complete: true });
-    expect(countReported(reconciledKind(second.reported, "pull-request"))).toBe(400);
-    expect(listing.listed.get("pull-request")?.size).toBe(400);
-    expect(listing.unlisted).toEqual([]);
-  });
 });
 
 describe("the entities feed when GitHub's gateway fails", () => {
@@ -1289,42 +1253,11 @@ describe("the entities feed when GitHub's gateway fails", () => {
     headers: { "x-github-request-id": "0400:1A2B:3C4D" },
   };
 
-  /** A gateway failure that asks for a wait of 90 seconds. */
-  const GATEWAY_WAIT: StubResponse = {
-    ...GATEWAY_FAILURE,
-    headers: { ...GATEWAY_FAILURE.headers, "retry-after": "90" },
-  };
-
-  /** Answers with `response` every alias read that asks for `key` with its check result. */
-  const failWithChecks =
-    (key: string, response: StubResponse = GATEWAY_FAILURE) =>
-    (request: HttpClientRequest.HttpClientRequest): StubResponse | undefined =>
-      isTargetRead(request) &&
-      readAskedTargets(readGraphqlBody(request)).some(
-        (target) => target.key === key && !target.withoutChecks,
-      )
-        ? response
-        : undefined;
-
-  /** Answers with a gateway failure every alias read that asks for `key` at all. */
-  const failAlways =
-    (key: string) =>
-    (request: HttpClientRequest.HttpClientRequest): StubResponse | undefined =>
-      isTargetRead(request) && readAskedKeys(request).includes(key) ? GATEWAY_FAILURE : undefined;
-
-  /** Returns, for each alias read a stub received, whether each target was read with its check result. */
-  const readChecksAsked = (stub: GithubStub) =>
-    stub.requests
-      .filter(isTargetRead)
-      .map((request) =>
-        readAskedTargets(readGraphqlBody(request)).map(({ key, withoutChecks }) => [
-          key,
-          !withoutChecks,
-        ]),
-      );
-
-  const SLOW = pullRequestNode(3);
-  const MINUTE = 60 * 1000;
+  /** Checks whether an alias read asks for the check result of any pull request. */
+  const asksForChecks = (request: HttpClientRequest.HttpClientRequest): boolean =>
+    readAskedTargets(readGraphqlBody(request)).some(
+      ({ field, withoutChecks }) => field === "pullRequest" && !withoutChecks,
+    );
 
   it("fails a search with the status and request id, not with a complaint about the body", async () => {
     const stub = stubGraphql({}, { answer: () => GATEWAY_FAILURE });
@@ -1339,278 +1272,43 @@ describe("the entities feed when GitHub's gateway fails", () => {
     expect(reported.reconciled).toEqual([]);
   });
 
-  it("splits a failing batch, and reads the one slow pull request without its check result", async () => {
-    const nodes = [1, 2, 3, 4, 5].map((number) => pullRequestNode(number));
+  it("reads a batch once more without its check results, and never reports a passing check", async () => {
+    const nodes = Array.from({ length: 10 }, (_, index) => pullRequestNode(index + 1));
     const stub = stubGraphql(
       { [OPENED]: searchPages([{ nodes }]) },
-      { answer: failWithChecks(keyNode(SLOW)) },
+      {
+        answer: (request) =>
+          isTargetRead(request) && asksForChecks(request) ? GATEWAY_FAILURE : undefined,
+      },
     );
 
     const { result, reported, warnings } = await pollEntitiesFeed(stub);
 
     expect(Result.isSuccess(result)).toBe(true);
-    const inventory = reconciledKind(reported, "pull-request");
-    expect(inventory.complete).toBe(true);
-    const observations = inventory.observations.map(full);
-    expect(observations.map(({ ref }) => ref.split("#")[1])).toEqual(["1", "2", "3", "4", "5"]);
-    // Never a passing check that was not read.
-    expect(observations.find(({ ref }) => ref.endsWith("#3"))?.fields["checks"]).toBeNull();
-    expect(observations.find(({ ref }) => ref.endsWith("#4"))?.fields["checks"]).toBe("passing");
+    expect(
+      stub.requests
+        .filter(isTargetRead)
+        .map(readAskedKeys)
+        .map((keys) => keys.length),
+    ).toEqual([10, 10]);
+    const observations = reconciledKind(reported, "pull-request").observations.map(full);
+    expect(observations).toHaveLength(10);
+    expect(observations.every(({ fields }) => fields["checks"] === null)).toBe(true);
     expect(warnings).toEqual([
-      "GitHub's gateway failed to read acme/storefront-web#3 (status 502 (request id 0400:1A2B:3C4D)), so it was read without its check result, and will be for 30 minutes.",
+      "GitHub's gateway failed to read a batch of 10 things (status 502 (request id 0400:1A2B:3C4D)), so it is read again without the check results of its pull requests.",
     ]);
     expectValidGraphqlFragments(stub);
   });
 
-  it("reads the healthy neighbours of an item that always fails, and makes only that item wait", async () => {
-    const nodes = Array.from({ length: 15 }, (_, index) => pullRequestNode(index + 1));
-    const poisoned = keyNode(nodes[0]!);
+  it("fails the poll, and reports nothing missing, when the lighter read fails too", async () => {
     const stub = stubGraphql(
-      { [OPENED]: searchPages([{ nodes }]) },
-      { answer: failAlways(poisoned) },
-    );
-    const memory = makeGithubIngestMemory();
-
-    const first = await pollEntitiesFeed(stub, { memory });
-    stub.requests.length = 0;
-    const second = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
-
-    expect(Result.isSuccess(first.result)).toBe(true);
-    expect(reconciledKind(first.reported, "pull-request")).toMatchObject({ complete: false });
-    expect(reconciledKind(first.reported, "pull-request").observations).toHaveLength(14);
-    // The next poll leaves the failing item alone, so nothing fails.
-    expect(Result.isSuccess(second.result)).toBe(true);
-    expect(stub.requests.filter(isTargetRead).flatMap(readAskedKeys)).not.toContain(poisoned);
-    expect(countReported(reconciledKind(second.reported, "pull-request"))).toBe(14);
-  });
-
-  it("reads 120 pull requests with one slow pull request in every batch, making progress each poll", async () => {
-    const nodes = Array.from({ length: 120 }, (_, index) => pullRequestNode(index + 1));
-    // The eighth pull request of every batch of 15 makes GitHub give up when its check result is asked for.
-    const slow = new Set(nodes.filter((_, index) => index % 15 === 7).map((node) => keyNode(node)));
-    const stub = stubGraphql(
-      {
-        [OPENED]: searchPages(
-          Array.from({ length: 3 }, (_, page) => ({
-            nodes: nodes.slice(page * 50, page * 50 + 50),
-            issueCount: 120,
-          })),
-        ),
-      },
+      { [ASSIGNED]: searchPages([{ nodes: [issueNode(4)] }]) },
       {
         answer: (request) =>
-          isTargetRead(request) &&
-          readAskedTargets(readGraphqlBody(request)).some(
-            (target) => slow.has(target.key) && !target.withoutChecks,
-          )
+          isTargetRead(request) && readAskedKeys(request).includes("acme/storefront-web#9")
             ? GATEWAY_FAILURE
             : undefined,
       },
-    );
-    const memory = makeGithubIngestMemory();
-
-    const counts: Array<number> = [];
-    for (let minute = 0; minute < 8; minute++) {
-      const { result, reported } = await pollEntitiesFeed(stub, {
-        memory,
-        at: START + minute * MINUTE,
-      });
-      expect(Result.isSuccess(result)).toBe(true);
-      counts.push(countReported(reconciledKind(reported, "pull-request")));
-    }
-
-    // Each poll settles a whole batch, its slow pull request read without its check result.
-    expect(counts).toEqual([15, 30, 45, 60, 75, 90, 105, 120]);
-  });
-
-  it("reads item by item when GitHub answers only single items", async () => {
-    const nodes = Array.from({ length: 15 }, (_, index) => pullRequestNode(index + 1));
-    const stub = stubGraphql(
-      { [OPENED]: searchPages([{ nodes }]) },
-      {
-        answer: (request) =>
-          isTargetRead(request) && readAskedKeys(request).length > 1 ? GATEWAY_FAILURE : undefined,
-      },
-    );
-    const memory = makeGithubIngestMemory();
-
-    const first = await pollEntitiesFeed(stub, { memory });
-    const firstFailures = stub.requests
-      .filter(isTargetRead)
-      .filter((request) => readAskedKeys(request).length > 1).length;
-    const second = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
-
-    expect(Result.isSuccess(first.result)).toBe(true);
-    // The batch, its halves, then groups of 4 and 2: then single items work.
-    expect(firstFailures).toBe(5);
-    // The inventory's 18 requests leave 13 single reads; the next poll reads the last 2.
-    expect(reconciledKind(first.reported, "pull-request").observations).toHaveLength(13);
-    expect(reconciledKind(second.reported, "pull-request")).toMatchObject({ complete: true });
-    expect(countReported(reconciledKind(second.reported, "pull-request"))).toBe(15);
-  });
-
-  it("reads a pull request without its check result for 30 minutes, however often it changes", async () => {
-    const searches: Record<string, ReadonlyArray<unknown>> = {
-      [OPENED]: searchPages([{ nodes: [SLOW] }]),
-    };
-    const stub = stubGraphql(searches, { answer: failWithChecks(keyNode(SLOW)) });
-    const memory = makeGithubIngestMemory();
-    const readAfterChange = async (minute: number) => {
-      searches[OPENED] = searchPages([
-        {
-          nodes: [
-            pullRequestNode(3, { updatedAt: new Date(START + minute * MINUTE).toISOString() }),
-          ],
-        },
-      ]);
-      stub.requests.length = 0;
-      await pollEntitiesFeed(stub, { memory, at: START + minute * MINUTE });
-      return readChecksAsked(stub);
-    };
-    await pollEntitiesFeed(stub, { memory });
-
-    // Changed every few minutes: each read leaves the check result out, and does not extend the wait.
-    expect(await readAfterChange(10)).toEqual([[["acme/storefront-web#3", false]]]);
-    expect(await readAfterChange(29)).toEqual([[["acme/storefront-web#3", false]]]);
-    // Past 30 minutes from the fallback, the check result is asked for again.
-    expect((await readAfterChange(31))[0]).toEqual([["acme/storefront-web#3", true]]);
-  });
-
-  it("reads a wanted pull request without its check result on the next poll after it needed that", async () => {
-    const ref = "github:pr:acme/storefront-web#9";
-    const stub = stubGraphql(
-      {},
-      {
-        details: [pullRequestNode(9, { state: "MERGED" })],
-        answer: failWithChecks("acme/storefront-web#9"),
-      },
-    );
-    const memory = makeGithubIngestMemory();
-
-    const first = await pollEntitiesFeed(stub, { memory, wanted: { "pull-request": [ref] } });
-    stub.requests.length = 0;
-    await pollEntitiesFeed(stub, { memory, wanted: { "pull-request": [ref] }, at: START + MINUTE });
-
-    expect(full(first.reported.refreshed[0]?.[0]).fields["checks"]).toBeNull();
-    expect(readChecksAsked(stub)).toEqual([[["acme/storefront-web#9", false]]]);
-  });
-
-  it("reads a tracked branch without its check result on the next poll after it needed that", async () => {
-    const branch = { remote: "github.com/acme/storefront-web", branch: "feature/slots" };
-    const answered = {
-      status: 200,
-      body: { data: { viewer: VIEWER, b0: { pullRequests: { nodes: [pullRequestNode(12)] } } } },
-    };
-    const stub = stubGraphql(
-      {},
-      {
-        answer: (request) =>
-          !isBranchRead(request)
-            ? undefined
-            : readGraphqlBody(request).query.includes("...PullRequestFieldsWithoutChecks }")
-              ? answered
-              : GATEWAY_FAILURE,
-      },
-    );
-    const memory = makeGithubIngestMemory();
-
-    const first = await pollEntitiesFeed(stub, { memory, tracked: [branch] });
-    stub.requests.length = 0;
-    await pollEntitiesFeed(stub, { memory, tracked: [branch], at: START + MINUTE });
-
-    expect(full(first.reported.refreshed[0]?.[0]).fields["checks"]).toBeNull();
-    const branchReads = stub.requests.filter(isBranchRead).map(readGraphqlBody);
-    expect(branchReads).toHaveLength(1);
-    expect(branchReads[0]?.query).toContain("...PullRequestFieldsWithoutChecks }");
-  });
-
-  it("keeps an item that fails even alone listed by reporting incomplete, and still reports a new peer", async () => {
-    const searches: Record<string, ReadonlyArray<unknown>> = {
-      [OPENED]: searchPages([{ nodes: [SLOW] }]),
-    };
-    const failing = { current: false };
-    const stub = stubGraphql(searches, {
-      answer: (request) => (failing.current ? failAlways(keyNode(SLOW))(request) : undefined),
-    });
-    const memory = makeGithubIngestMemory();
-    const listing = new HostListing();
-    await pollEntitiesFeed(stub, { memory, listing });
-
-    failing.current = true;
-    searches[OPENED] = searchPages([
-      { nodes: [pullRequestNode(3, { updatedAt: "2026-11-02T09:00:30Z" }), pullRequestNode(8)] },
-    ]);
-    const { result, reported, warnings } = await pollEntitiesFeed(stub, {
-      memory,
-      listing,
-      at: START + MINUTE,
-    });
-
-    expect(Result.isSuccess(result)).toBe(true);
-    const inventory = reconciledKind(reported, "pull-request");
-    // #3's old details are not sent again; the incomplete call keeps it listed.
-    expect(inventory).toMatchObject({ complete: false });
-    expect(inventory.observations.map(({ ref }) => ref)).toEqual([
-      "github:pr:acme/storefront-web#8",
-    ]);
-    expect(inventory.retained ?? []).toEqual([]);
-    expect([...(listing.listed.get("pull-request") ?? [])].sort()).toEqual([
-      "github:pr:acme/storefront-web#3",
-      "github:pr:acme/storefront-web#8",
-    ]);
-    expect(reported.missing).toEqual([]);
-    expect(warnings).toEqual([
-      "GitHub's gateway failed to read acme/storefront-web#3 even without its check result (status 502 (request id 0400:1A2B:3C4D)), so it is left for a later poll.",
-    ]);
-  });
-
-  it("waits before reading an item that failed alone again", async () => {
-    const searches: Record<string, ReadonlyArray<unknown>> = {
-      [OPENED]: searchPages([{ nodes: [SLOW, pullRequestNode(4)] }]),
-    };
-    const stub = stubGraphql(searches, { answer: failAlways(keyNode(SLOW)) });
-    const memory = makeGithubIngestMemory();
-    const readKeysAt = async (minute: number) => {
-      stub.requests.length = 0;
-      await pollEntitiesFeed(stub, { memory, at: START + minute * MINUTE });
-      return stub.requests.filter(isTargetRead).flatMap(readAskedKeys);
-    };
-    await readKeysAt(0);
-
-    expect(await readKeysAt(1)).not.toContain(keyNode(SLOW));
-    expect(await readKeysAt(6)).toContain(keyNode(SLOW));
-  });
-
-  it("fails every poll while every detail read fails, after reporting what the searches listed", async () => {
-    const stub = stubGraphql(
-      { [OPENED]: searchPages([{ nodes: [SLOW] }]) },
-      { answer: failAlways(keyNode(SLOW)) },
-    );
-    const memory = makeGithubIngestMemory();
-
-    const first = await pollEntitiesFeed(stub, { memory });
-    // The failure of a whole poll makes no item wait, so the next poll tries again and fails too.
-    const second = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
-
-    for (const { result, reported } of [first, second]) {
-      if (!Result.isFailure(result)) throw new Error("the poll was expected to fail");
-      expect(result.failure.message).toBe(
-        "GitHub's gateway failed every read of the inventory's details. GitHub returned status 502 for POST /graphql (request id 0400:1A2B:3C4D)",
-      );
-      // Reported with nothing read, the kind still names what its complete searches listed.
-      expect(reconciledKind(reported, "pull-request")).toEqual({
-        kind: "pull-request",
-        complete: false,
-        observations: [],
-        listedRefs: ["github:pr:acme/storefront-web#3"],
-      });
-    }
-  });
-
-  it("fails the poll when every read of the wanted things fails, after storing the inventory", async () => {
-    const stub = stubGraphql(
-      { [ASSIGNED]: searchPages([{ nodes: [issueNode(4)] }]) },
-      { answer: failAlways("acme/storefront-web#9") },
     );
 
     const { result, reported } = await pollEntitiesFeed(stub, {
@@ -1618,277 +1316,52 @@ describe("the entities feed when GitHub's gateway fails", () => {
     });
 
     if (!Result.isFailure(result)) throw new Error("the poll was expected to fail");
-    expect(result.failure.message).toContain(
-      "GitHub's gateway failed every read of the wanted things.",
+    expect(result.failure.message).toBe(
+      "GitHub returned status 502 for POST /graphql (request id 0400:1A2B:3C4D)",
     );
+    // The inventory was stored before the refresh failed.
     expect(reported.reconciled).toHaveLength(3);
     expect(reported.missing).toEqual([]);
+    const wantedReads = stub.requests
+      .filter(isTargetRead)
+      .filter((request) => readAskedKeys(request).includes("acme/storefront-web#9"));
+    expect(wantedReads).toHaveLength(2);
   });
 
-  it("bounds the requests of a poll whose every detail read fails", async () => {
-    const nodes = Array.from({ length: 45 }, (_, index) => pullRequestNode(index + 1));
+  it("never reads a batch of issues and repositories again", async () => {
     const stub = stubGraphql(
-      { [OPENED]: searchPages([{ nodes }]) },
+      { [ASSIGNED]: searchPages([{ nodes: [issueNode(4)] }]) },
       { answer: (request) => (isTargetRead(request) ? GATEWAY_FAILURE : undefined) },
     );
 
     const { result } = await pollEntitiesFeed(stub);
 
     expect(Result.isFailure(result)).toBe(true);
-    // The inventory may spend six of the poll's eight gateway failures:
-    // the batch, both halves, then groups of 4, 2 and 1.
-    expect(
-      stub.requests
-        .filter(isTargetRead)
-        .map(readAskedKeys)
-        .map((keys) => keys.length),
-    ).toEqual([15, 8, 7, 4, 2, 1]);
-  });
-
-  it("leaves requests and gateway failures to the refresh and the branches when the inventory fails", async () => {
-    const nodes = Array.from({ length: 30 }, (_, index) => pullRequestNode(index + 1));
-    const failing = new Set(nodes.slice(15).map((node) => keyNode(node)));
-    const stub = stubGraphql(
-      { [OPENED]: searchPages([{ nodes }]) },
-      {
-        details: [pullRequestNode(900, { state: "MERGED" })],
-        answer: (request) =>
-          isTargetRead(request) && readAskedKeys(request).some((key) => failing.has(key))
-            ? GATEWAY_FAILURE
-            : undefined,
-        branches: {
-          status: 200,
-          body: {
-            data: { viewer: VIEWER, b0: { pullRequests: { nodes: [pullRequestNode(12)] } } },
-          },
-        },
-      },
-    );
-
-    const { result, reported } = await pollEntitiesFeed(stub, {
-      wanted: { "pull-request": ["github:pr:acme/storefront-web#900"] },
-      tracked: [{ remote: "github.com/acme/storefront-web", branch: "feature/slots" }],
-    });
-
-    expect(Result.isSuccess(result)).toBe(true);
-    expect(reconciledKind(reported, "pull-request")).toMatchObject({ complete: false });
-    expect(reported.refreshed.flat().map(({ ref }) => ref)).toEqual([
-      "github:pr:acme/storefront-web#900",
-      "github:pr:acme/storefront-web#12",
-    ]);
+    expect(stub.requests.filter(isTargetRead)).toHaveLength(1);
   });
 
   it.each([
-    [
-      "a search",
-      (request: HttpClientRequest.HttpClientRequest) =>
-        !isTargetRead(request) && !isBranchRead(request) ? GATEWAY_WAIT : undefined,
-    ],
-    [
-      "the first batch of details",
-      (request: HttpClientRequest.HttpClientRequest) =>
-        isTargetRead(request) && readAskedKeys(request).includes("acme/storefront-web#1")
-          ? GATEWAY_WAIT
-          : undefined,
-    ],
-    [
-      "a later batch of details",
-      (request: HttpClientRequest.HttpClientRequest) =>
-        isTargetRead(request) && readAskedKeys(request).includes("acme/storefront-web#20")
-          ? GATEWAY_WAIT
-          : undefined,
-    ],
-    [
-      "the wanted things",
-      (request: HttpClientRequest.HttpClientRequest) =>
-        isTargetRead(request) && readAskedKeys(request).includes("acme/storefront-web#900")
-          ? GATEWAY_WAIT
-          : undefined,
-    ],
-    [
-      "a tracked branch",
-      (request: HttpClientRequest.HttpClientRequest) =>
-        isBranchRead(request) ? GATEWAY_WAIT : undefined,
-    ],
-  ])("waits as long as GitHub's gateway asks when %s fails with Retry-After", async (_, answer) => {
-    const nodes = Array.from({ length: 20 }, (__, index) => pullRequestNode(index + 1));
-    const stub = stubGraphql({ [OPENED]: searchPages([{ nodes }]) }, { answer });
-
-    const { result } = await pollEntitiesFeed(stub, {
-      wanted: { "pull-request": ["github:pr:acme/storefront-web#900"] },
-      tracked: [{ remote: "github.com/acme/storefront-web", branch: "feature/slots" }],
-    });
-
-    expect(result).toEqual(Result.succeed({ nextAfterSeconds: 90 }));
-    // The failing request is never split or sent again.
-    const failed = stub.requests.filter((request) => answer(request) !== undefined);
-    expect(failed).toHaveLength(1);
-  });
-
-  it("waits until the date GitHub's gateway gives in Retry-After", async () => {
-    const stub = stubGraphql(
-      {},
-      {
-        answer: () => ({
-          status: 503,
-          text: "<html>Service Unavailable</html>",
-          headers: { "retry-after": new Date(START + 90_000).toUTCString() },
-        }),
-      },
-    );
-
-    const { result } = await pollEntitiesFeed(stub);
-
-    expect(result).toEqual(Result.succeed({ nextAfterSeconds: 90 }));
-    expect(stub.requests).toHaveLength(1);
-  });
-
-  it("keeps two requests for the tracked branches however the wanted reads split", async () => {
-    // 270 pull requests take the 18 requests the inventory may send, so 6 are left.
-    const nodes = Array.from({ length: 270 }, (_, index) => pullRequestNode(index + 1));
-    const wanted = Array.from(
-      { length: 25 },
-      (_, index) => `github:pr:acme/storefront-web#${String(index + 1000)}`,
-    );
-    const stub = stubGraphql(
-      {
-        [OPENED]: searchPages(
-          Array.from({ length: 6 }, (_, page) => ({
-            nodes: nodes.slice(page * 50, page * 50 + 50),
-            issueCount: 270,
-          })),
-        ),
-      },
-      {
-        answer: failAlways("acme/storefront-web#1000"),
-        branches: {
-          status: 200,
-          body: {
-            data: { viewer: VIEWER, b0: { pullRequests: { nodes: [pullRequestNode(12)] } } },
-          },
+    ["in seconds", "90"],
+    ["as a date", new Date(START + 90_000).toUTCString()],
+  ])(
+    "waits as long as GitHub's gateway asks, %s, and sends the request only once",
+    async (_, retryAfter) => {
+      const stub = stubGraphql(
+        { [OPENED]: searchPages([{ nodes: [pullRequestNode(1)] }]) },
+        {
+          answer: (request) =>
+            isTargetRead(request)
+              ? { ...GATEWAY_FAILURE, status: 503, headers: { "retry-after": retryAfter } }
+              : undefined,
         },
-      },
-    );
+      );
 
-    const { result, reported } = await pollEntitiesFeed(stub, {
-      wanted: { "pull-request": wanted },
-      tracked: [{ remote: "github.com/acme/storefront-web", branch: "feature/slots" }],
-    });
+      const { result } = await pollEntitiesFeed(stub);
 
-    expect(Result.isSuccess(result)).toBe(true);
-    // The refresh may send 4: it asks for 20 refs, and its splits stop there.
-    expect(reported.listed[0]).toEqual({ kind: "pull-request", limit: 20 });
-    const wantedReads = stub.requests
-      .filter(isTargetRead)
-      .filter((request) => readAskedKeys(request).some((key) => Number(key.split("#")[1]) >= 1000));
-    expect(wantedReads).toHaveLength(4);
-    expect(stub.requests.filter(isBranchRead)).toHaveLength(1);
-  });
-
-  it("never refreshes an item that left the inventory with a read older than the inventory's", async () => {
-    const T3 = "2026-11-02T08:00:00Z";
-    const searches: Record<string, ReadonlyArray<unknown>> = {
-      [OPENED]: searchPages([{ nodes: [pullRequestNode(5, { updatedAt: T3 })] }]),
-    };
-    const details: Array<TestNode> = [];
-    const stub = stubGraphql(searches, { details });
-    const memory = makeGithubIngestMemory();
-    await pollEntitiesFeed(stub, { memory });
-
-    // It leaves the open search; the host wants it, and GitHub's direct read lags.
-    searches[OPENED] = searchPages([{ nodes: [] }]);
-    details.push(pullRequestNode(5, { updatedAt: "2026-11-01T10:00:00Z", title: "Lagging" }));
-    const { result, reported } = await pollEntitiesFeed(stub, {
-      memory,
-      wanted: { "pull-request": ["github:pr:acme/storefront-web#5"] },
-      at: START + MINUTE,
-    });
-
-    expect(Result.isSuccess(result)).toBe(true);
-    expect(reported.refreshed).toEqual([]);
-  });
-
-  it("never refreshes a branch's read older than a wanted read of the same poll", async () => {
-    const stub = stubGraphql(
-      {},
-      {
-        details: [pullRequestNode(12, { updatedAt: "2026-11-02T08:00:00Z", title: "Newer" })],
-        branches: {
-          status: 200,
-          body: {
-            data: {
-              viewer: VIEWER,
-              b0: { pullRequests: { nodes: [pullRequestNode(12, { title: "Older" })] } },
-            },
-          },
-        },
-      },
-    );
-
-    const { reported } = await pollEntitiesFeed(stub, {
-      wanted: { "pull-request": ["github:pr:acme/storefront-web#12"] },
-      tracked: [{ remote: "github.com/acme/storefront-web", branch: "feature/slots" }],
-    });
-
-    expect(reported.refreshed.flat().map(({ title }) => title)).toEqual(["Newer"]);
-  });
-
-  it("unlists and refreshes a merged pull request after a restart, though every detail read fails, then fails the poll", async () => {
-    const MERGED = "github:pr:acme/storefront-web#5";
-    const SLOW_REF = "github:pr:acme/storefront-web#3";
-    const listing = new HostListing();
-    listing.listed.set("pull-request", new Set([SLOW_REF, MERGED]));
-    const stub = stubGraphql(
-      { [OPENED]: searchPages([{ nodes: [SLOW] }]) },
-      {
-        details: [pullRequestNode(5, { state: "MERGED" })],
-        answer: failAlways(keyNode(SLOW)),
-      },
-    );
-
-    const { result, reported } = await pollEntitiesFeed(stub, {
-      listing,
-      wanted: (kind) =>
-        kind === "pull-request" && listing.unlisted.includes(MERGED) ? [MERGED] : [],
-    });
-
-    if (!Result.isFailure(result)) throw new Error("the poll was expected to fail");
-    expect(result.failure.message).toContain(
-      "GitHub's gateway failed every read of the inventory's details.",
-    );
-    expect(listing.unlisted).toEqual([MERGED]);
-    expect(reported.refreshed.flat().map(full)).toMatchObject([
-      { ref: MERGED, lifecycle: "completed" },
-    ]);
-  });
-
-  it("refreshes a healthy branch when every wanted read fails, then fails the poll", async () => {
-    const stub = stubGraphql(
-      {},
-      {
-        answer: failAlways("acme/storefront-web#9"),
-        branches: {
-          status: 200,
-          body: {
-            data: { viewer: VIEWER, b0: { pullRequests: { nodes: [pullRequestNode(12)] } } },
-          },
-        },
-      },
-    );
-
-    const { result, reported } = await pollEntitiesFeed(stub, {
-      wanted: { "pull-request": ["github:pr:acme/storefront-web#9"] },
-      tracked: [{ remote: "github.com/acme/storefront-web", branch: "feature/slots" }],
-    });
-
-    if (!Result.isFailure(result)) throw new Error("the poll was expected to fail");
-    expect(result.failure.message).toContain(
-      "GitHub's gateway failed every read of the wanted things.",
-    );
-    expect(reported.refreshed.flat().map(({ ref }) => ref)).toEqual([
-      "github:pr:acme/storefront-web#12",
-    ]);
-  });
+      expect(result).toEqual(Result.succeed({ nextAfterSeconds: 90 }));
+      expect(stub.requests.filter(isTargetRead)).toHaveLength(1);
+    },
+  );
 
   it("never splits a batch on a malformed answer", async () => {
     const nodes = [1, 2, 3].map((number) => pullRequestNode(number));
@@ -1928,18 +1401,18 @@ describe("the entities feed's tracked branches", () => {
     },
   });
 
-  it("sends one more request when a branch is tracked, and asks the host for at most 15", async () => {
+  it("sends one more request when a branch is tracked, and asks the host for at most 10", async () => {
     const stub = stubGraphql({}, { branches: answerBranches([]) });
 
     const { reported } = await pollEntitiesFeed(stub, { tracked: [BRANCH] });
 
     expect(stub.requests).toHaveLength(3 + 1);
-    expect(reported.listedBranches).toEqual([{ remotePrefix: "github.com/", limit: 15 }]);
+    expect(reported.listedBranches).toEqual([{ remotePrefix: "github.com/", limit: 10 }]);
     expectValidGraphqlFragments(stub);
   });
 
-  it("reads at most three branches per request", async () => {
-    const stub = stubGraphql({}, { branches: answerBranches([], [], []) });
+  it("reads at most two branches per request", async () => {
+    const stub = stubGraphql({}, { branches: answerBranches([], []) });
     const many = Array.from({ length: 20 }, (_, index) => ({
       remote: "github.com/acme/storefront-web",
       branch: `feature/slots-${String(index)}`,
@@ -1949,7 +1422,7 @@ describe("the entities feed's tracked branches", () => {
 
     const reads = stub.requests.filter(isBranchRead).map(readGraphqlBody);
     expect(reads.map((body) => body.query.match(/pullRequests\(headRefName:/g)?.length)).toEqual([
-      3, 3, 3, 3, 3,
+      2, 2, 2, 2, 2,
     ]);
   });
 
@@ -2131,7 +1604,7 @@ describe("the entities feed's tracked branches", () => {
     expectValidGraphqlFragments(stub);
   });
 
-  it("keeps the refresh, and fails the poll, when every branch read fails at the gateway", async () => {
+  it("keeps the refresh, and fails the poll, when a branch read fails at the gateway twice", async () => {
     const stub = stubGraphql(
       {},
       {
@@ -2147,41 +1620,12 @@ describe("the entities feed's tracked branches", () => {
 
     if (!Result.isFailure(result)) throw new Error("the poll was expected to fail");
     expect(result.failure.message).toBe(
-      "GitHub's gateway failed every read of the tracked branches. GitHub returned status 502 for POST /graphql: Bad Gateway",
+      "GitHub returned status 502 for POST /graphql: Bad Gateway",
     );
     expect(reported.refreshed).toHaveLength(1);
-    expect(warnings.at(-1)).toBe(
-      "The GitHub entities feed left 1 tracked branches for a later poll: GitHub returned status 502 for POST /graphql: Bad Gateway",
-    );
-  });
-
-  it("refreshes the branches that were read, and logs the one that failed even alone", async () => {
-    const other = { remote: "github.com/acme/storefront-web", branch: "feature/other" };
-    const stub = stubGraphql(
-      {},
-      {
-        answer: (request) => {
-          if (!isBranchRead(request)) return undefined;
-          const body = readGraphqlBody(request);
-          if (Object.values(body.variables).includes("feature/slots")) {
-            return { status: 502, body: { message: "Bad Gateway" } };
-          }
-          return answerBranches([pullRequestNode(14, { headRefName: "feature/other" })]);
-        },
-      },
-    );
-
-    const { result, reported, warnings } = await pollEntitiesFeed(stub, {
-      tracked: [BRANCH, other],
-    });
-
-    expect(Result.isSuccess(result)).toBe(true);
-    expect(reported.refreshed.flat().map(({ ref }) => ref)).toEqual([
-      "github:pr:acme/storefront-web#14",
+    expect(warnings).toEqual([
+      "GitHub's gateway failed to read the pull requests of 1 branches (status 502), so it is read again without the check results of its pull requests.",
     ]);
-    expect(warnings.at(-1)).toBe(
-      "The GitHub entities feed left 1 tracked branches for a later poll: GitHub returned status 502 for POST /graphql: Bad Gateway",
-    );
   });
 });
 
@@ -2260,33 +1704,7 @@ describe("the entities feed's refresh", () => {
     expect(reported.refreshed[0]).toHaveLength(1);
   });
 
-  it("never reports a ref missing when its read failed at the gateway, and refreshes the rest", async () => {
-    const stub = stubGraphql(
-      {},
-      {
-        details: [issueNode(4), pullRequestNode(9, { state: "MERGED" })],
-        answer: (request) =>
-          isTargetRead(request) && readAskedKeys(request).includes("acme/storefront-web#9")
-            ? { status: 502, text: "<html>Bad Gateway</html>" }
-            : undefined,
-      },
-    );
-
-    const { result, reported, warnings } = await pollEntitiesFeed(stub, {
-      wanted: { "pull-request": [MERGED_REF], issue: ["github:issue:acme/storefront-web#4"] },
-    });
-
-    expect(Result.isSuccess(result)).toBe(true);
-    expect(reported.missing).toEqual([]);
-    expect(reported.refreshed.flat().map(({ ref }) => ref)).toEqual([
-      "github:issue:acme/storefront-web#4",
-    ]);
-    expect(warnings.at(-1)).toBe(
-      "The GitHub entities feed left 1 wanted things for a later poll: GitHub returned status 502 for POST /graphql",
-    );
-  });
-
-  it("reads the wanted refs at most 15 per request", async () => {
+  it("asks for at most 20 wanted refs of a kind, and reads them 10 per request", async () => {
     const wanted = Array.from(
       { length: 25 },
       (_, index) => `github:pr:acme/storefront-web#${String(index + 1)}`,
@@ -2302,7 +1720,7 @@ describe("the entities feed's refresh", () => {
 
     expect(
       stub.requests.filter(isTargetRead).map((request) => readAskedKeys(request).length),
-    ).toEqual([15, 15, 15, 5]);
+    ).toEqual([10, 10, 10, 10]);
   });
 
   describe("who an issue is owned by", () => {
@@ -2359,28 +1777,6 @@ describe("the entities feed's refresh", () => {
 
     expect(Result.isFailure(result)).toBe(true);
     expect(reported.reconciled).toHaveLength(3);
-    expect(reported.refreshed).toEqual([]);
-  });
-
-  it("never refreshes a pull request with a branch read older than the inventory's", async () => {
-    const newer = pullRequestNode(12, { updatedAt: "2026-11-02T08:00:00Z", title: "Newer" });
-    const older = pullRequestNode(12, { title: "Older" });
-    const stub = stubGraphql(
-      { [OPENED]: searchPages([{ nodes: [newer] }]) },
-      {
-        branches: {
-          status: 200,
-          body: { data: { viewer: VIEWER, b0: { pullRequests: { nodes: [older] } } } },
-        },
-      },
-    );
-
-    const { result, reported } = await pollEntitiesFeed(stub, {
-      tracked: [{ remote: "github.com/acme/storefront-web", branch: "feature/slots" }],
-    });
-
-    expect(Result.isSuccess(result)).toBe(true);
-    expect(reconciledKind(reported, "pull-request").observations[0]?.title).toBe("Newer");
     expect(reported.refreshed).toEqual([]);
   });
 });

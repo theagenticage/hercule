@@ -323,6 +323,26 @@ describe("a call that breaks a rule of the contract", () => {
       message: `must start with "${TICKET_PREFIX}"`,
     },
     {
+      name: "a listed ref that is not a ref",
+      call: (ingest: Ingest) =>
+        ingest.reconcile(reporter, {
+          ...complete([]),
+          complete: false,
+          listedRefs: ["not a ref"],
+        }),
+      message: "a listed ref is not a ref",
+    },
+    {
+      name: "a ref listed twice",
+      call: (ingest: Ingest) =>
+        ingest.reconcile(reporter, {
+          ...complete([]),
+          complete: false,
+          listedRefs: [ticketRef("a"), ticketRef("a")],
+        }),
+      message: "listed twice",
+    },
+    {
       name: "the concern following in a refresh",
       call: (ingest: Ingest) =>
         ingest.refresh(reporter, [ticket("ok"), ticket("bad", { concerns: ["following"] })]),

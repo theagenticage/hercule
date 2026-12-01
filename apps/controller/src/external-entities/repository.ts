@@ -715,7 +715,8 @@ const make = Effect.gen(function* () {
    *    the concerns, listing and ownership of what it retains, and empties
    *    the concerns of `leaving`, the refs a complete inventory left out.
    * 3. Writes the shared fields of each entity, by `decideSharedWrite`.
-   * 4. Applies each observation's relations.
+   * 4. Applies each observation's relations, except those of a read older
+   *    than the stored facts.
    * 5. Gives a thing that went from no concern to some concern the start of
    *    its wait.
    * 6. Reads the state again and compares it with the first.
@@ -807,16 +808,27 @@ const make = Effect.gen(function* () {
       // rejected observation writes nothing.
       const sourceChanges: Array<EntityChangeRecord> = [];
       const acceptedFieldSets: Array<FieldSet> = [];
+      // The refs read at an older source time than the stored one: their
+      // texts and relations are as old as their facts, so they make no claim.
+      const olderReads = new Set<string>();
       for (const entry of observed) {
         const ref = entry.observation.ref;
         const existing = before.entities.get(ref);
         const incomingIsPartial = entry.observation.partial === true;
+        const incoming = buildIncomingValues(entry);
         const write = decideSharedWrite({
           existing,
-          incoming: buildIncomingValues(entry),
+          incoming,
           incomingIsPartial,
           reporterId: input.connectionId,
         });
+        if (
+          write.action === "rejected" &&
+          existing !== undefined &&
+          compareSourceTimes(incoming.source_updated_at, existing.source_updated_at) < 0
+        ) {
+          olderReads.add(ref);
+        }
         // The field rows are shared fields too: only an accepted full
         // observation replaces them, whether or not its columns changed.
         if (isAccepted(write) && entry.fieldRows !== undefined) {
@@ -853,14 +865,16 @@ const make = Effect.gen(function* () {
         before.entities.get(ref)?.completeness !== "full";
       const claimChanges = yield* claims.applyObservedClaims({
         connectionId: input.connectionId,
-        entries: observed.map(({ observation, recognized }) => ({
-          fromRef: observation.ref,
-          relations: observation.relations,
-          texts: observation.texts,
-          recognized,
-          observedRevision: observation.sourceRevision,
-          inBaseline: isBaseline(observation.ref),
-        })),
+        entries: observed
+          .filter(({ observation }) => !olderReads.has(observation.ref))
+          .map(({ observation, recognized }) => ({
+            fromRef: observation.ref,
+            relations: observation.relations,
+            texts: observation.texts,
+            recognized,
+            observedRevision: observation.sourceRevision,
+            inBaseline: isBaseline(observation.ref),
+          })),
         now,
       });
       yield* recordNewLinks(claimChanges, now);
@@ -1179,28 +1193,49 @@ const make = Effect.gen(function* () {
     });
 
   /**
-   * Retires the scan row of one Connection and kind, keeping what it dated:
-   * every row the scan dates now, the listed ones, takes the scan's time as
-   * its time of the last read when that is later, then the scan row is
-   * deleted. So no thing's `observedAt` moves, and a thing listed later
-   * without a read is never dated by the scan. Does nothing when there is no
-   * scan row.
+   * Copies the time of the scan row of one Connection and kind into the time
+   * of the last read of its observation rows, where that is later: the rows
+   * of `refs`, or every listed row when `refs` is "listed". A scan dates only
+   * the listed rows, so a row about to leave the listing, or a scan about to
+   * be deleted, would otherwise make an `observedAt` move back. Returns
+   * whether there was a scan row.
    */
-  const retireScan = (connectionId: string, kind: string): Effect.Effect<void, SqlError> =>
+  const keepScanTime = (
+    connectionId: string,
+    kind: string,
+    refs: ReadonlyArray<string> | "listed",
+  ): Effect.Effect<boolean, SqlError> =>
     Effect.gen(function* () {
       const connection = uuidFromString(connectionId);
       const scans = yield* sql<{ readonly last_complete_at: string }>`
         SELECT last_complete_at FROM external_entity_scans
         WHERE connection_id = ${connection} AND kind = ${kind}`;
       const scannedAt = scans[0]?.last_complete_at;
-      if (scannedAt === undefined) return;
+      if (scannedAt === undefined) return false;
+      if (refs !== "listed" && refs.length === 0) return true;
+      const which =
+        refs === "listed"
+          ? sql`listed = 1 AND ref IN (SELECT ref FROM external_entities WHERE kind = ${kind})`
+          : sql`ref IN (SELECT value FROM json_each(${refsJson(refs)}))`;
       yield* sql`
         UPDATE external_entity_observations SET last_refreshed_at = ${scannedAt}
-        WHERE connection_id = ${connection} AND listed = 1
-          AND (last_refreshed_at IS NULL OR last_refreshed_at < ${scannedAt})
-          AND ref IN (SELECT ref FROM external_entities WHERE kind = ${kind})`;
+        WHERE connection_id = ${connection} AND ${which}
+          AND (last_refreshed_at IS NULL OR last_refreshed_at < ${scannedAt})`;
+      return true;
+    });
+
+  /**
+   * Retires the scan row of one Connection and kind, keeping what it dated
+   * (`keepScanTime` of every listed row), so no `observedAt` moves, and a
+   * thing listed later without a read is never dated by the scan. Does
+   * nothing when there is no scan row.
+   */
+  const retireScan = (connectionId: string, kind: string): Effect.Effect<void, SqlError> =>
+    Effect.gen(function* () {
+      if (!(yield* keepScanTime(connectionId, kind, "listed"))) return;
       yield* sql`
-        DELETE FROM external_entity_scans WHERE connection_id = ${connection} AND kind = ${kind}`;
+        DELETE FROM external_entity_scans
+        WHERE connection_id = ${uuidFromString(connectionId)} AND kind = ${kind}`;
     });
 
   return {
@@ -1214,7 +1249,8 @@ const make = Effect.gen(function* () {
      *   ownership, access), the shared fields of the entity when this
      *   Connection wins them, and the relations.
      * - `complete: true` empties the concerns of what this Connection listed
-     *   before and leaves out now. No entity row is deleted. It also writes
+     *   before and leaves out now, and keeps the time of the scan that last
+     *   dated it as its time of the last read. No entity row is deleted. It also writes
      *   the one scan row of the Connection and kind.
      * - `complete: false` takes nothing away, stamps each observed row with
      *   the time of the read.
@@ -1265,6 +1301,8 @@ const make = Effect.gen(function* () {
               WHERE o.connection_id = ${uuidFromString(input.connectionId)}
                 AND e.kind = ${input.kind} AND o.listed = 1`
             : [];
+        const leaving = listed.map((row) => row.ref).filter((ref) => !reported.has(ref));
+        yield* keepScanTime(input.connectionId, input.kind, leaving);
         const writesScan = input.complete && retained.length === 0;
         if (retained.length > 0) yield* retireScan(input.connectionId, input.kind);
         const written = yield* writeObservedEntities({
@@ -1273,7 +1311,7 @@ const make = Effect.gen(function* () {
           stampsRead: !writesScan,
           observed: input.observed,
           retained,
-          leaving: listed.map((row) => row.ref).filter((ref) => !reported.has(ref)),
+          leaving,
           environment: input.environment,
         });
         if (writesScan) {

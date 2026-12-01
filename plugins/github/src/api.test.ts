@@ -253,10 +253,15 @@ describe("parseRetryAfter", () => {
     expect(parseRetryAfter(value, NOW)).toBe(seconds);
   });
 
-  it.each(["1.5", "-1", "soon", "2026-11-02T09:01:30Z", ""])(
-    "ignores %j, which is neither seconds nor an HTTP date",
-    (value) => {
-      expect(parseRetryAfter(value, NOW)).toBeUndefined();
-    },
-  );
+  it.each([
+    "1.5",
+    "-1",
+    "soon",
+    "2026-11-02T09:01:30Z",
+    "",
+    "99999999999999999999",
+    "Tue, 31 Feb 2026 09:00:00 GMT",
+  ])("ignores %j, which is neither seconds nor an HTTP date", (value) => {
+    expect(parseRetryAfter(value, NOW)).toBeUndefined();
+  });
 });

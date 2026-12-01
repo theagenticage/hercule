@@ -11,17 +11,16 @@
  *   branches in small batches (`readTargetsInBatches`,
  *   `readPullRequestsByBranch`). GitHub gives up on a GraphQL query that
  *   runs longer than about ten seconds and answers 502 or 504, and a query
- *   of many pull requests with their check results can run that long. So a
- *   batch that fails that way is split in two and each half read again, and
- *   a single pull request that still fails is read once more without its
- *   check result. A `ReadBudget` bounds how many requests one poll sends.
+ *   of many pull requests with their check results can run that long. So
+ *   the batches are small, and a batch that fails that way is read once more
+ *   without the check results (`readWithChecksFallback`).
  *
  * The callers decide how many pages to read and what a missing answer means.
  *
  * The plugin reports raw `fields` and a status key. The tables in
  * `entity-kinds.ts` say how a card shows them.
  */
-import { Clock, Effect, Result, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import {
   MAX_ENTITY_TEXT_LENGTH,
@@ -36,8 +35,8 @@ import { describeRequestId } from "./api";
 import {
   decodeGithubValue,
   fetchGraphql,
-  GithubHttpError,
   isGatewayFailure,
+  type GithubHttpError,
   type GraphqlError,
 } from "./ingest/requests";
 import {
@@ -515,343 +514,43 @@ export const buildRepositoryObservation = (repository: RepositoryNode): EntityOb
 });
 
 // ---------------------------------------------------------------------------
-// Reading in bounded batches
+// Reading in small batches
 // ---------------------------------------------------------------------------
 
-/**
- * How many requests one poll may send for batched reads, and how many of
- * them may fail at GitHub's gateway, before the poll stops reading and leaves
- * the rest to a later poll. A request that GitHub's gateway gives up on
- * takes about ten seconds, so without a bound a batch whose every half fails
- * could hold the poll for minutes.
- *
- * One budget serves a whole poll. `keeping(reserve)` returns a view of the
- * same budget that leaves its last requests and gateway failures unspent,
- * so one part of the poll cannot take what another part needs.
- */
-export class ReadBudget {
-  private readonly left: { requests: number; gatewayFailures: number };
-  private readonly reserve: ReadReserve;
-
-  private constructor(left: { requests: number; gatewayFailures: number }, reserve: ReadReserve) {
-    this.left = left;
-    this.reserve = reserve;
-  }
-
-  /** Creates the budget of one poll. */
-  static create(requests: number, gatewayFailures: number): ReadBudget {
-    return new ReadBudget({ requests, gatewayFailures }, { requests: 0, gatewayFailures: 0 });
-  }
-
-  /** Returns a view of this budget that leaves `reserve` unspent. */
-  keeping(reserve: ReadReserve): ReadBudget {
-    return new ReadBudget(this.left, reserve);
-  }
-
-  /**
-   * Returns how many requests may still be sent through this view: 0 once
-   * the gateway failures left are down to the view's reserve.
-   */
-  countSendable(): number {
-    return this.left.gatewayFailures <= this.reserve.gatewayFailures
-      ? 0
-      : Math.max(0, this.left.requests - this.reserve.requests);
-  }
-
-  /** Takes one request from the budget. Returns false, and takes nothing, when none may be sent. */
-  trySpend(): boolean {
-    if (this.countSendable() === 0) return false;
-    this.left.requests -= 1;
-    return true;
-  }
-
-  /** Counts one request that failed at GitHub's gateway. */
-  recordGatewayFailure(): void {
-    this.left.gatewayFailures -= 1;
-  }
-}
-
-/** What a view of a `ReadBudget` leaves for the parts of the poll after it. */
-export interface ReadReserve {
-  readonly requests: number;
-  readonly gatewayFailures: number;
-}
-
-/**
- * How long a pull request, or a branch, is read without its check result
- * after it could only be read that way, in milliseconds. Its check result is
- * what made GitHub give up, so asking again every poll would only fail again.
- */
-export const CHECKS_COOLDOWN_MILLIS = 30 * 60 * 1000;
-
-/**
- * The pull requests and branches that are read without their check result
- * for now, by key: a pull request's ref, or `branch:<remote> <branch>`. It
- * lives on one ingest handle and serves every read of it, so the inventory,
- * the refresh and the branches all honor it. A key starts its wait only when
- * a read with the check result failed at GitHub's gateway and the read
- * without it succeeded; a read made during the wait never extends it.
- */
-export class ChecksCooldowns {
-  private readonly until = new Map<string, number>();
-
-  /** Checks whether `key` is read without its check result at `now`. Forgets a wait that has ended. */
-  isActive(key: string, now: number): boolean {
-    const end = this.until.get(key);
-    if (end === undefined) return false;
-    if (end > now) return true;
-    this.until.delete(key);
-    return false;
-  }
-
-  /** Starts the wait of `key` at `now`. */
-  start(key: string, now: number): void {
-    this.until.set(key, now + CHECKS_COOLDOWN_MILLIS);
-  }
-}
-
-/** How the read of one item of a batched read ended. */
-export type ItemRead<A> =
-  | { readonly status: "read"; readonly value: A }
-  /** Its request failed at GitHub's gateway even alone, and without its check result when it has one. */
-  | { readonly status: "failed"; readonly error: GithubHttpError }
-  /** Not read: the budget was spent first. Nothing is known about it. */
-  | { readonly status: "deferred" };
-
-/** What a batched read did: one `ItemRead` per item, in order, and what it cost. */
-export interface BatchOutcome<A> {
-  readonly reads: ReadonlyArray<ItemRead<A>>;
-  /** How many requests were sent. */
-  readonly requests: number;
-  /** The last request that failed at GitHub's gateway, or undefined when none did. */
-  readonly lastGatewayFailure: GithubHttpError | undefined;
-}
-
-/**
- * Returns a `PluginError` when a batched read sent requests and every one
- * failed at GitHub's gateway, so nothing was read: GitHub is failing as a
- * whole, and the poll must count as failed rather than look healthy.
- * Returns undefined otherwise. `what` names what was read, such as "the
- * wanted things".
- */
-export const findWholeFailure = <A>(
-  outcome: BatchOutcome<A>,
-  what: string,
-): PluginError | undefined =>
-  outcome.requests > 0 &&
-  outcome.lastGatewayFailure !== undefined &&
-  !outcome.reads.some((read) => read.status === "read")
-    ? new PluginError({
-        message: `GitHub's gateway failed every read of ${what}. ${outcome.lastGatewayFailure.message}`,
-      })
-    : undefined;
-
-/** One item of a batch, and whether it is read without its check result. */
-interface BatchEntry<T> {
-  readonly item: T;
-  readonly withoutChecks: boolean;
-}
-
-/** How `readInBatches` reads one kind of thing. */
-interface BatchReader<T, A> {
-  readonly batchSize: number;
-  /** Reads several things in one request, and returns one value per thing, in order. */
-  readonly readBatch: (
-    batch: ReadonlyArray<BatchEntry<T>>,
-  ) => Effect.Effect<ReadonlyArray<A>, GraphqlError, HttpClient.HttpClient>;
-  /** Returns the key of a thing in `ChecksCooldowns`, or undefined for one with no check result. */
-  readonly checksKey: (item: T) => string | undefined;
-  /** Names one thing in a log line, such as its ref. */
-  readonly describe: (item: T) => string;
-}
+/** Splits `items` into batches of at most `size`, in order. */
+const chunk = <T>(items: ReadonlyArray<T>, size: number): Array<ReadonlyArray<T>> =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, index) =>
+    items.slice(index * size, index * size + size),
+  );
 
 /** Returns how a log line names a gateway failure, such as `status 502 (request id 0400:1A2B)`. */
 const describeGatewayFailure = (error: GithubHttpError): string =>
   `status ${String(error.status)}${describeRequestId(error.requestId)}`;
 
 /**
- * Reads `items` with `reader`, at most `reader.batchSize` per request, one
- * request at a time, and returns what each read found.
- *
- * - A thing whose key `cooldowns` holds is read without its check result.
- * - The batches are read one at a time, each settled before the next. A
- *   request that fails at GitHub's gateway (502, 503 or 504) is split in
- *   two and both halves are tried (`settle`): only a half that fails is
- *   split again, and when both fail, smaller groups are tried until one
- *   works (`readInSmallerGroups`).
- * - A single thing that still fails is read once more without its check
- *   result, when it has one. When that works, its key starts its wait in
- *   `cooldowns`. A warning is logged either way.
- * - A thing that fails even then is `failed`; a thing the budget left unread
- *   is `deferred`.
- *
- * Every request is taken from `budget`. Fails with any other error, which is
- * never worth a retry in a smaller batch: a refusal, a rate limit or a
- * malformed answer would be the same for half the batch.
+ * Reads one batch with `read`. When GitHub's gateway gives up on it (502,
+ * 503 or 504) and the batch holds pull requests, reads it once more without
+ * their check result, which is what makes a query run past GitHub's time
+ * limit on a commit with hundreds of checks, and logs a warning. Those pull
+ * requests then report `checks: null`, never a passing check. Fails as
+ * `read` fails, and with the second failure when the lighter read fails too.
+ * `what` names the batch in the warning.
  */
-const readInBatches = <T, A>(
-  items: ReadonlyArray<T>,
-  reader: BatchReader<T, A>,
-  budget: ReadBudget,
-  cooldowns: ChecksCooldowns,
-): Effect.Effect<BatchOutcome<A>, GraphqlError, HttpClient.HttpClient> =>
-  Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    let requests = 0;
-    let lastGatewayFailure: GithubHttpError | undefined;
-
-    /** Sends one request, and returns its values, or the gateway failure it ended with. */
-    const send = (batch: ReadonlyArray<BatchEntry<T>>) =>
-      Effect.gen(function* () {
-        requests += 1;
-        const read = yield* Effect.result(reader.readBatch(batch));
-        if (Result.isSuccess(read)) return read.success;
-        if (!isGatewayFailure(read.failure)) return yield* Effect.fail(read.failure);
-        budget.recordGatewayFailure();
-        lastGatewayFailure = read.failure;
-        return read.failure;
-      });
-
-    const readAlone = (entry: BatchEntry<T>, error: GithubHttpError) =>
-      Effect.gen(function* () {
-        const key = reader.checksKey(entry.item);
-        const what = reader.describe(entry.item);
-        if (key === undefined || entry.withoutChecks) {
-          yield* Effect.logWarning(
-            `GitHub's gateway failed to read ${what} (${describeGatewayFailure(error)}), so it is left for a later poll.`,
-          );
-          return { status: "failed", error } as const;
-        }
-        if (!budget.trySpend()) return { status: "deferred" } as const;
-        const retried = yield* send([{ item: entry.item, withoutChecks: true }]);
-        if (retried instanceof GithubHttpError) {
-          yield* Effect.logWarning(
-            `GitHub's gateway failed to read ${what} even without its check result (${describeGatewayFailure(retried)}), so it is left for a later poll.`,
-          );
-          return { status: "failed", error: retried } as const;
-        }
-        cooldowns.start(key, now);
-        yield* Effect.logWarning(
-          `GitHub's gateway failed to read ${what} (${describeGatewayFailure(error)}), so it was read without its check result, and will be for ${String(CHECKS_COOLDOWN_MILLIS / 60_000)} minutes.`,
-        );
-        return { status: "read", value: retried[0]! } as const;
-      });
-
-    const entries = items.map((item) => {
-      const key = reader.checksKey(item);
-      return { item, withoutChecks: key !== undefined && cooldowns.isActive(key, now) };
-    });
-    // Each item's read lands at its index, so the order holds whatever order
-    // the requests go in.
-    const reads: Array<ItemRead<A>> = entries.map(() => ({ status: "deferred" }));
-    /**
-     * Sends one request for the items at `indexes` and records what it read.
-     * Returns "read", the gateway failure, or "unsent" when the budget is
-     * spent.
-     */
-    const attempt = (indexes: ReadonlyArray<number>) =>
-      Effect.gen(function* () {
-        if (!budget.trySpend()) return "unsent" as const;
-        const sent = yield* send(indexes.map((index) => entries[index]!));
-        if (sent instanceof GithubHttpError) return sent;
-        for (const [offset, value] of sent.entries()) {
-          reads[indexes[offset]!] = { status: "read", value };
-        }
-        return "read" as const;
-      });
-
-    /** Reads the one item at `index`, whose request failed, as `readAlone` does. */
-    const readSingle = (index: number, error: GithubHttpError) =>
-      Effect.map(readAlone(entries[index]!, error), (read) => {
-        reads[index] = read;
-      });
-
-    /**
-     * Reads the items of a group whose request failed with `error`. Tries
-     * both halves. When one fails, only that half is split again, so one
-     * item that always fails is cornered while its neighbours are read.
-     * When both fail, smaller groups may be what GitHub can answer
-     * (`readInSmallerGroups`).
-     */
-    const settle = (
-      indexes: ReadonlyArray<number>,
-      error: GithubHttpError,
-    ): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
-      Effect.gen(function* () {
-        if (indexes.length === 1) return yield* readSingle(indexes[0]!, error);
-        const middle = Math.ceil(indexes.length / 2);
-        const left = indexes.slice(0, middle);
-        const right = indexes.slice(middle);
-        const leftRead = yield* attempt(left);
-        if (leftRead === "unsent") return;
-        const rightRead = yield* attempt(right);
-        if (rightRead === "unsent") {
-          if (leftRead !== "read") yield* settle(left, leftRead);
-          return;
-        }
-        if (leftRead !== "read" && rightRead !== "read") {
-          if (left.length === 1) {
-            yield* readSingle(left[0]!, leftRead);
-            return yield* readSingle(right[0]!, rightRead);
-          }
-          return yield* readInSmallerGroups(indexes, Math.ceil(left.length / 2));
-        }
-        if (leftRead !== "read") yield* settle(left, leftRead);
-        if (rightRead !== "read") yield* settle(right, rightRead);
-      });
-
-    /**
-     * Reads `indexes`, whose halves both failed, by finding a group size
-     * GitHub answers: it tries the first `size` items, halving the size on
-     * each failure down to one item, then reads the rest in groups of the
-     * size that worked. A group of that size that fails later is settled
-     * on its own. So a batch GitHub can only answer item by item is read
-     * after a few failures, and one GitHub cannot answer at all still ends
-     * within the budget.
-     */
-    const readInSmallerGroups = (
-      indexes: ReadonlyArray<number>,
-      firstSize: number,
-    ): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
-      Effect.gen(function* () {
-        let size = firstSize;
-        let rest = indexes;
-        for (;;) {
-          const probe = rest.slice(0, size);
-          const read = yield* attempt(probe);
-          if (read === "unsent") return;
-          if (read === "read") {
-            rest = rest.slice(size);
-            break;
-          }
-          if (size === 1) {
-            yield* readSingle(probe[0]!, read);
-            rest = rest.slice(1);
-            break;
-          }
-          size = Math.ceil(size / 2);
-        }
-        for (let start = 0; start < rest.length; start += size) {
-          const group = rest.slice(start, start + size);
-          const read = yield* attempt(group);
-          if (read === "unsent") return;
-          if (read !== "read") yield* settle(group, read);
-        }
-      });
-
-    // The batches are read one after the other, each settled before the
-    // next starts, so a failing batch cannot spend the poll's gateway
-    // failures before the next one is read.
-    for (let root = 0; root < entries.length; root += reader.batchSize) {
-      const indexes = entries
-        .slice(root, root + reader.batchSize)
-        .map((_, offset) => root + offset);
-      const read = yield* attempt(indexes);
-      if (read === "unsent") break;
-      if (read !== "read") yield* settle(indexes, read);
-    }
-    return { reads, requests, lastGatewayFailure };
-  });
+const readWithChecksFallback = <A>(
+  read: (withoutChecks: boolean) => Effect.Effect<A, GraphqlError, HttpClient.HttpClient>,
+  hasChecks: boolean,
+  what: string,
+): Effect.Effect<A, GraphqlError, HttpClient.HttpClient> =>
+  hasChecks
+    ? Effect.catchIf(read(false), isGatewayFailure, (error) =>
+        Effect.andThen(
+          Effect.logWarning(
+            `GitHub's gateway failed to read ${what} (${describeGatewayFailure(error)}), so it is read again without the check results of its pull requests.`,
+          ),
+          read(true),
+        ),
+      )
+    : read(false);
 
 // ---------------------------------------------------------------------------
 // Named things
@@ -1034,44 +733,43 @@ export const readTargets = (
   );
 
 /** The most targets one request of `readTargetsInBatches` reads. */
-export const MAX_TARGET_BATCH = 15;
+export const MAX_TARGET_BATCH = 10;
 
-/** Returns how a log line names a target, such as `acme/storefront-web#12`. */
-const describeTarget = (target: ReadTarget): string =>
-  target.kind === "repo" ? target.repo : `${target.repo}#${String(target.number)}`;
+/** Checks whether a target may be a pull request, whose check result a read can leave out. */
+const mayBePullRequest = (target: ReadTarget): boolean =>
+  target.kind === "pr" || target.kind === "item";
 
 /**
- * Reads `targets` at most `MAX_TARGET_BATCH` per request, as `readInBatches`
- * describes, and returns what each read found, in order. A pull request's
- * key in `cooldowns` is its ref. Fails as `fetchGraphql` fails, except for a
- * failure at GitHub's gateway.
+ * Reads `targets` at most `MAX_TARGET_BATCH` per request, one request after
+ * the other, and returns one answer per target, in order. A batch GitHub's
+ * gateway gives up on is read once more without the check results of its
+ * pull requests (`readWithChecksFallback`). Fails as `fetchGraphql` fails.
  */
 export const readTargetsInBatches = (
   token: string,
   targets: ReadonlyArray<ReadTarget>,
-  budget: ReadBudget,
-  cooldowns: ChecksCooldowns,
-): Effect.Effect<BatchOutcome<TargetAnswer>, GraphqlError, HttpClient.HttpClient> =>
-  readInBatches(
-    targets,
-    {
-      batchSize: MAX_TARGET_BATCH,
-      readBatch: (batch) =>
-        readTargetBatch(
-          token,
-          batch.map(({ item, withoutChecks }) =>
-            item.kind === "repo" ? item : { ...item, withoutChecks },
-          ),
-        ),
-      checksKey: (target) =>
-        target.kind === "pr" || target.kind === "item"
-          ? buildItemRef({ repo: target.repo, kind: "pr", number: target.number })
-          : undefined,
-      describe: describeTarget,
-    },
-    budget,
-    cooldowns,
-  );
+): Effect.Effect<ReadonlyArray<TargetAnswer>, GraphqlError, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const answers: Array<TargetAnswer> = [];
+    for (const batch of chunk(targets, MAX_TARGET_BATCH)) {
+      answers.push(
+        ...(yield* readWithChecksFallback(
+          (withoutChecks) =>
+            readTargetBatch(
+              token,
+              withoutChecks
+                ? batch.map((target) =>
+                    mayBePullRequest(target) ? { ...target, withoutChecks } : target,
+                  )
+                : batch,
+            ),
+          batch.some(mayBePullRequest),
+          `a batch of ${String(batch.length)} things`,
+        )),
+      );
+    }
+    return answers;
+  });
 
 /** Parses a ref this plugin built, or returns undefined for one it cannot read. */
 export const parseRefTarget = (ref: string): ReadTarget | undefined => {
@@ -1123,9 +821,9 @@ const PULL_REQUESTS_PER_BRANCH = 5;
 /**
  * The most branches one request of `readPullRequestsByBranch` reads. Each
  * lists up to `PULL_REQUESTS_PER_BRANCH` pull requests, so a request reads
- * at most 15, as many as `MAX_TARGET_BATCH`.
+ * at most 10, as many as `MAX_TARGET_BATCH`.
  */
-export const MAX_BRANCH_BATCH = 3;
+export const MAX_BRANCH_BATCH = 2;
 
 /**
  * Returns the owner and name of the repository a remote such as
@@ -1144,34 +842,35 @@ interface ReadableBranch extends TrackedBranch {
   readonly name: string;
 }
 
-/** The pull requests one branch read found, with the account the token belongs to. */
-interface BranchAnswer {
-  readonly pullRequests: ReadonlyArray<ItemNode>;
+/** A pull request a branch read found, with the account the token belongs to. */
+export interface BranchPullRequest {
+  readonly pullRequest: ItemNode;
   readonly viewerLogin: string;
 }
 
 /**
  * Reads, in one request with one alias per branch, the pull requests whose
- * head is each branch, and returns one answer per branch, in order. A pull
- * request is kept only when its head lives on the branch's own remote, so a
- * fork's pull request that happens to use the same branch name is left out.
- * Fails as `fetchGraphql` fails.
+ * head is each of `branches`, and returns them. A pull request is kept only
+ * when its head lives on the branch's own remote, so a fork's pull request
+ * that happens to use the same branch name is left out. Fails as
+ * `fetchGraphql` fails.
  */
 const readBranchBatch = (
   token: string,
-  branches: ReadonlyArray<BatchEntry<ReadableBranch>>,
-): Effect.Effect<ReadonlyArray<BranchAnswer>, GraphqlError, HttpClient.HttpClient> =>
+  branches: ReadonlyArray<ReadableBranch>,
+  withoutChecks: boolean,
+): Effect.Effect<ReadonlyArray<BranchPullRequest>, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const declarations: Array<string> = [];
     const variables: Record<string, string> = {};
     const selections: Array<string> = [];
-    for (const [index, { item, withoutChecks }] of branches.entries()) {
+    const spread = withoutChecks ? "...PullRequestFieldsWithoutChecks" : "...PullRequestFields";
+    for (const [index, { owner, name, branch }] of branches.entries()) {
       const i = String(index);
-      const spread = withoutChecks ? "...PullRequestFieldsWithoutChecks" : "...PullRequestFields";
       declarations.push(`$o${i}: String!`, `$n${i}: String!`, `$b${i}: String!`);
-      variables[`o${i}`] = item.owner;
-      variables[`n${i}`] = item.name;
-      variables[`b${i}`] = item.branch;
+      variables[`o${i}`] = owner;
+      variables[`n${i}`] = name;
+      variables[`b${i}`] = branch;
       selections.push(
         `b${i}: repository(owner: $o${i}, name: $n${i}) { pullRequests(headRefName: $b${i}, first: ${String(PULL_REQUESTS_PER_BRANCH)}, states: [OPEN, MERGED, CLOSED], orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${spread} } } }`,
       );
@@ -1180,11 +879,7 @@ const readBranchBatch = (
   viewer { login }
   ${selections.join("\n  ")}
 }
-${buildFragments({
-  pullRequest: branches.some(({ withoutChecks }) => !withoutChecks),
-  pullRequestWithoutChecks: branches.some(({ withoutChecks }) => withoutChecks),
-  issue: false,
-})}`;
+${buildFragments({ pullRequest: !withoutChecks, pullRequestWithoutChecks: withoutChecks, issue: false })}`;
 
     const data = yield* fetchGraphql(token, query, variables, { tolerateMissing: true });
     const answer = yield* decodeGithubValue(
@@ -1193,9 +888,9 @@ ${buildFragments({
       "the branches asked for",
     );
     const viewer = yield* decodeGithubValue(ViewerNode, answer["viewer"], "the viewer");
-    const answers: Array<BranchAnswer> = [];
-    for (const [index, { item, withoutChecks }] of branches.entries()) {
-      const node = withoutChecks ? PullRequestNodeWithoutChecks : PullRequestNode;
+    const node = withoutChecks ? PullRequestNodeWithoutChecks : PullRequestNode;
+    const found: Array<BranchPullRequest> = [];
+    for (const [index, { remote }] of branches.entries()) {
       const nodes = (yield* decodeGithubValue(
         Schema.NullOr(
           Schema.Struct({
@@ -1207,78 +902,55 @@ ${buildFragments({
         answer[`b${String(index)}`],
         "the pull requests of a branch",
       ))?.pullRequests.nodes;
-      answers.push({
-        pullRequests: (nodes ?? []).flatMap((pullRequest) =>
-          pullRequest === null ||
-          pullRequest.headRepository === null ||
-          buildRemote(pullRequest.headRepository.nameWithOwner) !== item.remote
-            ? []
-            : [pullRequest],
-        ),
-        viewerLogin: viewer.login,
-      });
+      for (const pullRequest of nodes ?? []) {
+        if (pullRequest === null || pullRequest.headRepository === null) continue;
+        if (buildRemote(pullRequest.headRepository.nameWithOwner) !== remote) continue;
+        found.push({ pullRequest, viewerLogin: viewer.login });
+      }
     }
-    return answers;
+    return found;
   });
-
-/** What `readPullRequestsByBranch` found, and what its reads did. */
-export interface BranchPullRequests {
-  /** The pull requests found, each once, with the account the token belongs to. */
-  readonly found: ReadonlyArray<{ readonly pullRequest: ItemNode; readonly viewerLogin: string }>;
-  readonly outcome: BatchOutcome<BranchAnswer>;
-}
 
 /**
  * Reads the pull requests whose head is each of `branches`, open, merged or
- * closed, at most `MAX_BRANCH_BATCH` branches per request, as
- * `readInBatches` describes. A branch's key in `cooldowns` is
- * `branch:<remote> <branch>`. A branch on an address that is not a GitHub
- * repository is skipped. A pull request found through two branches is
- * returned once, as the later read of it. Sends no request when no branch is
- * left. Fails as `fetchGraphql` fails, except for a failure at GitHub's
- * gateway.
+ * closed, at most `MAX_BRANCH_BATCH` branches per request, and returns each
+ * pull request once, as the later read of it. A batch GitHub's gateway gives
+ * up on is read once more without the check results
+ * (`readWithChecksFallback`). A branch on an address that is not a GitHub
+ * repository is skipped. Fails as `fetchGraphql` fails.
  */
 export const readPullRequestsByBranch = (
   token: string,
   branches: ReadonlyArray<TrackedBranch>,
-  budget: ReadBudget,
-  cooldowns: ChecksCooldowns,
-): Effect.Effect<BranchPullRequests, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<ReadonlyArray<BranchPullRequest>, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const readable = branches.flatMap((branch) => {
       const repository = parseGithubRemote(branch.remote);
       return repository === undefined ? [] : [{ ...branch, ...repository }];
     });
-    const outcome = yield* readInBatches(
-      readable,
-      {
-        batchSize: MAX_BRANCH_BATCH,
-        readBatch: (batch) => readBranchBatch(token, batch),
-        checksKey: ({ remote, branch }) => `branch:${remote} ${branch}`,
-        describe: ({ remote, branch }) => `the pull requests of ${remote} ${branch}`,
-      },
-      budget,
-      cooldowns,
-    );
-    const found = new Map<string, BranchPullRequests["found"][number]>();
-    for (const read of outcome.reads) {
-      if (read.status !== "read") continue;
-      for (const pullRequest of read.value.pullRequests) {
+    const found = new Map<string, BranchPullRequest>();
+    for (const batch of chunk(readable, MAX_BRANCH_BATCH)) {
+      const read = yield* readWithChecksFallback(
+        (withoutChecks) => readBranchBatch(token, batch, withoutChecks),
+        true,
+        `the pull requests of ${String(batch.length)} branches`,
+      );
+      for (const entry of read) {
         const ref = buildItemRef({
-          repo: pullRequest.repository.nameWithOwner,
+          repo: entry.pullRequest.repository.nameWithOwner,
           kind: "pr",
-          number: pullRequest.number,
+          number: entry.pullRequest.number,
         });
         const earlier = found.get(ref);
         if (
           earlier === undefined ||
-          Date.parse(earlier.pullRequest.updatedAt) < Date.parse(pullRequest.updatedAt)
+          Date.parse(earlier.pullRequest.updatedAt) < Date.parse(entry.pullRequest.updatedAt)
         ) {
-          found.set(ref, { pullRequest, viewerLogin: read.value.viewerLogin });
+          found.set(ref, entry);
         }
       }
     }
-    return { found: [...found.values()], outcome };
+    return [...found.values()];
   });
 
 // ---------------------------------------------------------------------------

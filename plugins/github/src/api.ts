@@ -94,7 +94,8 @@ export class GithubUnreachable extends Schema.TaggedError<GithubUnreachable>()(
  */
 const parseWholeNumber = (value: string | undefined): number | undefined => {
   if (value === undefined || !/^\d+$/.test(value.trim())) return undefined;
-  return Number(value.trim());
+  const number = Number(value.trim());
+  return Number.isSafeInteger(number) ? number : undefined;
 };
 
 const DAY_NAME = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
@@ -111,31 +112,37 @@ const TIME_OF_DAY = "\\d{2}:\\d{2}:\\d{2}";
  */
 const HTTP_DATE_FORMS: ReadonlyArray<{ readonly pattern: RegExp; readonly suffix: string }> = [
   {
-    pattern: new RegExp(`^${DAY_NAME}, \\d{2} ${MONTH_NAME} \\d{4} ${TIME_OF_DAY} GMT$`),
+    pattern: new RegExp(`^${DAY_NAME}, (?<day>\\d{2}) ${MONTH_NAME} \\d{4} ${TIME_OF_DAY} GMT$`),
     suffix: "",
   },
   {
     pattern: new RegExp(
-      `^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \\d{2}-${MONTH_NAME}-\\d{2} ${TIME_OF_DAY} GMT$`,
+      `^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?<day>\\d{2})-${MONTH_NAME}-\\d{2} ${TIME_OF_DAY} GMT$`,
     ),
     suffix: "",
   },
   {
-    pattern: new RegExp(`^${DAY_NAME} ${MONTH_NAME} [ \\d]\\d ${TIME_OF_DAY} \\d{4}$`),
+    pattern: new RegExp(`^${DAY_NAME} ${MONTH_NAME} {1,2}(?<day>\\d{1,2}) ${TIME_OF_DAY} \\d{4}$`),
     suffix: " GMT",
   },
 ];
 
 /**
  * Parses an HTTP date (`HTTP_DATE_FORMS`) into milliseconds since the epoch.
- * Returns undefined for any other text: `Date.parse` alone takes texts such
- * as "1.5" or "-1" as dates.
+ * Returns undefined for any other text, and for a day the month does not
+ * have: `Date.parse` alone takes texts such as "1.5" or "-1" as dates.
  */
 const parseHttpDate = (value: string): number | undefined => {
-  const form = HTTP_DATE_FORMS.find(({ pattern }) => pattern.test(value));
-  if (form === undefined) return undefined;
-  const millis = Date.parse(`${value}${form.suffix}`);
-  return Number.isNaN(millis) ? undefined : millis;
+  for (const { pattern, suffix } of HTTP_DATE_FORMS) {
+    const day = pattern.exec(value)?.groups?.["day"];
+    if (day === undefined) continue;
+    const millis = Date.parse(`${value}${suffix}`);
+    // `Date.parse` rolls a day the month does not have, such as 31 Feb, into the next month.
+    return Number.isNaN(millis) || new Date(millis).getUTCDate() !== Number(day)
+      ? undefined
+      : millis;
+  }
+  return undefined;
 };
 
 /**

@@ -931,6 +931,37 @@ describe("observedAt with retained things and listed refs", () => {
     expect(times.afterRetained.get(ticketRef("t1"))).toBe(at(10));
   });
 
+  it("never takes texts or relations from a read older than the stored facts", async () => {
+    const claims = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(
+          ACCOUNT_A,
+          [
+            ticket("t1", {
+              sourceUpdatedAt: at(10),
+              relations: { complete: true, partOf: [], linked: [] },
+            }),
+          ],
+          { minutes: 10 },
+        );
+        // A lagging read from before, which still names a parent the thing has left.
+        yield* repository.refresh({
+          connectionId: ACCOUNT_A,
+          observed: [
+            ticket("t1", {
+              sourceUpdatedAt: at(5),
+              relations: { complete: true, partOf: [epicRef("e1")], linked: [] },
+            }),
+          ],
+          environment: environment(12),
+        });
+        return yield* sql`SELECT * FROM external_entity_relation_claims`;
+      }),
+    );
+
+    expect(claims).toEqual([]);
+  });
+
   it("unlists, with an incomplete call, what is in none of the observed, retained and listed refs", async () => {
     const rows = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
@@ -966,7 +997,7 @@ describe("observedAt with retained things and listed refs", () => {
 });
 
 describe("observedAt of a listed record with no concerns", () => {
-  it("is dated by the complete scan that lists it, with or without concerns, and by none once the inventory leaves it out", async () => {
+  it("is dated by the complete scan that lists it, with or without concerns, and keeps that time once the inventory leaves it out", async () => {
     const times = await run(({ reconcile }) =>
       Effect.gen(function* () {
         const observedAt = (minutes: number) =>
@@ -978,12 +1009,12 @@ describe("observedAt of a listed record with no concerns", () => {
           minutes: 10,
         });
         const listed = yield* observedAt(11);
-        // A scan that leaves it out stops dating it: the record falls back to its first sight.
+        // A scan that leaves it out does not date it: it keeps the time of the scan that read it last.
         yield* reconcile(ACCOUNT_A, [ticket("t2")], { minutes: 20 });
         return { listed, departed: yield* observedAt(21) };
       }),
     );
-    expect(times).toEqual({ listed: at(10), departed: at(1) });
+    expect(times).toEqual({ listed: at(10), departed: at(10) });
   });
 });
 

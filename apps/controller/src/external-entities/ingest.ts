@@ -333,28 +333,38 @@ export const prepareRetained = (
 /**
  * Checks the refs an incomplete inventory says it holds
  * (`EntityInventory.listedRefs`), and returns them. Fails with a
- * `PluginError` when there are more than `MAX_ENTITY_OBSERVATIONS`, or one
- * does not start with the `refPrefix` of the inventory's kind.
+ * `PluginError` when there are more than `MAX_ENTITY_OBSERVATIONS`, or a ref
+ * is not a ref, does not start with the `refPrefix` of the inventory's kind,
+ * or appears twice.
  */
 const prepareListedRefs = (
   declaration: QualifiedEntityKindDeclaration,
   input: ReadonlyArray<string> | undefined,
-): Effect.Effect<ReadonlyArray<string> | undefined, PluginError> => {
-  if (input === undefined) return Effect.succeed(undefined);
-  if (input.length > MAX_ENTITY_OBSERVATIONS) {
-    return Effect.fail(
-      refuse(
-        `${input.length} listed refs is more than the limit of ${MAX_ENTITY_OBSERVATIONS} in one call.`,
-      ),
-    );
-  }
-  const wrong = input.find((ref) => !ref.startsWith(declaration.refPrefix));
-  return wrong === undefined
-    ? Effect.succeed(input)
-    : Effect.fail(
-        refuse(`${wrong}: a ${declaration.word} ref must start with "${declaration.refPrefix}".`),
+): Effect.Effect<ReadonlyArray<string> | undefined, PluginError> =>
+  Effect.gen(function* () {
+    if (input === undefined) return undefined;
+    if (input.length > MAX_ENTITY_OBSERVATIONS) {
+      return yield* Effect.fail(
+        refuse(
+          `${input.length} listed refs is more than the limit of ${MAX_ENTITY_OBSERVATIONS} in one call.`,
+        ),
       );
-};
+    }
+    const seen = new Set<string>();
+    for (const ref of input) {
+      yield* Effect.mapError(decodeRef(ref), () => refuse(`${ref}: a listed ref is not a ref.`));
+      if (!ref.startsWith(declaration.refPrefix)) {
+        return yield* Effect.fail(
+          refuse(`${ref}: a ${declaration.word} ref must start with "${declaration.refPrefix}".`),
+        );
+      }
+      if (seen.has(ref)) {
+        return yield* Effect.fail(refuse(`${ref}: the ref is listed twice. List each thing once.`));
+      }
+      seen.add(ref);
+    }
+    return input;
+  });
 
 /** The most things one text may name. The rest of the text is not searched for more. */
 const MAX_TARGETS_PER_TEXT = 20;
