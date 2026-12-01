@@ -95,6 +95,8 @@ interface StubRepository {
   checkRuns: Record<string, Array<ReturnType<typeof buildCheckRun>>>;
   /** When set, the check-runs request fails with this status. */
   checkRunsFailure?: number;
+  /** When set, every GraphQL request fails with this status. */
+  graphqlFailure?: number;
 }
 
 interface GraphqlBody {
@@ -166,7 +168,11 @@ const answerFrom =
   (repository: StubRepository, repo: string = REPO) =>
   (request: HttpClientRequest.HttpClientRequest): StubResponse => {
     const { path, query } = readStubRequestTarget(request);
-    if (path === "/graphql") return answerGraphql(repository, repo, readGraphqlBody(request));
+    if (path === "/graphql") {
+      return repository.graphqlFailure === undefined
+        ? answerGraphql(repository, repo, readGraphqlBody(request))
+        : { status: repository.graphqlFailure, text: "Bad Gateway" };
+    }
     if (path === `/repos/${repo}/pulls`) {
       if (request.headers["if-none-match"] === repository.pullsEtag) return { status: 304 };
       const page = Number(query["page"] ?? "1");
@@ -282,7 +288,6 @@ describe("the checks feed", () => {
     expect(paths).toEqual([`/repos/${REPO}/pulls`, "/graphql"]);
     expect(harness.events).toEqual([]);
     expect(harness.state.get(`checks/${REPO}`)).toMatchObject({
-      rollupVersion: 2,
       heads: { "sha-a": { verdict: expect.stringMatching(/^rollup:[0-9a-f]{8}$/) as unknown } },
     });
 
@@ -567,11 +572,11 @@ describe("the checks feed", () => {
     expect(listConclusions(harness)).toEqual(["failure"]);
   });
 
-  it("records the verdicts of state an older version stored once, without an event", async () => {
-    const repository = buildRepository();
-    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
-    const harness = buildIngestHarness();
-    // What the feed stored when it digested check suites.
+  /** Stores state an older version wrote for the stub repository: `heads` hold digests of check suites. */
+  const storeOlderState = (
+    harness: IngestHarness,
+    heads: Record<string, { etag?: string; verdict?: string }>,
+  ) =>
     harness.state.set(`checks/${REPO}`, {
       watchedSince: fromNow(-DAY_MS),
       etag: '"p1"',
@@ -579,20 +584,33 @@ describe("the checks feed", () => {
         {
           number: 7,
           title: "Add a feature",
-          author: "mona",
-          onYourPullRequest: false,
+          author: TEST_IDENTITY.login,
+          onYourPullRequest: true,
           headSha: "sha-a",
           updatedAt: fromNow(-3_600_000),
         },
       ],
-      heads: { "sha-a": { etag: '"s1"', verdict: "0a1b2c3d" } },
+      heads,
     });
+
+  /** An open `github/checks-failed` signal on pull request 7 of `repo`. */
+  const checksFailedSignal = (repo = REPO) => ({
+    kind: "github/checks-failed",
+    threadRef: `github:pr:${repo}#7`,
+    event: { dedupKey: "checks-failed-7", occurredAt: fromNow(-DAY_MS) },
+    raisedAt: fromNow(-DAY_MS),
+  });
+
+  it("moves a head an older version stored to a rollup verdict without an event, then emits as usual", async () => {
+    const repository = buildRepository();
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
+    const harness = buildIngestHarness();
+    storeOlderState(harness, { "sha-a": { etag: '"s1"', verdict: "0a1b2c3d" } });
 
     await poll(harness, repository);
 
     expect(harness.events).toEqual([]);
     expect(harness.state.get(`checks/${REPO}`)).toMatchObject({
-      rollupVersion: 2,
       heads: { "sha-a": { verdict: expect.stringMatching(/^rollup:/) as unknown } },
     });
 
@@ -600,6 +618,42 @@ describe("the checks feed", () => {
     await poll(harness, repository);
 
     expect(listConclusions(harness)).toEqual(["success"]);
+  });
+
+  it("emits a passing verdict on a head an older version stored, to end its open checks-failed signal", async () => {
+    const repository = buildRepository();
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 1 });
+    const harness = buildIngestHarness();
+    harness.openSignals.push(checksFailedSignal());
+    storeOlderState(harness, { "sha-a": { verdict: "0a1b2c3d" } });
+
+    await poll(harness, repository);
+
+    expect(listConclusions(harness)).toEqual(["success"]);
+  });
+
+  it("emits no failure on a head an older version stored, even with an open checks-failed signal", async () => {
+    const repository = buildRepository();
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
+    const harness = buildIngestHarness();
+    harness.openSignals.push(checksFailedSignal());
+    storeOlderState(harness, { "sha-a": { verdict: "0a1b2c3d" } });
+
+    await poll(harness, repository);
+
+    expect(harness.events).toEqual([]);
+  });
+
+  it("emits the first verdict of a head an older version stored while its checks ran", async () => {
+    const repository = buildRepository();
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
+    repository.checkRuns["sha-a"] = [buildCheckRun("test", "failure")];
+    const harness = buildIngestHarness();
+    storeOlderState(harness, { "sha-a": { etag: '"s1"' } });
+
+    await poll(harness, repository);
+
+    expect(listConclusions(harness)).toEqual(["failure"]);
   });
 
   it("asks nothing about a pull request not updated within the window", async () => {
@@ -689,7 +743,7 @@ describe("the checks feed, for the user's own pull requests outside the watch li
     expect(requests.map(countAliases)).toEqual([10, 10]);
   });
 
-  it("records the verdicts of its first poll without an event, and those of state an older version stored", async () => {
+  it("records the verdicts of its first poll without an event", async () => {
     const repository = buildRepository();
     repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
     const harness = buildIngestHarness();
@@ -699,6 +753,33 @@ describe("the checks feed, for the user's own pull requests outside the watch li
     expect(requests.map((request) => readStubRequestTarget(request).path)).toEqual(["/graphql"]);
     expect(harness.events).toEqual([]);
 
+    await pollOwn(harness, repository);
+
+    expect(harness.events).toEqual([]);
+  });
+
+  it("stores nothing when its first poll cannot read them, and records them at the next", async () => {
+    const repository = buildRepository();
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
+    repository.graphqlFailure = 502;
+    const harness = buildIngestHarness();
+
+    await pollOwn(harness, repository);
+
+    expect(harness.state.has("checks-own")).toBe(false);
+
+    delete repository.graphqlFailure;
+    await pollOwn(harness, repository);
+    await pollOwn(harness, repository);
+
+    expect(harness.events).toEqual([]);
+  });
+
+  it("keeps a head an older version stored through a failed read, and moves it without an event later", async () => {
+    const repository = buildRepository();
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
+    const harness = buildIngestHarness();
+    const olderHead = { etag: '"s1"', verdict: "0a1b2c3d" };
     // What the feed stored when it digested check suites.
     harness.state.set("checks-own", {
       watchedSince: fromNow(-DAY_MS),
@@ -712,12 +793,23 @@ describe("the checks feed, for the user's own pull requests outside the watch li
           etag: '"e1"',
         },
       ],
-      heads: { [`${OTHER_REPO}@sha-a`]: { etag: '"s1"', verdict: "0a1b2c3d" } },
+      heads: { [`${OTHER_REPO}@sha-a`]: olderHead },
     });
+    repository.graphqlFailure = 502;
+
+    await pollOwn(harness, repository);
+
+    expect(harness.state.get("checks-own")).toMatchObject({
+      heads: { [`${OTHER_REPO}@sha-a`]: { verdict: "0a1b2c3d" } },
+    });
+
+    delete repository.graphqlFailure;
     await pollOwn(harness, repository);
 
     expect(harness.events).toEqual([]);
-    expect(harness.state.get("checks-own")).toMatchObject({ rollupVersion: 2 });
+    expect(harness.state.get("checks-own")).toMatchObject({
+      heads: { [`${OTHER_REPO}@sha-a`]: { verdict: expect.stringMatching(/^rollup:/) as unknown } },
+    });
 
     repository.rollups["sha-a"] = buildRollup({ SUCCESS: 1 });
     await pollOwn(harness, repository);
@@ -774,6 +866,27 @@ describe("rollUpVerdict", () => {
         ...pending,
         contexts: { ...pending.contexts, statusContextCountsByState: null },
       }),
+    ).toBeUndefined();
+  });
+
+  it("has none while the breakdown by state does not account for every check", () => {
+    const failing = buildRollup({ FAILURE: 2 });
+    expect(
+      rollUpVerdict({
+        ...failing,
+        contexts: { ...failing.contexts, checkRunCountsByState: null },
+      }),
+    ).toBeUndefined();
+    const passingStatus = buildRollup({}, { SUCCESS: 1 });
+    expect(
+      rollUpVerdict({
+        state: "PENDING",
+        contexts: { ...passingStatus.contexts, checkRunCount: 2, checkRunCountsByState: null },
+      }),
+    ).toBeUndefined();
+    const short = buildRollup({ SUCCESS: 3 });
+    expect(
+      rollUpVerdict({ ...short, contexts: { ...short.contexts, checkRunCount: 4 } }),
     ).toBeUndefined();
   });
 

@@ -37,16 +37,28 @@
  * The first poll of a repository, and of the user's own pull requests,
  * records the verdict of every head commit whose checks already finished and
  * emits nothing, so a newly watched repository does not report what it
- * already had. State an older version of the feed stored, whose verdicts
- * were digests of check suites (no `rollupVersion`), is recorded in the same
- * way once, rather than emitting every verdict again under the new digest.
+ * already had. A first poll that fails stores nothing, and the next poll is a
+ * first poll again.
+ *
+ * An older version of the feed stored verdicts that were digests of check
+ * suites. Each such head moves to a rollup verdict on its own, the first time
+ * its checks are found finished: silently, so an upgrade emits no burst of
+ * old verdicts, unless its pull request has an open `github/checks-failed`
+ * signal and the checks no longer fail. That verdict is emitted, so the
+ * signal is withdrawn. A head with no verdict yet emits as any new one does.
  */
 import { Clock, Effect, Option, Schema } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import { PluginError, type IngestContext, type PollResult } from "@hercule/plugin-host";
 import { isFailedConclusion, ListedCheckRun } from "../github-objects";
 import { isUserAccount, type GithubIdentity } from "../identity";
-import { buildItemEvent, buildItemPlace, splitRepoName, type GithubItem } from "../subject";
+import {
+  buildItemEvent,
+  buildItemPlace,
+  buildItemRef,
+  splitRepoName,
+  type GithubItem,
+} from "../subject";
 import { computeDigest } from "./digest";
 import { ListedPull } from "./feed-objects";
 import { fetchOwnOpenPullRequests } from "./pull-searches";
@@ -79,24 +91,17 @@ type PullRequestSnapshot = Schema.Schema.Type<typeof PullRequestSnapshot>;
 /** What the feed keeps of one head commit. */
 const HeadState = Schema.Struct({
   /**
-   * The digest of the last verdict seen, as `rollUpVerdict` returns it.
-   * Absent until every check has finished once.
+   * The digest of the last verdict seen, as `rollUpVerdict` returns it,
+   * starting `rollup:`. One without that prefix is a digest of check suites
+   * an older version stored. Absent until every check has finished once.
    */
   verdict: Schema.optionalKey(Schema.String),
 });
 
 type HeadState = Schema.Schema.Type<typeof HeadState>;
 
-/**
- * Marks state whose verdicts are digests of rollups. State without it was
- * stored by a version that digested check suites, so its first poll records
- * the verdicts again without emitting.
- */
-const RollupVersion = Schema.optionalKey(Schema.Literal(2));
-
 /** What the feed keeps between polls for one repository. */
 const ChecksState = Schema.Struct({
-  rollupVersion: RollupVersion,
   /** The ETag of the last pull request listing, sent back as `If-None-Match`. */
   etag: Schema.optionalKey(Schema.String),
   /** The open pull requests of the last listing that were updated within the window. */
@@ -173,10 +178,19 @@ interface Verdict {
   readonly digest: string;
 }
 
+/** The prefix of a verdict digest of a rollup, which tells it from a digest an older version stored. */
+const ROLLUP_PREFIX = "rollup:";
+
+/** Returns the sum of the counts of a breakdown by state. */
+const sumCounts = (counts: ReadonlyArray<{ readonly count: number }>): number =>
+  counts.reduce((total, { count }) => total + count, 0);
+
 /**
  * Returns the verdict of a commit's checks, or undefined while it has none:
- * when the commit has no checks, or any check run or commit status has not
- * finished. The conclusion is:
+ * when the commit has no checks, when any check run or commit status has not
+ * finished, or when GitHub's breakdown by state does not account for every
+ * check it counts. The breakdowns are the verdict's only source, so one that
+ * is missing or short could hide a failure. The conclusion is:
  *
  * - `failure` when any check run or status ended in a state that needs a
  *   person's attention, such as `FAILURE`, `TIMED_OUT`, `CANCELLED` or
@@ -195,11 +209,11 @@ export const rollUpVerdict = (rollup: CheckRollup): Verdict | undefined => {
   if (contexts.checkRunCount + contexts.statusContextCount === 0) return undefined;
   const runs = (contexts.checkRunCountsByState ?? []).filter(({ count }) => count > 0);
   const statuses = (contexts.statusContextCountsByState ?? []).filter(({ count }) => count > 0);
-  const counted = runs.length + statuses.length > 0;
   if (
+    sumCounts(runs) < contexts.checkRunCount ||
+    sumCounts(statuses) < contexts.statusContextCount ||
     runs.some(({ state }) => ACTIVE_CHECK_RUN_STATES.has(state)) ||
-    statuses.some(({ state }) => ACTIVE_STATUS_STATES.has(state)) ||
-    (!counted && ACTIVE_STATUS_STATES.has(rollup.state))
+    statuses.some(({ state }) => ACTIVE_STATUS_STATES.has(state))
   ) {
     return undefined;
   }
@@ -214,7 +228,7 @@ export const rollUpVerdict = (rollup: CheckRollup): Verdict | undefined => {
   ].sort();
   return {
     conclusion: failed ? "failure" : succeeded ? "success" : "neutral",
-    digest: `rollup:${computeDigest(entries)}`,
+    digest: `${ROLLUP_PREFIX}${computeDigest(entries)}`,
   };
 };
 
@@ -389,12 +403,23 @@ const fetchFailedCheckNames = (
   });
 
 /**
+ * How a poll settles new verdicts: on a first poll (`baseline`) it records
+ * them and emits nothing. Otherwise `failingRefs` are the pull requests with
+ * an open `github/checks-failed` signal, whose head an older version stored
+ * emits a verdict that is not a failure.
+ */
+type Settling =
+  | { readonly baseline: true }
+  | { readonly baseline: false; readonly failingRefs: ReadonlySet<string> };
+
+/**
  * Settles one pull request's head commit against its rollup: emits
  * `github.pr.checks-completed` when every check has finished with a verdict
  * other than the one in `head`, and returns the commit's new state. While a
  * check runs again, the state keeps the last verdict, so a re-run that ends
- * the same way emits nothing. When `emitting` is false, as on a first poll,
- * the verdict is recorded and nothing is emitted or read.
+ * the same way emits nothing. `settling` says when a new verdict is only
+ * recorded: on a first poll, and for a head an older version stored, as the
+ * header comment describes.
  *
  * A failure verdict also reads the commit's check runs, for the names of
  * those that failed. When that read fails, so does this, with no event
@@ -408,12 +433,21 @@ const settleHead = (
   pullRequest: PullRequestSnapshot,
   rollup: CheckRollup,
   head: HeadState | undefined,
-  emitting: boolean,
+  settling: Settling,
 ): Effect.Effect<HeadState, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const verdict = rollUpVerdict(rollup);
     if (verdict === undefined) return head?.verdict === undefined ? {} : { verdict: head.verdict };
-    if (!emitting || verdict.digest === head?.verdict) return { verdict: verdict.digest };
+    if (verdict.digest === head?.verdict) return { verdict: verdict.digest };
+    const emits =
+      !settling.baseline &&
+      (head?.verdict === undefined ||
+        head.verdict.startsWith(ROLLUP_PREFIX) ||
+        (verdict.conclusion !== "failure" &&
+          settling.failingRefs.has(
+            buildItemRef({ repo: poll.repo, kind: "pr", number: pullRequest.number }),
+          )));
+    if (!emits) return { verdict: verdict.digest };
     const item: GithubItem = {
       repo: poll.repo,
       kind: "pr",
@@ -454,15 +488,14 @@ const settleHead = (
  * Polls one watched repository: settles the head commit of every open pull
  * request updated within the window, and returns the new state. Commits no
  * longer at the head of such a pull request are dropped from the state.
- * `emitting` is false on the repository's first poll, which records verdicts
- * only.
+ * `settling` says which new verdicts emit.
  */
 const pollRepo = (
   poll: RepoPoll,
   stored: ChecksState,
   windowDays: number,
   identity: GithubIdentity,
-  emitting: boolean,
+  settling: Settling,
 ): Effect.Effect<ChecksState, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const oldest = (yield* Clock.currentTimeMillis) - windowDays * DAY_MS;
@@ -481,11 +514,10 @@ const pollRepo = (
         pullRequest,
         rollups.get(pullRequest.headSha) ?? null,
         stored.heads[pullRequest.headSha],
-        emitting,
+        settling,
       );
     }
     return {
-      rollupVersion: 2,
       ...(listing.etag === undefined ? {} : { etag: listing.etag }),
       pullRequests: recent,
       heads,
@@ -505,7 +537,6 @@ type OwnPullRequestSnapshot = Schema.Schema.Type<typeof OwnPullRequestSnapshot>;
 
 /** What the feed keeps between polls for the user's own open pull requests outside the watch list. */
 const OwnChecksState = Schema.Struct({
-  rollupVersion: RollupVersion,
   pullRequests: Schema.Array(OwnPullRequestSnapshot),
   /** The head commits, keyed by `<owner>/<repo>@<sha>`. */
   heads: Schema.Record(Schema.String, HeadState),
@@ -630,13 +661,16 @@ const fetchOwnPullRequestRollups = (
 /**
  * Checks the head commit of each of the user's own open pull requests
  * outside the watch list, updated within the window, and returns the new
- * state. `emitting` is false on the first poll, which records verdicts only.
+ * state. `settling` says which new verdicts emit.
  *
  * A pull request not checked keeps its state, so its checks are not treated
  * as new when it is checked again: one past `MAX_OWN_PULL_REQUESTS_PER_POLL`,
  * or one in a batch that fails with a `PluginError`. Such a failure is logged
  * as a warning, so it cannot set the Connection to `error`: these pull
- * requests are not on the watch list the user set up.
+ * requests are not on the watch list the user set up. On a first poll such a
+ * failure returns `undefined` instead, so nothing is stored and the next poll
+ * is a first poll again: a pull request left unrecorded would otherwise
+ * emit every verdict it already had.
  */
 const checkOwnPullRequests = (
   token: string,
@@ -645,8 +679,8 @@ const checkOwnPullRequests = (
   watchList: ReadonlyArray<string>,
   windowDays: number,
   identity: GithubIdentity,
-  emitting: boolean,
-): Effect.Effect<OwnChecksState, FeedError, HttpClient.HttpClient> =>
+  settling: Settling,
+): Effect.Effect<OwnChecksState | undefined, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const oldest = (yield* Clock.currentTimeMillis) - windowDays * DAY_MS;
     const watched = new Set(watchList);
@@ -656,6 +690,7 @@ const checkOwnPullRequests = (
     );
     const pullRequests: Array<OwnPullRequestSnapshot> = [];
     const heads: Record<string, HeadState> = {};
+    let failed = false;
     const keepStored = (unchecked: ReadonlyArray<Pick<GithubItem, "repo" | "number">>) => {
       for (const found of unchecked) {
         const previous = stored.pullRequests.find(
@@ -685,7 +720,7 @@ const checkOwnPullRequests = (
             { ...snapshot, author: identity.login, onYourPullRequest: true },
             rollup,
             stored.heads[headKey],
-            emitting,
+            settling,
           );
           pullRequests.push(snapshot);
         }
@@ -697,55 +732,63 @@ const checkOwnPullRequests = (
               Effect.logWarning(
                 `The GitHub checks feed could not check ${batch.map(buildItemPlace).join(", ")}, the user's own pull requests: ${error.message}`,
               ),
-              Effect.sync(() => keepStored(batch)),
+              Effect.sync(() => {
+                failed = true;
+                keepStored(batch);
+              }),
             ),
         ),
       );
     }
-    return { rollupVersion: 2, pullRequests, heads };
+    return failed && settling.baseline ? undefined : { pullRequests, heads };
   });
 
 /** The state of a repository, or of the own pull requests, before their first poll. */
 const EMPTY_STATE = { pullRequests: [], heads: {} } as const;
 
+/** The kind of the signal a failed verdict raises, whose open ones a verdict of an older version's head may end. */
+const CHECKS_FAILED_SIGNAL = "github/checks-failed";
+
 /**
  * Polls the checks feed once: every repository on the watch list, in turn,
  * then the user's own open pull requests outside it. A repository with no
- * state yet, or with state an older version stored, records its verdicts
- * and emits nothing, and so do the user's own pull requests. Fails as
- * `pollWatchedRepos` fails.
+ * state yet records its verdicts and emits nothing, and so do the user's own
+ * pull requests on the first poll. Fails as `pollWatchedRepos` fails.
  */
 export const pollChecks = (
   token: string,
-  context: Pick<IngestContext, "emit" | "state">,
+  context: Pick<IngestContext, "emit" | "state" | "openSignals">,
   watchList: ReadonlyArray<string>,
   windowDays: number,
   identity: GithubIdentity,
 ): Effect.Effect<PollResult, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    yield* pollWatchedRepos("checks", context.state, watchList, ChecksState, (repo, stored) => {
-      const state = Option.getOrElse(stored, (): ChecksState => EMPTY_STATE);
-      return pollRepo(
+    const failingRefs = new Set(
+      (yield* context.openSignals())
+        .filter((signal) => signal.kind === CHECKS_FAILED_SIGNAL)
+        .map((signal) => signal.threadRef),
+    );
+    const settle = (stored: Option.Option<unknown>): Settling =>
+      Option.isNone(stored) ? { baseline: true } : { baseline: false, failingRefs };
+    yield* pollWatchedRepos("checks", context.state, watchList, ChecksState, (repo, stored) =>
+      pollRepo(
         { repo, token, emit: context.emit },
-        state,
+        Option.getOrElse(stored, (): ChecksState => EMPTY_STATE),
         windowDays,
         identity,
-        state.rollupVersion === 2,
-      );
-    });
-    const stored = Option.getOrElse(
-      yield* readFeedState(context.state, OWN_CHECKS_KEY, OwnChecksState),
-      (): OwnChecksState => EMPTY_STATE,
+        settle(stored),
+      ),
     );
+    const stored = yield* readFeedState(context.state, OWN_CHECKS_KEY, OwnChecksState);
     const next = yield* checkOwnPullRequests(
       token,
       context.emit,
-      stored,
+      Option.getOrElse(stored, (): OwnChecksState => EMPTY_STATE),
       watchList,
       windowDays,
       identity,
-      stored.rollupVersion === 2,
+      settle(stored),
     );
-    yield* context.state.set(OWN_CHECKS_KEY, next);
+    if (next !== undefined) yield* context.state.set(OWN_CHECKS_KEY, next);
     return {};
   });

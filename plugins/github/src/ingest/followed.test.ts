@@ -438,6 +438,7 @@ describe("pollFollowedItems", () => {
     expect(harness.events).toEqual([]);
     expect(harness.state.get(`followed/github:pr:${REPO}#1`)).toEqual({
       since: "2026-10-11T08:30:01.000Z",
+      settledUpdatedAt: "2026-10-11T08:30:00Z",
     });
 
     // The review request at 09:00 comes after the baseline.
@@ -554,7 +555,10 @@ describe("pollFollowedItems, for pull requests the search finds asking for a rev
 
     expect(stub.requests.filter((request) => !isUserRequest(request))).toEqual([]);
     expect(harness.events).toEqual([]);
-    expect(harness.state.get(FOLLOWED_1)).toEqual({ since: "2026-10-11T08:30:01.000Z" });
+    expect(harness.state.get(FOLLOWED_1)).toEqual({
+      since: "2026-10-11T08:30:01.000Z",
+      settledUpdatedAt: "2026-10-11T08:30:00Z",
+    });
     expect(harness.state.get(REVIEW_REQUESTS_BASELINED_KEY)).toBe(true);
   });
 
@@ -566,7 +570,10 @@ describe("pollFollowedItems, for pull requests the search finds asking for a rev
     await pollOnce(harness, answerSearches({ asking }, answerItem(buildPull, history)));
 
     await pollOnce(harness, answerSearches({ asking }, answerItem(buildPull, history)));
-    expect(harness.state.get(FOLLOWED_1)).toEqual({ since: "2026-10-11T09:30:01.000Z" });
+    expect(harness.state.get(FOLLOWED_1)).toEqual({
+      since: "2026-10-11T09:30:01.000Z",
+      settledUpdatedAt: "2026-10-11T09:30:00Z",
+    });
 
     // marta edits the title at 10:00.
     const edited = (number: number) => buildPull(number, { updated_at: "2026-10-11T10:00:00Z" });
@@ -596,7 +603,10 @@ describe("pollFollowedItems, for pull requests the search finds asking for a rev
       ),
     );
 
-    expect(harness.state.get(FOLLOWED_1)).toEqual({ since: "2026-10-11T09:30:01.000Z" });
+    expect(harness.state.get(FOLLOWED_1)).toEqual({
+      since: "2026-10-11T09:30:01.000Z",
+      settledUpdatedAt: "2026-10-11T09:30:00Z",
+    });
   });
 
   it("records what its first search finds and marks it baselined before a rate limit stops the poll", async () => {
@@ -614,6 +624,7 @@ describe("pollFollowedItems, for pull requests the search finds asking for a rev
     expect(Result.isFailure(result) && result.failure).toBeInstanceOf(GithubRateLimited);
     expect(harness.state.get(`followed/github:pr:${REPO}#3`)).toEqual({
       since: "2026-10-11T09:30:01.000Z",
+      settledUpdatedAt: "2026-10-11T09:30:00Z",
     });
     expect(harness.state.get(REVIEW_REQUESTS_BASELINED_KEY)).toBe(true);
   });
@@ -865,9 +876,80 @@ describe("pollFollowedItems, for pull requests the search finds asking for a rev
     expect(harness.state.get(FOLLOWED_1)).toEqual({ since: "2026-10-11T09:30:00Z" });
   });
 
+  it("reads a pull request updated in the second after the one it was recorded at", async () => {
+    const harness = buildIngestHarness();
+    const history = () => [buildReviewRequest(70, "2026-10-11T10:00:01Z")];
+    await pollOnce(
+      harness,
+      answerSearches({ own: [buildFoundPull(1, "2026-10-11T10:00:00Z")] }, answerItem(buildPull)),
+    );
+    expect(harness.state.get(FOLLOWED_1)).toMatchObject({ since: "2026-10-11T10:00:01.000Z" });
+
+    // The request at 10:00:01 is at the item's `since`, so it is new.
+    const { stub } = await pollOnce(
+      harness,
+      answerSearches(
+        { own: [buildFoundPull(1, "2026-10-11T10:00:01Z")] },
+        answerItem((number) => buildPull(number, { updated_at: "2026-10-11T10:00:01Z" }), history),
+      ),
+    );
+
+    expect(stub.requests.map(readItemNumber)).toContain(1);
+    expect(harness.events.map((event) => event.dedupKey)).toEqual(["pr.review-requested:70"]);
+  });
+
+  it("asks once more after a read that found changes, and settles the item on a 304", async () => {
+    const harness = buildIngestHarness();
+    harness.state.set(FOLLOWED_1, { since: "2026-10-11T09:00:00Z" });
+    // The item changed at 10:00:05; its ETag is "e1" from then on.
+    const found = [buildFoundPull(1, "2026-10-11T10:00:05Z")];
+    const changed = (number: number) => buildPull(number, { updated_at: "2026-10-11T10:00:05Z" });
+    const answer = answerItem(changed);
+    let etag = '"e1"';
+    const route = answerSearches({ own: found }, (request) => {
+      if (readStubRequestTarget(request).path === `/repos/${REPO}/issues/1`) {
+        return request.headers["if-none-match"] === etag
+          ? { status: 304 }
+          : { status: 200, body: changed(1), headers: { etag } };
+      }
+      return answer(request);
+    });
+    const itemReads = (stub: GithubStub) =>
+      stub.requests.filter(
+        (request) => readStubRequestTarget(request).path === `/repos/${REPO}/issues/1`,
+      );
+
+    await pollOnce(harness, route);
+    expect(harness.state.get(FOLLOWED_1)).toEqual({ since: "2026-10-11T10:00:05Z", etag: '"e1"' });
+
+    // A second change in the same second leaves `updated_at` where it was, but
+    // not the ETag: the conditional read finds it.
+    etag = '"e2"';
+    const second = await pollOnce(harness, route);
+    expect(itemReads(second.stub).map((request) => request.headers["if-none-match"])).toEqual([
+      '"e1"',
+    ]);
+    expect(harness.state.get(FOLLOWED_1)).toEqual({ since: "2026-10-11T10:00:05Z", etag: '"e2"' });
+
+    // Nothing more: a 304 settles the item.
+    const third = await pollOnce(harness, route);
+    expect(itemReads(third.stub)).toHaveLength(1);
+    expect(harness.state.get(FOLLOWED_1)).toEqual({
+      since: "2026-10-11T10:00:05Z",
+      etag: '"e2"',
+      settledUpdatedAt: "2026-10-11T10:00:05Z",
+    });
+
+    const fourth = await pollOnce(harness, route);
+    expect(itemReads(fourth.stub)).toEqual([]);
+  });
+
   it("reads a followed pull request with a notification's hint though the search finds it unchanged", async () => {
     const harness = buildIngestHarness();
-    harness.state.set(FOLLOWED_1, { since: "2026-10-11T09:30:01.000Z" });
+    harness.state.set(FOLLOWED_1, {
+      since: "2026-10-11T09:30:01.000Z",
+      settledUpdatedAt: "2026-10-11T09:30:00Z",
+    });
     await recordHints(harness, 1);
 
     const { stub } = await pollOnce(

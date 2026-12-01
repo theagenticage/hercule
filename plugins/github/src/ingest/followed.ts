@@ -34,11 +34,14 @@
  *    item recorded one second after its `updated_at` stays recorded there.
  *
  * An item a search for pull requests found is not read at all when the
- * `updated_at` the search returned is at or before its stored `since` and no
- * notification hint waits on it: nothing happened on it since its last read.
- * It sends no request and does not count toward the poll's limits, so a
- * pull request newly asking for a review is never queued behind many
- * unchanged ones.
+ * `updated_at` the search returned is at or before the item's settled time
+ * and no notification hint waits on it: nothing happened on it since. It
+ * sends no request and does not count toward the poll's limits, so a pull
+ * request newly asking for a review is never queued behind many unchanged
+ * ones. An item is settled at its `updated_at` when it is recorded, and at
+ * the search's time for it when a read answers 304. A read that finds
+ * changes unsettles it: GitHub counts whole seconds, so the next poll sends
+ * one conditional request to see that nothing more happened in that second.
  *
  * Where `since` starts on an item's first read depends on why it is
  * followed:
@@ -143,6 +146,15 @@ const FollowedItemState = Schema.Struct({
   since: Schema.String,
   /** The ETag of the last read of the item, sent back as `If-None-Match`. */
   etag: Schema.optionalKey(Schema.String),
+  /**
+   * An `updated_at` the item is known to hold nothing unread at, as ISO 8601:
+   * the time it was recorded at, or the search's time for it when a read
+   * answered 304. A search that finds the item at or before it is not read
+   * again. Absent after a read that found changes: GitHub counts whole
+   * seconds, so a second change in the same second would not move
+   * `updated_at`, and the next read's ETag must show there was none.
+   */
+  settledUpdatedAt: Schema.optionalKey(Schema.String),
 });
 
 type FollowedItemState = Schema.Schema.Type<typeof FollowedItemState>;
@@ -264,6 +276,7 @@ const readFollowedItem = (
   poll: ActivityPoll,
   number: number,
   stored: FollowedItemState,
+  knownUpdatedAt: string | undefined,
 ): Effect.Effect<Option.Option<FollowedItemState>, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const path = `/repos/${poll.repo}/issues/${String(number)}`;
@@ -282,7 +295,12 @@ const readFollowedItem = (
       );
       return Option.none();
     }
-    if (response.status === 304) return Option.some(stored);
+    // Unchanged since the last read, so nothing up to the search's time for it is unread.
+    if (response.status === 304) {
+      return Option.some(
+        knownUpdatedAt === undefined ? stored : { ...stored, settledUpdatedAt: knownUpdatedAt },
+      );
+    }
     const body = yield* readGithubObject(response.body, "an issue");
     const issue = yield* decodeGithubValue(ListedIssue, body, "an issue");
     const item: GithubItem = {
@@ -400,7 +418,9 @@ const removeUsedHints = (
 
 /** Checks whether two states of a followed item are the same, so the stored one need not be written again. */
 const isSameItemState = (left: FollowedItemState, right: FollowedItemState): boolean =>
-  left.since === right.since && left.etag === right.etag;
+  left.since === right.since &&
+  left.etag === right.etag &&
+  left.settledUpdatedAt === right.settledUpdatedAt;
 
 /**
  * Reads the followed items in turn and emits what happened on them. One
@@ -493,10 +513,13 @@ export const pollFollowedItems = (
       // unrecorded, which the next poll would emit the waiting request of.
       const storedKeys = new Set(keys);
       const recorded = new Set<string>();
-      for (const [ref, { firstRead, start }] of followed) {
+      for (const [ref, { firstRead, start, knownUpdatedAt }] of followed) {
         const key = `${ITEM_PREFIX}${ref}`;
         if (firstRead !== "baseline" || storedKeys.has(key)) continue;
-        yield* store.set(key, { since: start });
+        yield* store.set(key, {
+          since: start,
+          ...(knownUpdatedAt === undefined ? {} : { settledUpdatedAt: knownUpdatedAt }),
+        });
         recorded.add(ref);
       }
       if (!reviewRequestsBaselined) yield* store.set(REVIEW_REQUESTS_BASELINED_KEY, true);
@@ -522,13 +545,14 @@ export const pollFollowedItems = (
           const { item, firstRead, start, knownUpdatedAt } = followed.get(ref)!;
           const key = `${ITEM_PREFIX}${ref}`;
           const stored = yield* readFeedState(store, key, FollowedItemState);
-          // Unchanged since its last read, as the search says: reading it
-          // would send a request and find nothing new.
+          // The search finds it where it was settled: reading it would send
+          // a request and find nothing new.
+          const settled = Option.getOrUndefined(stored)?.settledUpdatedAt;
           if (
-            Option.isSome(stored) &&
+            settled !== undefined &&
             hints[ref] === undefined &&
             knownUpdatedAt !== undefined &&
-            Date.parse(knownUpdatedAt) <= Date.parse(stored.value.since)
+            Date.parse(knownUpdatedAt) <= Date.parse(settled)
           ) {
             continue;
           }
@@ -576,7 +600,7 @@ export const pollFollowedItems = (
               state = { since: requestedAt };
             }
             return yield* emitInTimeOrder(poll, (held) =>
-              readFollowedItem(held, item.number, state),
+              readFollowedItem(held, item.number, state, knownUpdatedAt),
             ).pipe(
               // A failed read emits nothing, so the next poll must read the
               // item again from the same `since`. A hint makes sure of that
