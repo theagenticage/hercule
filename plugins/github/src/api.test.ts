@@ -114,6 +114,53 @@ describe("requestGithub", () => {
     }
   });
 
+  it.each([
+    [503, true],
+    [200, false],
+  ])(
+    "keeps the status and headers of a %s whose body stalls past the time limit: %s",
+    async (status, kept) => {
+      // A body that never arrives.
+      const stalled = new ReadableStream({ pull: () => new Promise<void>(() => {}) });
+      const stub = stubHttpClient((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(stalled, {
+              status,
+              headers: { "x-github-request-id": "0400:1A2B:3C4D", "retry-after": "90" },
+            }),
+          ),
+        ),
+      );
+
+      const outcome = await Effect.runPromise(
+        Effect.gen(function* () {
+          const running = yield* Effect.forkChild(
+            Effect.result(requestGithub({ method: "POST", path: "/graphql", token: TEST_TOKEN })),
+          );
+          yield* TestClock.adjust(GITHUB_REQUEST_TIMEOUT);
+          return yield* Fiber.join(running);
+        }).pipe(Effect.provide(stub.layer), Effect.provide(TestClock.layer())),
+      );
+
+      if (kept) {
+        expect(outcome).toEqual(
+          Result.succeed({
+            status,
+            body: null,
+            requestId: "0400:1A2B:3C4D",
+            retryAfterSeconds: 90,
+          }),
+        );
+      } else {
+        expect(Result.isFailure(outcome) && outcome.failure.message).toContain(
+          "did not answer POST /graphql within 30 seconds",
+        );
+      }
+    },
+  );
+
   it("returns an empty successful body as null", async () => {
     const outcome = await runAgainstStub(
       requestGithub({ method: "DELETE", path: "/x", token: TEST_TOKEN }),
@@ -288,6 +335,8 @@ describe("parseRetryAfter", () => {
     ["the preferred date", "Mon, 02 Nov 2026 09:01:30 GMT", 90],
     ["the RFC 850 date", "Monday, 02-Nov-26 09:01:30 GMT", 90],
     ["the asctime date", "Mon Nov  2 09:01:30 2026", 90],
+    ["the asctime date with a two-digit day", "Mon Nov 02 09:01:30 2026", 90],
+    ["an asctime date already past", "Sat Feb 07 09:00:00 2026", 0],
     ["a date already past", "Mon, 02 Nov 2026 08:00:00 GMT", 0],
   ])("reads %s", (_, value, seconds) => {
     expect(parseRetryAfter(value, NOW)).toBe(seconds);

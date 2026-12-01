@@ -107,7 +107,7 @@ const TIME_OF_DAY = "\\d{2}:\\d{2}:\\d{2}";
  *
  * - the preferred one, `Sun, 06 Nov 1994 08:49:37 GMT`;
  * - the obsolete RFC 850 one, `Sunday, 06-Nov-94 08:49:37 GMT`;
- * - the obsolete asctime one, `Sun Nov  6 08:49:37 1994`, which is in GMT
+ * - the obsolete asctime one, `Sun Nov  6 08:49:37 1994` or `Sun Nov 06 ...`, which is in GMT
  *   too, but says nothing, so " GMT" is added before it is parsed.
  */
 const HTTP_DATE_FORMS: ReadonlyArray<{ readonly pattern: RegExp; readonly suffix: string }> = [
@@ -123,7 +123,7 @@ const HTTP_DATE_FORMS: ReadonlyArray<{ readonly pattern: RegExp; readonly suffix
   },
   {
     pattern: new RegExp(
-      `^${DAY_NAME} ${MONTH_NAME} (?: (?<day>[1-9])|(?<day2>[12]\\d|3[01])) ${TIME_OF_DAY} \\d{4}$`,
+      `^${DAY_NAME} ${MONTH_NAME} (?: (?<day>[1-9])|(?<day2>0[1-9]|[12]\\d|3[01])) ${TIME_OF_DAY} \\d{4}$`,
     ),
     suffix: " GMT",
   },
@@ -256,37 +256,45 @@ export const requestGithub = (
     if (request.body !== undefined) {
       outgoing = HttpClientRequest.bodyJsonUnsafe(outgoing, request.body);
     }
-    const { response, text } = yield* Effect.gen(function* () {
-      const response = yield* HttpClient.execute(outgoing).pipe(
-        Effect.mapError(
-          (error) =>
-            new GithubUnreachable({ message: `GitHub could not be reached: ${error.message}` }),
-        ),
-      );
-      // The body of an error status is only GitHub's explanation: when it
-      // cannot be read, the status and headers still say what happened.
-      const text = yield* response.text.pipe(
-        response.status >= 200 && response.status < 300
-          ? Effect.mapError(
-              (error) =>
-                new GithubUnreachable({
-                  message: `GitHub's response could not be read: ${error.message}`,
-                }),
-            )
-          : Effect.orElseSucceed(() => ""),
-      );
-      return { response, text };
-    }).pipe(
+    // One deadline covers sending the request and reading the whole response.
+    const timedOut = () =>
+      new GithubUnreachable({
+        message: `GitHub did not answer ${request.method} ${new URL(url).pathname} within ${String(Duration.toSeconds(GITHUB_REQUEST_TIMEOUT))} seconds.`,
+      });
+    const startedAt = yield* Clock.currentTimeMillis;
+    const response = yield* HttpClient.execute(outgoing).pipe(
+      Effect.mapError(
+        (error) =>
+          new GithubUnreachable({ message: `GitHub could not be reached: ${error.message}` }),
+      ),
       Effect.timeoutOrElse({
         duration: GITHUB_REQUEST_TIMEOUT,
-        orElse: () =>
-          Effect.fail(
-            new GithubUnreachable({
-              message: `GitHub did not answer ${request.method} ${new URL(url).pathname} within ${String(Duration.toSeconds(GITHUB_REQUEST_TIMEOUT))} seconds.`,
-            }),
-          ),
+        orElse: () => Effect.fail(timedOut()),
       }),
     );
+    const timeLeft = Duration.millis(
+      Math.max(
+        0,
+        Duration.toMillis(GITHUB_REQUEST_TIMEOUT) - ((yield* Clock.currentTimeMillis) - startedAt),
+      ),
+    );
+    // The body of an error status is only GitHub's explanation: when it
+    // cannot be read, or not in time, the status and headers still say what
+    // happened.
+    const text = yield* response.status >= 200 && response.status < 300
+      ? response.text.pipe(
+          Effect.mapError(
+            (error) =>
+              new GithubUnreachable({
+                message: `GitHub's response could not be read: ${error.message}`,
+              }),
+          ),
+          Effect.timeoutOrElse({ duration: timeLeft, orElse: () => Effect.fail(timedOut()) }),
+        )
+      : response.text.pipe(
+          Effect.orElseSucceed(() => ""),
+          Effect.timeoutOrElse({ duration: timeLeft, orElse: () => Effect.succeed("") }),
+        );
     const header = (name: string): string | undefined => response.headers[name];
     const requestId = header("x-github-request-id");
     const etag = header("etag");
