@@ -65,6 +65,8 @@ export interface GithubResponse {
   readonly pollIntervalSeconds?: number;
   /** `Retry-After`, in seconds, sent with a rate limit or a server error. A date is turned into the seconds until it. */
   readonly retryAfterSeconds?: number;
+  /** `X-RateLimit-Limit`: how many requests the token may make in one window. */
+  readonly rateLimitLimit?: number;
   /** `X-RateLimit-Remaining`: how many requests the token has left in the current window. */
   readonly rateLimitRemaining?: number;
   /** `X-RateLimit-Reset`: when the current rate-limit window ends, in seconds since the epoch. */
@@ -304,6 +306,7 @@ export const requestGithub = (
       header("retry-after"),
       yield* Clock.currentTimeMillis,
     );
+    const rateLimitLimit = parseWholeNumber(header("x-ratelimit-limit"));
     const rateLimitRemaining = parseWholeNumber(header("x-ratelimit-remaining"));
     const rateLimitResetAt = parseWholeNumber(header("x-ratelimit-reset"));
     const nextPageUrl = parseLinkUrl(header("link"), "next");
@@ -324,6 +327,7 @@ export const requestGithub = (
       ...(lastModified === undefined ? {} : { lastModified }),
       ...(pollIntervalSeconds === undefined ? {} : { pollIntervalSeconds }),
       ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+      ...(rateLimitLimit === undefined ? {} : { rateLimitLimit }),
       ...(rateLimitRemaining === undefined ? {} : { rateLimitRemaining }),
       ...(rateLimitResetAt === undefined ? {} : { rateLimitResetAt }),
       ...(nextPageUrl === undefined ? {} : { nextPageUrl }),
@@ -377,6 +381,29 @@ export const computeRateLimitWaitSeconds = (
     return Math.max(1, response.rateLimitResetAt - Math.floor(nowMillis / 1000));
   }
   return DEFAULT_RATE_LIMIT_WAIT_SECONDS;
+};
+
+/** The statuses GitHub's gateway answers with when a request took too long or a server was down. */
+export const GATEWAY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/**
+ * Returns how many seconds GitHub asked the token to wait before its next
+ * request, or undefined when the response asks for no wait. GitHub asks for
+ * a wait with:
+ *
+ * - a rate limit (`isRateLimited`), for as long as
+ *   `computeRateLimitWaitSeconds` says;
+ * - a 502, 503 or 504 that carries `Retry-After`, for that long. Such a
+ *   gateway failure is GitHub pacing the token as much as a rate limit is.
+ *
+ * `nowMillis` is the current time, in milliseconds since the epoch.
+ */
+export const readRequestedWaitSeconds = (
+  response: GithubResponse,
+  nowMillis: number,
+): number | undefined => {
+  if (isRateLimited(response)) return computeRateLimitWaitSeconds(response, nowMillis);
+  return GATEWAY_STATUSES.has(response.status) ? response.retryAfterSeconds : undefined;
 };
 
 /** The part of GitHub's error body the plugin reads. */

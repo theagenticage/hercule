@@ -17,18 +17,20 @@
  *   things into one query can tell a gateway timeout from a refusal;
  *   `pollGithubFeed` turns it into a `PluginError` before the host sees it.
  */
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import { AuthError, MAX_EMITTED_FIELD_BYTES, PluginError } from "@hercule/plugin-host";
 import {
   computeRateLimitWaitSeconds,
   describeRequestId,
-  isRateLimited,
+  GATEWAY_STATUSES,
   readGithubExplanation,
+  readRequestedWaitSeconds,
   requestGithub,
   type GithubRequest,
   type GithubResponse,
 } from "../api";
+import { GithubRateLimiter } from "../rate-limit";
 import { countJsonBytes } from "../text";
 
 /** GitHub asked the token to wait before its next request. */
@@ -58,9 +60,6 @@ export type FeedError = AuthError | PluginError | GithubRateLimited;
 
 /** Every way a call to GitHub's GraphQL API can fail. */
 export type GraphqlError = FeedError | GithubHttpError;
-
-/** The statuses GitHub's gateway answers with when a request took too long or a server was down. */
-const GATEWAY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 
 /**
  * Checks whether a failure is GitHub's gateway giving up on a request (a 502,
@@ -93,19 +92,43 @@ const describeRequest = (request: GithubRequest): string =>
   `${request.method} ${readRequestPath(request)}`;
 
 /**
+ * Fails with `GithubRateLimited` when the Connection's `GithubRateLimiter`
+ * says background work on `path` must wait now. Succeeds outside a feed's
+ * poll, where no governor is provided. A feed calls it before it takes work
+ * from the host that it would then not do, such as refs `listWanted` marks
+ * as tried.
+ */
+export const checkBackgroundBudget = (path: string): Effect.Effect<void, GithubRateLimited> =>
+  Effect.gen(function* () {
+    const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
+    if (limiter === undefined) return;
+    const wait = limiter.checkBudget(path, "background", yield* Clock.currentTimeMillis);
+    if (wait !== undefined) return yield* new GithubRateLimited({ retryAfterSeconds: wait });
+  });
+
+/**
  * Sends one request and returns the response when its status is 200 or 304,
  * or one of `acceptedStatuses`. Fails with `AuthError` on a 401, with
  * `GithubRateLimited` on a rate limit, with a `GithubHttpError` for any other
  * status, and with a `PluginError` when GitHub could not be reached.
+ *
+ * Inside a feed's poll the Connection's `GithubRateLimiter` governs the
+ * request as background work: a request it says must wait is not sent and
+ * fails with `GithubRateLimited` at once, and every response is recorded in
+ * it, so the other feeds of the Connection know what this one learned.
  */
 const fetchGithubResponse = (
   request: GithubRequest,
   acceptedStatuses: ReadonlyArray<number>,
 ): Effect.Effect<GithubResponse, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
+    yield* checkBackgroundBudget(request.path);
+    const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
     const response = yield* requestGithub(request).pipe(
       Effect.mapError((error) => new PluginError({ message: error.message })),
     );
+    const nowMs = yield* Clock.currentTimeMillis;
+    limiter?.recordResponse(request.path, response, nowMs);
     if (response.status === 200 || response.status === 304) return response;
     const explanation = readGithubExplanation(response.body);
     const githubDetail = explanation === "" ? "" : `: ${explanation}`;
@@ -114,17 +137,11 @@ const fetchGithubResponse = (
         message: `GitHub rejected the Connection's token${githubDetail}`,
       });
     }
-    if (isRateLimited(response)) {
-      return yield* new GithubRateLimited({
-        retryAfterSeconds: computeRateLimitWaitSeconds(response, yield* Clock.currentTimeMillis),
-      });
-    }
     // A gateway failure that says how long to wait is GitHub pacing the
     // token as much as a rate limit is: the feed waits that long, and
     // splitting the request would only send more.
-    if (GATEWAY_STATUSES.has(response.status) && response.retryAfterSeconds !== undefined) {
-      return yield* new GithubRateLimited({ retryAfterSeconds: response.retryAfterSeconds });
-    }
+    const wait = readRequestedWaitSeconds(response, nowMs);
+    if (wait !== undefined) return yield* new GithubRateLimited({ retryAfterSeconds: wait });
     if (acceptedStatuses.includes(response.status)) return response;
     return yield* new GithubHttpError({
       status: response.status,
@@ -450,8 +467,15 @@ export const fetchGraphql = (
     const answer = yield* decodeGithubValue(GraphqlAnswer, response.body, "a GraphQL answer");
     const errors = answer.errors ?? [];
     if (errors.some((error) => error.type === "RATE_LIMITED")) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      // The status is 200, so the governor has not seen a rate limit yet.
+      Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter))?.recordRateLimit(
+        "/graphql",
+        response,
+        nowMs,
+      );
       return yield* new GithubRateLimited({
-        retryAfterSeconds: computeRateLimitWaitSeconds(response, yield* Clock.currentTimeMillis),
+        retryAfterSeconds: computeRateLimitWaitSeconds(response, nowMs),
       });
     }
     const tolerated =

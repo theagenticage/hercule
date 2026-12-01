@@ -4,10 +4,11 @@
  *
  * Every poll reads the token and the watch list afresh, so a refreshed token
  * or a newly linked repository is used from the next poll on. The handle
- * keeps one thing in memory between polls: the details the `entities` feed
- * reported last (`EntityDetailCache`).
+ * keeps two things in memory between polls: the details the `entities` feed
+ * reported last (`EntityDetailCache`), and what GitHub said about the
+ * Connection's rate limits (`GithubRateLimiter`), which all four feeds share.
  */
-import { Effect, Schema } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type * as HttpClient from "effect/http/HttpClient";
 import {
@@ -20,6 +21,7 @@ import {
 import { readToken } from "../api";
 import { DEFAULT_CHECKS_WINDOW_DAYS, GithubConnectionConfig } from "../connection-type";
 import type { GithubIdentity } from "../identity";
+import { GithubRateLimiter, makeGithubRateLimiter, type GithubBucket } from "../rate-limit";
 import { readWatchList } from "../watch-list";
 import { pollChecks } from "./checks";
 import { makeEntityDetailCache, pollEntities, type EntityDetailCache } from "./entities";
@@ -51,11 +53,13 @@ export const readConnectionToken = (
 /** What one ingest handle keeps in memory between polls. */
 export interface GithubIngestMemory {
   readonly entityDetails: EntityDetailCache;
+  readonly rateLimiter: ReturnType<typeof makeGithubRateLimiter>;
 }
 
 /** Creates the memory of a newly opened ingest handle: empty. */
 export const makeGithubIngestMemory = (): GithubIngestMemory => ({
   entityDetails: makeEntityDetailCache(),
+  rateLimiter: makeGithubRateLimiter(),
 });
 
 /**
@@ -105,9 +109,33 @@ const FEED_POLLS: Record<"notifications" | "repos" | "checks" | "entities", Feed
 export type GithubFeed = keyof typeof FEED_POLLS;
 
 /**
+ * The rate-limit buckets each feed spends, so a feed slows down when one of
+ * them runs low. `repos` and `checks` search for the user's own pull
+ * requests, and `checks` reads their checks over GraphQL.
+ */
+const FEED_BUCKETS: Record<GithubFeed, ReadonlyArray<GithubBucket>> = {
+  notifications: ["core"],
+  repos: ["core", "search"],
+  checks: ["core", "search", "graphql"],
+  entities: ["graphql"],
+};
+
+/**
+ * The interval every feed is polled at by default, in seconds (see the event
+ * source's feeds in `../index.ts`). A feed that slows down stretches this.
+ */
+const FEED_INTERVAL_SECONDS = 60;
+
+/**
  * Polls one feed once and returns when the host may poll it next. A rate
  * limit is not a failure: the poll stops, and succeeds with
- * `nextAfterSeconds` set to the wait GitHub asked for.
+ * `nextAfterSeconds` set to the wait GitHub asked for, or the governor
+ * (`GithubRateLimiter`) asked for before any request was sent.
+ *
+ * Every request of the poll goes through the handle's governor. When one of
+ * the feed's buckets runs low, the poll asks the host to wait longer than
+ * the feed's interval (`computePaceDelaySeconds`), so background polling
+ * slows down before it has to stop.
  *
  * Fails with an `AuthError` when GitHub rejects the token, and with a
  * `PluginError` for any other failure, an error status included.
@@ -125,6 +153,19 @@ export const pollGithubFeed = (
     Effect.catchTag("GithubRateLimited", (limit) =>
       Effect.succeed({ nextAfterSeconds: limit.retryAfterSeconds }),
     ),
+    Effect.flatMap((result) =>
+      Effect.map(Clock.currentTimeMillis, (nowMs): PollResult => {
+        const pace = memory.rateLimiter.computePaceDelaySeconds(
+          FEED_BUCKETS[feed],
+          FEED_INTERVAL_SECONDS,
+          nowMs,
+        );
+        return pace === undefined
+          ? result
+          : { ...result, nextAfterSeconds: Math.max(result.nextAfterSeconds ?? 0, pace) };
+      }),
+    ),
+    Effect.provideService(GithubRateLimiter, memory.rateLimiter),
   );
 
 /**

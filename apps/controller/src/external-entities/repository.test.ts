@@ -2536,3 +2536,200 @@ describe("a new link from a source as news", () => {
     expect(rows).toEqual([]);
   });
 });
+
+describe("listWanted: how often a ref is read again", () => {
+  const SECOND = 1000;
+  const HOUR = 60 * MINUTE;
+
+  /** Returns the instant `milliseconds` after the start of the test, as an ISO string. */
+  const atMs = (milliseconds: number): string => new Date(BASE + milliseconds).toISOString();
+
+  /** Asks Connection B, which lists nothing, for the tickets it should read at `milliseconds`. */
+  const askTickets = (repository: Repository, milliseconds: number, limit = 50) =>
+    repository.listWanted({
+      connectionId: ACCOUNT_B,
+      refPrefix: TICKET_PREFIX,
+      includesSignalRefs: true,
+      limit,
+      now: atMs(milliseconds),
+    });
+
+  /** Writes a session of `taskId` with the given status, last active at `lastActivityAt`. */
+  const insertSession = (
+    sql: SqlClient.SqlClient,
+    taskId: string,
+    options: {
+      readonly status: "idle" | "busy";
+      readonly lastActivityAt: string;
+      readonly archived?: boolean;
+    },
+  ) =>
+    Effect.gen(function* () {
+      const runner = mintUuid();
+      yield* sql`INSERT INTO runners (id, name, connectivity, lifecycle, reserved, labels,
+                                      credential_hash, created_at, updated_at)
+                 VALUES (${runner}, ${uuidToString(runner)}, 'online', 'active', 0, '[]',
+                         ${uuidToString(runner)}, ${at(0)}, ${at(0)})`;
+      yield* sql`INSERT INTO sessions (id, permission_profile_id, provider_account_id, runner_id,
+                                       requested_access_mode, access_mode, spec, title, status,
+                                       created_at, last_activity_at, task_id, archived_at, archived_by)
+                 VALUES (${mintUuid()}, ${mintUuid()}, ${mintUuid()}, ${runner}, 'default', 'default',
+                         '{}', 'thread', ${options.status}, ${at(0)}, ${options.lastActivityAt},
+                         ${uuidFromString(taskId)},
+                         ${options.archived === true ? at(0) : null},
+                         ${options.archived === true ? "user" : null})`;
+    });
+
+  it.each([
+    { tier: "concerned", concerned: true, idleFor: 0 },
+    { tier: "hot", concerned: false, idleFor: 10 * MINUTE },
+  ])("asks for a $tier ref at once, and again at every poll", async ({ concerned, idleFor }) => {
+    const asked = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1", concerned ? {} : { concerns: [] })], {
+          minutes: 0,
+        });
+        if (!concerned) yield* linkTaskToRef(ticketRef("t1"), 0);
+        return {
+          first: yield* askTickets(repository, idleFor),
+          again: yield* askTickets(repository, idleFor),
+        };
+      }),
+    );
+    expect(asked).toEqual({ first: [ticketRef("t1")], again: [ticketRef("t1")] });
+  });
+
+  it.each([
+    { tier: "warm", concerned: false, idleFor: HOUR, waits: 5 * MINUTE },
+    { tier: "cool", concerned: false, idleFor: 2 * DAY, waits: 15 * MINUTE },
+    { tier: "cold", concerned: false, idleFor: 8 * DAY, waits: 30 * MINUTE },
+  ])(
+    "asks for a $tier ref at once, and again only after its wait",
+    async ({ concerned, idleFor, waits }) => {
+      const asked = await run(({ repository, reconcile }) =>
+        Effect.gen(function* () {
+          yield* reconcile(ACCOUNT_A, [ticket("t1", concerned ? {} : { concerns: [] })], {
+            minutes: 0,
+          });
+          if (!concerned) yield* linkTaskToRef(ticketRef("t1"), 0);
+          return {
+            first: yield* askTickets(repository, idleFor),
+            early: yield* askTickets(repository, idleFor + waits - SECOND),
+            due: yield* askTickets(repository, idleFor + waits),
+          };
+        }),
+      );
+      expect(asked).toEqual({ first: [ticketRef("t1")], early: [], due: [ticketRef("t1")] });
+    },
+  );
+
+  it("asks for a fetched project above the work every 30 minutes", async () => {
+    const asked = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        const relations = { complete: true, partOf: [PROJECT], linked: [] };
+        yield* reconcile(ACCOUNT_A, [ticket("t1", { relations })], { minutes: 0 });
+        yield* reconcile(ACCOUNT_A, [project()], { minutes: 0, kind: PROJECT_KIND });
+        const ask = (milliseconds: number) =>
+          repository.listWanted({
+            connectionId: ACCOUNT_B,
+            refPrefix: "acme-tracker:project:",
+            includesSignalRefs: false,
+            limit: 50,
+            now: atMs(milliseconds),
+          });
+        return {
+          first: yield* ask(MINUTE),
+          early: yield* ask(16 * MINUTE),
+          due: yield* ask(31 * MINUTE),
+        };
+      }),
+    );
+    expect(asked).toEqual({ first: [PROJECT], early: [], due: [PROJECT] });
+  });
+
+  it("asks every minute again for a quiet ref once a session of its Task works or moves", async () => {
+    const asked = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("busy", { concerns: [] })], { minutes: 0 });
+        yield* reconcile(ACCOUNT_A, [ticket("moved", { concerns: [] })], { minutes: 0 });
+        const busy = yield* linkTaskToRef(ticketRef("busy"), 0);
+        const moved = yield* linkTaskToRef(ticketRef("moved"), 0);
+        const quiet = 8 * DAY;
+        yield* askTickets(repository, quiet);
+        yield* insertSession(sql, busy.id, { status: "busy", lastActivityAt: at(0) });
+        yield* insertSession(sql, moved.id, { status: "idle", lastActivityAt: atMs(quiet) });
+        return yield* askTickets(repository, quiet + MINUTE);
+      }),
+    );
+    expect(asked).toEqual([ticketRef("busy"), ticketRef("moved")]);
+  });
+
+  it("does not let an archived Thread make a quiet ref hot", async () => {
+    const asked = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1", { concerns: [] })], { minutes: 0 });
+        const task = yield* linkTaskToRef(ticketRef("t1"), 0);
+        const quiet = 8 * DAY;
+        yield* askTickets(repository, quiet);
+        yield* insertSession(sql, task.id, {
+          status: "busy",
+          lastActivityAt: atMs(quiet),
+          archived: true,
+        });
+        return yield* askTickets(repository, quiet + MINUTE);
+      }),
+    );
+    expect(asked).toEqual([]);
+  });
+
+  it("asks for a hot ref before a cold one when the limit is tight", async () => {
+    const asked = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(
+          ACCOUNT_A,
+          [ticket("a-cold", { concerns: [] }), ticket("b-hot", { concerns: [] })],
+          { minutes: 0 },
+        );
+        yield* linkTaskToRef(ticketRef("a-cold"), 0);
+        const hot = yield* linkTaskToRef(ticketRef("b-hot"), 0);
+        yield* insertSession(sql, hot.id, { status: "busy", lastActivityAt: at(0) });
+        const quiet = 8 * DAY;
+        yield* askTickets(repository, quiet);
+        return yield* askTickets(repository, quiet + 30 * MINUTE, 1);
+      }),
+    );
+    expect(asked).toEqual([ticketRef("b-hot")]);
+  });
+
+  it("never starves a cold ref behind more hot refs than the limit: the one due longest ago goes first", async () => {
+    const asked = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        const hotNames = ["h1", "h2", "h3"];
+        yield* reconcile(
+          ACCOUNT_A,
+          ["z-cold", ...hotNames].map((name) => ticket(name, { concerns: [] })),
+          { minutes: 0 },
+        );
+        yield* linkTaskToRef(ticketRef("z-cold"), 0);
+        for (const name of hotNames) {
+          const task = yield* linkTaskToRef(ticketRef(name), 0);
+          yield* insertSession(sql, task.id, { status: "busy", lastActivityAt: at(0) });
+        }
+        const quiet = 8 * DAY;
+        yield* askTickets(repository, quiet, 4);
+        // Every hot ref is due again at each poll, and they fill the limit of 3.
+        const whenColdBecameDue = yield* askTickets(
+          repository,
+          quiet + 30 * MINUTE + 10 * SECOND,
+          3,
+        );
+        const aMinuteLater = yield* askTickets(repository, quiet + 31 * MINUTE, 3);
+        return { whenColdBecameDue, aMinuteLater };
+      }),
+    );
+    expect(asked).toEqual({
+      whenColdBecameDue: [ticketRef("h1"), ticketRef("h2"), ticketRef("h3")],
+      aMinuteLater: [ticketRef("z-cold"), ticketRef("h1"), ticketRef("h2")],
+    });
+  });
+});

@@ -212,6 +212,10 @@ interface GraphqlStubOptions {
   readonly answer?: (request: HttpClientRequest.HttpClientRequest) => StubResponse | undefined;
   /** The answer to a read of branches. */
   readonly branches?: StubResponse;
+  /** Headers added to every answer, such as GitHub's rate-limit headers, when it returns some. */
+  readonly headers?: (
+    request: HttpClientRequest.HttpClientRequest,
+  ) => Readonly<Record<string, string>> | undefined;
 }
 
 /**
@@ -226,36 +230,49 @@ const stubGraphql = (
   options: GraphqlStubOptions = {},
 ): GithubStub =>
   stubGithub((request) => {
-    const answered = options.answer?.(request);
-    if (answered !== undefined) return answered;
-    const body = readGraphqlBody(request);
-    if (isBranchRead(request)) {
-      return options.branches ?? { status: 200, body: { data: { viewer: VIEWER } } };
-    }
-    if (isTargetRead(request)) {
-      const details = new Map<string, TestNode>();
-      for (const pages of Object.values(searches)) {
-        for (const page of pages as ReadonlyArray<{
-          data: { search: { nodes: Array<TestNode> } };
-        }>) {
-          for (const node of page.data.search.nodes) details.set(keyNode(node), node);
-        }
-      }
-      for (const node of options.details ?? []) details.set(keyNode(node), node);
-      return answerTargets(body, details);
-    }
-    const pages = searches[String(body.variables["query"])] ?? searchPages([{ nodes: [] }]);
-    const cursor = body.variables["after"];
-    const index = cursor === null ? 0 : Number(String(cursor).replace("cursor-", ""));
-    const page = pages[index] as { data: { search: { nodes: ReadonlyArray<unknown> } } };
-    // GitHub never answers with more than a page holds.
-    if (page.data.search.nodes.length > Number(body.variables["first"])) {
-      throw new Error(
-        `a page of ${String(page.data.search.nodes.length)} answers first: ${String(body.variables["first"])}`,
-      );
-    }
-    return { status: 200, body: page };
+    const response = answerGraphql(searches, options, request);
+    const headers = options.headers?.(request);
+    return headers === undefined
+      ? response
+      : { ...response, headers: { ...response.headers, ...headers } };
   });
+
+/** Answers one request as `stubGraphql` does, before any added headers. */
+const answerGraphql = (
+  searches: Record<string, ReadonlyArray<unknown>>,
+  options: GraphqlStubOptions,
+  request: HttpClientRequest.HttpClientRequest,
+): StubResponse => {
+  const answered = options.answer?.(request);
+  if (answered !== undefined) return answered;
+  const body = readGraphqlBody(request);
+  if (isBranchRead(request)) {
+    return options.branches ?? { status: 200, body: { data: { viewer: VIEWER } } };
+  }
+  if (isTargetRead(request)) {
+    const details = new Map<string, TestNode>();
+    for (const pages of Object.values(searches)) {
+      for (const page of pages as ReadonlyArray<{
+        data: { search: { nodes: Array<TestNode> } };
+      }>) {
+        for (const node of page.data.search.nodes) details.set(keyNode(node), node);
+      }
+    }
+    for (const node of options.details ?? []) details.set(keyNode(node), node);
+    return answerTargets(body, details);
+  }
+  const pages = searches[String(body.variables["query"])] ?? searchPages([{ nodes: [] }]);
+  const cursor = body.variables["after"];
+  const index = cursor === null ? 0 : Number(String(cursor).replace("cursor-", ""));
+  const page = pages[index] as { data: { search: { nodes: ReadonlyArray<unknown> } } };
+  // GitHub never answers with more than a page holds.
+  if (page.data.search.nodes.length > Number(body.variables["first"])) {
+    throw new Error(
+      `a page of ${String(page.data.search.nodes.length)} answers first: ${String(body.variables["first"])}`,
+    );
+  }
+  return { status: 200, body: page };
+};
 
 /** What a fake host was told. */
 interface Reported {
@@ -996,7 +1013,7 @@ describe("the entities feed's details between polls", () => {
       })),
     );
 
-  it("reads 120 unchanged pull requests once, then retains them and reads 10 again each poll", async () => {
+  it("reads 120 unchanged pull requests once, then retains them and reads 10 again once five minutes passed", async () => {
     const nodes = Array.from({ length: 120 }, (_, index) => pullRequestNode(index + 1));
     const stub = stubGraphql({ [OPENED]: openedPages(nodes) });
     const memory = makeGithubIngestMemory();
@@ -1004,9 +1021,15 @@ describe("the entities feed's details between polls", () => {
     const first = await pollEntitiesFeed(stub, { memory });
     const firstReads = stub.requests.filter(isTargetRead).map(readAskedKeys);
     stub.requests.length = 0;
-    const second = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
+    const soon = await pollEntitiesFeed(stub, { memory, at: START + 5 * MINUTE - 1 });
+    const soonReads = stub.requests.filter(isTargetRead);
+    stub.requests.length = 0;
+    const second = await pollEntitiesFeed(stub, { memory, at: START + 5 * MINUTE });
 
     expect(firstReads).toHaveLength(12);
+    // Read less than five minutes ago, so none is read again.
+    expect(soonReads).toEqual([]);
+    expect(reconciledKind(soon.reported, "pull-request").retained).toHaveLength(120);
     expect(firstReads.every((keys) => keys.length === 10)).toBe(true);
     expect(reconciledKind(first.reported, "pull-request").observations).toHaveLength(120);
     // The search pages, and one request for the 10 read longest ago.
@@ -1016,6 +1039,23 @@ describe("the entities feed's details between polls", () => {
     expect(inventory.observations).toHaveLength(10);
     expect(inventory.retained).toHaveLength(110);
     expect(inventory.retained?.[0]).toMatchObject({ concerns: ["opened"], ownedByYou: true });
+  });
+
+  it("sends at most 15 detail requests when 141 new pull requests leave a part-filled batch", async () => {
+    const cached = Array.from({ length: 9 }, (_, index) => pullRequestNode(index + 1));
+    const searches: Record<string, ReadonlyArray<unknown>> = { [OPENED]: openedPages(cached) };
+    const stub = stubGraphql(searches);
+    const memory = makeGithubIngestMemory();
+    await pollEntitiesFeed(stub, { memory });
+
+    const added = Array.from({ length: 141 }, (_, index) => pullRequestNode(index + 100));
+    searches[OPENED] = openedPages([...cached, ...added]);
+    stub.requests.length = 0;
+    await pollEntitiesFeed(stub, { memory, at: START + 5 * MINUTE });
+
+    const reads = stub.requests.filter(isTargetRead).map(readAskedKeys);
+    expect(reads).toHaveLength(15);
+    expect(new Set(reads.flat())).toEqual(new Set(added.map(keyNode)));
   });
 
   it("lists 400 pull requests over three polls on a cold start, and never unlists one", async () => {
@@ -1075,13 +1115,93 @@ describe("the entities feed's details between polls", () => {
       }),
     );
     searches[REVIEW_REQUESTED] = searchPages([{ nodes: [pullRequestNode(1)] }]);
-    const { reported } = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
+    const { reported } = await pollEntitiesFeed(stub, { memory, at: START + 5 * MINUTE });
 
     expect(full(reconciledKind(reported, "pull-request").observations[0])).toMatchObject({
       status: "failing",
       fields: { checks: "failing" },
       concerns: ["opened", "review-requested"],
     });
+  });
+
+  it("reads no unchanged pull request again while the GraphQL budget is tight, but still reads a changed one", async () => {
+    const searches: Record<string, ReadonlyArray<unknown>> = {
+      [OPENED]: searchPages([{ nodes: [pullRequestNode(1), pullRequestNode(2)] }]),
+    };
+    const stub = stubGraphql(searches);
+    const memory = makeGithubIngestMemory();
+    await pollEntitiesFeed(stub, { memory });
+    // GitHub said 30% of the GraphQL points are left in this hour.
+    memory.rateLimiter.recordResponse(
+      "/graphql",
+      {
+        status: 200,
+        body: null,
+        rateLimitLimit: 5000,
+        rateLimitRemaining: 1500,
+        rateLimitResetAt: Math.floor(START / 1000) + 3600,
+      },
+      START,
+    );
+
+    const changed = pullRequestNode(2, { updatedAt: "2026-11-02T09:00:30Z" });
+    searches[OPENED] = searchPages([{ nodes: [pullRequestNode(1), changed] }]);
+    stub.requests.length = 0;
+    await pollEntitiesFeed(stub, { memory, at: START + 10 * MINUTE });
+
+    expect(stub.requests.filter(isTargetRead).map(readAskedKeys)).toEqual([[keyNode(changed)]]);
+  });
+
+  it("reads the changed pull requests, then no unchanged one once those reads made the GraphQL budget tight", async () => {
+    const nodes = Array.from({ length: 20 }, (_, index) => pullRequestNode(index + 1));
+    const searches: Record<string, ReadonlyArray<unknown>> = { [OPENED]: openedPages(nodes) };
+    const resetAt = String(Math.floor(START / 1000) + 3600);
+    let counted = false;
+    const stub = stubGraphql(searches, {
+      headers: (request) =>
+        counted
+          ? {
+              "x-ratelimit-limit": "5000",
+              // 31% left after the searches; the read of the changed ones leaves 30%.
+              "x-ratelimit-remaining": isTargetRead(request) ? "1500" : "1550",
+              "x-ratelimit-reset": resetAt,
+            }
+          : undefined,
+    });
+    const memory = makeGithubIngestMemory();
+    await pollEntitiesFeed(stub, { memory });
+
+    const changed = nodes
+      .slice(0, 10)
+      .map((node) => ({ ...node, updatedAt: "2026-11-02T09:00:30Z" }));
+    searches[OPENED] = openedPages([...changed, ...nodes.slice(10)]);
+    counted = true;
+    stub.requests.length = 0;
+    await pollEntitiesFeed(stub, { memory, at: START + 5 * MINUTE });
+
+    expect(stub.requests.filter(isTargetRead).map(readAskedKeys)).toEqual([changed.map(keyNode)]);
+  });
+
+  it("asks the host for no wanted ref or branch when the GraphQL budget is down to the reserve", async () => {
+    const stub = stubGraphql(
+      { [OPENED]: searchPages([{ nodes: [] }]) },
+      {
+        headers: () => ({
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "750",
+          "x-ratelimit-reset": String(Math.floor(START / 1000) + 90),
+        }),
+      },
+    );
+
+    const { result, reported } = await pollEntitiesFeed(stub, {
+      wanted: { "pull-request": ["github:pr:acme/storefront-web#9"] },
+      tracked: [{ remote: "github.com/acme/storefront-web", branch: "fix" }],
+    });
+
+    expect(result).toEqual(Result.succeed({ nextAfterSeconds: 90 }));
+    expect(reported.listed).toEqual([]);
+    expect(reported.listedBranches).toEqual([]);
   });
 
   it("retains an unchanged issue with the concerns of this poll, and reads nothing", async () => {
