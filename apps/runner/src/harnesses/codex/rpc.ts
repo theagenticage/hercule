@@ -83,9 +83,10 @@ export interface RpcHandlers {
   readonly onServerRequest: (frame: ServerRequestFrame) => void;
   readonly onNotification: (frame: NotificationFrame) => void;
   /**
-   * Called with a line that is not JSON, and with the cause when the handler
-   * of one frame throws. The line is lost and the next one is read: neither is
-   * a read failure, because the pipe is fine.
+   * Called with a line that is not JSON, with the cause when the handler of
+   * one frame throws, and when a write to the app-server fails. A line that
+   * cannot be handled is lost and the next one is read: it is not a read
+   * failure, because the pipe is fine.
    */
   readonly onWarning: (message: string) => void;
   /**

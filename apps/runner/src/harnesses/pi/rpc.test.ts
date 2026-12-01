@@ -95,7 +95,7 @@ describe("the lines pi writes that are not responses", () => {
   });
 });
 
-describe("an output that cannot be read", () => {
+describe("pi's output stream", () => {
   it("reports the cause once, stops pi and fails the command that waits", async () => {
     const { rpc, stdout, readErrors, kills, writes } = createPeer();
 

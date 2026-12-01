@@ -91,7 +91,7 @@ import {
   removeSessionFiles,
 } from "../session-files";
 import { truncateFact, truncateMessage } from "../text";
-import { captureUnknownItemReporter } from "../message-reporting";
+import { captureIgnoredMessageReporter, captureUnknownItemReporter } from "../message-reporting";
 import { SESSION_MARKS_DIR_VARIABLE } from "../../edit-marks";
 import { now } from "../../report";
 import { decideMcpLaunch, type McpLaunch } from "./mcp";
@@ -1951,6 +1951,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           })();
           const id = crypto.randomUUID();
           const reportUnknownMessage = yield* captureUnknownItemReporter("Pi", id);
+          const reportLineFault = yield* captureIgnoredMessageReporter(id);
           const agent: RunningAgent = {
             child,
             rpc: makeRpc(child, {
@@ -1984,9 +1985,9 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
                 }
               },
               // A text generation has no thread to warn. The runner's log
-              // holds it, and the call's own deadline ends a call that lost
-              // the line it waited for.
-              onWarning: (message) => void Effect.runFork(Effect.logWarning(message)),
+              // holds it, once per cause, and the call's own deadline ends a
+              // call that lost the line it waited for.
+              onWarning: (message) => reportLineFault(message, message),
               onReadError: (message) => void (agent.readFailure = message),
             }),
             state: buildNormalizingState(

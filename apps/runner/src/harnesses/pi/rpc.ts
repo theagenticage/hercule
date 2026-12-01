@@ -62,10 +62,10 @@ export interface PiRpc {
   ) => Effect.Effect<Record<string, unknown>, PiRpcFailure>;
   /**
    * Reads pi's stdout until it closes or cannot be read. No response reaches
-   * `send` until this is running. When the output cannot be read, for example
-   * because a line is too long, pi is stopped and `onReadError` gets the cause.
-   * A line that cannot be handled is no read failure: `onWarning` gets the
-   * cause and the next line is read.
+   * `send` until this is running. When the stream fails, for example because
+   * a line is too long, pi is stopped and `onReadError` gets the cause. A line
+   * that was read but cannot be handled is no read failure: `onWarning` gets
+   * the cause and the next line is read.
    */
   readonly pump: Effect.Effect<void>;
 }
@@ -139,8 +139,8 @@ export interface PiRpcHandlers {
    */
   readonly onWarning: (message: string) => void;
   /**
-   * Called once when pi's output cannot be read, for example because a line is
-   * too long, with the cause in text for the user. pi is stopped right after,
+   * Called once when the stream of pi's output fails, for example because a
+   * line is too long, with the cause in text for the user. pi is stopped right after,
    * because a session that goes on without its output would hang. A fault of
    * this build while handling one line is not a read error: it goes to
    * `onWarning`.
