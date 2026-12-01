@@ -41,7 +41,10 @@ export interface GithubStub {
 /** One response the stub returns. A missing body is an empty body, as on a 304. */
 export interface StubResponse {
   readonly status: number;
+  /** Sent as JSON. */
   readonly body?: unknown;
+  /** Sent as it is, in place of `body`, such as the HTML page of a gateway error. */
+  readonly text?: string;
   readonly headers?: Readonly<Record<string, string>>;
 }
 
@@ -69,10 +72,16 @@ const buildStubResponse = (
 ): HttpClientResponse.HttpClientResponse =>
   HttpClientResponse.fromWeb(
     request,
-    new Response(response.body === undefined ? null : JSON.stringify(response.body), {
-      status: response.status,
-      headers: { "content-type": "application/json", ...response.headers },
-    }),
+    new Response(
+      response.text ?? (response.body === undefined ? null : JSON.stringify(response.body)),
+      {
+        status: response.status,
+        headers: {
+          "content-type": response.text === undefined ? "application/json" : "text/html",
+          ...response.headers,
+        },
+      },
+    ),
   );
 
 /**

@@ -6,7 +6,7 @@
  * real.
  */
 import { describe, expect, it } from "vitest";
-import { Clock, Deferred, Duration, Effect, Fiber, Option, Redacted } from "effect";
+import { Clock, Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import { AuthError, PluginError, type FeedDeclaration } from "@hercule/plugin-host";
@@ -38,7 +38,7 @@ import {
   insertFixtureConnection,
   type EventSourceFixture,
 } from "./testing";
-import { inTransaction } from "../db/testing";
+import { buildAnnouncementRecorder, inTransaction } from "../db/testing";
 import { startFakeOAuthProvider } from "../oauth/testing";
 
 const START = Date.parse("2026-09-01T12:00:00.000Z");
@@ -58,6 +58,33 @@ const run = <A, E>(
       asUser,
     ),
   );
+
+/**
+ * Runs a test body as `run` does, and returns what it returned with the
+ * warnings logged and the changes announced while it ran.
+ */
+const runRecording = async <A, E>(
+  body: Effect.Effect<
+    A,
+    E,
+    PluginHost | IngestLoops | Secrets | SqlClient.SqlClient | ConnectionTypes
+  >,
+) => {
+  const warnings: Array<string> = [];
+  const { listener, announced } = buildAnnouncementRecorder();
+  const logger = Logger.make<unknown, void>(({ logLevel, message }) => {
+    if (logLevel === "Warn") warnings.push(String(message));
+  });
+  const value = await Effect.runPromise(
+    Effect.andThen(TestClock.setTime(START), body).pipe(
+      Effect.provide(Layer.merge(buildPluginStack(), listener)),
+      Effect.provide(TestClock.layer()),
+      Effect.provide(Logger.layer([logger])),
+      asUser,
+    ),
+  );
+  return { value, warnings, announced };
+};
 
 /** Moves the clock forward by whole seconds, running every timer that comes due. */
 const advance = (seconds: number) => TestClock.adjust(Duration.seconds(seconds));
@@ -267,9 +294,130 @@ describe("IngestLoops failures", () => {
     // Waits of 120, 240, 480, then 900 seconds, the cap.
     expect(times).toEqual([0, 120, 360, 840, 1740, 2640, 3540]);
     expect(seen.afterFour).toEqual({ status: "connected", detail: undefined });
-    expect(seen.afterFive).toEqual({ status: "error", detail: "Acme answered 502" });
+    expect(seen.afterFive).toEqual({
+      status: "error",
+      detail: "notifications: Acme answered 502",
+    });
     expect(seen.afterSeven.status).toBe("error");
     expect(seen.titles).toEqual(["Acme connection 'work' keeps failing"]);
+  });
+
+  it("logs every failed poll as a warning that names the source, the Connection and the feed", async () => {
+    const fixture = createEventSourceFixture();
+    fixture.poll = failWithBadGateway;
+
+    const { value, warnings } = await runRecording(
+      Effect.gen(function* () {
+        const { connection } = yield* openConnection(fixture);
+        yield* advance(120);
+        const source = (yield* (yield* PluginHost).listActiveEventSources())[0];
+        return { connectionId: connection.id, sourceId: source?.id };
+      }),
+    );
+
+    const warning = `The event source ${String(value.sourceId)} failed to poll the feed notifications on the Connection ${value.connectionId}: Acme answered 502`;
+    expect(warnings).toEqual([warning, warning]);
+  });
+
+  it("follows the latest failure in the detail of an error Connection, announcing only a change and raising no second notification", async () => {
+    const fixture = createEventSourceFixture();
+    const messages = ["Acme answered 502", "Acme answered 504"];
+    let polls = 0;
+    // Five failures with the first message, two with the second, then two with it again.
+    fixture.poll = () => Effect.fail(new PluginError({ message: messages[polls++ < 5 ? 0 : 1]! }));
+
+    const { value, announced } = await runRecording(
+      Effect.gen(function* () {
+        const { connection } = yield* openConnection(fixture);
+        yield* advance(1740);
+        const atError = yield* readStatus(connection);
+        yield* advance(1800);
+        return {
+          connection,
+          atError,
+          later: yield* readStatus(connection),
+          titles: yield* listConnectionErrorTitles,
+        };
+      }),
+    );
+
+    expect(polls).toBe(7);
+    expect(value.atError.detail).toBe("notifications: Acme answered 502");
+    expect(value.later).toEqual({ status: "error", detail: "notifications: Acme answered 504" });
+    expect(value.titles).toHaveLength(1);
+    // One announcement for the change to error, one for the changed detail; none for the repeat.
+    const connectionChanges = announced.filter(
+      (change) => change._tag === "record" && change.topic === "connection",
+    );
+    expect(connectionChanges).toHaveLength(2);
+  });
+
+  it("names the failing feed in the detail when an error Connection is opened again", async () => {
+    const fixture = createEventSourceFixture({
+      feeds: {
+        notifications: { defaultIntervalSeconds: 60 },
+        entities: { defaultIntervalSeconds: 60 },
+      },
+    });
+    fixture.poll = (feed) => (feed === "notifications" ? failWithBadGateway() : Effect.succeed({}));
+
+    const seen = await run(
+      Effect.gen(function* () {
+        const { connection, ingest } = yield* openConnection(fixture);
+        yield* advance(1740);
+        const before = yield* readStatus(connection);
+        yield* ingest.close(connection.id);
+        fixture.poll = (feed) =>
+          feed === "entities"
+            ? Effect.fail(new PluginError({ message: "GitHub returned status 502" }))
+            : Effect.succeed({});
+        const stored = Option.getOrThrow(
+          yield* Effect.flatMap(connectionRepository, (connections) =>
+            connections.one(connection.id),
+          ),
+        );
+        const host = yield* PluginHost;
+        const source = (yield* host.listActiveEventSources())[0];
+        if (source === undefined) return yield* Effect.die("the fixture registered no source");
+        yield* ingest.open(source, stored, host.listActiveEventSources);
+        yield* advance(0);
+        return {
+          before,
+          after: yield* readStatus(connection),
+          notes: (yield* listConnectionErrorTitles).length,
+        };
+      }),
+    );
+
+    expect(seen).toEqual({
+      before: { status: "error", detail: "notifications: Acme answered 502" },
+      after: { status: "error", detail: "entities: GitHub returned status 502" },
+      notes: 1,
+    });
+  });
+
+  it("never writes a failure's detail over needs-reauth", async () => {
+    const fixture = createEventSourceFixture();
+    fixture.poll = failWithBadGateway;
+
+    const seen = await run(
+      Effect.gen(function* () {
+        const { connection } = yield* openConnection(fixture);
+        yield* advance(1740);
+        const connections = yield* connectionRepository;
+        yield* inTransaction(
+          connections.update(
+            connection.id,
+            { status: "needs-reauth", statusDetail: "Sign in again" },
+            yield* nowIso,
+          ),
+        );
+        yield* advance(1800);
+        return yield* readStatus(connection);
+      }),
+    );
+
+    expect(seen).toEqual({ status: "needs-reauth", detail: "Sign in again" });
   });
 
   it("sets the Connection back to connected after a success, with the detail cleared", async () => {
@@ -432,7 +580,7 @@ describe("IngestLoops failures", () => {
       }),
     );
 
-    expect(seen).toEqual({ status: "error", detail: "undefined is not a function" });
+    expect(seen).toEqual({ status: "error", detail: "notifications: undefined is not a function" });
   });
 
   it("leaves a status the user set while the polls were failing", async () => {
@@ -658,7 +806,7 @@ describe("IngestLoops opening", () => {
       }),
     );
 
-    expect(seen.failed).toEqual({ status: "error", detail: "Acme is down" });
+    expect(seen.failed).toEqual({ status: "error", detail: "open: Acme is down" });
     expect(seen.opened).toEqual({ status: "connected", detail: undefined });
     expect(seen.titles).toHaveLength(1);
     expect(fixture.calls.filter((call) => call === "open")).toHaveLength(6);

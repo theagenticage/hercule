@@ -11,13 +11,17 @@
  *   GitHub pacing the token, not a fault in the Connection, so it must not
  *   count toward the five failures that set the Connection to `error`.
  * - Anything else, and a request that never reached GitHub, is a
- *   `PluginError`, which the host retries with backoff.
+ *   `PluginError`, which the host retries with backoff. A GraphQL request
+ *   fails with `GithubHttpError` instead, so the reads that batch many
+ *   things into one query can tell a gateway timeout from a refusal;
+ *   `pollGithubFeed` turns it into a `PluginError` before the host sees it.
  */
 import { Clock, Effect, Schema } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import { AuthError, MAX_EMITTED_FIELD_BYTES, PluginError } from "@hercule/plugin-host";
 import {
   computeRateLimitWaitSeconds,
+  describeRequestId,
   isRateLimited,
   readGithubExplanation,
   requestGithub,
@@ -32,27 +36,73 @@ export class GithubRateLimited extends Schema.TaggedError<GithubRateLimited>()(
   { retryAfterSeconds: Schema.Number },
 ) {}
 
-/** Every way a feed's call to GitHub can fail. */
+/**
+ * GitHub answered a request with a status that is an error, other than a
+ * rejected token or a rate limit. The message names the status, the request
+ * and GitHub's request id, and never the response body, the query or the
+ * token.
+ */
+export class GithubHttpError extends Schema.TaggedError<GithubHttpError>()("GithubHttpError", {
+  status: Schema.Number,
+  method: Schema.String,
+  /** The path of the request, without its query, such as `/graphql`. */
+  path: Schema.String,
+  /** `X-GitHub-Request-Id`, when GitHub sent it. */
+  requestId: Schema.optionalKey(Schema.String),
+  /** `Retry-After`, in seconds, when GitHub sent it with the error. */
+  retryAfterSeconds: Schema.optionalKey(Schema.Number),
+  message: Schema.String,
+}) {}
+
+/** Every way a feed's call to GitHub's REST API can fail. */
 export type FeedError = AuthError | PluginError | GithubRateLimited;
 
+/** Every way a call to GitHub's GraphQL API can fail. */
+export type GraphqlError = FeedError | GithubHttpError;
+
+/** The statuses GitHub's gateway answers with when a request took too long or a server was down. */
+const GATEWAY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/**
+ * Checks whether a failure is GitHub's gateway giving up on a request (a 502,
+ * 503 or 504), which a smaller request may get past.
+ */
+export const isGatewayFailure = (error: GraphqlError): error is GithubHttpError =>
+  error._tag === "GithubHttpError" && GATEWAY_STATUSES.has(error.status);
+
+/**
+ * Converts a `GithubHttpError` into the `PluginError` the host understands,
+ * with the same message, and passes every other failure on.
+ */
+export const convertHttpError = <A, R>(
+  effect: Effect.Effect<A, GraphqlError, R>,
+): Effect.Effect<A, FeedError, R> =>
+  Effect.catchTag(effect, "GithubHttpError", (error) =>
+    Effect.fail(new PluginError({ message: error.message })),
+  );
+
+/**
+ * Returns the path of a request without its query, such as `/notifications`.
+ * A request that follows a `Link` header has a full URL as its path, whose
+ * query may hold a cursor.
+ */
+const readRequestPath = (request: GithubRequest): string =>
+  URL.canParse(request.path) ? new URL(request.path).pathname : request.path.split("?")[0]!;
+
 /** Returns how a request is named in an error message, such as `GET /notifications`. */
-const describeRequest = (request: GithubRequest): string => `${request.method} ${request.path}`;
+const describeRequest = (request: GithubRequest): string =>
+  `${request.method} ${readRequestPath(request)}`;
 
 /**
  * Sends one request and returns the response when its status is 200 or 304,
  * or one of `acceptedStatuses`. Fails with `AuthError` on a 401, with
- * `GithubRateLimited` on a rate limit, and with a `PluginError` that names
- * the request and GitHub's message for any other status or when GitHub
- * could not be reached.
- *
- * `acceptedStatuses` lets a caller act on an answer that is not an error for
- * it, such as a 404 for an item deleted since. A 403 that is a rate limit
- * still fails as `GithubRateLimited`.
+ * `GithubRateLimited` on a rate limit, with a `GithubHttpError` for any other
+ * status, and with a `PluginError` when GitHub could not be reached.
  */
-export const fetchFeedResponse = (
+const fetchGithubResponse = (
   request: GithubRequest,
-  acceptedStatuses: ReadonlyArray<number> = [],
-): Effect.Effect<GithubResponse, FeedError, HttpClient.HttpClient> =>
+  acceptedStatuses: ReadonlyArray<number>,
+): Effect.Effect<GithubResponse, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const response = yield* requestGithub(request).pipe(
       Effect.mapError((error) => new PluginError({ message: error.message })),
@@ -71,10 +121,34 @@ export const fetchFeedResponse = (
       });
     }
     if (acceptedStatuses.includes(response.status)) return response;
-    return yield* new PluginError({
-      message: `GitHub returned status ${String(response.status)} for ${describeRequest(request)}${githubDetail}`,
+    return yield* new GithubHttpError({
+      status: response.status,
+      method: request.method,
+      path: readRequestPath(request),
+      ...(response.requestId === undefined ? {} : { requestId: response.requestId }),
+      ...(response.retryAfterSeconds === undefined
+        ? {}
+        : { retryAfterSeconds: response.retryAfterSeconds }),
+      message: `GitHub returned status ${String(response.status)} for ${describeRequest(request)}${describeRequestId(response.requestId)}${githubDetail}`,
     });
   });
+
+/**
+ * Sends one request and returns the response when its status is 200 or 304,
+ * or one of `acceptedStatuses`. Fails with `AuthError` on a 401, with
+ * `GithubRateLimited` on a rate limit, and with a `PluginError` that names
+ * the request, GitHub's request id and GitHub's message for any other status
+ * or when GitHub could not be reached.
+ *
+ * `acceptedStatuses` lets a caller act on an answer that is not an error for
+ * it, such as a 404 for an item deleted since. A 403 that is a rate limit
+ * still fails as `GithubRateLimited`.
+ */
+export const fetchFeedResponse = (
+  request: GithubRequest,
+  acceptedStatuses: ReadonlyArray<number> = [],
+): Effect.Effect<GithubResponse, FeedError, HttpClient.HttpClient> =>
+  convertHttpError(fetchGithubResponse(request, acceptedStatuses));
 
 /** Every page of one listing, or the news that it has not changed. */
 interface GithubListing {
@@ -352,8 +426,9 @@ interface GraphqlOptions {
 
 /**
  * Sends one query to GitHub's GraphQL API and returns the `data` of the
- * answer, for the caller to decode. Fails as `fetchFeedResponse` fails, so a
- * 401 is an `AuthError` and a rate limit is `GithubRateLimited`. GraphQL
+ * answer, for the caller to decode. A 401 is an `AuthError`, a rate limit is
+ * `GithubRateLimited`, any other error status is a `GithubHttpError`, and a
+ * request that never reached GitHub is a `PluginError`. GraphQL
  * also reports a rate limit as a 200 with a `RATE_LIMITED` error, which is
  * `GithubRateLimited` too. Any other answer with `errors`, or with no
  * `data`, fails with a `PluginError` that holds GitHub's messages, because
@@ -364,14 +439,12 @@ export const fetchGraphql = (
   query: string,
   variables: Readonly<Record<string, string | number | null>>,
   options: GraphqlOptions = {},
-): Effect.Effect<unknown, FeedError, HttpClient.HttpClient> =>
+): Effect.Effect<unknown, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    const response = yield* fetchFeedResponse({
-      method: "POST",
-      path: "/graphql",
-      token,
-      body: { query, variables },
-    });
+    const response = yield* fetchGithubResponse(
+      { method: "POST", path: "/graphql", token, body: { query, variables } },
+      [],
+    );
     const answer = yield* decodeGithubValue(GraphqlAnswer, response.body, "a GraphQL answer");
     const errors = answer.errors ?? [];
     if (errors.some((error) => error.type === "RATE_LIMITED")) {

@@ -47,7 +47,7 @@ const eventSource: EventSourceContribution = {
     notifications: { defaultIntervalSeconds: 60 },
     repos: { defaultIntervalSeconds: 120, minIntervalSeconds: 60 },
     checks: { defaultIntervalSeconds: 60, minIntervalSeconds: 30 },
-    entities: { defaultIntervalSeconds: 120, minIntervalSeconds: 60 },
+    entities: { defaultIntervalSeconds: 60, minIntervalSeconds: 60 },
   },
   signalKinds: GITHUB_SIGNAL_KINDS,
   entityKinds: GITHUB_ENTITY_KINDS,

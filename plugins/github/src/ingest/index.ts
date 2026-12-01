@@ -3,7 +3,9 @@
  * each of its four feeds, `notifications`, `repos`, `checks` and `entities`.
  *
  * Every poll reads the token and the watch list afresh, so a refreshed token
- * or a newly linked repository is used from the next poll on.
+ * or a newly linked repository is used from the next poll on. The handle
+ * keeps one thing in memory between polls: the details the `entities` feed
+ * read last (`EntityDetailCache`).
  */
 import { Effect, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -20,10 +22,10 @@ import { DEFAULT_CHECKS_WINDOW_DAYS, GithubConnectionConfig } from "../connectio
 import type { GithubIdentity } from "../identity";
 import { readWatchList } from "../watch-list";
 import { pollChecks } from "./checks";
-import { pollEntities } from "./entities";
+import { makeEntityDetailCache, pollEntities, type EntityDetailCache } from "./entities";
 import { pollNotifications } from "./notifications";
 import { pollRepos } from "./repos";
-import type { FeedError } from "./requests";
+import { convertHttpError, type GraphqlError } from "./requests";
 
 /**
  * Reads the Connection's token. Fails with an `AuthError` when the
@@ -46,13 +48,27 @@ export const readConnectionToken = (
     return token;
   });
 
-/** Polls one feed once, with the Connection's token, config and GitHub account. */
+/** What one ingest handle keeps in memory between polls. */
+export interface GithubIngestMemory {
+  readonly entityDetails: EntityDetailCache;
+}
+
+/** Creates the memory of a newly opened ingest handle: empty. */
+export const makeGithubIngestMemory = (): GithubIngestMemory => ({
+  entityDetails: makeEntityDetailCache(),
+});
+
+/**
+ * Polls one feed once, with the Connection's token, config and GitHub
+ * account, and the memory of the handle.
+ */
 type FeedPoll = (
   token: string,
   config: GithubConnectionConfig,
   context: IngestContext,
   identity: GithubIdentity,
-) => Effect.Effect<PollResult, FeedError, HttpClient.HttpClient>;
+  memory: GithubIngestMemory,
+) => Effect.Effect<PollResult, GraphqlError, HttpClient.HttpClient>;
 
 /**
  * The poll of each feed, by the feed's name. The names are the feeds the
@@ -74,7 +90,7 @@ const FEED_POLLS: Record<"notifications" | "repos" | "checks" | "entities", Feed
         identity,
       ),
     ),
-  entities: (token, _config, context) =>
+  entities: (token, _config, context, _identity, memory) =>
     context.entities === undefined
       ? Effect.fail(
           new PluginError({
@@ -82,7 +98,7 @@ const FEED_POLLS: Record<"notifications" | "repos" | "checks" | "entities", Feed
               "The host gave the GitHub plugin no way to report entities, so the entities feed cannot run.",
           }),
         )
-      : pollEntities(token, context.entities),
+      : pollEntities(token, context.entities, memory.entityDetails),
 };
 
 /** The name of one of the event source's feeds, such as `repos`. */
@@ -94,16 +110,17 @@ export type GithubFeed = keyof typeof FEED_POLLS;
  * `nextAfterSeconds` set to the wait GitHub asked for.
  *
  * Fails with an `AuthError` when GitHub rejects the token, and with a
- * `PluginError` for any other failure.
+ * `PluginError` for any other failure, an error status included.
  */
 export const pollGithubFeed = (
   feed: GithubFeed,
   config: GithubConnectionConfig,
   context: IngestContext,
   identity: GithubIdentity,
+  memory: GithubIngestMemory,
 ): Effect.Effect<PollResult, AuthError | PluginError, HttpClient.HttpClient> =>
   Effect.flatMap(readConnectionToken(context), (token) =>
-    FEED_POLLS[feed](token, config, context, identity),
+    convertHttpError(FEED_POLLS[feed](token, config, context, identity, memory)),
   ).pipe(
     Effect.catchTag("GithubRateLimited", (limit) =>
       Effect.succeed({ nextAfterSeconds: limit.retryAfterSeconds }),
@@ -128,15 +145,21 @@ export const openGithubIngest: EventSourceContribution["open"] = (connection, co
           }),
       ),
     ),
-    (config) => ({
-      // The host polls only the feeds the event source declares, which are
-      // the keys of `FEED_POLLS`. The Connection's account is the user:
-      // `validate` returned GitHub's numeric user id and the login.
-      poll: (feed) =>
-        pollGithubFeed(feed as GithubFeed, config, context, {
-          accountId: connection.accountId,
-          login: connection.displayName,
-        }).pipe(Effect.provide(FetchHttpClient.layer)),
-      close: Effect.void,
-    }),
+    (config) => {
+      const memory = makeGithubIngestMemory();
+      return {
+        // The host polls only the feeds the event source declares, which are
+        // the keys of `FEED_POLLS`. The Connection's account is the user:
+        // `validate` returned GitHub's numeric user id and the login.
+        poll: (feed) =>
+          pollGithubFeed(
+            feed as GithubFeed,
+            config,
+            context,
+            { accountId: connection.accountId, login: connection.displayName },
+            memory,
+          ).pipe(Effect.provide(FetchHttpClient.layer)),
+        close: Effect.void,
+      };
+    },
   );

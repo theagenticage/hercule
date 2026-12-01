@@ -24,7 +24,64 @@ const buildResponse = (
   > = {},
 ): GithubResponse => ({ status, body: null, ...fields });
 
+/** The page GitHub's gateway sends when a request took too long. Invented, but the same shape. */
+const GATEWAY_PAGE = "<!DOCTYPE html><html><body><h1>502 Bad Gateway</h1></body></html>";
+
 describe("requestGithub", () => {
+  it("returns an error status whose body is not JSON with a null body, its status and request id", async () => {
+    const stub = stubGithub(() => ({
+      status: 502,
+      text: GATEWAY_PAGE,
+      headers: { "x-github-request-id": "0400:1A2B:3C4D", "retry-after": "30" },
+    }));
+
+    const outcome = await runAgainstStub(
+      requestGithub({ method: "POST", path: "/graphql", token: TEST_TOKEN }),
+      stub,
+    );
+
+    expect(outcome).toEqual(
+      Result.succeed({
+        status: 502,
+        body: null,
+        requestId: "0400:1A2B:3C4D",
+        retryAfterSeconds: 30,
+      }),
+    );
+  });
+
+  it("fails on a successful response whose body is not JSON, naming the request and its id but not the body", async () => {
+    const stub = stubGithub(() => ({
+      status: 200,
+      text: GATEWAY_PAGE,
+      headers: { "x-github-request-id": "0400:1A2B:3C4D" },
+    }));
+
+    const outcome = await runAgainstStub(
+      requestGithub({
+        method: "GET",
+        path: "/search/issues",
+        token: TEST_TOKEN,
+        query: { q: "secret words" },
+      }),
+      stub,
+    );
+
+    if (!Result.isFailure(outcome)) throw new Error("the request was expected to fail");
+    expect(outcome.failure.message).toBe(
+      "GitHub answered GET /search/issues with status 200 and a body that is not JSON (request id 0400:1A2B:3C4D).",
+    );
+  });
+
+  it("returns an empty successful body as null", async () => {
+    const outcome = await runAgainstStub(
+      requestGithub({ method: "DELETE", path: "/x", token: TEST_TOKEN }),
+      stubGithub(() => ({ status: 204 })),
+    );
+
+    expect(outcome).toEqual(Result.succeed({ status: 204, body: null }));
+  });
+
   it("sends a path to GitHub's API with the token", async () => {
     const stub = stubGithub(() => ({ status: 200, body: {} }));
 

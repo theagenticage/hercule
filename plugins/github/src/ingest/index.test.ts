@@ -17,7 +17,7 @@ import {
   TEST_IDENTITY,
 } from "../testing";
 import type { GithubConnectionConfig } from "../connection-type";
-import { openGithubIngest, pollGithubFeed, type GithubFeed } from "./index";
+import { makeGithubIngestMemory, openGithubIngest, pollGithubFeed, type GithubFeed } from "./index";
 
 /** Polls `feed` once against `stub` and returns the result, success or failure. */
 const poll = (
@@ -25,7 +25,11 @@ const poll = (
   feed: GithubFeed = "notifications",
   harness: IngestHarness = buildIngestHarness(),
   config: GithubConnectionConfig = {},
-) => runAgainstStub(pollGithubFeed(feed, config, harness.context, TEST_IDENTITY), stub);
+) =>
+  runAgainstStub(
+    pollGithubFeed(feed, config, harness.context, TEST_IDENTITY, makeGithubIngestMemory()),
+    stub,
+  );
 
 /** The Connection the ingest tests open: the test user's account. */
 const TEST_CONNECTION = {

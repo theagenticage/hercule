@@ -51,8 +51,14 @@ export interface GithubRequest {
 /** What one response held. */
 export interface GithubResponse {
   readonly status: number;
-  /** The parsed JSON body, or null when there was none, as on a 304 or a 204. */
+  /**
+   * The parsed JSON body, or null when there was none, as on a 304 or a 204.
+   * Also null for an error status whose body is not JSON, such as the HTML
+   * page a gateway sends with a 502.
+   */
   readonly body: Schema.Json;
+  /** `X-GitHub-Request-Id`: the id GitHub's support asks for when a request failed. */
+  readonly requestId?: string;
   readonly etag?: string;
   readonly lastModified?: string;
   /** `X-Poll-Interval`: the shortest wait GitHub allows before the next poll, in seconds. */
@@ -102,6 +108,26 @@ const parseLinkUrl = (link: string | undefined, relation: string): string | unde
     .find((url) => url !== undefined);
 
 /**
+ * Parses a response body as JSON. Returns null for an empty body, as on a 304
+ * or a 204, and undefined for a body that is not JSON.
+ */
+const parseJsonBody = (text: string): Schema.Json | undefined => {
+  if (text.length === 0) return null;
+  try {
+    return JSON.parse(text) as Schema.Json;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Returns how an error message names GitHub's request id, such as
+ * ` (request id 0400:1A2B:3C4D)`, or an empty string when GitHub sent none.
+ */
+export const describeRequestId = (requestId: string | undefined): string =>
+  requestId === undefined ? "" : ` (request id ${requestId})`;
+
+/**
  * Returns the origin of a URL, such as `https://api.github.com`, or undefined
  * when the text is not a URL.
  */
@@ -117,7 +143,13 @@ const readOrigin = (url: string): string | undefined =>
  * - the URL is not on GitHub's API, so the request is not sent at all;
  * - no response arrived, or the whole response did not arrive within
  *   `GITHUB_REQUEST_TIMEOUT`;
- * - the response body was not JSON.
+ * - a successful (2xx) response has a body that is not JSON. The message
+ *   names the request's method and path and GitHub's request id, never the
+ *   body, the query or the token.
+ *
+ * An error status with a body that is not JSON, such as the HTML page of a
+ * 502 from GitHub's gateway, is returned with a null body, so the caller
+ * still sees the status and the request id.
  *
  * `path` may also be a full URL, which is how a caller follows `nextPageUrl`.
  * The origin is checked after the URL is built, because the request carries
@@ -184,12 +216,8 @@ export const requestGithub = (
           ),
       }),
     );
-    const body = yield* Effect.try({
-      try: (): Schema.Json => (text.length === 0 ? null : (JSON.parse(text) as Schema.Json)),
-      catch: () =>
-        new GithubUnreachable({ message: "GitHub answered with a body that is not JSON." }),
-    });
     const header = (name: string): string | undefined => response.headers[name];
+    const requestId = header("x-github-request-id");
     const etag = header("etag");
     const lastModified = header("last-modified");
     const pollIntervalSeconds = parseWholeNumber(header("x-poll-interval"));
@@ -200,9 +228,16 @@ export const requestGithub = (
     const previousPageUrl = parseLinkUrl(header("link"), "prev");
     const lastPageUrl = parseLinkUrl(header("link"), "last");
     const scopesHeader = header("x-oauth-scopes");
+    const body = parseJsonBody(text);
+    if (body === undefined && response.status >= 200 && response.status < 300) {
+      return yield* new GithubUnreachable({
+        message: `GitHub answered ${request.method} ${new URL(url).pathname} with status ${String(response.status)} and a body that is not JSON${describeRequestId(requestId)}.`,
+      });
+    }
     return {
       status: response.status,
-      body,
+      body: body ?? null,
+      ...(requestId === undefined ? {} : { requestId }),
       ...(etag === undefined ? {} : { etag }),
       ...(lastModified === undefined ? {} : { lastModified }),
       ...(pollIntervalSeconds === undefined ? {} : { pollIntervalSeconds }),
