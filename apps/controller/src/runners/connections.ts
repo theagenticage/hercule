@@ -79,6 +79,7 @@ import {
   type SessionsReport,
   type CredentialRequest,
   type GithubTokenRequest,
+  type FolderProblem,
   type RunnerDiskUsageReport,
   type WorkspaceReport,
   type WorkspaceStepResult,
@@ -983,6 +984,34 @@ const make = Effect.gen(function* () {
             yield* publish(id, connection, { _tag: "harnessesChanged", runnerId: id });
           }
         }),
+      ),
+
+    /**
+     * Stores the folders a runner reports it could not remove, as the
+     * runner's folder problems, and announces the runner only when the list
+     * changed. A report from a replaced connection is ignored, so an old
+     * connection cannot overwrite the current one's list.
+     *
+     * Skipped while a promotion freezes the controller, and once it is
+     * sealed. The runner sends the list again only when it changes and after a
+     * hello, so what a skipped report carried shows only after the next
+     * change on that machine or the runner's next hello. Facts reports have
+     * the same gap.
+     */
+    reportedFolderProblems: (
+      id: string,
+      connection: Connection,
+      problems: ReadonlyArray<FolderProblem>,
+    ): Effect.Effect<void, SqlError> =>
+      promotion.runIfServing(
+        withTransaction(
+          sql,
+          Effect.gen(function* () {
+            if (reachable.get(id)?.connection !== connection) return;
+            const changed = yield* runners.recordFolderProblems(id, problems, yield* nowIso);
+            if (changed) yield* announce({ _tag: "record", topic: "runner", id, kind: "updated" });
+          }),
+        ),
       ),
 
     /**

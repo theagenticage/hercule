@@ -24,6 +24,7 @@ import type {
 } from "@hercule/contract";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
+  FOLDER_PROBLEMS_CAPABILITY,
   PROTOCOL_VERSION,
   REPOSITORY_SKILLS_CAPABILITY,
   WORKSPACE_LIFECYCLE_CAPABILITY,
@@ -33,7 +34,7 @@ import {
   type TextGenerationRequest,
 } from "@hercule/protocol";
 import { hashToken } from "../credentials";
-import { nowIso } from "../db";
+import { AfterCommit, nowIso, uuidFromString, type Change } from "../db";
 import { inTransaction, TestDatabase } from "../db/testing";
 import { AuditLogLayer } from "../events";
 import { ControllerIdentity } from "../identity";
@@ -51,7 +52,7 @@ import {
 } from "./connections";
 import { RunnerMetricsServiceLayer } from "../runner-metrics";
 import { SettingsLayer } from "../settings";
-import { runnerRepository } from "./repository";
+import { runnerRepository, type RunnerHelloRecord } from "./repository";
 
 const layer = RunnerConnectionsLayer.pipe(
   Layer.provideMerge(RunnerMetricsServiceLayer),
@@ -607,6 +608,183 @@ describe("a facts report", () => {
       { ...FACTS, docker: true, totalMemoryBytes: 1 },
     ]);
     expect(traffic).toEqual({ _tag: "placementsChanged", runnerId });
+  });
+});
+
+describe("a folder problems report", () => {
+  const STUCK = {
+    path: "/home/rogier/.hercule/runner/scratch/0199e0e7-2222-7000-8000-000000000000",
+    since: "2026-12-01T12:14:00.000Z",
+    reason: "It holds folders owned by root, such as bin/Debug.",
+    fix: "sudo rm -rf -- '/home/rogier/.hercule/runner/scratch/0199e0e7-2222-7000-8000-000000000000'",
+  };
+  const HELLO_WITH_FOLDER_PROBLEMS = {
+    ...HELLO,
+    negotiatedCapabilities: [FOLDER_PROBLEMS_CAPABILITY],
+  };
+
+  /** Runs `body` with a runner greeted on the returned connection, and collects what is announced. */
+  const run = <A>(
+    hello: RunnerHelloRecord,
+    body: (
+      runnerId: string,
+      connection: Connection,
+      announced: () => ReadonlyArray<Change>,
+    ) => Effect.Effect<A, unknown, RunnerConnections | SqlClient.SqlClient>,
+  ) => {
+    const published: Array<Change> = [];
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
+        const connection = mintConnection();
+        yield* connections.greeted(runner!.id, connection, HELD, hello);
+        published.length = 0;
+        return yield* body(runner!.id, connection, () => published);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layer,
+            Layer.succeed(AfterCommit)({
+              publish: (changes) =>
+                Effect.sync(() => {
+                  published.push(...changes);
+                }),
+            }),
+          ),
+        ),
+        Effect.orDie,
+      ),
+    );
+  };
+
+  const readProblems = (runnerId: string) =>
+    Effect.gen(function* () {
+      const runners = yield* runnerRepository;
+      return Option.getOrThrow(yield* runners.read(runnerId)).problems;
+    });
+
+  it("is stored as the runner's problems, and announces the runner only when the list changed", async () => {
+    const result = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection, announced) =>
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
+        const afterFirst = announced().length;
+        // The runner sends the same list again, as it does after every change it coalesces.
+        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
+        const afterRepeat = announced().length;
+        yield* connections.reportedFolderProblems(runnerId, connection, []);
+        return {
+          problems: yield* Effect.map(readProblems(runnerId), (found) => found),
+          afterFirst,
+          afterRepeat,
+          afterClear: announced().length,
+          announcedRunner: announced()[0],
+          runnerId,
+        };
+      }),
+    );
+
+    expect(result.afterFirst).toBe(1);
+    expect(result.announcedRunner).toEqual({
+      _tag: "record",
+      topic: "runner",
+      id: result.runnerId,
+      kind: "updated",
+    });
+    expect(result.afterRepeat, "a repeated list announces nothing").toBe(1);
+    expect(result.afterClear, "a changed list announces again").toBe(2);
+    expect(result.problems).toEqual([]);
+  });
+
+  it("shows the folders as problems of kind folderNotRemoved", async () => {
+    const problems = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection) =>
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
+        return yield* readProblems(runnerId);
+      }),
+    );
+
+    expect(problems).toEqual([{ kind: "folderNotRemoved", ...STUCK }]);
+  });
+
+  it("is dropped when it comes from a connection the runner has replaced", async () => {
+    const problems = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, older, announced) =>
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        yield* connections.greeted(runnerId, mintConnection(), HELD, HELLO_WITH_FOLDER_PROBLEMS);
+        const before = announced().length;
+        yield* connections.reportedFolderProblems(runnerId, older, [STUCK]);
+        return {
+          problems: yield* readProblems(runnerId),
+          announcedAfter: announced().length - before,
+        };
+      }),
+    );
+
+    expect(problems.problems).toEqual([]);
+    expect(problems.announcedAfter).toBe(0);
+  });
+
+  it("keeps the folders over a hello from a runner that reports them, and clears them over one from a runner that does not", async () => {
+    const kept = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection) =>
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
+        yield* connections.greeted(runnerId, mintConnection(), HELD, HELLO_WITH_FOLDER_PROBLEMS);
+        return yield* readProblems(runnerId);
+      }),
+    );
+    // An older runner builds no list, so a list from an earlier build would never clear.
+    const cleared = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection) =>
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
+        yield* connections.greeted(runnerId, mintConnection(), HELD, HELLO);
+        return yield* readProblems(runnerId);
+      }),
+    );
+
+    expect(kept).toEqual([{ kind: "folderNotRemoved", ...STUCK }]);
+    expect(cleared).toEqual([]);
+  });
+
+  it("reads a stored document this build cannot read as no problem", async () => {
+    const problems = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* inTransaction(
+          sql`UPDATE runners SET exit_problem = '{"since": 1}', folder_problems = 'not json'
+              WHERE id = ${uuidFromString(runnerId)}`,
+        );
+        return yield* readProblems(runnerId);
+      }),
+    );
+
+    expect(problems).toEqual([]);
+  });
+
+  it("lists the exit problem first, and a hello clears only that one", async () => {
+    const { before, after } = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection) =>
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const runners = yield* runnerRepository;
+        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
+        yield* inTransaction(
+          runners.recordExitProblem(runnerId, "It exited with code 1.", "2026-12-01T12:10:00.000Z"),
+        );
+        const before = yield* readProblems(runnerId);
+        yield* connections.greeted(runnerId, mintConnection(), HELD, HELLO_WITH_FOLDER_PROBLEMS);
+        return { before, after: yield* readProblems(runnerId) };
+      }),
+    );
+
+    expect(before).toEqual([
+      { kind: "exited", since: "2026-12-01T12:10:00.000Z", error: "It exited with code 1." },
+      { kind: "folderNotRemoved", ...STUCK },
+    ]);
+    expect(after).toEqual([{ kind: "folderNotRemoved", ...STUCK }]);
   });
 });
 

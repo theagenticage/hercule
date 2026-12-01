@@ -39,9 +39,10 @@ import {
   LOCAL_RUNNER_STOP_DEADLINE,
   makeChildAnnouncements,
   readChildOutput,
-  RunnerAlerts,
   type LocalRunnerOptions,
 } from "./local";
+import type { RunnerProblem } from "@hercule/contract";
+import { uuidFromString, withTransaction } from "../db";
 import { runnerRepository } from "./repository";
 
 const homes: Array<string> = [];
@@ -99,6 +100,10 @@ if (flag("--deaf") === undefined) {
 record({ what: "spawned", at: Date.now(), pid: process.pid, argv: Bun.argv, env: { ...process.env } });
 process.stdout.write(flag("--announce") + "\\n");
 
+// What the real runner writes before it exits on a failure.
+const failed = flag("--fail");
+if (failed !== undefined) process.stdout.write(JSON.stringify({ failed }) + "\\n");
+if (flag("--kill") !== undefined) process.kill(process.pid, "SIGKILL");
 const exitAfter = flag("--exit");
 if (exitAfter !== undefined) process.exit(Number(exitAfter));
 
@@ -548,12 +553,11 @@ describe("supervising the child", () => {
     expect(gaps[4]).toBeGreaterThanOrEqual(60);
   }, 30_000);
 
-  it("records a crash loop once per window, and calls the alert listener", async () => {
+  it("records a crash loop once per window", async () => {
     const home = createTemporaryHome();
     const port = await findFreePort();
     const runnerId = Bun.randomUUIDv7();
     const child = buildStubChild(home, JSON.stringify({ runnerId }), ["--exit", "3"]);
-    const alerted: Array<{ runnerId: string | undefined; count: number }> = [];
 
     const audited = await Effect.runPromise(
       bootWith(
@@ -578,15 +582,7 @@ describe("supervising the child", () => {
               readonly payload: string;
             }>`SELECT payload FROM events WHERE kind = 'runner.crashLooping' ORDER BY id`;
           }),
-      ).pipe(
-        Effect.orDie,
-        Effect.provideService(RunnerAlerts, {
-          crashLooping: (id: string | undefined, count: number) =>
-            Effect.sync(() => {
-              alerted.push({ runnerId: id, count });
-            }),
-        }),
-      ),
+      ).pipe(Effect.orDie),
     );
 
     // One audit entry for the window, however many more times it exits within it.
@@ -595,14 +591,12 @@ describe("supervising the child", () => {
       runnerId,
       count: CRASH_LOOP_LIMIT,
     });
-    expect(alerted).toEqual([{ runnerId, count: CRASH_LOOP_LIMIT }]);
   }, 30_000);
 
   it("treats an announced runner id that is not a valid id as not announced", async () => {
     const home = createTemporaryHome();
     const port = await findFreePort();
     const child = buildStubChild(home, JSON.stringify({ runnerId: "not-an-id" }), ["--exit", "3"]);
-    const alerted: Array<{ runnerId: string | undefined; count: number }> = [];
 
     const result = await Effect.runPromise(
       bootWith(
@@ -627,19 +621,175 @@ describe("supervising the child", () => {
               readonly runner_id: string | null;
             }>`SELECT runner_id FROM events WHERE kind = 'runner.crashLooping' ORDER BY id`;
           }),
-      ).pipe(
-        Effect.orDie,
-        Effect.provideService(RunnerAlerts, {
-          crashLooping: (id: string | undefined, count: number) =>
-            Effect.sync(() => {
-              alerted.push({ runnerId: id, count });
-            }),
-        }),
-      ),
+      ).pipe(Effect.orDie),
     );
 
     expect(result).toEqual([{ runner_id: null }]);
-    expect(alerted).toEqual([{ runnerId: undefined, count: CRASH_LOOP_LIMIT }]);
+  }, 30_000);
+});
+
+/** Adds the runner row a child announces, as the join it would have made did. */
+const insertRunnerRow = (runnerId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const now = new Date().toISOString();
+    yield* withTransaction(
+      sql,
+      sql`INSERT INTO runners (id, name, connectivity, lifecycle, reserved, labels, credential_hash, created_at, updated_at)
+          VALUES (${uuidFromString(runnerId)}, 'local', 'offline', 'active', 0, '[]', ${`hash-${runnerId}`}, ${now}, ${now})`,
+    );
+  }).pipe(Effect.orDie);
+
+/** Polls the runner's `problems` until `ready` accepts them, and returns them. */
+const waitForProblems = (
+  runnerId: string,
+  ready: (problems: ReadonlyArray<RunnerProblem>) => boolean,
+) =>
+  Effect.gen(function* () {
+    const runners = yield* runnerRepository;
+    return yield* Effect.promise(() =>
+      waitUntil(`showed the expected problems for runner ${runnerId}`, () =>
+        Effect.runPromise(
+          Effect.map(Effect.orDie(runners.read(runnerId)), (found) => {
+            const problems = Option.getOrThrow(found).problems;
+            return ready(problems) ? problems : undefined;
+          }),
+        ),
+      ),
+    );
+  });
+
+/** Returns the problems without their times, which a test cannot know in advance. */
+const withoutTimes = (problems: ReadonlyArray<RunnerProblem>) =>
+  problems.map((problem) =>
+    problem.kind === "exited" ? { kind: problem.kind, error: problem.error } : problem,
+  );
+
+describe("recording why the local runner stopped", () => {
+  it("records the child's own failed line, and keeps the time of the first exit", async () => {
+    const home = createTemporaryHome();
+    const port = await findFreePort();
+    const runnerId = Bun.randomUUIDv7();
+    const child = buildStubChild(home, JSON.stringify({ runnerId }), [
+      "--fail",
+      "this runner was retired",
+      "--exit",
+      "1",
+    ]);
+
+    const problems = await bootAndHold(home, port, { ...FAST, command: child.command }, () =>
+      Effect.gen(function* () {
+        yield* insertRunnerRow(runnerId);
+        const first = yield* waitForProblems(runnerId, (found) => found.length > 0);
+        // Another exit, and another: the first one's time stays.
+        const spawnsThen = child.notes().filter((note) => note.what === "spawned").length;
+        yield* Effect.promise(() =>
+          waitForNotes(
+            child.notes,
+            (notes) => notes.filter((n) => n.what === "spawned").length >= spawnsThen + 2,
+          ),
+        );
+        const later = yield* waitForProblems(runnerId, (found) => found.length > 0);
+        return { first, later };
+      }),
+    );
+
+    expect(withoutTimes(problems.first)).toEqual([
+      { kind: "exited", error: "this runner was retired" },
+    ]);
+    expect(problems.later).toEqual(problems.first);
+  }, 30_000);
+
+  it("says the exit code when the child wrote no failed line", async () => {
+    const home = createTemporaryHome();
+    const port = await findFreePort();
+    const runnerId = Bun.randomUUIDv7();
+    const child = buildStubChild(home, JSON.stringify({ runnerId }), ["--exit", "3"]);
+
+    const problems = await bootAndHold(home, port, { ...FAST, command: child.command }, () =>
+      Effect.gen(function* () {
+        yield* insertRunnerRow(runnerId);
+        return yield* waitForProblems(runnerId, (found) => found.length > 0);
+      }),
+    );
+
+    expect(withoutTimes(problems)).toEqual([{ kind: "exited", error: "It exited with code 3." }]);
+  }, 30_000);
+
+  it("says the signal when the child was killed", async () => {
+    const home = createTemporaryHome();
+    const port = await findFreePort();
+    const runnerId = Bun.randomUUIDv7();
+    const child = buildStubChild(home, JSON.stringify({ runnerId }), ["--kill", "1"]);
+
+    const problems = await bootAndHold(home, port, { ...FAST, command: child.command }, () =>
+      Effect.gen(function* () {
+        yield* insertRunnerRow(runnerId);
+        return yield* waitForProblems(runnerId, (found) => found.length > 0);
+      }),
+    );
+
+    expect(withoutTimes(problems)).toEqual([
+      { kind: "exited", error: "It was killed by signal SIGKILL." },
+    ]);
+  }, 30_000);
+
+  it("does not fail the boot when the child's first and only line is a failed line", async () => {
+    const home = createTemporaryHome();
+    const port = await findFreePort();
+    const child = buildStubChild(home, JSON.stringify({ failed: "cannot read runner.json" }), [
+      "--exit",
+      "1",
+    ]);
+
+    const spawns = await bootAndHold(home, port, { ...FAST, command: child.command }, () =>
+      Effect.promise(async () => {
+        const notes = await waitForNotes(
+          child.notes,
+          (all) => all.filter((note) => note.what === "spawned").length >= 2,
+        );
+        return notes.filter((note) => note.what === "spawned").length;
+      }),
+    );
+
+    // The boot went on, and the supervisor started the child again.
+    expect(spawns).toBeGreaterThanOrEqual(2);
+  }, 30_000);
+
+  it("records a start that fails, and starts again after the backoff", async () => {
+    const home = createTemporaryHome();
+    const port = await findFreePort();
+    const runnerId = Bun.randomUUIDv7();
+    // A script that announces and exits. Removing it makes the next spawn fail.
+    const script = join(home, "local-runner.sh");
+    const writeScript = (): void => {
+      writeFileSync(script, `#!/bin/sh\necho '${JSON.stringify({ runnerId })}'\nexit 3\n`, {
+        mode: 0o755,
+      });
+    };
+    writeScript();
+
+    const outcome = await bootAndHold(home, port, { ...FAST, command: [script] }, () =>
+      Effect.gen(function* () {
+        yield* insertRunnerRow(runnerId);
+        yield* waitForProblems(runnerId, (found) => found.length > 0);
+        rmSync(script);
+        const failedStart = yield* waitForProblems(runnerId, (found) =>
+          found.some((problem) => problem.kind === "exited" && problem.error.includes("ENOENT")),
+        );
+        writeScript();
+        // The child runs again: the exit it ends with replaces the spawn failure.
+        const again = yield* waitForProblems(runnerId, (found) =>
+          found.some((problem) => problem.kind === "exited" && problem.error.includes("code 3")),
+        );
+        return { failedStart, again };
+      }),
+    );
+
+    expect(outcome.failedStart[0]?.kind).toBe("exited");
+    expect(outcome.again[0]).toMatchObject({ kind: "exited", error: "It exited with code 3." });
+    // Three different errors in a row, and still the time of the first exit.
+    expect(outcome.again[0]?.since).toBe(outcome.failedStart[0]?.since);
   }, 30_000);
 });
 
@@ -711,7 +861,8 @@ const readChunks = (chunks: ReadonlyArray<string>) =>
       });
       const first = yield* Deferred.await(announcements.first);
       const joinedRunnerId = yield* Deferred.await(announcements.joinedRunnerId);
-      return { first: first?.line, joinedRunnerId, forwarded };
+      const failure = yield* Deferred.await(announcements.failure);
+      return { first: first?.line, joinedRunnerId, failure, forwarded };
     }),
   );
 
@@ -724,6 +875,7 @@ describe("reading the child's stdout", () => {
     expect(await readChunks([`${KNOWN}\nlog one\n`, "log two\n"])).toEqual({
       first: KNOWN,
       joinedRunnerId: undefined,
+      failure: undefined,
       forwarded: "log one\nlog two\n",
     });
   });
@@ -732,6 +884,7 @@ describe("reading the child's stdout", () => {
     expect(await readChunks([`${JOIN}\n`, `${KNOWN}\n`, "log\n"])).toEqual({
       first: JOIN,
       joinedRunnerId: RUNNER_ID,
+      failure: undefined,
       forwarded: "log\n",
     });
   });
@@ -741,6 +894,7 @@ describe("reading the child's stdout", () => {
     expect(await readChunks([whole.slice(0, 5), whole.slice(5, 20), whole.slice(20)])).toEqual({
       first: JOIN,
       joinedRunnerId: RUNNER_ID,
+      failure: undefined,
       forwarded: "log\n",
     });
   });
@@ -749,6 +903,7 @@ describe("reading the child's stdout", () => {
     expect(await readChunks(["no newline"])).toEqual({
       first: undefined,
       joinedRunnerId: undefined,
+      failure: undefined,
       forwarded: "",
     });
   });
@@ -757,6 +912,7 @@ describe("reading the child's stdout", () => {
     expect(await readChunks([`${JOIN}\n`])).toEqual({
       first: JOIN,
       joinedRunnerId: undefined,
+      failure: undefined,
       forwarded: "",
     });
   });
@@ -765,14 +921,51 @@ describe("reading the child's stdout", () => {
     expect(await readChunks([`${JOIN}\nnot json\n`])).toEqual({
       first: JOIN,
       joinedRunnerId: undefined,
+      failure: undefined,
       forwarded: "",
     });
+  });
+
+  it("keeps the child's last failed line, and does not forward it", async () => {
+    const failed = `{"failed":"the runner was retired"}`;
+    expect(
+      await readChunks([`${KNOWN}\nlog one\n`, failed.slice(0, 9), `${failed.slice(9)}\n`]),
+    ).toEqual({
+      first: KNOWN,
+      joinedRunnerId: undefined,
+      failure: "the runner was retired",
+      forwarded: "log one\n",
+    });
+  });
+
+  it("keeps a failed line that is the first line, before any runner id", async () => {
+    expect(await readChunks([`{"failed":"no runner.json"}\n`])).toEqual({
+      first: `{"failed":"no runner.json"}`,
+      joinedRunnerId: undefined,
+      failure: "no runner.json",
+      forwarded: "",
+    });
+  });
+
+  it("keeps a failed line that follows a failed join", async () => {
+    expect(await readChunks([`${JOIN}\n{"failed":"the token was refused"}\n`])).toEqual({
+      first: JOIN,
+      joinedRunnerId: undefined,
+      failure: "the token was refused",
+      forwarded: "",
+    });
+  });
+
+  it("forwards a final line that has no line break", async () => {
+    const result = await readChunks([`${KNOWN}\nlog one\nlast words`]);
+    expect(result.forwarded).toBe("log one\nlast words");
   });
 
   it("returns the first line even when it is not an announcement", async () => {
     expect(await readChunks(["not json\n"])).toEqual({
       first: "not json",
       joinedRunnerId: undefined,
+      failure: undefined,
       forwarded: "",
     });
   });

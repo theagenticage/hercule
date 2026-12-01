@@ -12,6 +12,7 @@
  * which reads it from the running child on every call rather than from a
  * stored copy.
  */
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -27,9 +28,10 @@ import { isId } from "@hercule/contract";
 import { locateCompiledBinary, type LogLevel } from "@hercule/home";
 import { LocalAnnouncement, LocalEnrolment } from "@hercule/protocol";
 import { SYSTEM_ACTOR } from "../actor";
-import { nowIso, withTransaction } from "../db";
+import { announce, nowIso, withTransaction } from "../db";
 import { AuditLog } from "../events";
 import { JoinTokens } from "./join-tokens";
+import { runnerRepository } from "./repository";
 
 /**
  * The command that starts the local runner. It is spawned, never forked: a
@@ -63,6 +65,13 @@ export const LOCAL_RUNNER_STOP_DEADLINE: Duration.Duration = Duration.seconds(10
  */
 const HANDSHAKE_DEADLINE: Duration.Duration = Duration.seconds(30);
 
+/**
+ * How long the supervisor waits for the child's output to end after the child
+ * exited. The output ends with the child unless a process the child started
+ * still holds the pipe, and the supervisor does not wait for that one.
+ */
+const OUTPUT_END_DEADLINE: Duration.Duration = Duration.seconds(2);
+
 /** How many exits within `CRASH_LOOP_WINDOW` count as a crash loop rather than bad luck. */
 export const CRASH_LOOP_LIMIT = 3;
 
@@ -82,22 +91,6 @@ export const LOCAL_RUNNER: LocalRunnerOptions = {
   stopDeadline: LOCAL_RUNNER_STOP_DEADLINE,
   handshakeDeadline: HANDSHAKE_DEADLINE,
 };
-
-/**
- * An optional listener for crash-loop alerts. Without one, the controller logs
- * a warning instead; the audit entry is written either way. Notifying a person
- * is the notifications domain's job.
- */
-export interface RunnerAlertListener {
-  readonly crashLooping: (
-    runnerId: string | undefined,
-    count: number,
-  ) => Effect.Effect<void, never, never>;
-}
-
-export class RunnerAlerts extends Context.Service<RunnerAlerts, RunnerAlertListener>()(
-  "hercule/controller/runners/RunnerAlerts",
-) {}
 
 export class LocalRunnerFailed extends Schema.TaggedError<LocalRunnerFailed>()(
   "LocalRunnerFailed",
@@ -188,17 +181,27 @@ export interface ChildAnnouncements {
    * does when the join fails.
    */
   readonly joinedRunnerId: Deferred.Deferred<string | undefined>;
+  /**
+   * Completes when the output has ended, with the message of the last `failed`
+   * line the child wrote, or `undefined` when it wrote none. The line can come
+   * at any point, even as the first one, because the child writes it just
+   * before it exits on a failure.
+   */
+  readonly failure: Deferred.Deferred<string | undefined>;
 }
 
 /** Creates the announcements of one child, neither of them completed yet. */
 export const makeChildAnnouncements: Effect.Effect<ChildAnnouncements> = Effect.all({
   first: Deferred.make<FirstLine | undefined>(),
   joinedRunnerId: Deferred.make<string | undefined>(),
+  failure: Deferred.make<string | undefined>(),
 });
 
 /**
  * Reads the child's stdout to its end, completes `announcements` from its
- * first lines, and passes everything after them to `forward`. It never fails:
+ * first lines, and passes everything after them to `forward`, a line at a
+ * time. A `failed` line is kept for `announcements.failure` and is not
+ * forwarded. It never fails:
  * a read that fails is logged, and ends the reading.
  *
  * The pipe is read to the end either way, because a child whose stdout buffer
@@ -237,23 +240,46 @@ export const readChildOutput = (
     }
   });
 
+  let failure: string | undefined;
+
+  /** Keeps the message of a `failed` line, and returns whether the announcement was one. */
+  const noteFailure = (announcement: Option.Option<LocalAnnouncement>): boolean => {
+    if (Option.isNone(announcement) || !("failed" in announcement.value)) return false;
+    failure = announcement.value.failed;
+    return true;
+  };
+
+  /** Passes a line on, unless it is the child's `failed` line. */
+  const forwardLine = (line: string, lineBreak: string): void => {
+    // Only a line that can be a JSON object is parsed: the rest is the child's ordinary output.
+    if (line.startsWith("{") && noteFailure(parseAnnouncement(line))) return;
+    if (line !== "" || lineBreak !== "") forward(line + lineBreak);
+  };
+
   const forwardRest = Effect.gen(function* () {
-    let text: string | undefined = buffered;
-    while (text !== undefined) {
-      if (text !== "") forward(text);
-      text = yield* readChunk;
+    while (true) {
+      for (let newline = buffered.indexOf("\n"); newline >= 0; newline = buffered.indexOf("\n")) {
+        forwardLine(buffered.slice(0, newline), "\n");
+        buffered = buffered.slice(newline + 1);
+      }
+      const text = yield* readChunk;
+      if (text === undefined) break;
+      buffered += text;
     }
+    forwardLine(buffered, "");
   });
 
   const readAll = Effect.gen(function* () {
     const line = yield* readLine;
     if (line === undefined) return;
     const announcement = parseAnnouncement(line);
+    noteFailure(announcement);
     yield* Deferred.succeed(announcements.first, { line, announcement });
     if (Option.isSome(announcement) && "join" in announcement.value) {
       const second = yield* readLine;
       if (second === undefined) return;
       const joined = parseAnnouncement(second);
+      noteFailure(joined);
       yield* Deferred.succeed(
         announcements.joinedRunnerId,
         Option.isSome(joined) && "runnerId" in joined.value ? joined.value.runnerId : undefined,
@@ -275,6 +301,8 @@ export const readChildOutput = (
           // Completing a Deferred that has already completed does nothing.
           Deferred.succeed(announcements.first, undefined),
           Deferred.succeed(announcements.joinedRunnerId, undefined),
+          // Read when the output has ended, not when this effect is built.
+          Effect.suspend(() => Deferred.succeed(announcements.failure, failure)),
         ]),
         // Releases the pipe when the reading was interrupted during a read.
         Effect.ignore(Effect.tryPromise(() => reader.cancel())),
@@ -308,7 +336,7 @@ export const startLocalRunner = (
     const sql = yield* SqlClient.SqlClient;
     const joinTokens = yield* JoinTokens;
     const audit = yield* AuditLog;
-    const alerts = yield* Effect.serviceOption(RunnerAlerts);
+    const runners = yield* runnerRepository;
 
     let child: Bun.Subprocess<"pipe", "pipe", "inherit"> | undefined;
     let announced: string | undefined;
@@ -331,7 +359,13 @@ export const startLocalRunner = (
       child?.kill("SIGKILL");
     };
 
-    const start = Effect.gen(function* () {
+    /** A child that was started, and the message of its last `failed` line once its output has ended. */
+    interface Started {
+      readonly process: Bun.Subprocess<"pipe", "pipe", "inherit">;
+      readonly failure: Deferred.Deferred<string | undefined>;
+    }
+
+    const start: Effect.Effect<Started, LocalRunnerFailed | SqlError> = Effect.gen(function* () {
       const spawned = Bun.spawn([...options.command, "-c", `log.level=${inherited.logLevel}`], {
         stdin: "pipe",
         stdout: "pipe",
@@ -358,7 +392,7 @@ export const startLocalRunner = (
       if (first === undefined) {
         spawned.kill("SIGKILL");
         yield* Effect.logWarning("The local runner started but did not print its announcement.");
-        return spawned;
+        return { process: spawned, failure: announcements.failure };
       }
       if (Option.isNone(first.announcement)) {
         return yield* Effect.fail(
@@ -368,6 +402,9 @@ export const startLocalRunner = (
         );
       }
       const announcement = first.announcement.value;
+      // The child's last word, as the first line: it failed before it could say
+      // who it is. It is on its way out, and the supervisor records why.
+      if ("failed" in announcement) return { process: spawned, failure: announcements.failure };
 
       // A failed write means the child has exited, which the supervisor handles; it is not a failure here.
       const writeEnrolment = (enrolment?: string): Effect.Effect<void> =>
@@ -382,7 +419,7 @@ export const startLocalRunner = (
         announced = keepValidRunnerId(announcement.runnerId);
         // Close the pipe, or the child keeps waiting for an enrolment.
         yield* writeEnrolment();
-        return spawned;
+        return { process: spawned, failure: announcements.failure };
       }
       // The token is valid for one join and for an hour, and only this child
       // ever sees it.
@@ -405,7 +442,7 @@ export const startLocalRunner = (
         ),
         readers,
       );
-      return spawned;
+      return { process: spawned, failure: announcements.failure };
     });
 
     const died = Effect.gen(function* () {
@@ -419,26 +456,86 @@ export const startLocalRunner = (
           payload: { runnerId: announced, count },
         }),
       );
-      yield* Option.match(alerts, {
-        onNone: () =>
-          Effect.logWarning(
-            `The local runner has stopped ${String(count)} times in ${String(Duration.toMinutes(CRASH_LOOP_WINDOW))} minutes and is being started again.`,
-          ),
-        onSome: (listener) => listener.crashLooping(announced, count),
-      });
+      yield* Effect.logWarning(
+        `The local runner has stopped ${String(count)} times in ${String(Duration.toMinutes(CRASH_LOOP_WINDOW))} minutes and is being started again.`,
+      );
     });
 
-    const supervise = (first: Bun.Subprocess) =>
+    /**
+     * Records why the local runner stopped as its exit problem, and announces
+     * the runner when the stored problem changed. A child that never said who
+     * it is has no record to write to, so only the log tells of it. A write the
+     * database refuses, such as one during a promotion freeze, is logged and
+     * dropped: the next exit writes again.
+     */
+    const recordExitProblem = (error: string): Effect.Effect<void> => {
+      if (announced === undefined) return Effect.void;
+      const runnerId = announced;
+      return withTransaction(
+        sql,
+        Effect.gen(function* () {
+          const changed = yield* runners.recordExitProblem(runnerId, error, yield* nowIso);
+          if (changed)
+            yield* announce({ _tag: "record", topic: "runner", id: runnerId, kind: "updated" });
+        }),
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("The local runner's exit could not be recorded.", cause),
+        ),
+      );
+    };
+
+    /**
+     * Waits for a child to exit and returns what to tell the user: the
+     * message of its `failed` line, or when it wrote none, its exit code or
+     * the signal that ended it. Returns `undefined` when the controller is
+     * stopping, because that exit was asked for.
+     *
+     * The child's output is read to its end first, because the `failed` line
+     * is its last line and can still be in the pipe when the child is gone.
+     */
+    const awaitExitError = (started: Started): Effect.Effect<string | undefined> =>
+      Effect.gen(function* () {
+        const code = yield* Effect.promise(() => started.process.exited);
+        if (stopping) return undefined;
+        const failed = yield* Effect.raceFirst(
+          Deferred.await(started.failure),
+          Effect.as(Effect.sleep(OUTPUT_END_DEADLINE), undefined),
+        );
+        if (failed !== undefined) return failed;
+        const signal = started.process.signalCode;
+        return signal === null
+          ? `It exited with code ${String(code)}.`
+          : `It was killed by signal ${signal}.`;
+      });
+
+    /** Starts a child, or describes why that failed, so the supervisor can record it and try again. */
+    const attempt: Effect.Effect<Started | { readonly error: string }> = Effect.catchCause(
+      start,
+      (cause) =>
+        Effect.gen(function* () {
+          // A child that failed to start is no more useful than one that
+          // exited, and the boot is long over, so it cannot be reported
+          // there.
+          yield* Effect.logWarning("The local runner could not be started.", cause);
+          child?.kill("SIGKILL");
+          const failure = Cause.squash(cause);
+          return {
+            error: failure instanceof Error ? failure.message : "It could not be started.",
+          };
+        }),
+    );
+
+    const supervise = (first: Started) =>
       Effect.gen(function* () {
         const cap = Duration.toMillis(options.backoff.cap);
         let wait = Duration.toMillis(options.backoff.first);
-        let held = first;
+        let current: Started | { readonly error: string } = first;
         while (true) {
-          const code = yield* Effect.promise(() => held.exited);
-          if (stopping) return;
-          yield* Effect.logWarning(
-            `The local runner exited with ${String(code)}; starting it again.`,
-          );
+          const error = "error" in current ? current.error : yield* awaitExitError(current);
+          if (error === undefined || stopping) return;
+          yield* Effect.logWarning(`The local runner stopped; starting it again. ${error}`);
+          yield* recordExitProblem(error);
           yield* died.pipe(
             Effect.tapCause((cause) =>
               Effect.logWarning("The local runner's crash could not be recorded.", cause),
@@ -448,17 +545,7 @@ export const startLocalRunner = (
           yield* Effect.sleep(Duration.millis(wait));
           wait = Math.min(wait * 2, cap);
           if (stopping) return;
-          held = yield* Effect.catchCause(start, (cause) =>
-            Effect.gen(function* () {
-              // A child that failed to start is no more useful than one that
-              // exited, and the boot is long over, so it cannot be reported
-              // there.
-              yield* Effect.logWarning("The local runner could not be started.", cause);
-              child?.kill("SIGKILL");
-              // There is no new child, so the loop waits on the old one, which has already exited.
-              return held;
-            }),
-          );
+          current = yield* attempt;
         }
       });
 
