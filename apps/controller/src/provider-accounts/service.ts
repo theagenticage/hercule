@@ -854,7 +854,7 @@ const make = Effect.gen(function* () {
           const { provider, kind } = yield* validateCredentials(existing, patch.credentials);
           yield* checkKey(provider, kind, patch.credentials);
         }
-        const { updated, defaultHarnessChanged } = yield* withTransaction(
+        const { updated } = yield* withTransaction(
           sql,
           Effect.gen(function* () {
             const at = yield* nowIso;
@@ -923,8 +923,16 @@ const make = Effect.gen(function* () {
           }),
           // Field names come from the kind's declaration, which the plugin host
           // rejects at registration if one contains `|`, so this cannot fail.
-        ).pipe(Effect.catchTag("SecretNameError", Effect.die));
-        if (defaultHarnessChanged) yield* observer.defaultHarnessChanged();
+        ).pipe(
+          Effect.catchTag("SecretNameError", Effect.die),
+          // The commit and the call that follows it cannot be interrupted
+          // apart: a client that hangs up at the commit would leave the
+          // workflows marked by the old default harness.
+          Effect.tap(({ defaultHarnessChanged }) =>
+            defaultHarnessChanged ? observer.defaultHarnessChanged() : Effect.void,
+          ),
+          Effect.uninterruptible,
+        );
         return updated;
       }),
 

@@ -11,6 +11,9 @@ import type * as Effect from "effect/Effect";
  * `Plugins` calls it after the change has committed, while it still holds
  * the host's lifecycle permit, so the implementation must not take that
  * permit. It never fails: the implementation logs its own failure.
+ * The write, the start or stop that follows it, and this call cannot be
+ * interrupted apart, so a client that hangs up at the commit leaves no stale
+ * mark.
  */
 export class PluginObserver extends Context.Service<
   PluginObserver,

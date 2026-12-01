@@ -9,7 +9,9 @@
  * filters that listing.
  *
  * Each change that starts or stops a plugin ends by telling `PluginObserver`,
- * so the stored workflows that use the plugin are validated again.
+ * so the stored workflows that use the plugin are validated again. The write,
+ * the start or stop that follows it, and that call cannot be interrupted
+ * apart, so a client that hangs up never leaves a stale mark behind.
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -191,6 +193,16 @@ const make = Effect.gen(function* () {
       announce({ _tag: "record", topic: "plugin", id, kind: "updated" }),
     );
 
+  /**
+   * Runs the write of a plugin change, the start or stop that follows it, and
+   * the call to `PluginObserver` as one step that an interrupt cannot cut. An
+   * interrupt that arrives while the write commits would otherwise take
+   * effect as soon as the write returns, leaving the plugin out of step with
+   * its stored state and the stored workflows marked by the old status.
+   */
+  const changeAndReport = (change: Effect.Effect<void, SqlError>): Effect.Effect<void, SqlError> =>
+    Effect.uninterruptible(Effect.andThen(change, observer.pluginStatusChanged()));
+
   return {
     query: (): Effect.Effect<ReadonlyArray<PluginDetail>, ReadError> =>
       Effect.gen(function* () {
@@ -230,11 +242,14 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const detail = yield* readRestartablePluginOrFail(id);
             if (detail.enabled) return detail;
-            yield* writePluginChange(id, "plugin.enabled", (at) =>
-              repository.setEnabled(id, true, at),
+            yield* changeAndReport(
+              Effect.andThen(
+                writePluginChange(id, "plugin.enabled", (at) =>
+                  repository.setEnabled(id, true, at),
+                ),
+                refreshPlugin(id),
+              ),
             );
-            yield* refreshPlugin(id);
-            yield* observer.pluginStatusChanged();
             return yield* readPluginOrFail(id);
           }),
         );
@@ -259,10 +274,11 @@ const make = Effect.gen(function* () {
             const detail = yield* readMovablePluginOrFail(id);
             if (!detail.enabled) return detail;
             yield* host.stop(id);
-            yield* writePluginChange(id, "plugin.disabled", (at) =>
-              repository.setEnabled(id, false, at),
+            yield* changeAndReport(
+              writePluginChange(id, "plugin.disabled", (at) =>
+                repository.setEnabled(id, false, at),
+              ),
             );
-            yield* observer.pluginStatusChanged();
             return yield* readPluginOrFail(id);
           }),
         );
@@ -289,11 +305,14 @@ const make = Effect.gen(function* () {
             yield* readRestartablePluginOrFail(id);
             yield* host.validate(id, config);
             const stopped = yield* host.stop(id);
-            yield* writePluginChange(id, "plugin.configured", (at) =>
-              repository.setConfig(id, config, at),
+            yield* changeAndReport(
+              Effect.andThen(
+                writePluginChange(id, "plugin.configured", (at) =>
+                  repository.setConfig(id, config, at),
+                ),
+                stopped ? refreshPlugin(id) : Effect.void,
+              ),
             );
-            if (stopped) yield* refreshPlugin(id);
-            yield* observer.pluginStatusChanged();
             return yield* readPluginOrFail(id);
           }),
         );
@@ -347,9 +366,12 @@ const make = Effect.gen(function* () {
               const message = `the plugin ${id} is not errored, so there is nothing to retry`;
               return yield* Effect.fail(createValidationError([{ path: [], message }], message));
             }
-            yield* writePluginChange(id, "plugin.retried", () => Effect.void);
-            yield* refreshPlugin(id);
-            yield* observer.pluginStatusChanged();
+            yield* changeAndReport(
+              Effect.andThen(
+                writePluginChange(id, "plugin.retried", () => Effect.void),
+                refreshPlugin(id),
+              ),
+            );
             return yield* readPluginOrFail(id);
           }),
         );
@@ -371,11 +393,14 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             yield* readRestartablePluginOrFail(id);
             const stopped = yield* host.stop(id);
-            yield* writePluginChange(id, "plugin.stateReset", () =>
-              Effect.andThen(repository.kvWipe(id), connectionState.wipePluginState(id)),
+            yield* changeAndReport(
+              Effect.andThen(
+                writePluginChange(id, "plugin.stateReset", () =>
+                  Effect.andThen(repository.kvWipe(id), connectionState.wipePluginState(id)),
+                ),
+                stopped ? refreshPlugin(id) : Effect.void,
+              ),
             );
-            if (stopped) yield* refreshPlugin(id);
-            yield* observer.pluginStatusChanged();
             return yield* readPluginOrFail(id);
           }),
         );

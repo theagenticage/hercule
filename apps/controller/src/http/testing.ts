@@ -43,9 +43,10 @@ import {
 } from "@hercule/contract";
 import type { Plugin } from "@hercule/plugin-host";
 import { buildHomePaths, BootstrapConfig } from "@hercule/home";
+import { AgentService } from "../agents";
 import type { AssistantService } from "../assistants";
 import { HerculeHome } from "../config";
-import { ConnectionTypesLayer } from "../connections";
+import { ConnectionService, ConnectionTypesLayer } from "../connections";
 import { CredentialsLayer, hashToken } from "../credentials";
 import type { DiscussionService } from "../discussions";
 import {
@@ -83,7 +84,7 @@ import {
 } from "../daemon";
 import { CurrentActor, type Actor } from "../actor";
 import { ExpressionBudget } from "../expressions";
-import { nowIso, withTransaction } from "../db";
+import { AfterCommit, nowIso, withTransaction } from "../db";
 import { TestDatabase } from "../db/testing";
 import {
   AuditLogLayer,
@@ -113,6 +114,7 @@ import {
   PluginConfigsLayer,
   PluginHost,
   PluginHostLayer,
+  Plugins,
   PluginsLayer,
 } from "../plugins";
 import { buildHarnessDefinition, buildPluginWithProviderPerHarness } from "../plugins/testing";
@@ -122,6 +124,7 @@ import {
   ModelCatalogsLayer,
   ProviderAccountProbesLayer,
   ProviderAccountRunnersLayer,
+  ProviderAccountService,
   ProviderAccountServiceLayer,
   ProviderKeyRequestsLayer,
 } from "../provider-accounts";
@@ -487,6 +490,23 @@ export type ShippedWorkflowServices =
   | TaskService
   | SqlClient.SqlClient;
 
+/**
+ * Runs an effect as the user against the services whose changes make the
+ * controller validate its stored workflows again, and interrupts the effect
+ * as soon as the first transaction it commits is done, as a client that hangs
+ * up at the commit does. Returns the effect's `Exit`.
+ */
+export type InterruptedAtCommitRunner = <A, E>(
+  effect: Effect.Effect<A, E, WorkflowChangingServices>,
+) => Promise<Exit.Exit<A, E>>;
+
+/** What `InterruptedAtCommitRunner` provides. */
+export type WorkflowChangingServices =
+  | AgentService
+  | ConnectionService
+  | ProviderAccountService
+  | Plugins;
+
 /** The user that `LiveSessionsRunner` runs an effect as. */
 const TEST_USER: Actor = {
   _tag: "user",
@@ -514,6 +534,7 @@ export interface ServerHarness {
   readonly reboot: RebootArranger;
   readonly runWithLiveSessions: LiveSessionsRunner;
   readonly runWithShippedWorkflowServices: ShippedWorkflowServicesRunner;
+  readonly runInterruptedAtCommit: InterruptedAtCommitRunner;
   /** The listener's drain, which a test uses to start the controller's shutdown. */
   readonly drain: ListenerDrain["Service"];
   /**
@@ -741,6 +762,31 @@ export const withServer = (
         const shippedWorkflowServices = yield* Effect.context<ShippedWorkflowServices>();
         const runWithShippedWorkflowServices: ShippedWorkflowServicesRunner = (effect) =>
           Effect.runPromiseExit(Effect.provideContext(effect, shippedWorkflowServices));
+        const workflowChangingServices = yield* Effect.context<WorkflowChangingServices>();
+        // Replaces the controller's listener for the one effect, so that
+        // nothing is announced: the test reads the database, not a live
+        // screen. The listener runs while the transaction's after-commit work
+        // is still uninterruptible, so the interrupt lands on the caller's
+        // next step, which is the moment a hung-up client reaches it.
+        const interruptingListener = {
+          publish: () =>
+            Effect.withFiber<void>((fiber) =>
+              Effect.sync(() => {
+                fiber.interruptUnsafe();
+              }),
+            ),
+        };
+        const runInterruptedAtCommit: InterruptedAtCommitRunner = (effect) =>
+          Effect.runPromiseExit(
+            Effect.provideContext(
+              Effect.provideService(
+                Effect.provideService(effect, AfterCommit, interruptingListener),
+                CurrentActor,
+                TEST_USER,
+              ),
+              workflowChangingServices,
+            ),
+          );
         const drain = yield* ListenerDrain;
         const secrets = yield* Secrets;
         const promotion = yield* PromotionState;
@@ -769,6 +815,7 @@ export const withServer = (
             reboot,
             runWithLiveSessions,
             runWithShippedWorkflowServices,
+            runInterruptedAtCommit,
             drain,
             secrets,
             promotion,

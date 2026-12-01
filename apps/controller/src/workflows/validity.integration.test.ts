@@ -1,6 +1,6 @@
 /**
  * Tests the invalid mark of a stored workflow over HTTP, on a set-up
- * controller. A workflow validated when it was saved, but it stops validating
+ * controller, and when the client hangs up at the commit. A workflow validated when it was saved, but it stops validating
  * when a plugin it uses is disabled or an Agent or Connection it names is
  * deleted. The controller then validates every stored workflow again, marks
  * the ones that fail as invalid, and raises one `core.workflow-invalid`
@@ -14,10 +14,14 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type { Notification, Workflow } from "@hercule/contract";
 import type { ModelDescriptor, RunnerFacts } from "@hercule/protocol";
+import { AgentService } from "../agents";
+import { ConnectionService } from "../connections";
 import { waitUntilRouted } from "../daemon/testing";
 import { uuidFromString, withTransaction } from "../db";
 import { del, get, post, readErrorBody, send } from "../http/testing";
+import { Plugins } from "../plugins";
 import { NOTE_APPEND_ACTION_ID, notesPlugin } from "../plugins/testing";
+import { ProviderAccountService } from "../provider-accounts";
 import { queryRuns, requestRun } from "../runs/testing";
 import {
   findProviderAccountId,
@@ -465,6 +469,177 @@ describe("a workflow whose Agent runs in its account's default harness", () => {
         await setDefault(WITH_RESULTS_HARNESS_ID);
 
         expect((await readWorkflow(controller, workflow.id)).invalidSince).toBeUndefined();
+      },
+      {
+        plugins: [STRUCTURED_OUTPUT_PLUGIN],
+        facts: STRUCTURED_OUTPUT_FACTS,
+        models: STRUCTURED_OUTPUT_MODELS,
+      },
+    );
+  });
+});
+
+// The controller marks a workflow before the change that caused it answers
+// (spec 07 section 1). A client that hangs up while the change commits
+// interrupts the request, and the mark must still be set: nothing validates the
+// workflows again until the next change or the next start. Each test runs the
+// operation with an interrupt that lands as soon as its first transaction
+// commits, as a hang-up does, and then reads the workflow over HTTP.
+describe("a client that hangs up at the commit of a change that invalidates a workflow", () => {
+  it("still leaves the workflow marked when it disables the plugin", async () => {
+    await withNotesController(async (controller) => {
+      const workflowId = await saveEnabledWorkflow(controller, NOTE_SOURCE);
+
+      await controller.harness.runInterruptedAtCommit(
+        Effect.flatMap(Plugins, (plugins) => plugins.disable("notes")),
+      );
+
+      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
+    });
+  });
+
+  it("still starts the plugin and clears the mark when it enables the plugin", async () => {
+    await withNotesController(async (controller) => {
+      const workflowId = await saveEnabledWorkflow(controller, NOTE_SOURCE);
+      await disablePlugin(controller.base, controller.token, "notes");
+      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
+
+      await controller.harness.runInterruptedAtCommit(
+        Effect.flatMap(Plugins, (plugins) => plugins.enable("notes")),
+      );
+
+      expect((await readWorkflow(controller, workflowId)).invalidSince).toBeUndefined();
+    });
+  });
+
+  it("still leaves the workflow marked when it deletes the Agent the workflow names", async () => {
+    await withNotesController(async (controller) => {
+      const { base, token } = controller;
+      const agentId = await createAgent(base, token);
+      const workflowId = await saveEnabledWorkflow(
+        controller,
+        buildLabeledSource(
+          [
+            "  - id: review",
+            "    kind: agent",
+            `    agent: ${agentId}`,
+            "    prompt: Review the pull request.",
+          ].join("\n"),
+        ),
+      );
+
+      await controller.harness.runInterruptedAtCommit(
+        Effect.flatMap(AgentService, (agents) => agents.delete(agentId)),
+      );
+
+      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
+    });
+  });
+
+  it("still leaves the workflow marked when it deletes the Connection the workflow names", async () => {
+    await withNotesController(async (controller) => {
+      const { base, token } = controller;
+      const connectionId = await createConnection(base, token, "github/github", {
+        pat: ACCEPTED_GITHUB_TOKEN,
+      });
+      const workflowId = await saveEnabledWorkflow(
+        controller,
+        [
+          `name: ${WORKFLOW_NAME}`,
+          "inputs:",
+          "  - name: account",
+          "    connection:",
+          "      type: github/github",
+          "    required: false",
+          `    default: ${connectionId}`,
+          "steps:",
+          buildTaskStep("file_task"),
+          "",
+        ].join("\n"),
+      );
+
+      await controller.harness.runInterruptedAtCommit(
+        Effect.flatMap(ConnectionService, (connections) => connections.delete(connectionId)),
+      );
+
+      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
+    });
+  });
+
+  it("still leaves the workflow marked when it moves the Agent to a harness that gives no structured result", async () => {
+    await withSetUpController(
+      async (controller) => {
+        const { base, token } = controller;
+        const agentId = await createAgent(base, token);
+        const workflowId = await saveEnabledWorkflow(
+          controller,
+          buildLabeledSource(
+            [
+              "  - id: review",
+              "    kind: agent",
+              `    agent: ${agentId}`,
+              "    prompt: Review the pull request.",
+              '    outputSchema: {"type":"object","additionalProperties":false,"required":["verdict"],"properties":{"verdict":{"type":"string"}}}',
+            ].join("\n"),
+          ),
+        );
+        const providerAccountId = await createStructuredOutputAccount(base, token);
+
+        await controller.harness.runInterruptedAtCommit(
+          Effect.flatMap(AgentService, (agents) =>
+            agents.update({ id: agentId, providerAccountId }),
+          ),
+        );
+
+        expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(
+          expect.any(String),
+        );
+      },
+      [STRUCTURED_OUTPUT_PLUGIN],
+    );
+  });
+
+  it("still leaves the workflow marked when it moves the default harness of the Agent's account", async () => {
+    await withFleet(
+      async (arranged) => {
+        const { base } = arranged.harness;
+        const { token } = arranged;
+        const controller: SetUpController = { harness: arranged.harness, base, token };
+        const accountId = findProviderAccountId(arranged, WITH_RESULTS_HARNESS_ID);
+        const created = await post(
+          base,
+          "/api/v1/agents",
+          {
+            name: "reviewer",
+            systemPrompt: "You review pull requests.",
+            providerAccountId: accountId,
+            permissionProfileId: (await readProfileNamed(arranged, "worker")).id,
+          },
+          token,
+        );
+        expect(created.status, await created.clone().text()).toBe(200);
+        const workflow = await createWorkflowOrFail(base, token, {
+          source: [
+            `name: ${WORKFLOW_NAME}`,
+            "steps:",
+            "  - id: review",
+            "    kind: agent",
+            `    agent: ${((await created.json()) as { id: string }).id}`,
+            "    prompt: Review the pull request.",
+            '    outputSchema: {"type":"object","additionalProperties":false,"required":["verdict"],"properties":{"verdict":{"type":"string"}}}',
+            "",
+          ].join("\n"),
+        });
+
+        await arranged.harness.runInterruptedAtCommit(
+          Effect.flatMap(ProviderAccountService, (accounts) =>
+            accounts.update({ id: accountId, defaultHarnessId: WITHOUT_RESULTS_HARNESS_ID }),
+          ),
+        );
+
+        expect((await readWorkflow(controller, workflow.id)).invalidSince).toEqual(
+          expect.any(String),
+        );
       },
       {
         plugins: [STRUCTURED_OUTPUT_PLUGIN],

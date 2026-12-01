@@ -284,7 +284,7 @@ const make = Effect.gen(function* () {
           );
         }
         const composeRecord = yield* buildAgentRecordComposer;
-        const { stored, harnessChanged } = yield* withTransaction(
+        const { stored } = yield* withTransaction(
           sql,
           Effect.gen(function* () {
             // Read first, so that an unknown id fails with `not_found` instead
@@ -331,8 +331,15 @@ const make = Effect.gen(function* () {
               harnessChanged: updated.effectiveHarnessId !== current.effectiveHarnessId,
             };
           }),
+        ).pipe(
+          // The commit and the call that follows it cannot be interrupted
+          // apart: a client that hangs up at the commit would leave the
+          // workflows marked by the old harness.
+          Effect.tap(({ harnessChanged }) =>
+            harnessChanged ? observer.agentHarnessChanged() : Effect.void,
+          ),
+          Effect.uninterruptible,
         );
-        if (harnessChanged) yield* observer.agentHarnessChanged();
         return composeRecord(stored);
       }),
 
@@ -392,8 +399,13 @@ const make = Effect.gen(function* () {
               at,
             });
           }),
+        ).pipe(
+          // The commit and the call that follows it cannot be interrupted
+          // apart: a client that hangs up at the commit would leave the
+          // workflows that name the agent marked valid.
+          Effect.andThen(observer.agentDeleted()),
+          Effect.uninterruptible,
         );
-        yield* observer.agentDeleted();
         return {};
       }),
   };

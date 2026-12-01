@@ -12,6 +12,8 @@ import type * as Effect from "effect/Effect";
  *
  * It is called after the change has committed, so it never fails: the
  * implementation logs its own failure.
+ * The caller runs the commit and this call as one step that an interrupt
+ * cannot cut, so a client that hangs up at the commit leaves no stale mark.
  */
 export class AgentObserver extends Context.Service<
   AgentObserver,
