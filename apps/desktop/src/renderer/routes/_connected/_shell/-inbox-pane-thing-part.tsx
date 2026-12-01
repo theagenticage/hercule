@@ -22,6 +22,7 @@ import {
   type PaneAskMove,
 } from "@hercule/client-core/inbox";
 import type { AccountScope } from "../../../app/account-scope";
+import { useEntityAttention } from "../../../app/entity-attention";
 import {
   entityBlocksQuery,
   entityQuery,
@@ -71,6 +72,9 @@ export interface InboxPaneMoves {
  * Stepping to another thing keeps this component mounted: the thing before
  * stays drawn, inert and marked busy, until the read of the new one answers,
  * and then the same elements show the new one.
+ *
+ * Once the thing has rested, the pane reports attention to it, so it is
+ * read again at its source while the pane shows it (`useEntityAttention`).
  *
  * Orchestrating: it owns the two reads of the thing.
  */
@@ -124,6 +128,12 @@ export function InboxPaneThingPart({
     ...entityBlocksQuery(client, thing.id),
     enabled: gate === "rested" || gate === "stale",
   });
+  // Once the thing has rested, it is read again at its source while the pane shows it, so walking the
+  // list reports nothing for the rows the focus passes.
+  useEntityAttention(
+    client,
+    gate === "rested" || gate === "stale" ? { kind: "entity", id: thing.id } : null,
+  );
   const record = detail.data;
   if (record === undefined) {
     return detail.isError ? (

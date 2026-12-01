@@ -3,6 +3,7 @@ import { Outlet, createFileRoute, useMatch } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { findAnsweredAssistantId } from "@hercule/client-core";
 import { useLiveInvalidation } from "../../../../app/live-invalidation";
+import { useEntityAttention } from "../../../../app/entity-attention";
 import {
   answeredAssistantQuery,
   localRunnerQuery,
@@ -75,6 +76,10 @@ export const Route = createFileRoute("/_shell/threads/$sessionId")({
  * - `session` refetches the session when it changes elsewhere, such as a
  *   queued input being delivered, a turn finishing or a Request opening.
  * - `subagent` refetches the session's subagents when one starts or changes.
+ *
+ * While the tab can be seen, it also reports attention to the thread, so the
+ * things its Task links and the pull requests of its branches are read again
+ * at their source, even when the thread is archived (`useEntityAttention`).
  */
 function ThreadLayout(): JSX.Element {
   const { client, queryClient, live } = Route.useRouteContext();
@@ -83,6 +88,7 @@ function ThreadLayout(): JSX.Element {
   useLiveInvalidation(live, queryClient, "session");
   useLiveInvalidation(live, queryClient, "workspace");
   useLiveInvalidation(live, queryClient, "subagent");
+  useEntityAttention(client, { kind: "thread", id: sessionId });
 
   // The subagent whose page is open, so the side pane can mark its row.
   const subagentId = useMatch({

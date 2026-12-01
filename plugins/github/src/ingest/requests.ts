@@ -30,7 +30,7 @@ import {
   type GithubRequest,
   type GithubResponse,
 } from "../api";
-import { GithubRateLimiter } from "../rate-limit";
+import { GithubRateLimiter, GithubRequestPriority } from "../rate-limit";
 import { countJsonBytes } from "../text";
 
 /** GitHub asked the token to wait before its next request. */
@@ -93,16 +93,17 @@ const describeRequest = (request: GithubRequest): string =>
 
 /**
  * Fails with `GithubRateLimited` when the Connection's `GithubRateLimiter`
- * says background work on `path` must wait now. Succeeds outside a feed's
- * poll, where no governor is provided. A feed calls it before it takes work
- * from the host that it would then not do, such as refs `listWanted` marks
- * as tried.
+ * says a request to `path` must wait now, for the `GithubRequestPriority` it
+ * runs with. Succeeds where no governor is provided. A feed calls it before
+ * it takes work from the host that it would then not do, such as refs
+ * `listWanted` marks as tried.
  */
-export const checkBackgroundBudget = (path: string): Effect.Effect<void, GithubRateLimited> =>
+export const checkRequestBudget = (path: string): Effect.Effect<void, GithubRateLimited> =>
   Effect.gen(function* () {
     const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
     if (limiter === undefined) return;
-    const wait = limiter.checkBudget(path, "background", yield* Clock.currentTimeMillis);
+    const priority = yield* GithubRequestPriority;
+    const wait = limiter.checkBudget(path, priority, yield* Clock.currentTimeMillis);
     if (wait !== undefined) return yield* new GithubRateLimited({ retryAfterSeconds: wait });
   });
 
@@ -112,17 +113,18 @@ export const checkBackgroundBudget = (path: string): Effect.Effect<void, GithubR
  * `GithubRateLimited` on a rate limit, with a `GithubHttpError` for any other
  * status, and with a `PluginError` when GitHub could not be reached.
  *
- * Inside a feed's poll the Connection's `GithubRateLimiter` governs the
- * request as background work: a request it says must wait is not sent and
+ * Inside a feed's poll or a lookup's call, the Connection's
+ * `GithubRateLimiter` governs the request, as background or interactive
+ * work (`GithubRequestPriority`): a request it says must wait is not sent and
  * fails with `GithubRateLimited` at once, and every response is recorded in
- * it, so the other feeds of the Connection know what this one learned.
+ * it, so the rest of the Connection's work knows what this one learned.
  */
 const fetchGithubResponse = (
   request: GithubRequest,
   acceptedStatuses: ReadonlyArray<number>,
 ): Effect.Effect<GithubResponse, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    yield* checkBackgroundBudget(request.path);
+    yield* checkRequestBudget(request.path);
     const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
     const response = yield* requestGithub(request).pipe(
       Effect.mapError((error) => new PluginError({ message: error.message })),

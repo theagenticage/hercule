@@ -19,8 +19,9 @@
  * - between 30% and 15% left, background feeds poll less and less often,
  *   up to 4 times their interval, so they slow down before they stop.
  *
- * It lives in memory on one ingest handle: a restart starts with nothing
- * known, and the first responses fill it in again.
+ * It lives in memory, one per Connection, shared by the Connection's ingest
+ * handle and its entity lookup (`readConnectionRateLimiter`): a restart
+ * starts with nothing known, and the first responses fill it in again.
  */
 import { Context } from "effect";
 import { computeRateLimitWaitSeconds, readRequestedWaitSeconds, type GithubResponse } from "./api";
@@ -246,11 +247,49 @@ export const makeGithubRateLimiter = () => {
 };
 
 /**
- * The rate-limit governor of the Connection a feed polls for. The ingest
- * handle provides it around each poll; a request made outside a poll, such
- * as a workflow action's, finds none and is not governed.
+ * The rate-limit governor of the Connection a request is for. The ingest
+ * handle provides it around each poll, and the entity lookup around each
+ * call; a request made outside both, such as a workflow action's, finds none
+ * and is not governed.
  */
 export class GithubRateLimiter extends Context.Service<
   GithubRateLimiter,
   ReturnType<typeof makeGithubRateLimiter>
 >()("hercule/plugins/github/GithubRateLimiter") {}
+
+/**
+ * Who the requests of an effect are for, `background` unless the effect is
+ * run with `interactive`, as the entity lookup's calls are.
+ */
+export const GithubRequestPriority = Context.Reference<GithubPriority>(
+  "hercule/plugins/github/GithubRequestPriority",
+  { defaultValue: () => "background" },
+);
+
+/** The governor of each Connection, by the Connection's id. */
+const rateLimiters = new Map<string, ReturnType<typeof makeGithubRateLimiter>>();
+
+/**
+ * Returns the governor of the Connection `connectionId`, and creates an empty
+ * one the first time. The ingest handle and the entity lookup of one
+ * Connection get the same governor, so a rate limit one of them met holds
+ * the other back too.
+ */
+export const readConnectionRateLimiter = (
+  connectionId: string,
+): ReturnType<typeof makeGithubRateLimiter> => {
+  const known = rateLimiters.get(connectionId);
+  if (known !== undefined) return known;
+  const created = makeGithubRateLimiter();
+  rateLimiters.set(connectionId, created);
+  return created;
+};
+
+/**
+ * Forgets the governor of the Connection `connectionId`, when its ingest
+ * handle closes. A handle opens again after the Connection's token or config
+ * changed, and the counts of an old token say nothing about a new one.
+ */
+export const forgetConnectionRateLimiter = (connectionId: string): void => {
+  rateLimiters.delete(connectionId);
+};

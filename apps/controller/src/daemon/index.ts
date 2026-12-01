@@ -94,6 +94,8 @@ export {
   SessionEditObserverLayer,
 } from "./discussions";
 export {
+  EntityAttention,
+  EntityAttentionLayer,
   EntityObservationsLayer,
   IngestExecutorLayer,
   ClaimResolverInterval,

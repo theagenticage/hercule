@@ -61,6 +61,9 @@ import {
   DiscussionInputsLayer,
   DiscussionInputsReferenceFill,
   DispatchLayer,
+  EntityAttention,
+  EntityAttentionLayer,
+  EntityObservationsLayer,
   PromotionFleetLayer,
   InboundLayer,
   Live,
@@ -350,6 +353,7 @@ const externalEntityRoutes = HttpApiBuilder.group(api, "externalEntity", (handle
   Effect.gen(function* () {
     const entities = yield* ExternalEntityService;
     const handoffs = yield* ExternalEntityHandoffs;
+    const attention = yield* EntityAttention;
     return handlers
       .handle("queryInbox", ({ payload }) => withApiErrors(entities.queryInbox(payload)))
       .handle("countInbox", () => withApiErrors(entities.countInbox()))
@@ -378,6 +382,9 @@ const externalEntityRoutes = HttpApiBuilder.group(api, "externalEntity", (handle
         withApiErrors(handoffs.handOff(params.id, payload)),
       )
       .handle("undoHandOff", ({ params }) => withApiErrors(handoffs.undoHandOff(params.runId)))
+      .handle("reportAttention", ({ payload }) =>
+        withApiErrors(attention.reportAttention(payload.target)),
+      )
       .handle("dismiss", ({ payload }) => withApiErrors(entities.dismiss(payload)))
       .handle("restore", ({ payload }) => withApiErrors(entities.restore(payload)))
       .handle("addToWork", ({ payload }) => withApiErrors(entities.addToWork(payload)))
@@ -1171,6 +1178,13 @@ const operationServices = Layer.mergeAll(
   // Taking an entity on makes a Task through the task service, and reading a
   // thing at its source goes through the plugin host's lookups.
   ExternalEntityDomainLayer,
+  // Attention reads what a screen in view shows through the plugin host's
+  // lookups, and stores it through the Entity Observations port, as a poll's
+  // refresh does. It keeps in memory what it read last, so it is one
+  // instance, built here.
+  EntityAttentionLayer.pipe(
+    Layer.provide(Layer.mergeAll(EntityLookupsLayer, EntityObservationsLayer)),
+  ),
   ResourceServiceLayer,
   // The controller daemon's retirement uses the runner service, so the runner
   // service is provided to it rather than merged next to it. Retiring a runner

@@ -412,6 +412,11 @@ const TABLE = {
     method: "POST",
     path: "/api/v1/external-entities/restore",
   },
+  "externalEntity.reportAttention": {
+    requires: "task.read",
+    method: "POST",
+    path: "/api/v1/external-entities/attention",
+  },
   "externalEntity.addToWork": {
     requires: "task.update",
     method: "POST",

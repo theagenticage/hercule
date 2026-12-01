@@ -48,6 +48,10 @@ interface FakeLookup {
   search: Behavior<ReadonlyArray<EntityObservation>>;
   resolve: Behavior<EntityResolution>;
   readBlocks: Behavior<ReadonlyArray<EntityBlockDraft>>;
+  /** What `refreshRefs` and `refreshBranches` were asked, by account id, in order. */
+  readonly refreshes: Array<{ readonly accountId: string; readonly asked: ReadonlyArray<string> }>;
+  /** Makes `refreshRefs` and `refreshBranches` fail for this account id. */
+  refreshFailsFor: string | undefined;
 }
 
 const buildObservation = (ref: string): EntityObservation => ({
@@ -72,6 +76,8 @@ const buildFakeLookup = (withReadBlocks = true): FakeLookup => {
     search: () => Effect.succeed([]),
     resolve: () => Effect.succeed({ missing: "unknown" }),
     readBlocks: () => Effect.succeed([]),
+    refreshes: [],
+    refreshFailsFor: undefined,
     lookup: {
       recognize: () => {
         if (fake.recognizeThrows) throw new Error("boom");
@@ -88,6 +94,21 @@ const buildFakeLookup = (withReadBlocks = true): FakeLookup => {
           fake.contexts.push(context);
           fake.targets.push(target);
           return fake.resolve(connection.accountId);
+        }),
+      refreshRefs: (connection: IngestConnection, _context, refs) =>
+        Effect.suspend(() => {
+          fake.refreshes.push({ accountId: connection.accountId, asked: refs });
+          return connection.accountId === fake.refreshFailsFor
+            ? Effect.fail(new PluginError({ message: "the tracker is down" }))
+            : Effect.succeed(refs.map(buildObservation));
+        }),
+      refreshBranches: (connection: IngestConnection, _context, branches) =>
+        Effect.suspend(() => {
+          const asked = branches.map(({ remote, branch }) => `${remote}#${branch}`);
+          fake.refreshes.push({ accountId: connection.accountId, asked });
+          return connection.accountId === fake.refreshFailsFor
+            ? Effect.fail(new PluginError({ message: "the tracker is down" }))
+            : Effect.succeed([buildObservation(`tracker:ticket:${asked.join(",")}`)]);
         }),
       ...(withReadBlocks
         ? {
@@ -131,6 +152,21 @@ const buildLookupPlugin = (id: string, lookup: EntityLookup | undefined): Plugin
             availableToTriage: true,
           },
         },
+        entityKinds: [
+          {
+            word: "ticket",
+            noun: "Ticket",
+            refPrefix: "tracker:ticket:",
+            pace: "slow",
+            patience: 48,
+            identifier: "{key}",
+            person: null,
+            owner: null,
+            status: null,
+            facts: [],
+            reasons: {},
+          },
+        ],
         ...(lookup === undefined ? {} : { entityLookup: lookup }),
         open: IDLE_INGEST_OPEN,
       }),
@@ -773,5 +809,85 @@ describe("search", () => {
       lookups.search("tracker", { text: "x", limit: 20 }),
     );
     expect(none.outcome).toBe("source-unavailable");
+  });
+});
+
+describe("refresh", () => {
+  /** Returns the ids of the tracker's Connections, by account id. */
+  const readConnectionIds = Effect.map(
+    Effect.orDie(
+      Effect.flatMap(connectionRepository, (connections) => connections.ofPlugin("tracker")),
+    ),
+    (connections) => new Map(connections.map(({ accountId, id }) => [accountId, id])),
+  );
+
+  it("reads a ref through the Connections that observed it, or through all when none of them can", async () => {
+    await runWith(["a", "b", ["c", "disabled"]], (fake, lookups) =>
+      Effect.gen(function* () {
+        const ids = yield* readConnectionIds;
+        const read = yield* lookups.refresh({
+          refs: [
+            { ref: "tracker:ticket:1", observedBy: [ids.get("b")!] },
+            { ref: "tracker:ticket:2", observedBy: [] },
+            // Only a disabled Connection observed it, so the eligible ones read it.
+            { ref: "tracker:ticket:3", observedBy: [ids.get("c")!] },
+            // No kind of the plugin owns it.
+            { ref: "elsewhere:ticket:4", observedBy: [] },
+          ],
+          branches: [],
+        });
+
+        expect(fake.refreshes).toEqual([
+          { accountId: "a", asked: ["tracker:ticket:2", "tracker:ticket:3"] },
+          { accountId: "b", asked: ["tracker:ticket:1", "tracker:ticket:2", "tracker:ticket:3"] },
+        ]);
+        expect(
+          read.map(({ reporter, observations }) => [
+            reporter.connectionId,
+            reporter.pluginId,
+            reporter.kinds.map(({ word }) => word),
+            observations.length,
+          ]),
+        ).toEqual([
+          [ids.get("a"), "tracker", ["tracker/ticket"], 2],
+          [ids.get("b"), "tracker", ["tracker/ticket"], 3],
+        ]);
+      }),
+    );
+  });
+
+  it("reads a branch through every eligible Connection, or only the one its Resource is bound to", async () => {
+    await runWith(["a", "b"], (fake, lookups) =>
+      Effect.gen(function* () {
+        const ids = yield* readConnectionIds;
+        yield* lookups.refresh({
+          refs: [],
+          branches: [
+            { remote: "tracker.example/web", branch: "slots", connectionId: null },
+            { remote: "tracker.example/web", branch: "fix", connectionId: ids.get("b")! },
+          ],
+        });
+
+        expect(fake.refreshes).toEqual([
+          { accountId: "a", asked: ["tracker.example/web#slots"] },
+          { accountId: "b", asked: ["tracker.example/web#slots", "tracker.example/web#fix"] },
+        ]);
+      }),
+    );
+  });
+
+  it("leaves a failing Connection out of the answer and keeps what the others read", async () => {
+    await runWith(["a", "b"], (fake, lookups) =>
+      Effect.gen(function* () {
+        const ids = yield* readConnectionIds;
+        fake.refreshFailsFor = "a";
+        const read = yield* lookups.refresh({
+          refs: [{ ref: "tracker:ticket:1", observedBy: [] }],
+          branches: [],
+        });
+
+        expect(read.map(({ reporter }) => reporter.connectionId)).toEqual([ids.get("b")]);
+      }),
+    );
   });
 });

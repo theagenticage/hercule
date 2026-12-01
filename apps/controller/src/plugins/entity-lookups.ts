@@ -15,6 +15,9 @@
  * - Each call to a plugin gets 8 seconds. The host never answers from the first
  *   Connection that happens to match: several Connections can see several
  *   things, so a resolution is decided over all of them (see `decideScoped`).
+ * - `refresh` reads again the things and branches on a screen the user is
+ *   looking at, with 15 seconds a call, and returns what it read for the
+ *   caller to store. It stores nothing itself.
  */
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -38,6 +41,7 @@ import {
   type EntityMissing,
   type EntityResolution,
   type IngestConnection,
+  type TrackedBranch,
 } from "@hercule/plugin-host";
 import {
   connectionRepository,
@@ -46,6 +50,7 @@ import {
   type StoredConnection,
 } from "../connections";
 import { decodeConnectionConfig } from "./connection-config";
+import type { EntityReporter } from "./entity-observations";
 import type { RegisteredEventSource } from "./event-sources";
 import { recognizeInSources, type PluginRecognition } from "./entity-recognition";
 import { PluginHost } from "./host";
@@ -61,6 +66,37 @@ export const MAX_READ_BLOCKS_CONNECTIONS = 3;
 
 /** The most Connections `search` asks. Eligible Connections beyond them are left out. */
 export const MAX_SEARCH_CONNECTIONS = 4;
+
+/**
+ * How long one call of `refresh` to a plugin's lookup may run, in seconds.
+ * Longer than a lookup's, because one call reads a batch of things.
+ */
+export const REFRESH_TIMEOUT_SECONDS = 15;
+
+/**
+ * What `refresh` is asked to read again.
+ *
+ * - `refs`: each ref with the Connections that observed it before. The ref is
+ *   read through those of them that are eligible, or, when none is, through
+ *   the eligible Connections of the plugin whose kind owns the ref, at most
+ *   `MAX_RESOLVE_CONNECTIONS`.
+ * - `branches`: each branch with the Connection its Resource is bound to, or
+ *   null for none. A branch is read through every eligible Connection of a
+ *   plugin that reads branches, or only through the bound one.
+ */
+export interface RefreshRequest {
+  readonly refs: ReadonlyArray<{
+    readonly ref: string;
+    readonly observedBy: ReadonlyArray<string>;
+  }>;
+  readonly branches: ReadonlyArray<TrackedBranch & { readonly connectionId: string | null }>;
+}
+
+/** What one Connection read in a `refresh`, with the reporter to store it as. */
+export interface RefreshedObservations {
+  readonly reporter: EntityReporter;
+  readonly observations: ReadonlyArray<EntityObservation>;
+}
 
 /** An observation a lookup read, with the Connection that read it. `observation.kind` is unqualified. */
 export interface LookupObservation {
@@ -256,7 +292,8 @@ const make = Effect.gen(function* () {
     });
 
   /**
-   * Runs one call to a plugin's lookup for one Connection, with a timeout.
+   * Runs one call to a plugin's lookup for one Connection, with a timeout of
+   * `timeoutSeconds`.
    * Never fails: a failure of any kind (including a rejected credential and a
    * plugin that throws) is `failed`, and running past the timeout is
    * `timed-out`. A Connection that is no longer eligible is not asked and is
@@ -270,6 +307,7 @@ const make = Effect.gen(function* () {
       connection: IngestConnection,
       context: EntityLookupContext,
     ) => Effect.Effect<A, AuthError | PluginError>,
+    timeoutSeconds: number = LOOKUP_TIMEOUT_SECONDS,
   ): Effect.Effect<Asked<A>> =>
     Effect.gen(function* () {
       if (!(yield* isStillEligible(source, connection.id))) {
@@ -304,7 +342,7 @@ const make = Effect.gen(function* () {
               ),
             ),
           ),
-          Duration.seconds(LOOKUP_TIMEOUT_SECONDS),
+          Duration.seconds(timeoutSeconds),
         ),
       );
       if (Exit.isSuccess(exit)) {
@@ -318,6 +356,32 @@ const make = Effect.gen(function* () {
       );
       return { status: "failed" };
     });
+
+  /**
+   * Asks one Connection of `source` to read again with `call`, and returns
+   * what it read with the reporter to store it as, or undefined when the
+   * call failed or timed out (`ask` logs why).
+   */
+  const askRefresh = (
+    source: RegisteredEventSource,
+    connection: StoredConnection,
+    call: (
+      connection: IngestConnection,
+      context: EntityLookupContext,
+    ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError>,
+  ): Effect.Effect<RefreshedObservations | undefined> =>
+    Effect.map(ask(source, connection, call, REFRESH_TIMEOUT_SECONDS), (asked) =>
+      asked.status === "answered"
+        ? {
+            reporter: {
+              connectionId: connection.id,
+              pluginId: source.pluginId,
+              kinds: source.entityKinds,
+            },
+            observations: asked.value,
+          }
+        : undefined,
+    );
 
   return {
     /**
@@ -434,6 +498,62 @@ const make = Effect.gen(function* () {
       }),
 
     /**
+     * Reads again the refs and branches of `request` through the lookups of
+     * the active plugins that offer `refreshRefs` or `refreshBranches`, and
+     * returns what each Connection read, for the caller to store. Which
+     * Connections read what is said on `RefreshRequest`. Each Connection gets
+     * at most one call for its refs and one for its branches, all at once,
+     * each with 15 seconds. A ref no kind of such a plugin owns is not read.
+     *
+     * Never fails: a Connection that failed or timed out is left out of the
+     * answer and logged, so one broken account never hides what another read.
+     */
+    refresh: (request: RefreshRequest): Effect.Effect<ReadonlyArray<RefreshedObservations>> =>
+      Effect.gen(function* () {
+        const calls: Array<Effect.Effect<RefreshedObservations | undefined>> = [];
+        for (const source of yield* host.listActiveEventSources()) {
+          const refreshRefs = source.entityLookup?.refreshRefs;
+          const refreshBranches = source.entityLookup?.refreshBranches;
+          if (refreshRefs === undefined && refreshBranches === undefined) continue;
+          const eligible = yield* listEligibleConnections(source);
+          const refsByConnection = new Map<string, Array<string>>();
+          if (refreshRefs !== undefined) {
+            for (const { ref, observedBy } of request.refs) {
+              if (!source.entityKinds.some(({ refPrefix }) => ref.startsWith(refPrefix))) continue;
+              const observers = eligible.filter(({ id }) => observedBy.includes(id));
+              const readers =
+                observers.length > 0 ? observers : eligible.slice(0, MAX_RESOLVE_CONNECTIONS);
+              for (const { id } of readers) {
+                refsByConnection.set(id, [...(refsByConnection.get(id) ?? []), ref]);
+              }
+            }
+          }
+          for (const connection of eligible) {
+            const refs = refsByConnection.get(connection.id) ?? [];
+            if (refreshRefs !== undefined && refs.length > 0) {
+              calls.push(
+                askRefresh(source, connection, (ingestConnection, context) =>
+                  refreshRefs(ingestConnection, context, refs),
+                ),
+              );
+            }
+            const branches = request.branches.flatMap(({ remote, branch, connectionId }) =>
+              connectionId === null || connectionId === connection.id ? [{ remote, branch }] : [],
+            );
+            if (refreshBranches !== undefined && branches.length > 0) {
+              calls.push(
+                askRefresh(source, connection, (ingestConnection, context) =>
+                  refreshBranches(ingestConnection, context, branches),
+                ),
+              );
+            }
+          }
+        }
+        const answers = yield* Effect.all(calls, { concurrency: "unbounded" });
+        return answers.filter((answer) => answer !== undefined);
+      }),
+
+    /**
      * Reads the thing `target` names through the eligible Connections of the
      * plugin `pluginId`, at most 8, oldest first, and returns one answer for
      * all of them. `target` is a recognition as `recognize` returned it, with
@@ -498,7 +618,10 @@ const make = Effect.gen(function* () {
   };
 });
 
-/** Reads and searches the things plugins can find at their source, for the Add button on Work. */
+/**
+ * Reads and searches the things plugins can find at their source, for the Add
+ * button on Work, and reads again the things on a screen the user looks at.
+ */
 export class EntityLookups extends Context.Service<EntityLookups, Effect.Success<typeof make>>()(
   "hercule/controller/plugins/EntityLookups",
 ) {}

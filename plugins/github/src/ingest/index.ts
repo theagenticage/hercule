@@ -6,7 +6,8 @@
  * or a newly linked repository is used from the next poll on. The handle
  * keeps two things in memory between polls: the details the `entities` feed
  * reported last (`EntityDetailCache`), and what GitHub said about the
- * Connection's rate limits (`GithubRateLimiter`), which all four feeds share.
+ * Connection's rate limits (`GithubRateLimiter`), which all four feeds and the
+ * Connection's entity lookup share.
  */
 import { Clock, Effect, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -21,7 +22,13 @@ import {
 import { readToken } from "../api";
 import { DEFAULT_CHECKS_WINDOW_DAYS, GithubConnectionConfig } from "../connection-type";
 import type { GithubIdentity } from "../identity";
-import { GithubRateLimiter, makeGithubRateLimiter, type GithubBucket } from "../rate-limit";
+import {
+  forgetConnectionRateLimiter,
+  GithubRateLimiter,
+  makeGithubRateLimiter,
+  readConnectionRateLimiter,
+  type GithubBucket,
+} from "../rate-limit";
 import { readWatchList } from "../watch-list";
 import { pollChecks } from "./checks";
 import { makeEntityDetailCache, pollEntities, type EntityDetailCache } from "./entities";
@@ -56,11 +63,13 @@ export interface GithubIngestMemory {
   readonly rateLimiter: ReturnType<typeof makeGithubRateLimiter>;
 }
 
-/** Creates the memory of a newly opened ingest handle: empty. */
-export const makeGithubIngestMemory = (): GithubIngestMemory => ({
-  entityDetails: makeEntityDetailCache(),
-  rateLimiter: makeGithubRateLimiter(),
-});
+/**
+ * Creates the memory of a newly opened ingest handle: no details, and
+ * `rateLimiter`, an empty governor unless one is given.
+ */
+export const makeGithubIngestMemory = (
+  rateLimiter: ReturnType<typeof makeGithubRateLimiter> = makeGithubRateLimiter(),
+): GithubIngestMemory => ({ entityDetails: makeEntityDetailCache(), rateLimiter });
 
 /**
  * Polls one feed once, with the Connection's token, config and GitHub
@@ -187,7 +196,7 @@ export const openGithubIngest: EventSourceContribution["open"] = (connection, co
       ),
     ),
     (config) => {
-      const memory = makeGithubIngestMemory();
+      const memory = makeGithubIngestMemory(readConnectionRateLimiter(connection.id));
       return {
         // The host polls only the feeds the event source declares, which are
         // the keys of `FEED_POLLS`. The Connection's account is the user:
@@ -200,7 +209,7 @@ export const openGithubIngest: EventSourceContribution["open"] = (connection, co
             { accountId: connection.accountId, login: connection.displayName },
             memory,
           ).pipe(Effect.provide(FetchHttpClient.layer)),
-        close: Effect.void,
+        close: Effect.sync(() => forgetConnectionRateLimiter(connection.id)),
       };
     },
   );

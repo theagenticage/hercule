@@ -1,6 +1,7 @@
 package dev.hercule.android.controller
 
 import dev.hercule.android.wire.ApiErrorCode
+import dev.hercule.android.wire.AttentionTarget
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -88,6 +89,19 @@ class ControllerApiTest {
         assertEquals("conv 1", url.queryParameter("conversationId"))
         assertEquals(listOf("createdAt:desc"), url.queryParameterValues("sort"))
         assertEquals("1", url.queryParameter("limit"))
+    }
+
+    @Test
+    fun `reportAttention posts the target with the bearer token`() = runTest {
+        enqueueJson("{}")
+
+        buildApi().reportAttention(AttentionTarget("thread", "s1"))
+
+        val request = takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/external-entities/attention", request.target)
+        assertEquals("Bearer key-1", request.headers["Authorization"])
+        assertEquals("""{"target":{"kind":"thread","id":"s1"}}""", request.body?.utf8())
     }
 
     @Test

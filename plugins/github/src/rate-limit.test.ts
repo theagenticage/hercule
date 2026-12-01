@@ -5,7 +5,12 @@
  */
 import { describe, expect, it } from "vitest";
 import type { GithubResponse } from "./api";
-import { classifyGithubBucket, makeGithubRateLimiter } from "./rate-limit";
+import {
+  classifyGithubBucket,
+  forgetConnectionRateLimiter,
+  makeGithubRateLimiter,
+  readConnectionRateLimiter,
+} from "./rate-limit";
 
 const NOW = Date.parse("2026-11-02T09:00:00Z");
 /** The end of the current window: an hour from now, in seconds since the epoch. */
@@ -233,5 +238,21 @@ describe("how the governor slows background feeds down", () => {
     );
 
     expect(limiter.computePaceDelaySeconds(["graphql"], 60, NOW)).toBe(300);
+  });
+});
+
+describe("the governor of each Connection", () => {
+  it("is one governor per Connection until its ingest handle forgets it", () => {
+    const first = readConnectionRateLimiter("governor-a");
+    first.recordResponse("/graphql", counted(0), NOW);
+
+    const again = readConnectionRateLimiter("governor-a");
+    const other = readConnectionRateLimiter("governor-b");
+    forgetConnectionRateLimiter("governor-a");
+    const afresh = readConnectionRateLimiter("governor-a");
+
+    expect(again).toBe(first);
+    expect(other.checkBudget("/graphql", "interactive", NOW)).toBeUndefined();
+    expect(afresh.checkBudget("/graphql", "interactive", NOW)).toBeUndefined();
   });
 });

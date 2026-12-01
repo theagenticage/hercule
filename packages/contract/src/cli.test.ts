@@ -90,6 +90,7 @@ const HIDDEN = [
   "externalEntity.readCards",
   "externalEntity.undoTakeOn",
   "externalEntity.undoTakeOnTogether",
+  "externalEntity.reportAttention",
   "mcpServer.finishSignIn",
 ];
 

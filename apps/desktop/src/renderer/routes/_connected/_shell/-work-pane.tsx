@@ -22,6 +22,7 @@ import {
 } from "../../../app/pending-intents";
 import { controllerQuery, pluginsQuery } from "../../../app/queries";
 import { useWindowVisible } from "../../../app/window-visibility";
+import { useEntityAttention } from "../../../app/entity-attention";
 import { LinkSearch, OpeningSheet, type SheetPlaces } from "../../../screens/desk";
 import { markCardDent, readSheetOrigin } from "../../../screens/work/pane-anchor";
 import { computeTaskPaneRect } from "../../../screens/work/task-pane-rect";
@@ -257,6 +258,9 @@ function PresentedTask({
   const queryClient = useQueryClient();
   const isVisible = useWindowVisible();
   const detail = useQuery({ ...taskDetailQuery(client, presentedId), enabled: isVisible });
+  // The things the Task links are read again at their source while its sheet is open, even when the
+  // Task is finished, and not while the sheet closes.
+  useEntityAttention(client, isWanted ? { kind: "task", id: presentedId } : null);
   const { data: plugins } = useSuspenseQuery(pluginsQuery(client));
   const controller = useQuery(controllerQuery(client));
   // Gated on the window being visible like the Work screen's own read of the list, so a push

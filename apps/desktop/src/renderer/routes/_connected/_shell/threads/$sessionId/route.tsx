@@ -6,6 +6,7 @@ import { useSubagentsLive } from "../../../../../app/live";
 import { ensureThreadData, showThreadCopy, transcriptQuery } from "../../../../../app/queries";
 import { useKeepRequestDrafts } from "../../../../../app/request-drafts";
 import { useKeepThreadCopy } from "../../../../../app/keep-thread-copy";
+import { useEntityAttention } from "../../../../../app/entity-attention";
 import { useSidePaneLayout } from "../../../../../screens/subagents/use-side-pane";
 import { ThreadNotFound } from "../../../../../screens/thread/not-found";
 import { ThreadOpening } from "../../../../../screens/thread/opening";
@@ -92,6 +93,10 @@ function ThreadPending(): JSX.Element {
  * It also keeps the thread's saved copy: it saves the copy when the page
  * closes and when a turn ends (see `useKeepThreadCopy`).
  *
+ * While the window can be seen, it reports attention to the thread, so the
+ * things its Task links and the pull requests of its branches are read again
+ * at their source, even when the thread is archived (see `useEntityAttention`).
+ *
  * The `subagent` topic is subscribed here, while a thread is open, because
  * only a thread's pages show subagents (spec 17 §What subagents cost); the
  * Office's drawer subscribes it the same way while it shows a thread. The
@@ -106,6 +111,7 @@ function ThreadLayout(): JSX.Element {
   useSubagentsLive(controller.live, queryClient, sessionId);
   useKeepRequestDrafts(sessionId);
   useKeepThreadCopy(controller, queryClient, sessionId);
+  useEntityAttention(controller.client, { kind: "thread", id: sessionId });
   const { layout } = useSidePaneLayout(sessionId);
   // The subagent whose page is open, so the side pane can mark its row.
   const subagentId = useMatch({

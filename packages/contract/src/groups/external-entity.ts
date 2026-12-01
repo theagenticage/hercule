@@ -1205,6 +1205,30 @@ export const InboxMove = Schema.Struct({
 
 export type InboxMove = Schema.Schema.Type<typeof InboxMove>;
 
+/**
+ * What a screen the user is looking at shows: one External Entity, one Task
+ * or one Thread, by its id. A Task may be finished and a Thread archived.
+ */
+export const AttentionTarget = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("entity"), id: Id }),
+  Schema.Struct({ kind: Schema.Literal("task"), id: Id }),
+  Schema.Struct({ kind: Schema.Literal("thread"), id: Id }),
+]);
+
+export type AttentionTarget = Schema.Schema.Type<typeof AttentionTarget>;
+
+/** The input of `reportAttention`. */
+export const EntityAttentionInput = Schema.Struct({ target: AttentionTarget });
+
+export type EntityAttentionInput = Schema.Schema.Type<typeof EntityAttentionInput>;
+
+/**
+ * How often a client reports attention again while the screen stays in view,
+ * in milliseconds. The controller reads a thing again at most every 30
+ * seconds, so a report every 45 seconds keeps it fresh without waste.
+ */
+export const ATTENTION_RENEW_INTERVAL_MS = 45_000;
+
 /** The input of `matchProject`: the things the user is about to start a thread on. */
 export const EntityProjectMatchInput = Schema.Struct({
   ids: atMost(Id, MAX_THREAD_THINGS).check(Schema.isMinLength(1)),
@@ -1881,6 +1905,22 @@ export const externalEntity = HttpApiGroup.make("externalEntity")
       payload: EntityLinkInput,
       success: EntityUnlinkResult,
       error: [Unauthenticated, Forbidden, Validation, InvalidState, Internal],
+    }),
+    /**
+     * Says the user is looking at a screen of one External Entity, Task or
+     * Thread now. The controller reads the things on it again at their source
+     * in the background, and the changes reach the screen live: the things
+     * it links, and the pull requests of its Threads' branches. A finished
+     * Task and an archived Thread are read too, which background polls skip.
+     * A thing read less than 30 seconds ago is not read again. Answers at
+     * once, before anything is read. An unknown id reads nothing and is not
+     * an error. A client reports again every `ATTENTION_RENEW_INTERVAL_MS`
+     * while the screen is in view, and stops when it is not. User only.
+     */
+    HttpApiEndpoint.post("reportAttention", "/external-entities/attention", {
+      payload: EntityAttentionInput,
+      success: Schema.Struct({}),
+      error: [Unauthenticated, Forbidden, Validation, Internal],
     }),
   )
   .middleware(Authenticated);

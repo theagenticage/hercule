@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -291,6 +292,11 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 ShowCallFailures(viewModel.calls)
                 MarkOnScreen(graph, ThreadAlertKey(destination.sessionId))
+                // While the thread is in front, the things on it are read again at their source.
+                LifecycleResumeEffect(viewModel) {
+                    val reports = viewModel.startAttentionReports()
+                    onPauseOrDispose { reports.cancel() }
+                }
                 // Read once, when the thread opens: while the thread closes, it is no longer on the
                 // stack, and its back button must not change. An alert opens a thread over the Office.
                 val backLabel = remember {
