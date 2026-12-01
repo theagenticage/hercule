@@ -62,8 +62,10 @@ export interface PiRpc {
   ) => Effect.Effect<Record<string, unknown>, PiRpcFailure>;
   /**
    * Reads pi's stdout until it closes or cannot be read. No response reaches
-   * `send` until this is running. When the output cannot be read, for example
-   * because a line is too long, pi is stopped and `onReadError` gets the cause.
+   * `send` until this is running. When the stream fails, for example because
+   * a line is too long, pi is stopped and `onReadError` gets the cause. A line
+   * that was read but cannot be handled is no read failure: `onWarning` gets
+   * the cause and the next line is read.
    */
   readonly pump: Effect.Effect<void>;
 }
@@ -121,22 +123,32 @@ const buildPiRpcFailure = (_tag: PiRpcFailure["_tag"], message: string): PiRpcFa
   message,
 });
 
-export const makeRpc = (
-  child: PiChild,
+/** What `makeRpc` calls when pi writes something other than a response. */
+export interface PiRpcHandlers {
   /**
    * Called with each line that is not a response to a command, together with
    * the parsed JSON. Passing the parsed value saves the caller from parsing
    * every line a second time, and a turn has thousands of lines. For a line
    * that is not JSON, `frame` is undefined.
    */
-  onLine: (line: string, frame: unknown) => void,
+  readonly onLine: (line: string, frame: unknown) => void;
   /**
-   * Called once when pi's output cannot be read or handled, with the cause in
-   * text for the user. pi is stopped right after, because a session that goes
-   * on without its output would hang.
+   * Called with the cause, in text for the user, each time `onLine` throws
+   * for a line. The line is lost and the next one is read: one frame this
+   * build cannot handle must not end a session whose pipe is fine.
    */
-  onReadError: (message: string) => void = () => undefined,
-): PiRpc => {
+  readonly onWarning: (message: string) => void;
+  /**
+   * Called once when the stream of pi's output fails, for example because a
+   * line is too long, with the cause in text for the user. pi is stopped right after,
+   * because a session that goes on without its output would hang. A fault of
+   * this build while handling one line is not a read error: it goes to
+   * `onWarning`.
+   */
+  readonly onReadError: (message: string) => void;
+}
+
+export const makeRpc = (child: PiChild, handlers: PiRpcHandlers): PiRpc => {
   const pending = new Map<string, Deferred.Deferred<Record<string, unknown>, PiRpcFailure>>();
   let next = 1;
   let gone = false;
@@ -166,7 +178,7 @@ export const makeRpc = (
     try {
       frame = JSON.parse(line);
     } catch {
-      onLine(line, undefined);
+      handlers.onLine(line, undefined);
       return;
     }
     // Only an object can be a response. Any other JSON, `null` included, goes
@@ -176,7 +188,7 @@ export const makeRpc = (
       frame === null ||
       (frame as Record<string, unknown>)["type"] !== "response"
     ) {
-      onLine(line, frame);
+      handlers.onLine(line, frame);
       return;
     }
     settle(frame as Record<string, unknown>);
@@ -184,7 +196,7 @@ export const makeRpc = (
 
   /** Reports why pi's output stopped being read and stops pi, which nobody reads any more. */
   const failReading = (message: string): void => {
-    onReadError(message);
+    handlers.onReadError(message);
     Effect.runFork(stopChild(child));
   };
 
@@ -243,10 +255,12 @@ export const makeRpc = (
           try {
             deliver(next.value);
           } catch (error) {
-            // A reader that stopped at a throw would leave pi running with
-            // nobody reading it, as a read failure does.
-            failReading(`pi sent a line this build could not handle: ${describeError(error)}`);
-            break;
+            // Like a line that is not JSON, one line this build cannot handle
+            // must not stop pi: the pipe is fine, and the lines after it may
+            // be the ones that matter.
+            handlers.onWarning(
+              `pi sent a line this build could not handle: ${describeError(error)}`,
+            );
           }
         }
         if (signal.aborted) return;
