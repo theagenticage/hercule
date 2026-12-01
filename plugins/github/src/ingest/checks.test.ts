@@ -1,13 +1,13 @@
 /**
  * Tests the checks feed against a stub GitHub that serves one repository's
- * open pull requests and the check suites on their head commits. The feed
- * compares GitHub's times with the clock, so the stub's times are set
- * relative to now.
+ * open pull requests over REST, the rollups of their head commits over
+ * GraphQL, and the check runs of a commit over REST. The feed compares
+ * GitHub's times with the clock, so the stub's times are set relative to now.
  */
-import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
+import { readJsonBody } from "../actions/testing";
 import {
   buildIngestHarness,
   readStubRequestTarget,
@@ -18,37 +18,45 @@ import {
   answerUserRequests,
   isUserRequest,
 } from "../testing";
-import type { GithubCheckSuite } from "../github-objects";
-import { pollChecks, rollUpConclusion } from "./checks";
+import { pollChecks, rollUpVerdict } from "./checks";
 
 const REPO = "octocat/hello-world";
+const OTHER_REPO = "other/repo";
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** The id of each app's check suite. Running a check again keeps its suite, and so its id. */
-const SUITE_IDS: Readonly<Record<string, number>> = {
-  "GitHub Actions": 1,
-  Codecov: 2,
-  Dependabot: 3,
-};
 
 /** Returns the ISO 8601 time `offsetMs` from now. */
 const fromNow = (offsetMs: number): string => new Date(Date.now() + offsetMs).toISOString();
 
-/** Builds a check suite of `app` with this status and conclusion. */
-const buildSuite = (
-  app: string,
-  status: string,
-  conclusion: string | null,
-  updatedAt = fromNow(60_000),
-  runs = 1,
-): GithubCheckSuite => ({
-  id: SUITE_IDS[app] ?? 99,
-  status,
-  conclusion,
-  updated_at: updatedAt,
-  latest_check_runs_count: runs,
-  app: { name: app, slug: app.toLowerCase().replaceAll(" ", "-") },
-});
+/** How many check runs, or commit statuses, are in each state, such as `{ SUCCESS: 3 }`. */
+type Counts = Readonly<Record<string, number>>;
+
+/** A commit's `statusCheckRollup`, as GitHub's GraphQL API returns it. */
+type Rollup = ReturnType<typeof buildRollup>;
+
+/** The check run states that are not finished, and the failed ones, as GitHub names them. */
+const ACTIVE = new Set(["QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "EXPECTED"]);
+const FAILED = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ERROR"]);
+
+/** Builds a rollup with these check runs and commit statuses, its state worked out as GitHub does. */
+const buildRollup = (runs: Counts, statuses: Counts = {}) => {
+  const states = [...Object.keys(runs), ...Object.keys(statuses)];
+  const toList = (counts: Counts) =>
+    Object.entries(counts).map(([state, count]) => ({ state, count }));
+  const sum = (counts: Counts) => Object.values(counts).reduce((total, count) => total + count, 0);
+  return {
+    state: states.some((state) => ACTIVE.has(state))
+      ? "PENDING"
+      : states.some((state) => FAILED.has(state))
+        ? "FAILURE"
+        : "SUCCESS",
+    contexts: {
+      checkRunCount: sum(runs),
+      checkRunCountsByState: toList(runs),
+      statusContextCount: sum(statuses),
+      statusContextCountsByState: toList(statuses),
+    },
+  };
+};
 
 /** One open pull request in the stub repository. */
 interface StubPull {
@@ -58,6 +66,8 @@ interface StubPull {
   updatedAt: string;
   /** The login of the pull request's author; "mona" when absent. */
   author?: string;
+  /** The state GitHub's GraphQL API gives it; "OPEN" when absent. */
+  state?: string;
 }
 
 /** Builds a check run named `name` in the shape `GET .../check-runs` lists it. */
@@ -71,33 +81,92 @@ const buildCheckRun = (name: string, conclusion: string | null, id = 1) => ({
   output: { title: null, summary: null, text: null, annotations_count: 0 },
 });
 
-/** The stub repository: its open pull requests and the check suites on each commit. */
+/** The stub repository: its open pull requests and the checks on each commit. */
 interface StubRepository {
-  /** The latest check runs of each commit, as `GET .../check-runs?filter=latest` lists them. */
-  checkRuns: Record<string, Array<ReturnType<typeof buildCheckRun>>>;
-  /** When set, the check-runs request fails with this status. */
-  checkRunsFailure?: number;
   /** The open pull requests, most recently updated first, as GitHub sorts them. */
   pulls: Array<StubPull>;
   /** How many pull requests one page of the listing holds; GitHub's is 100. */
   pullsPerPage: number;
-  suites: Record<string, Array<GithubCheckSuite>>;
-  /** How many check suites one page holds; GitHub's is 100. */
-  suitesPerPage: number;
   /** The ETag of the pull request listing; a test changes it whenever it changes the pull requests. */
   pullsEtag: string;
+  /** The rollup of each commit; a commit not here has none. */
+  rollups: Record<string, Rollup | null>;
+  /** The latest check runs of each commit, as `GET .../check-runs?filter=latest` lists them. */
+  checkRuns: Record<string, Array<ReturnType<typeof buildCheckRun>>>;
+  /** When set, the check-runs request fails with this status. */
+  checkRunsFailure?: number;
 }
 
+interface GraphqlBody {
+  readonly query: string;
+  readonly variables: Record<string, string | number | null>;
+}
+
+/** Returns the GraphQL query and variables a request carried. */
+const readGraphqlBody = (request: HttpClientRequest.HttpClientRequest): GraphqlBody =>
+  readJsonBody(request) as GraphqlBody;
+
+/** Returns how many aliased commits or pull requests a GraphQL request asked about. */
+const countAliases = (request: HttpClientRequest.HttpClientRequest): number =>
+  Object.keys(readGraphqlBody(request).variables).filter((name) => /^(s|i)\d+$/.test(name)).length;
+
 /**
- * Answers a request the way GitHub would for `repository`, named `repo`.
- * Each page of a commit's suites is tagged by its own content, as GitHub
- * tags each page, so a change on a later page leaves the first page's tag
- * the same.
+ * Answers a GraphQL request the way GitHub would for `repository`, named
+ * `repo`: the rollups of commits by SHA, or pull requests by number with
+ * their head commit's rollup.
  */
+const answerGraphql = (
+  repository: StubRepository,
+  repo: string,
+  { variables }: GraphqlBody,
+): StubResponse => {
+  if (variables["owner"] !== undefined) {
+    const commits = Object.entries(variables)
+      .filter(([name]) => /^s\d+$/.test(name))
+      .map(([name, sha]): [string, object] => [
+        `c${name.slice(1)}`,
+        { statusCheckRollup: repository.rollups[String(sha)] ?? null },
+      ]);
+    return { status: 200, body: { data: { repository: Object.fromEntries(commits) } } };
+  }
+  const pulls = Object.entries(variables)
+    .filter(([name]) => /^i\d+$/.test(name))
+    .map(([name, number]): [string, object | null] => {
+      const index = name.slice(1);
+      const named = `${String(variables[`o${index}`])}/${String(variables[`n${index}`])}`;
+      const pull = repository.pulls.find((candidate) => candidate.number === number);
+      if (named !== repo || pull === undefined) return [`p${index}`, null];
+      return [
+        `p${index}`,
+        {
+          pullRequest: {
+            state: pull.state ?? "OPEN",
+            title: pull.title,
+            updatedAt: pull.updatedAt,
+            headRefOid: pull.sha,
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: pull.sha,
+                    statusCheckRollup: repository.rollups[pull.sha] ?? null,
+                  },
+                },
+              ],
+            },
+          },
+        },
+      ];
+    });
+  return { status: 200, body: { data: Object.fromEntries(pulls) } };
+};
+
+/** Answers a request the way GitHub would for `repository`, named `repo`. */
 const answerFrom =
   (repository: StubRepository, repo: string = REPO) =>
   (request: HttpClientRequest.HttpClientRequest): StubResponse => {
     const { path, query } = readStubRequestTarget(request);
+    if (path === "/graphql") return answerGraphql(repository, repo, readGraphqlBody(request));
     if (path === `/repos/${repo}/pulls`) {
       if (request.headers["if-none-match"] === repository.pullsEtag) return { status: 304 };
       const page = Number(query["page"] ?? "1");
@@ -127,27 +196,6 @@ const answerFrom =
       const listed = repository.checkRuns[runs[1]!] ?? [];
       return { status: 200, body: { total_count: listed.length, check_runs: listed } };
     }
-    const commit = /\/commits\/([^/]+)\/check-suites$/.exec(path);
-    if (commit) {
-      const suites = repository.suites[commit[1]!] ?? [];
-      const page = Number(query["page"] ?? "1");
-      const size = repository.suitesPerPage;
-      const body = {
-        total_count: suites.length,
-        check_suites: suites.slice((page - 1) * size, page * size),
-      };
-      const etag = `"${createHash("sha256").update(JSON.stringify(body)).digest("hex")}"`;
-      if (request.headers["if-none-match"] === etag) return { status: 304 };
-      const next = `https://api.github.com${path}?page=${String(page + 1)}`;
-      return {
-        status: 200,
-        headers: {
-          etag,
-          ...(suites.length > page * size ? { link: `<${next}>; rel="next"` } : {}),
-        },
-        body,
-      };
-    }
     return { status: 404, body: { message: "Not Found" } };
   };
 
@@ -155,13 +203,12 @@ const answerFrom =
 const buildRepository = (): StubRepository => ({
   pulls: [{ number: 7, title: "Add a feature", sha: "sha-a", updatedAt: fromNow(-3_600_000) }],
   pullsPerPage: 100,
-  suites: { "sha-a": [buildSuite("GitHub Actions", "in_progress", null)] },
-  checkRuns: {},
-  suitesPerPage: 100,
   pullsEtag: '"p1"',
+  rollups: { "sha-a": buildRollup({ IN_PROGRESS: 1 }) },
+  checkRuns: {},
 });
 
-/** Polls the feed once, against `repository`, and returns the paths of the requests sent. */
+/** Polls the feed once, with `repo` on the watch list, and returns the requests sent about repositories. */
 const poll = async (
   harness: IngestHarness,
   repository: StubRepository,
@@ -174,10 +221,19 @@ const poll = async (
       Effect.provide(stub.layer),
     ),
   );
-  return stub.requests
-    .filter((request) => !isUserRequest(request))
-    .map((request) => readStubRequestTarget(request).path);
+  return stub.requests.filter((request) => !isUserRequest(request));
 };
+
+/** Polls the feed once and returns the paths of the requests sent about repositories. */
+const pollPaths = async (
+  harness: IngestHarness,
+  repository: StubRepository,
+  windowDays = 7,
+  repo = REPO,
+) =>
+  (await poll(harness, repository, windowDays, repo)).map(
+    (request) => readStubRequestTarget(request).path,
+  );
 
 /** Returns a harness whose feed has baselined the repository. */
 const baseline = async (repository: StubRepository, repo = REPO): Promise<IngestHarness> => {
@@ -190,39 +246,69 @@ const baseline = async (repository: StubRepository, repo = REPO): Promise<Ingest
 const listConclusions = (harness: IngestHarness) =>
   harness.events.map((event) => (event.payload as { conclusion: string }).conclusion);
 
+/**
+ * Polls the user's own open pull requests outside an empty watch list: the
+ * search finds every pull request of `repository`, which is `other/repo`.
+ * Returns the requests sent, the search's aside.
+ */
+const pollOwn = async (harness: IngestHarness, repository: StubRepository) => {
+  const stub = stubGithub((request) => {
+    if (readStubRequestTarget(request).path !== "/search/issues") {
+      return answerFrom(repository, OTHER_REPO)(request);
+    }
+    const items = repository.pulls.map((pull) => ({
+      number: pull.number,
+      title: pull.title,
+      repository_url: `https://api.github.com/repos/${OTHER_REPO}`,
+      updated_at: pull.updatedAt,
+    }));
+    return { status: 200, body: { total_count: items.length, items } };
+  });
+  await Effect.runPromise(
+    pollChecks("token", harness.context, [], 7, TEST_IDENTITY).pipe(Effect.provide(stub.layer)),
+  );
+  return stub.requests.filter((request) => !isUserRequest(request));
+};
+
 describe("the checks feed", () => {
-  it("sends no request and emits nothing on a repository's first poll", async () => {
+  it("records the verdicts it finds on a repository's first poll, and emits nothing", async () => {
+    const repository = buildRepository();
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
     const harness = buildIngestHarness();
 
-    const requests = await poll(harness, buildRepository());
+    const paths = await pollPaths(harness, repository);
 
-    expect(requests).toEqual([]);
+    // A failure that is not emitted needs no check-run names.
+    expect(paths).toEqual([`/repos/${REPO}/pulls`, "/graphql"]);
     expect(harness.events).toEqual([]);
-    expect(harness.state.get(`checks/${REPO}`)).toMatchObject({ pullRequests: [], heads: {} });
+    expect(harness.state.get(`checks/${REPO}`)).toMatchObject({
+      rollupVersion: 2,
+      heads: { "sha-a": { verdict: expect.stringMatching(/^rollup:[0-9a-f]{8}$/) as unknown } },
+    });
+
+    await poll(harness, repository);
+
+    expect(harness.events).toEqual([]);
   });
 
-  it("emits one rolled-up event when every suite on the head commit has completed", async () => {
+  it("emits one rolled-up event when every check on the head commit has finished", async () => {
     const repository = buildRepository();
     const harness = await baseline(repository);
-    await poll(harness, repository);
-    expect(harness.events).toEqual([]);
-    repository.suites["sha-a"] = [
-      buildSuite("GitHub Actions", "completed", "success"),
-      buildSuite("Codecov", "completed", "neutral"),
-      // An app that never ran on this commit: it stays queued and does not count.
-      buildSuite("Dependabot", "queued", null, fromNow(0), 0),
-    ];
+    repository.rollups["sha-a"] = buildRollup(
+      { SUCCESS: 3, NEUTRAL: 1, SKIPPED: 2 },
+      { SUCCESS: 1 },
+    );
 
-    const requests = await poll(harness, repository);
+    const paths = await pollPaths(harness, repository);
 
     expect(harness.events).toHaveLength(1);
     const event = harness.events[0]!;
     expect(event.kind).toBe("github.pr.checks-completed");
     expect(event.dedupKey).toMatch(
-      /^pr\.checks-completed:octocat\/hello-world#7:sha-a:[0-9a-f]{8}$/,
+      /^pr\.checks-completed:octocat\/hello-world#7:sha-a:rollup:[0-9a-f]{8}$/,
     );
+    expect(Date.parse(event.occurredAt)).toBeGreaterThan(Date.now() - 60_000);
     expect(event.refs).toEqual([`github:pr:${REPO}#7`, `github:repo:${REPO}`]);
-    expect(event.url).toBe(`https://github.com/${REPO}/pull/7`);
     expect(event.payload).toEqual({
       subject: {
         repo: REPO,
@@ -233,50 +319,78 @@ describe("the checks feed", () => {
         url: `https://github.com/${REPO}/pull/7`,
       },
       conclusion: "success",
-      suites: [
-        { name: "GitHub Actions", conclusion: "success" },
-        { name: "Codecov", conclusion: "neutral" },
-      ],
+      suites: [],
       headSha: "sha-a",
       failedChecks: [],
       onYourPullRequest: false,
     });
     // A passing verdict needs no check-run names, so none are requested.
-    expect(requests.some((path) => path.endsWith("/check-runs"))).toBe(false);
+    expect(paths).toEqual([`/repos/${REPO}/pulls`, "/graphql"]);
   });
 
-  it("emits one event, within the host's size limits, when a commit has 100 large check suites", async () => {
+  it.each([
+    { what: "a queued check run", runs: { QUEUED: 1 }, statuses: {} },
+    { what: "a check run in progress", runs: { IN_PROGRESS: 1 }, statuses: {} },
+    { what: "a waiting check run", runs: { WAITING: 1 }, statuses: {} },
+    { what: "a pending check run", runs: { PENDING: 1 }, statuses: {} },
+    { what: "a pending commit status", runs: {}, statuses: { PENDING: 1 } },
+    { what: "an expected commit status", runs: {}, statuses: { EXPECTED: 1 } },
+  ])("waits while $what has not finished", async ({ runs, statuses }) => {
     const repository = buildRepository();
     const harness = await baseline(repository);
-    // GitHub sends each suite with its repository nested in it, about 9 KB as JSON.
-    const repositoryFacts = {
-      description: "y".repeat(1500),
-      urls: Array.from(
-        { length: 150 },
-        (_, index) => `https://api.github.com/repos/${REPO}/${String(index)}`,
-      ),
-    };
-    repository.suites["sha-a"] = Array.from(
-      { length: 100 },
-      (_, index) =>
-        ({
-          ...buildSuite("GitHub Actions", "completed", "success"),
-          id: index + 1,
-          repository: repositoryFacts,
-        }) as GithubCheckSuite,
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 5, FAILURE: 1, ...runs }, statuses);
+    repository.checkRuns["sha-a"] = [buildCheckRun("test", "failure")];
+
+    const paths = await pollPaths(harness, repository);
+
+    expect(harness.events).toEqual([]);
+    expect(paths.some((path) => path.endsWith("/check-runs"))).toBe(false);
+  });
+
+  it("emits nothing for a commit with no checks", async () => {
+    const repository = buildRepository();
+    repository.rollups = {};
+    const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup({});
+
+    await poll(harness, repository);
+
+    expect(harness.events).toEqual([]);
+  });
+
+  it("reports a commit with hundreds of check runs from every one of them", async () => {
+    const repository = buildRepository();
+    const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 450 });
+    await poll(harness, repository);
+    // One of 451 runs fails, far past the 300 suites the REST listing read.
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 450, FAILURE: 1 });
+    repository.checkRuns["sha-a"] = [buildCheckRun("slow-test", "failure")];
+
+    await poll(harness, repository);
+
+    expect(listConclusions(harness)).toEqual(["success", "failure"]);
+    expect(harness.events[1]!.payload).toMatchObject({ failedChecks: ["slow-test"] });
+  });
+
+  it("emits one event, within the host's size limits, when a commit has many check states", async () => {
+    const repository = buildRepository();
+    const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup(
+      { SUCCESS: 900, NEUTRAL: 40, SKIPPED: 300 },
+      { SUCCESS: 60 },
     );
 
-    // The harness fails an emit over the host's limit, as the host does, and
-    // that fails the poll.
+    // The harness fails an emit over the host's limit, as the host does.
     await poll(harness, repository);
 
     expect(harness.events).toHaveLength(1);
   });
 
-  it("names the failed check runs, sorted and without duplicates, on a failure verdict", async () => {
+  it("names the failed check runs, sorted and without duplicates, only on a failure it emits", async () => {
     const repository = buildRepository();
     const harness = await baseline(repository);
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "completed", "failure")];
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 2, SUCCESS: 1, TIMED_OUT: 1 });
     repository.checkRuns["sha-a"] = [
       buildCheckRun("test", "failure", 1),
       buildCheckRun("build", "success", 2),
@@ -286,13 +400,8 @@ describe("the checks feed", () => {
       buildCheckRun("docs", "skipped", 6),
       buildCheckRun("e2e", "neutral", 7),
     ];
-    const stub = stubGithub(answerUserRequests(answerFrom(repository)));
 
-    await Effect.runPromise(
-      pollChecks("token", harness.context, [REPO], 7, TEST_IDENTITY).pipe(
-        Effect.provide(stub.layer),
-      ),
-    );
+    const requests = await poll(harness, repository);
 
     expect(harness.events).toHaveLength(1);
     expect(harness.events[0]!.payload).toMatchObject({
@@ -300,7 +409,7 @@ describe("the checks feed", () => {
       headSha: "sha-a",
       failedChecks: ["lint", "test"],
     });
-    const runRequests = stub.requests
+    const runRequests = requests
       .map(readStubRequestTarget)
       .filter((target) => target.path.endsWith("/check-runs"));
     expect(runRequests).toEqual([
@@ -309,13 +418,51 @@ describe("the checks feed", () => {
         query: { filter: "latest", per_page: "100" },
       },
     ]);
+
+    // The same failure again emits nothing, and reads no names.
+    const quiet = await pollPaths(harness, repository);
+
+    expect(quiet).toEqual([`/repos/${REPO}/pulls`, "/graphql"]);
+    expect(harness.events).toHaveLength(1);
+  });
+
+  it("is failure when a commit status errs", async () => {
+    const repository = buildRepository();
+    const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 2 }, { ERROR: 1 });
+
+    await poll(harness, repository);
+
+    expect(listConclusions(harness)).toEqual(["failure"]);
+    expect(harness.events[0]!.payload).toMatchObject({ failedChecks: [] });
+  });
+
+  it("asks for at most ten commits in one request, and the listing's 304 keeps a quiet repository cheap", async () => {
+    const repository = buildRepository();
+    repository.pulls = Array.from({ length: 25 }, (_, index) => ({
+      number: index + 1,
+      title: `Pull ${String(index + 1)}`,
+      sha: `sha-${String(index + 1)}`,
+      updatedAt: fromNow(-3_600_000),
+    }));
+    // Two pull requests on one commit ask for it once.
+    repository.pulls.push({ ...repository.pulls[0]!, number: 26 });
+    const harness = await baseline(repository);
+
+    const requests = await poll(harness, repository);
+
+    expect(requests.map((request) => request.headers["if-none-match"])[0]).toBe('"p1"');
+    const graphql = requests.filter(
+      (request) => readStubRequestTarget(request).path === "/graphql",
+    );
+    expect(graphql.map(countAliases)).toEqual([10, 10, 5]);
   });
 
   it("sets onYourPullRequest when the user wrote the pull request", async () => {
     const repository = buildRepository();
     repository.pulls[0] = { ...repository.pulls[0]!, author: TEST_IDENTITY.login };
     const harness = await baseline(repository);
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "completed", "success")];
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 1 });
 
     await poll(harness, repository);
 
@@ -326,13 +473,12 @@ describe("the checks feed", () => {
     const repository = buildRepository();
     repository.pulls[0] = { ...repository.pulls[0]!, author: TEST_IDENTITY.login };
     const harness = await baseline(repository);
-    await poll(harness, repository);
     // The state an older version stored: the same snapshot, without the field.
     const stored = harness.state.get(`checks/${REPO}`) as {
       pullRequests: Array<Record<string, unknown>>;
     };
     for (const snapshot of stored.pullRequests) delete snapshot["onYourPullRequest"];
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "completed", "failure")];
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
     repository.checkRuns["sha-a"] = [buildCheckRun("test", "failure")];
 
     // The pull request listing is unchanged, so GitHub answers 304.
@@ -342,115 +488,10 @@ describe("the checks feed", () => {
     expect(harness.events[0]!.payload).toMatchObject({ onYourPullRequest: true });
   });
 
-  it("sets onYourPullRequest on the user's own pull request outside the watch list", async () => {
-    const other = "other/repo";
-    const repository = buildRepository();
-    const route = (request: HttpClientRequest.HttpClientRequest): StubResponse => {
-      const { path } = readStubRequestTarget(request);
-      if (path === "/search/issues") {
-        return {
-          status: 200,
-          body: {
-            total_count: 1,
-            items: [
-              {
-                number: 7,
-                title: "Add a feature",
-                repository_url: `https://api.github.com/repos/${other}`,
-                updated_at: fromNow(-3_600_000),
-              },
-            ],
-          },
-        };
-      }
-      if (path === `/repos/${other}/pulls/7`) {
-        const { pulls } = repository;
-        return {
-          status: 200,
-          body: {
-            number: 7,
-            title: "Add a feature",
-            state: "open",
-            user: { login: TEST_IDENTITY.login },
-            head: { sha: pulls[0]!.sha },
-            updated_at: pulls[0]!.updatedAt,
-          },
-        };
-      }
-      return answerFrom(repository, other)(request);
-    };
-    const harness = buildIngestHarness();
-    const pollOwn = async () => {
-      const stub = stubGithub(route);
-      await Effect.runPromise(
-        pollChecks("token", harness.context, [], 7, TEST_IDENTITY).pipe(Effect.provide(stub.layer)),
-      );
-    };
-    await pollOwn();
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "completed", "success")];
-
-    await pollOwn();
-
-    expect(harness.events).toHaveLength(1);
-    expect(harness.events[0]!.payload).toMatchObject({ onYourPullRequest: true });
-  });
-
-  it("checks nothing on an own pull request the search lists as open that GitHub says is closed", async () => {
-    const other = "other/repo";
-    const repository = buildRepository();
-    const route = (request: HttpClientRequest.HttpClientRequest): StubResponse => {
-      const { path } = readStubRequestTarget(request);
-      if (path === "/search/issues") {
-        return {
-          status: 200,
-          body: {
-            total_count: 1,
-            items: [
-              {
-                number: 7,
-                title: "Add a feature",
-                repository_url: `https://api.github.com/repos/${other}`,
-                updated_at: fromNow(-3_600_000),
-              },
-            ],
-          },
-        };
-      }
-      if (path === `/repos/${other}/pulls/7`) {
-        const { pulls } = repository;
-        return {
-          status: 200,
-          body: {
-            number: 7,
-            title: "Add a feature",
-            state: "closed",
-            user: { login: TEST_IDENTITY.login },
-            head: { sha: pulls[0]!.sha },
-            updated_at: pulls[0]!.updatedAt,
-          },
-        };
-      }
-      return answerFrom(repository, other)(request);
-    };
-    const harness = buildIngestHarness();
-    const pollOwn = async () => {
-      const stub = stubGithub(route);
-      await Effect.runPromise(
-        pollChecks("token", harness.context, [], 7, TEST_IDENTITY).pipe(Effect.provide(stub.layer)),
-      );
-    };
-    await pollOwn();
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "completed", "success")];
-
-    await pollOwn();
-
-    expect(harness.events).toEqual([]);
-  });
-
   it("emits nothing when the check runs cannot be read, and tries again at the next poll", async () => {
     const repository = buildRepository();
     const harness = await baseline(repository);
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "completed", "failure")];
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
     repository.checkRuns["sha-a"] = [buildCheckRun("test", "failure")];
     repository.checkRunsFailure = 500;
 
@@ -465,37 +506,33 @@ describe("the checks feed", () => {
     expect(harness.events[0]!.payload).toMatchObject({ failedChecks: ["test"] });
   });
 
-  it("emits once per verdict and head commit, asking again with the commit's ETag", async () => {
+  it("emits once per verdict and head commit", async () => {
     const repository = buildRepository();
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "completed", "failure")];
     const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
     await poll(harness, repository);
-    expect(harness.events).toHaveLength(1);
-
-    const quiet = await poll(harness, repository);
-
-    expect(quiet).toEqual([`/repos/${REPO}/pulls`, `/repos/${REPO}/commits/sha-a/check-suites`]);
+    await poll(harness, repository);
     expect(harness.events).toHaveLength(1);
 
     repository.pulls[0] = { ...repository.pulls[0]!, sha: "sha-b", updatedAt: fromNow(0) };
-    repository.suites["sha-b"] = [buildSuite("GitHub Actions", "completed", "success")];
+    repository.rollups["sha-b"] = buildRollup({ SUCCESS: 1 });
     repository.pullsEtag = '"p2"';
     await poll(harness, repository);
 
-    expect(harness.events.map((event) => event.dedupKey.split(":").at(-2))).toEqual([
-      "sha-a",
+    expect(harness.events.map((event) => event.dedupKey.split(":")[2])).toEqual(["sha-a", "sha-b"]);
+    expect(Object.keys((harness.state.get(`checks/${REPO}`) as { heads: object }).heads)).toEqual([
       "sha-b",
     ]);
   });
 
   it("emits again when a check run again turns a failure into a success", async () => {
     const repository = buildRepository();
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "completed", "failure")];
     const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1, SUCCESS: 2 });
     await poll(harness, repository);
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "in_progress", null)];
+    repository.rollups["sha-a"] = buildRollup({ IN_PROGRESS: 1, SUCCESS: 2 });
     await poll(harness, repository);
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "completed", "success")];
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 3 });
 
     await poll(harness, repository);
 
@@ -504,57 +541,65 @@ describe("the checks feed", () => {
     expect(second!.dedupKey).not.toBe(first!.dedupKey);
   });
 
+  it("emits again when a check run again fails a different number of checks", async () => {
+    const repository = buildRepository();
+    const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 2, SUCCESS: 1 });
+    await poll(harness, repository);
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1, SUCCESS: 2 });
+
+    await poll(harness, repository);
+
+    expect(listConclusions(harness)).toEqual(["failure", "failure"]);
+  });
+
   it("emits nothing more when a check run again fails again", async () => {
     const repository = buildRepository();
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "completed", "failure")];
     const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
     await poll(harness, repository);
-    repository.suites["sha-a"] = [buildSuite("GitHub Actions", "in_progress", null)];
+    repository.rollups["sha-a"] = buildRollup({ IN_PROGRESS: 1 });
     await poll(harness, repository);
-    repository.suites["sha-a"] = [
-      buildSuite("GitHub Actions", "completed", "failure", fromNow(120_000)),
-    ];
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
 
     await poll(harness, repository);
 
     expect(listConclusions(harness)).toEqual(["failure"]);
   });
 
-  it("sends the stored ETags, and reuses the pull requests on a 304", async () => {
+  it("records the verdicts of state an older version stored once, without an event", async () => {
     const repository = buildRepository();
-    const harness = await baseline(repository);
-    await poll(harness, repository);
-    const stub = stubGithub(answerUserRequests(answerFrom(repository)));
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
+    const harness = buildIngestHarness();
+    // What the feed stored when it digested check suites.
+    harness.state.set(`checks/${REPO}`, {
+      watchedSince: fromNow(-DAY_MS),
+      etag: '"p1"',
+      pullRequests: [
+        {
+          number: 7,
+          title: "Add a feature",
+          author: "mona",
+          onYourPullRequest: false,
+          headSha: "sha-a",
+          updatedAt: fromNow(-3_600_000),
+        },
+      ],
+      heads: { "sha-a": { etag: '"s1"', verdict: "0a1b2c3d" } },
+    });
 
-    await Effect.runPromise(
-      pollChecks("token", harness.context, [REPO], 7, TEST_IDENTITY).pipe(
-        Effect.provide(stub.layer),
-      ),
-    );
-
-    const repositoryRequests = stub.requests.filter((request) => !isUserRequest(request));
-    expect(repositoryRequests.map((request) => request.headers["if-none-match"])).toEqual([
-      '"p1"',
-      expect.stringMatching(/^"/),
-    ]);
-    expect(harness.events).toEqual([]);
-  });
-
-  it("records checks that completed before the repository was watched, without an event", async () => {
-    const repository = buildRepository();
-    repository.suites["sha-a"] = [
-      buildSuite("GitHub Actions", "completed", "success", fromNow(-600_000)),
-    ];
-    const harness = await baseline(repository);
-
-    await poll(harness, repository);
     await poll(harness, repository);
 
     expect(harness.events).toEqual([]);
-    const state = harness.state.get(`checks/${REPO}`) as {
-      heads: Record<string, { verdict?: string }>;
-    };
-    expect(state.heads["sha-a"]?.verdict).toMatch(/^[0-9a-f]{8}$/);
+    expect(harness.state.get(`checks/${REPO}`)).toMatchObject({
+      rollupVersion: 2,
+      heads: { "sha-a": { verdict: expect.stringMatching(/^rollup:/) as unknown } },
+    });
+
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 1 });
+    await poll(harness, repository);
+
+    expect(listConclusions(harness)).toEqual(["success"]);
   });
 
   it("asks nothing about a pull request not updated within the window", async () => {
@@ -562,9 +607,9 @@ describe("the checks feed", () => {
     repository.pulls[0] = { ...repository.pulls[0]!, updatedAt: fromNow(-3 * DAY_MS) };
     const harness = await baseline(repository);
 
-    const requests = await poll(harness, repository, 2);
+    const paths = await pollPaths(harness, repository, 2);
 
-    expect(requests).toEqual([`/repos/${REPO}/pulls`]);
+    expect(paths).toEqual([`/repos/${REPO}/pulls`]);
     expect(harness.state.get(`checks/${REPO}`)).toMatchObject({ pullRequests: [] });
   });
 
@@ -577,57 +622,12 @@ describe("the checks feed", () => {
       updatedAt: fromNow(-7_200_000),
     });
     repository.pullsPerPage = 1;
-    repository.suites["sha-c"] = [buildSuite("GitHub Actions", "completed", "success")];
     const harness = await baseline(repository);
+    repository.rollups["sha-c"] = buildRollup({ SUCCESS: 1 });
 
-    const requests = await poll(harness, repository);
-
-    expect(requests).toContain(`/repos/${REPO}/commits/sha-c/check-suites`);
-    expect(listConclusions(harness)).toEqual(["success"]);
-  });
-
-  it("waits for a suite on a later page, and reports once it finishes", async () => {
-    const finished = Array.from({ length: 100 }, (_, index) => ({
-      ...buildSuite(`App ${String(index)}`, "completed", "success"),
-      id: 1000 + index,
-    }));
-    const running = { ...buildSuite("Late app", "in_progress", null), id: 2000 };
-    const repository = buildRepository();
-    repository.suites["sha-a"] = [...finished, running];
-    const harness = await baseline(repository);
-
-    const requests = await poll(harness, repository);
-
-    expect(requests.filter((path) => path.endsWith("/check-suites"))).toHaveLength(2);
-    expect(harness.events).toEqual([]);
-
-    // The first page stays the same, and so does its ETag.
-    repository.suites["sha-a"] = [
-      ...finished,
-      { ...running, status: "completed", conclusion: "success" },
-    ];
     await poll(harness, repository);
 
-    expect(harness.events).toHaveLength(1);
-    const payload = harness.events[0]!.payload as { suites: Array<{ name: string }> };
-    expect(payload.suites).toHaveLength(101);
-    expect(payload.suites.at(-1)).toEqual({ name: "Late app", conclusion: "success" });
-  });
-
-  it("reports nothing for a commit with more pages of suites than it reads", async () => {
-    const repository = buildRepository();
-    repository.suitesPerPage = 1;
-    repository.suites["sha-a"] = Array.from({ length: 4 }, (_, index) => ({
-      ...buildSuite(`App ${String(index)}`, "completed", "success"),
-      id: 1000 + index,
-    }));
-    const harness = await baseline(repository);
-
-    const requests = await poll(harness, repository);
-
-    expect(requests.filter((path) => path.endsWith("/check-suites"))).toHaveLength(3);
-    expect(harness.events).toEqual([]);
-    expect(harness.state.get(`checks/${REPO}`)).toMatchObject({ heads: { "sha-a": {} } });
+    expect(listConclusions(harness)).toEqual(["success"]);
   });
 
   it("keeps the dedup key within the host's limit, for the longest names GitHub allows", async () => {
@@ -636,8 +636,8 @@ describe("the checks feed", () => {
     const sha = "a".repeat(40);
     const repository = buildRepository();
     repository.pulls[0] = { ...repository.pulls[0]!, number: 99999999, sha };
-    repository.suites[sha] = [buildSuite("GitHub Actions", "completed", "success")];
     const harness = await baseline(repository, repo);
+    repository.rollups[sha] = buildRollup({ SUCCESS: 1 });
 
     // The harness refuses a key longer than 200 characters, as the host does.
     await poll(harness, repository, 7, repo);
@@ -646,22 +646,140 @@ describe("the checks feed", () => {
   });
 });
 
-describe("rollUpConclusion", () => {
-  const conclude = (...conclusions: Array<string | null>) =>
-    rollUpConclusion(conclusions.map((conclusion) => buildSuite("app", "completed", conclusion)));
+describe("the checks feed, for the user's own pull requests outside the watch list", () => {
+  it("reads them, their head commits and rollups in batches of ten, and emits with onYourPullRequest", async () => {
+    const repository = buildRepository();
+    repository.pulls = Array.from({ length: 12 }, (_, index) => ({
+      number: index + 1,
+      title: `Pull ${String(index + 1)}`,
+      sha: `sha-${String(index + 1)}`,
+      updatedAt: fromNow(-3_600_000),
+    }));
+    const harness = buildIngestHarness();
+    await pollOwn(harness, repository);
+    expect(harness.events).toEqual([]);
+    repository.rollups["sha-1"] = buildRollup({ SUCCESS: 1 });
 
-  it("is success when one suite succeeded and the rest were neutral or skipped", () => {
-    expect(conclude("success", "neutral", "skipped")).toBe("success");
+    const requests = await pollOwn(harness, repository);
+
+    expect(requests.map((request) => readStubRequestTarget(request).path)).toEqual([
+      "/graphql",
+      "/graphql",
+    ]);
+    expect(requests.map(countAliases)).toEqual([10, 2]);
+    expect(harness.events).toHaveLength(1);
+    expect(harness.events[0]!.payload).toMatchObject({
+      subject: { repo: OTHER_REPO, number: 1, author: TEST_IDENTITY.login },
+      onYourPullRequest: true,
+    });
   });
 
-  it("is failure when any suite concluded anything else", () => {
-    expect(conclude("success", "failure")).toBe("failure");
-    expect(conclude("success", "timed_out")).toBe("failure");
-    expect(conclude("cancelled")).toBe("failure");
-    expect(conclude("action_required")).toBe("failure");
+  it("checks at most 20 a poll", async () => {
+    const repository = buildRepository();
+    repository.pulls = Array.from({ length: 25 }, (_, index) => ({
+      number: index + 1,
+      title: `Pull ${String(index + 1)}`,
+      sha: `sha-${String(index + 1)}`,
+      updatedAt: fromNow(-3_600_000),
+    }));
+    const harness = buildIngestHarness();
+
+    const requests = await pollOwn(harness, repository);
+
+    expect(requests.map(countAliases)).toEqual([10, 10]);
   });
 
-  it("is neutral when every suite was neutral or skipped", () => {
-    expect(conclude("neutral", "skipped")).toBe("neutral");
+  it("records the verdicts of its first poll without an event, and those of state an older version stored", async () => {
+    const repository = buildRepository();
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
+    const harness = buildIngestHarness();
+
+    const requests = await pollOwn(harness, repository);
+
+    expect(requests.map((request) => readStubRequestTarget(request).path)).toEqual(["/graphql"]);
+    expect(harness.events).toEqual([]);
+
+    // What the feed stored when it digested check suites.
+    harness.state.set("checks-own", {
+      watchedSince: fromNow(-DAY_MS),
+      pullRequests: [
+        {
+          repo: OTHER_REPO,
+          number: 7,
+          title: "Add a feature",
+          headSha: "sha-a",
+          updatedAt: fromNow(-3_600_000),
+          etag: '"e1"',
+        },
+      ],
+      heads: { [`${OTHER_REPO}@sha-a`]: { etag: '"s1"', verdict: "0a1b2c3d" } },
+    });
+    await pollOwn(harness, repository);
+
+    expect(harness.events).toEqual([]);
+    expect(harness.state.get("checks-own")).toMatchObject({ rollupVersion: 2 });
+
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 1 });
+    await pollOwn(harness, repository);
+
+    expect(listConclusions(harness)).toEqual(["success"]);
+  });
+
+  it("checks nothing on one the search lists as open that GitHub says is closed", async () => {
+    const repository = buildRepository();
+    const harness = buildIngestHarness();
+    await pollOwn(harness, repository);
+    repository.pulls[0] = { ...repository.pulls[0]!, state: "CLOSED" };
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1 });
+
+    const requests = await pollOwn(harness, repository);
+
+    expect(requests.map((request) => readStubRequestTarget(request).path)).toEqual(["/graphql"]);
+    expect(harness.events).toEqual([]);
+  });
+});
+
+describe("rollUpVerdict", () => {
+  const conclude = (runs: Counts, statuses: Counts = {}) =>
+    rollUpVerdict(buildRollup(runs, statuses))?.conclusion;
+
+  it("is success when one check succeeded and the rest were neutral or skipped", () => {
+    expect(conclude({ SUCCESS: 1, NEUTRAL: 1, SKIPPED: 1 })).toBe("success");
+    expect(conclude({}, { SUCCESS: 1 })).toBe("success");
+  });
+
+  it("is failure when any check needs attention", () => {
+    for (const state of [
+      "FAILURE",
+      "TIMED_OUT",
+      "CANCELLED",
+      "ACTION_REQUIRED",
+      "STALE",
+      "STARTUP_FAILURE",
+    ]) {
+      expect(conclude({ SUCCESS: 1, [state]: 1 })).toBe("failure");
+    }
+    expect(conclude({ SUCCESS: 1 }, { FAILURE: 1 })).toBe("failure");
+  });
+
+  it("is neutral when every check was neutral or skipped", () => {
+    expect(conclude({ NEUTRAL: 1, SKIPPED: 1 })).toBe("neutral");
+  });
+
+  it("has none while a status is pending with no counts, or for a commit with no checks", () => {
+    expect(rollUpVerdict(null)).toBeUndefined();
+    const pending = buildRollup({}, { PENDING: 1 });
+    expect(
+      rollUpVerdict({
+        ...pending,
+        contexts: { ...pending.contexts, statusContextCountsByState: null },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps its digest for the same counts in any order", () => {
+    expect(rollUpVerdict(buildRollup({ SUCCESS: 2, FAILURE: 1 }))?.digest).toBe(
+      rollUpVerdict(buildRollup({ FAILURE: 1, SUCCESS: 2 }))?.digest,
+    );
   });
 });

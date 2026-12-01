@@ -197,12 +197,12 @@ export const GITHUB_EVENT_KINDS: Record<string, EventKindDeclaration> = {
   "github.pr.closed": declareSubjectKind("A pull request was closed without being merged.", true),
   "github.pr.labeled": declareLabelKind("The labels on a pull request changed.", false),
   "github.pr.checks-completed": {
-    description:
-      "Every check suite on a pull request's head commit finished; one rolled-up verdict.",
+    description: "Every check on a pull request's head commit finished; one rolled-up verdict.",
     schema: Schema.Struct({
       subject: Subject,
-      /** The roll-up of every suite: success, failure, neutral and the rest. */
+      /** The roll-up of every check run and commit status: `success`, `failure` or `neutral`. */
       conclusion: Schema.String,
+      /** Always empty: the rollup the feed reads names no suites. Kept so older payloads still decode. */
       suites: Schema.Array(Schema.Struct({ name: Schema.String, conclusion: Schema.String })),
       /** The head commit the checks ran on. */
       headSha: Schema.String,

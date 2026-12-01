@@ -449,10 +449,13 @@ describe("pollFollowedItems", () => {
   it("reads an own pull request whose read failed again, even once it is closed", async () => {
     const harness = buildIngestHarness();
     const answer = answerItem(buildPull);
-    const own = [buildFoundPull(1, "2026-10-11T08:30:00Z")];
-    await pollOnce(harness, answerSearches({ own }, answer));
+    await pollOnce(
+      harness,
+      answerSearches({ own: [buildFoundPull(1, "2026-10-11T08:30:00Z")] }, answer),
+    );
 
     // The review request at 09:00 is read, then the history read fails.
+    const own = [buildFoundPull(1, "2026-10-11T09:30:00Z")];
     await pollOnce(harness, answerSearches({ own }, failHistoryReads(answer)));
     expect(harness.events).toEqual([]);
 
@@ -465,33 +468,36 @@ describe("pollFollowedItems", () => {
   it("goes back to a notification's hint from before an own pull request's last read", async () => {
     const harness = buildIngestHarness();
     const answer = answerItem((number) => buildPull(number));
-    const route = answerSearches({ own: [buildFoundPull(1)] }, (request) => {
-      const { path } = readStubRequestTarget(request);
-      if (path === `/repos/${REPO}/issues/1`) {
-        return request.headers["if-none-match"] === '"e1"'
-          ? { status: 304 }
-          : { status: 200, body: buildPull(1), headers: { etag: '"e1"' } };
-      }
-      if (path.endsWith("/comments")) {
-        // A comment from before the own pull request was first recorded.
-        return {
-          status: 200,
-          body: [
-            buildComment(400, 1, "2026-10-11T09:10:00Z", `@${TEST_IDENTITY.login} can you look?`),
-          ],
-        };
-      }
-      return answer(request);
-    });
-    // The first poll records the pull request; the second reads it and keeps its ETag.
-    await pollOnce(harness, route);
-    await pollOnce(harness, route);
+    const route = (updatedAt: string) =>
+      answerSearches({ own: [buildFoundPull(1, updatedAt)] }, (request) => {
+        const { path } = readStubRequestTarget(request);
+        if (path === `/repos/${REPO}/issues/1`) {
+          return request.headers["if-none-match"] === '"e1"'
+            ? { status: 304 }
+            : { status: 200, body: buildPull(1), headers: { etag: '"e1"' } };
+        }
+        if (path.endsWith("/comments")) {
+          // A comment from before the own pull request was first recorded.
+          return {
+            status: 200,
+            body: [
+              buildComment(400, 1, "2026-10-11T09:10:00Z", `@${TEST_IDENTITY.login} can you look?`),
+            ],
+          };
+        }
+        return answer(request);
+      });
+    // The first poll records the pull request at 09:20; the second, after
+    // an update at 09:30, reads it and keeps its ETag.
+    await pollOnce(harness, route("2026-10-11T09:20:00Z"));
+    await pollOnce(harness, route("2026-10-11T09:30:00Z"));
     expect(harness.events).toEqual([]);
     expect(harness.state.get(`followed/github:pr:${REPO}#1`)).toMatchObject({ etag: '"e1"' });
 
-    // The notifications feed then reports the mention, from before the last read.
+    // The notifications feed then reports the mention, from before the last
+    // read. The search says nothing changed, but the hint is read.
     await recordHints(harness, 1);
-    const { stub } = await pollOnce(harness, route);
+    const { stub } = await pollOnce(harness, route("2026-10-11T09:30:00Z"));
 
     const itemRead = stub.requests.find(
       (request) => readStubRequestTarget(request).path === `/repos/${REPO}/issues/1`,
@@ -804,6 +810,88 @@ describe("pollFollowedItems, for pull requests the search finds asking for a rev
     await pollOnce(harness, route);
 
     expect(harness.events).toHaveLength(found.length);
+  });
+
+  it("sends no request for followed pull requests the search finds unchanged", async () => {
+    const harness = buildIngestHarness();
+    harness.state.set(REVIEW_REQUESTS_BASELINED_KEY, true);
+    const own = Array.from({ length: 3 }, (_, index) => buildFoundPull(index + 1));
+    const route = answerSearches({ own }, answerItem(buildPull));
+    // The first poll records them; the second reads none, as nothing changed.
+    await pollOnce(harness, route);
+
+    const { stub, warnings } = await pollOnce(harness, route);
+
+    expect(stub.requests.filter((request) => !isUserRequest(request))).toEqual([]);
+    expect(warnings).toEqual([]);
+    expect(harness.events).toEqual([]);
+  });
+
+  it("reads a newly found pull request at once, behind many unchanged followed ones", async () => {
+    const harness = buildIngestHarness();
+    harness.state.set(REVIEW_REQUESTS_BASELINED_KEY, true);
+    const count = MAX_FOLLOWED_ITEMS_PER_POLL * 2 + 5;
+    const own = Array.from({ length: count }, (_, index) => buildFoundPull(index + 1));
+    await pollOnce(harness, answerSearches({ own }, answerItem(buildPull)));
+
+    const newcomer = count + 1;
+    const { stub, warnings } = await pollOnce(
+      harness,
+      answerSearches({ own, asking: [buildFoundPull(newcomer)] }, answerItem(buildPull)),
+    );
+
+    const numbers = new Set(stub.requests.map(readItemNumber).filter((n) => n !== undefined));
+    expect([...numbers]).toEqual([newcomer]);
+    expect(warnings).toEqual([]);
+    expect(harness.events.map((event) => event.dedupKey)).toEqual([
+      `pr.review-requested:${String(newcomer)}`,
+    ]);
+  });
+
+  it("reads a followed pull request the search finds updated since its last read", async () => {
+    const harness = buildIngestHarness();
+    await pollOnce(
+      harness,
+      answerSearches({ own: [buildFoundPull(1, "2026-10-11T08:30:00Z")] }, answerItem(buildPull)),
+    );
+
+    const { stub } = await pollOnce(
+      harness,
+      answerSearches({ own: [buildFoundPull(1, "2026-10-11T09:30:00Z")] }, answerItem(buildPull)),
+    );
+
+    expect(stub.requests.map(readItemNumber)).toContain(1);
+    expect(harness.events.map((event) => event.dedupKey)).toEqual(["pr.review-requested:1"]);
+    expect(harness.state.get(FOLLOWED_1)).toEqual({ since: "2026-10-11T09:30:00Z" });
+  });
+
+  it("reads a followed pull request with a notification's hint though the search finds it unchanged", async () => {
+    const harness = buildIngestHarness();
+    harness.state.set(FOLLOWED_1, { since: "2026-10-11T09:30:01.000Z" });
+    await recordHints(harness, 1);
+
+    const { stub } = await pollOnce(
+      harness,
+      answerSearches({ own: [buildFoundPull(1)] }, answerItem(buildPull)),
+    );
+
+    expect(stub.requests.map(readItemNumber)).toContain(1);
+    expect(harness.state.has("followed-hints")).toBe(false);
+  });
+
+  it("reads the item of an open signal the search does not find, whatever its stored time", async () => {
+    const harness = buildIngestHarness();
+    harness.state.set(FOLLOWED_1, { since: "2026-10-11T09:30:01.000Z" });
+    harness.openSignals.push({
+      kind: "github/review-requested",
+      threadRef: `github:pr:${REPO}#1`,
+      event: { dedupKey: "review-request-1", occurredAt: "2026-10-11T09:00:00Z" },
+      raisedAt: "2026-10-11T09:00:00Z",
+    });
+
+    const { stub } = await pollOnce(harness, answerSearches({}, answerItem(buildPull)));
+
+    expect(stub.requests.map(readItemNumber)).toContain(1);
   });
 
   it("records nothing for a found pull request whose lookup fails, and finds it again at the next poll", async () => {

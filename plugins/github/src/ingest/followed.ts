@@ -33,6 +33,13 @@
  * 3. `since` moves forward to the item's `updated_at`, and never back: an
  *    item recorded one second after its `updated_at` stays recorded there.
  *
+ * An item a search for pull requests found is not read at all when the
+ * `updated_at` the search returned is at or before its stored `since` and no
+ * notification hint waits on it: nothing happened on it since its last read.
+ * It sends no request and does not count toward the poll's limits, so a
+ * pull request newly asking for a review is never queued behind many
+ * unchanged ones.
+ *
  * Where `since` starts on an item's first read depends on why it is
  * followed:
  *
@@ -196,6 +203,12 @@ interface FollowedItem {
   readonly firstRead: FirstRead;
   /** The time activity is new from, or the item is recorded at, on its first read. */
   readonly start: string;
+  /**
+   * The item's `updated_at` as a search for pull requests returned it, when
+   * one did. An item whose stored `since` is at or after it has not changed
+   * since its last read, so it is not read.
+   */
+  readonly knownUpdatedAt?: string;
 }
 
 /**
@@ -208,16 +221,25 @@ interface FollowedItem {
 const addFollowedItem = (followed: Map<string, FollowedItem>, next: FollowedItem): void => {
   const ref = buildItemRef(next.item);
   const known = followed.get(ref);
-  if (
-    known === undefined ||
-    FIRST_READS.indexOf(next.firstRead) < FIRST_READS.indexOf(known.firstRead)
-  ) {
-    followed.set(ref, next);
-  } else if (known.firstRead === "emit" && next.firstRead === "emit") {
-    followed.set(ref, { ...known, start: pickEarlier(known.start, next.start) });
-  } else if (known.firstRead === "baseline" && next.firstRead === "baseline") {
-    followed.set(ref, { ...known, start: pickLater(known.start, next.start) });
+  let merged = next;
+  if (known !== undefined) {
+    if (FIRST_READS.indexOf(next.firstRead) >= FIRST_READS.indexOf(known.firstRead)) {
+      merged = known;
+      if (known.firstRead === "emit" && next.firstRead === "emit") {
+        merged = { ...known, start: pickEarlier(known.start, next.start) };
+      } else if (known.firstRead === "baseline" && next.firstRead === "baseline") {
+        merged = { ...known, start: pickLater(known.start, next.start) };
+      }
+    }
+    const knownUpdatedAt =
+      known.knownUpdatedAt === undefined
+        ? next.knownUpdatedAt
+        : next.knownUpdatedAt === undefined
+          ? known.knownUpdatedAt
+          : pickLater(known.knownUpdatedAt, next.knownUpdatedAt);
+    if (knownUpdatedAt !== undefined) merged = { ...merged, knownUpdatedAt };
   }
+  followed.set(ref, merged);
 };
 
 /** Returns one second after an ISO 8601 time: what GitHub, counting whole seconds, has strictly after it. */
@@ -421,6 +443,7 @@ export const pollFollowedItems = (
           item: { repo: own.repo, kind: "pr", number: own.number },
           firstRead: "baseline",
           start: addOneSecond(own.updatedAt),
+          knownUpdatedAt: own.updatedAt,
         });
       }
       const reviewRequestsBaselined = Option.isSome(
@@ -431,6 +454,7 @@ export const pollFollowedItems = (
           item: { repo: found.repo, kind: "pr", number: found.number },
           firstRead: reviewRequestsBaselined ? "find-review-request" : "baseline",
           start: addOneSecond(found.updatedAt),
+          knownUpdatedAt: found.updatedAt,
         });
       }
       for (const signal of yield* context.openSignals()) {
@@ -495,15 +519,25 @@ export const pollFollowedItems = (
       let waiting = 0;
       yield* Effect.gen(function* () {
         for (const ref of order) {
-          const { item, firstRead, start } = followed.get(ref)!;
+          const { item, firstRead, start, knownUpdatedAt } = followed.get(ref)!;
+          const key = `${ITEM_PREFIX}${ref}`;
+          const stored = yield* readFeedState(store, key, FollowedItemState);
+          // Unchanged since its last read, as the search says: reading it
+          // would send a request and find nothing new.
+          if (
+            Option.isSome(stored) &&
+            hints[ref] === undefined &&
+            knownUpdatedAt !== undefined &&
+            Date.parse(knownUpdatedAt) <= Date.parse(stored.value.since)
+          ) {
+            continue;
+          }
           const spent = read > 0 && sent() >= MAX_FOLLOWED_REQUESTS_PER_POLL;
           if (read === MAX_FOLLOWED_ITEMS_PER_POLL || spent) {
             waiting += 1;
             continue;
           }
           read += 1;
-          const key = `${ITEM_PREFIX}${ref}`;
-          const stored = yield* readFeedState(store, key, FollowedItemState);
           const poll: ActivityPoll = {
             repo: item.repo,
             token,
