@@ -2,14 +2,14 @@
  * Freshness tiers: how often a Connection reads a thing again, by how lately
  * the work on it moved.
  *
- * A thing a user works on now is read about every minute. A thing whose Task
+ * A thing a user works on now is read at every poll of its feed. A thing whose Task
  * has been quiet for days is read every half hour. A finished Task, and an
  * archived Thread, make nothing read at all: their links are not live, so
  * nothing here sees them. There are four tiers, hottest first:
  *
  * | Tier | Read again after | A live Task is in it when                          |
  * |------|------------------|----------------------------------------------------|
- * | 0    | 60 seconds       | a session works now, or it moved in the last 30 min |
+ * | 0    | every poll       | a session works now, or it moved in the last 30 min |
  * | 1    | 5 minutes        | it moved in the last 24 hours                      |
  * | 2    | 15 minutes       | it moved in the last 7 days                        |
  * | 3    | 30 minutes       | it has been quiet for longer                       |
@@ -23,22 +23,27 @@
  * concerns the user (`HOT_FRESHNESS_TIER`) or a repository above the work
  * (`COLD_FRESHNESS_TIER`), and use `buildFreshnessDueAt` for when a thing of
  * any tier is due. Ordering due things by that time, longest overdue first,
- * keeps the rotation fair: a hot thing is read 30 times as often as a cold
- * one, yet a cold thing that has waited longer than the hot ones is never
- * pushed back for good. The tiers are spec 20 section 5.3's.
+ * keeps the rotation fair: a hot thing is read at every poll, yet a cold
+ * thing that has waited longer than the hot ones is never pushed back for
+ * good. The tiers are spec 20 section 5.3's.
  */
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import { addSeconds } from "../db";
 
-/** The tier of a thing a user works on now: read again after a minute. */
+/** The tier of a thing a user works on now: read again at every poll. */
 export const HOT_FRESHNESS_TIER = 0;
 
 /** The tier of a thing nobody has touched for a week, or of context such as a repository: read again after half an hour. */
 export const COLD_FRESHNESS_TIER = 3;
 
-/** How long a thing waits between two reads, in seconds, by tier. */
-const REREAD_AFTER_SECONDS = [60, 5 * 60, 15 * 60, 30 * 60] as const;
+/**
+ * How long a thing waits between two reads, in seconds, by tier. A hot thing
+ * waits for nothing but its feed's own interval: a wait of 60 seconds here
+ * would skip every poll that came a moment early, or right after a restart,
+ * and read it every two minutes instead of every one.
+ */
+const REREAD_AFTER_SECONDS = [0, 5 * 60, 15 * 60, 30 * 60] as const;
 
 /** How lately a Task must have moved to be in tiers 0, 1 and 2, in seconds. Older is tier 3. */
 const MOVED_WITHIN_SECONDS = [30 * 60, 24 * 60 * 60, 7 * 24 * 60 * 60] as const;

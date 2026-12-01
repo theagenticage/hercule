@@ -271,7 +271,7 @@ const make = Effect.gen(function* () {
      * A branch never tried is due at once. A branch tried before is due
      * again once its freshness tier's wait has passed: the tier of the
      * liveliest Task on it (`buildTaskFreshnessTier`), so a branch a session
-     * works on now is read every minute and one whose Task has been quiet for
+     * works on now is read at every poll and one whose Task has been quiet for
      * a week every half hour. Only the due branches are returned: the
      * branches never tried first, then the one due longest ago
      * (`buildFreshnessDueAt`), so every branch gets its turn however many

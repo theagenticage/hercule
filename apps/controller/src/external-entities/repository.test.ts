@@ -2581,8 +2581,25 @@ describe("listWanted: how often a ref is read again", () => {
     });
 
   it.each([
-    { tier: "concerned", concerned: true, idleFor: 0, waits: MINUTE },
-    { tier: "hot", concerned: false, idleFor: 10 * MINUTE, waits: MINUTE },
+    { tier: "concerned", concerned: true, idleFor: 0 },
+    { tier: "hot", concerned: false, idleFor: 10 * MINUTE },
+  ])("asks for a $tier ref at once, and again at every poll", async ({ concerned, idleFor }) => {
+    const asked = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1", concerned ? {} : { concerns: [] })], {
+          minutes: 0,
+        });
+        if (!concerned) yield* linkTaskToRef(ticketRef("t1"), 0);
+        return {
+          first: yield* askTickets(repository, idleFor),
+          again: yield* askTickets(repository, idleFor),
+        };
+      }),
+    );
+    expect(asked).toEqual({ first: [ticketRef("t1")], again: [ticketRef("t1")] });
+  });
+
+  it.each([
     { tier: "warm", concerned: false, idleFor: HOUR, waits: 5 * MINUTE },
     { tier: "cool", concerned: false, idleFor: 2 * DAY, waits: 15 * MINUTE },
     { tier: "cold", concerned: false, idleFor: 8 * DAY, waits: 30 * MINUTE },
@@ -2690,25 +2707,29 @@ describe("listWanted: how often a ref is read again", () => {
         const hotNames = ["h1", "h2", "h3"];
         yield* reconcile(
           ACCOUNT_A,
-          ["cold", ...hotNames].map((name) => ticket(name, { concerns: [] })),
+          ["z-cold", ...hotNames].map((name) => ticket(name, { concerns: [] })),
           { minutes: 0 },
         );
-        yield* linkTaskToRef(ticketRef("cold"), 0);
+        yield* linkTaskToRef(ticketRef("z-cold"), 0);
         for (const name of hotNames) {
           const task = yield* linkTaskToRef(ticketRef(name), 0);
           yield* insertSession(sql, task.id, { status: "busy", lastActivityAt: at(0) });
         }
         const quiet = 8 * DAY;
         yield* askTickets(repository, quiet, 4);
-        // Every hot ref is due again each minute, and they fill the limit of 3.
-        const whenColdBecameDue = yield* askTickets(repository, quiet + 30 * MINUTE, 3);
+        // Every hot ref is due again at each poll, and they fill the limit of 3.
+        const whenColdBecameDue = yield* askTickets(
+          repository,
+          quiet + 30 * MINUTE + 10 * SECOND,
+          3,
+        );
         const aMinuteLater = yield* askTickets(repository, quiet + 31 * MINUTE, 3);
         return { whenColdBecameDue, aMinuteLater };
       }),
     );
     expect(asked).toEqual({
       whenColdBecameDue: [ticketRef("h1"), ticketRef("h2"), ticketRef("h3")],
-      aMinuteLater: [ticketRef("cold"), ticketRef("h1"), ticketRef("h2")],
+      aMinuteLater: [ticketRef("z-cold"), ticketRef("h1"), ticketRef("h2")],
     });
   });
 });

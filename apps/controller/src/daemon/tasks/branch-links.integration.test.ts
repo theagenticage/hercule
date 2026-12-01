@@ -943,8 +943,17 @@ const askBranchNames = (limit = 50) =>
   Effect.map(askTracked(limit), (branches) => branches.map(({ branch }) => branch));
 
 describe("how often a tracked branch is looked up again", () => {
+  it("lists a hot branch at once, and again at every poll", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        yield* arrangeIdleBranch("a", 0);
+        return { first: yield* askBranchNames(), again: yield* askBranchNames() };
+      }),
+    );
+    expect(asked).toEqual({ first: ["a"], again: ["a"] });
+  });
+
   it.each([
-    { tier: "hot", idleFor: 0, waits: A_MINUTE },
     { tier: "warm", idleFor: AN_HOUR, waits: 5 * A_MINUTE },
     { tier: "cool", idleFor: 2 * A_DAY, waits: 15 * A_MINUTE },
     { tier: "cold", idleFor: 8 * A_DAY, waits: 30 * A_MINUTE },
@@ -1044,7 +1053,7 @@ describe("how often a tracked branch is looked up again", () => {
     const asked = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* arrangeIdleBranch("cold", 8 * A_DAY);
+        yield* arrangeIdleBranch("z-cold", 8 * A_DAY);
         yield* arrangeIdleBranch("hot-1", 0);
         yield* arrangeIdleBranch("hot-2", 0);
         yield* withTransaction(
@@ -1053,16 +1062,16 @@ describe("how often a tracked branch is looked up again", () => {
               WHERE task_id IN (SELECT id FROM tasks WHERE title LIKE 'Work on hot-%')`,
         );
         yield* askBranchNames();
-        yield* TestClock.adjust(30 * A_MINUTE);
+        yield* TestClock.adjust(30 * A_MINUTE + 10 * A_SECOND);
         const whenColdBecameDue = yield* askBranchNames(2);
-        yield* TestClock.adjust(A_MINUTE);
+        yield* TestClock.adjust(50 * A_SECOND);
         const aMinuteLater = yield* askBranchNames(2);
         return { whenColdBecameDue, aMinuteLater };
       }),
     );
     expect(asked).toEqual({
       whenColdBecameDue: ["hot-1", "hot-2"],
-      aMinuteLater: ["cold", "hot-1"],
+      aMinuteLater: ["z-cold", "hot-1"],
     });
   });
 });

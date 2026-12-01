@@ -1447,7 +1447,7 @@ const make = Effect.gen(function* () {
      * A ref never tried is due at once. A ref tried before is due again once
      * its freshness tier's wait has passed (`buildFreshnessDueAt`):
      *
-     * - tier 0 (every minute): the ref concerns the user or holds an open
+     * - tier 0 (at every poll): the ref concerns the user or holds an open
      *   signal, or a live Task linking it works or moved in the last 30 minutes;
      * - tiers 1 to 3: by when the liveliest live Task linking it last moved
      *   (`buildTaskFreshnessTier`);
