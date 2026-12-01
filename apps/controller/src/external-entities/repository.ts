@@ -43,6 +43,11 @@ import { mintUuid, uuidFromString, uuidToString } from "../db";
 import { OPEN_THREAD_REFS_SQL, signalRepository } from "../signals";
 import {
   ALL_LIVE_TASK_LINKS_SQL,
+  buildFreshnessDue,
+  buildTaskFreshnessTier,
+  COLD_FRESHNESS_TIER,
+  HOT_FRESHNESS_TIER,
+  JOINABLE_TASK_SQL,
   LIVE_TASK_LINKS_SQL,
   makeSummaryDirtyMarker,
   taskRepository,
@@ -78,7 +83,7 @@ import { WALK_DOWN_SQL, WALK_UP_SQL } from "./claim-graph";
 import { buildWorkflowOfferTarget, makeEntityRowReads, readTargetRemote } from "./entity-reads";
 import { makeWorkflowOfferReads } from "./workflow-offer-reads";
 import { makeInboxPopulation, RETAINED_ROOT_REFS_SQL, WANTED_REFS_SQL } from "./inbox-population";
-import { buildEligibleEntities } from "./inbox-relation";
+import { buildEligibleEntities, CONCERNED_REFS_SQL } from "./inbox-relation";
 import {
   claimRepository,
   explainConflict,
@@ -1437,9 +1442,21 @@ const make = Effect.gen(function* () {
      * next scan reads those). With `includesSignalRefs`, the refs of the open
      * signals that came through this Connection are wanted as well, even
      * when no entity exists yet: a mention of a thing no
-     * inventory lists then gets a card. A ref backing off after a failure waits. Order: refs
-     * never tried first, then the oldest attempt, then the ref, so every
-     * wanted ref gets its turn however many there are.
+     * inventory lists then gets a card. A ref backing off after a failure waits.
+     *
+     * A ref never tried is due at once. A ref tried before is due again by
+     * its freshness tier (`buildFreshnessDue`):
+     *
+     * - tier 0 (every minute): the ref concerns the user or holds an open
+     *   signal, or a live Task linking it works or moved in the last 30 minutes;
+     * - tiers 1 to 3: by when the liveliest live Task linking it last moved
+     *   (`buildTaskFreshnessTier`);
+     * - tier 3 (every 30 minutes): a context record, such as a repository,
+     *   and a ref wanted only because it sits above or next to a root.
+     *
+     * Order: refs never tried first, then the hottest tier, then the oldest
+     * attempt, then the ref, so every due ref gets its turn however many
+     * there are.
      *
      * Writes `last_attempted_at` on the refs it returns, before they are read,
      * and creates an observation row for each ref that had none (`access:
@@ -1467,14 +1484,29 @@ const make = Effect.gen(function* () {
                   WHERE status = 'open' AND connection_id = ${connection}
                     AND substr(thread_ref, 1, ${input.refPrefix.length}) = ${input.refPrefix}`
                 : sql``
-            })
-          SELECT w.ref FROM candidates w
-          LEFT JOIN external_entity_observations o
-            ON o.ref = w.ref AND o.connection_id = ${connection}
-          WHERE substr(w.ref, 1, ${input.refPrefix.length}) = ${input.refPrefix}
-            AND (o.listed IS NULL OR o.listed = 0)
-            AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ${input.now})
-          ORDER BY o.last_attempted_at IS NOT NULL, o.last_attempted_at, w.ref
+            }),
+          ranked(ref, last_attempted_at, tier) AS (
+            SELECT w.ref, o.last_attempted_at,
+              CASE
+                WHEN w.ref IN (${sql.literal(CONCERNED_REFS_SQL)})
+                  OR w.ref IN (${sql.literal(OPEN_THREAD_REFS_SQL)}) THEN ${HOT_FRESHNESS_TIER}
+                WHEN e.pace = 'context' THEN ${COLD_FRESHNESS_TIER}
+                ELSE COALESCE((
+                  SELECT MIN(${buildTaskFreshnessTier(sql, "l.task_id", input.now)})
+                  FROM task_entity_links l JOIN tasks ON tasks.id = l.task_id
+                  WHERE l.ref = w.ref AND ${sql.literal(JOINABLE_TASK_SQL)}
+                ), ${COLD_FRESHNESS_TIER})
+              END
+            FROM candidates w
+            LEFT JOIN external_entity_observations o
+              ON o.ref = w.ref AND o.connection_id = ${connection}
+            LEFT JOIN external_entities e ON e.ref = w.ref
+            WHERE substr(w.ref, 1, ${input.refPrefix.length}) = ${input.refPrefix}
+              AND (o.listed IS NULL OR o.listed = 0)
+              AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ${input.now}))
+          SELECT ref FROM ranked
+          WHERE ${buildFreshnessDue(sql, "tier", "last_attempted_at", input.now)}
+          ORDER BY last_attempted_at IS NOT NULL, tier, last_attempted_at, ref
           LIMIT ${input.limit}`;
         const refs = rows.map((row) => row.ref);
         if (refs.length > 0) {

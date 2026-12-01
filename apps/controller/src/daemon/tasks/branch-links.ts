@@ -24,7 +24,13 @@ import type * as Statement from "effect/sql/Statement";
 import type { NotFound, Validation } from "@hercule/contract";
 import type { TrackedBranch } from "@hercule/plugin-host";
 import { nowIso, uuidFromString, uuidToString, withTransaction } from "../../db";
-import { JOINABLE_TASK_SQL, TaskService, type EntityLinkPair } from "../../tasks";
+import {
+  buildFreshnessDue,
+  buildTaskFreshnessTier,
+  JOINABLE_TASK_SQL,
+  TaskService,
+  type EntityLinkPair,
+} from "../../tasks";
 
 /**
  * Builds a `SELECT` that lists the Tasks that work on each branch, one row for
@@ -262,11 +268,17 @@ const make = Effect.gen(function* () {
      * something else, or whose pull request the user unlinked, still lists its
      * branch. A branch that several Tasks track is returned once.
      *
-     * The order is the branches never tried first, then the one tried longest
-     * ago, so every branch gets its turn however many there are. The turn is
-     * kept in `tracked_branch_attempts`, written before the caller reads
-     * anything, so a read that fails still moves the rotation on. Rows for
-     * branches that are not listed any more are deleted.
+     * A branch never tried is due at once. A branch tried before is due
+     * again by its freshness tier: the tier of the liveliest Task on it
+     * (`buildTaskFreshnessTier`), so a branch a session works on now is read
+     * every minute and one whose Task has been quiet for a week every half
+     * hour. Only the due branches are returned: the branches never tried
+     * first, then the hottest tier, then the one tried longest ago, so every
+     * branch gets its turn however many there are. The turn is kept in
+     * `tracked_branch_attempts`, written before the caller reads anything, so
+     * a read that fails still moves the rotation on. Rows for branches that
+     * are not tracked any more are deleted; a branch that is tracked but not
+     * due yet keeps its row, so it does not count as never tried.
      */
     listTrackedBranches: (input: {
       readonly connectionId: string;
@@ -281,11 +293,14 @@ const make = Effect.gen(function* () {
           const limit = Math.max(Math.floor(input.limit), 0);
           const prefixLength = input.remotePrefix.length;
           // The whole set is read once, in turn order. It is small: one row for
-          // each branch of a joinable Task. The rows to forget and the rows to
-          // return both come from it.
-          const tracked = yield* sql<TrackedBranch>`
-            SELECT b.remote, b.branch FROM (
-              SELECT t.remote AS remote, t.branch AS branch
+          // each branch of a joinable Task. The rows to forget come from all of
+          // it, and the rows to return from its due part.
+          const tracked = yield* sql<TrackedBranch & { readonly due: number }>`
+            SELECT b.remote, b.branch,
+                   ${buildFreshnessDue(sql, "b.tier", "a.last_attempted_at", now)} AS due
+            FROM (
+              SELECT t.remote AS remote, t.branch AS branch,
+                     MIN(${buildTaskFreshnessTier(sql, "t.task_id", now)}) AS tier
               FROM (${buildTasksOnBranches(
                 sql,
                 sql`substr(r.canonical_remote, 1, ${prefixLength}) = ${input.remotePrefix}
@@ -303,7 +318,7 @@ const make = Effect.gen(function* () {
             ) b
             LEFT JOIN tracked_branch_attempts a
               ON a.connection_id = ${connection} AND a.remote = b.remote AND a.branch = b.branch
-            ORDER BY a.last_attempted_at IS NOT NULL, a.last_attempted_at, b.remote, b.branch`;
+            ORDER BY a.last_attempted_at IS NOT NULL, b.tier, a.last_attempted_at, b.remote, b.branch`;
           const trackedJson = JSON.stringify(
             tracked.map(({ remote, branch }) => ({ remote, branch })),
           );
@@ -315,7 +330,7 @@ const make = Effect.gen(function* () {
                 SELECT 1 FROM json_each(${trackedJson}) j
                 WHERE json_extract(j.value, '$.remote') = tracked_branch_attempts.remote
                   AND json_extract(j.value, '$.branch') = tracked_branch_attempts.branch)`;
-          const branches = tracked.slice(0, limit);
+          const branches = tracked.filter(({ due }) => due === 1).slice(0, limit);
           if (branches.length > 0) {
             yield* sql`
               INSERT INTO tracked_branch_attempts (connection_id, remote, branch, last_attempted_at)

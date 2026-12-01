@@ -17,7 +17,13 @@ import {
   TEST_IDENTITY,
 } from "../testing";
 import type { GithubConnectionConfig } from "../connection-type";
-import { makeGithubIngestMemory, openGithubIngest, pollGithubFeed, type GithubFeed } from "./index";
+import {
+  makeGithubIngestMemory,
+  openGithubIngest,
+  pollGithubFeed,
+  type GithubFeed,
+  type GithubIngestMemory,
+} from "./index";
 
 /** Polls `feed` once against `stub` and returns the result, success or failure. */
 const poll = (
@@ -155,6 +161,93 @@ describe("a GitHub feed's poll", () => {
       "repos/octocat/spoon-knife",
     ]);
     expect(harness.events).toEqual([]);
+  });
+});
+
+describe("the rate limits the feeds of one Connection share", () => {
+  /** Polls `feed` once against `stub` with the handle's `memory`, watching one repository. */
+  const pollShared = (
+    stub: GithubStub,
+    feed: GithubFeed,
+    memory: GithubIngestMemory,
+    harness: IngestHarness = buildIngestHarness(),
+  ) =>
+    runAgainstStub(
+      pollGithubFeed(feed, { repos: ["acme/web"] }, harness.context, TEST_IDENTITY, memory),
+      stub,
+    );
+
+  /** Returns the rate-limit headers of a window that ends in an hour, with `remaining` of 5,000 left. */
+  const counted = (remaining: number, resetInSeconds = 3600) => ({
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": String(remaining),
+    "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + resetInSeconds),
+  });
+
+  it.each([
+    { name: "a 429", response: { status: 429, headers: { "retry-after": "120" } } },
+    {
+      name: "a secondary rate limit 403",
+      response: {
+        status: 403,
+        body: { message: "You have exceeded a secondary rate limit" },
+        headers: { "retry-after": "120", ...counted(4000) },
+      },
+    },
+    {
+      name: "a 503 with Retry-After",
+      response: { status: 503, headers: { "retry-after": "120" } },
+    },
+  ])(
+    "pauses every other feed after $name on one, without sending another request",
+    async ({ response }) => {
+      const memory = makeGithubIngestMemory();
+      const stub = answerAlways(response);
+
+      const limited = await pollShared(stub, "repos", memory);
+      const sent = stub.requests.length;
+      const others = [
+        await pollShared(stub, "checks", memory),
+        await pollShared(stub, "notifications", memory),
+      ];
+
+      expect(limited).toEqual(Result.succeed({ nextAfterSeconds: 120 }));
+      expect(stub.requests).toHaveLength(sent);
+      for (const other of others) {
+        expect(Result.isSuccess(other)).toBe(true);
+        if (!Result.isSuccess(other)) continue;
+        expect(other.success.nextAfterSeconds).toBeGreaterThanOrEqual(119);
+        expect(other.success.nextAfterSeconds).toBeLessThanOrEqual(120);
+      }
+    },
+  );
+
+  it("slows a feed down as its bucket runs low, and back to normal once the window resets", async () => {
+    const memory = makeGithubIngestMemory();
+    let headers: Record<string, string> = counted(1125);
+    const stub = stubGithub(() => ({ status: 200, body: [], headers }));
+
+    const low = await pollShared(stub, "notifications", memory);
+    headers = counted(4999, 7200);
+    const reset = await pollShared(stub, "notifications", memory);
+
+    expect(low).toEqual(Result.succeed({ nextAfterSeconds: 150 }));
+    expect(reset).toEqual(Result.succeed({}));
+  });
+
+  it("keeps the last 15% of a bucket from background polls, sending nothing", async () => {
+    const memory = makeGithubIngestMemory();
+    const stub = stubGithub(() => ({ status: 200, body: [], headers: counted(750, 600) }));
+
+    await pollShared(stub, "notifications", memory);
+    const sent = stub.requests.length;
+    const held = await pollShared(stub, "notifications", memory);
+
+    expect(stub.requests).toHaveLength(sent);
+    expect(Result.isSuccess(held)).toBe(true);
+    if (!Result.isSuccess(held)) return;
+    expect(held.success.nextAfterSeconds).toBeGreaterThanOrEqual(599);
+    expect(held.success.nextAfterSeconds).toBeLessThanOrEqual(600);
   });
 });
 

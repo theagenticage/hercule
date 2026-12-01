@@ -996,7 +996,7 @@ describe("the entities feed's details between polls", () => {
       })),
     );
 
-  it("reads 120 unchanged pull requests once, then retains them and reads 10 again each poll", async () => {
+  it("reads 120 unchanged pull requests once, then retains them and reads 10 again once five minutes passed", async () => {
     const nodes = Array.from({ length: 120 }, (_, index) => pullRequestNode(index + 1));
     const stub = stubGraphql({ [OPENED]: openedPages(nodes) });
     const memory = makeGithubIngestMemory();
@@ -1004,9 +1004,15 @@ describe("the entities feed's details between polls", () => {
     const first = await pollEntitiesFeed(stub, { memory });
     const firstReads = stub.requests.filter(isTargetRead).map(readAskedKeys);
     stub.requests.length = 0;
-    const second = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
+    const soon = await pollEntitiesFeed(stub, { memory, at: START + 5 * MINUTE - 1 });
+    const soonReads = stub.requests.filter(isTargetRead);
+    stub.requests.length = 0;
+    const second = await pollEntitiesFeed(stub, { memory, at: START + 5 * MINUTE });
 
     expect(firstReads).toHaveLength(12);
+    // Read less than five minutes ago, so none is read again.
+    expect(soonReads).toEqual([]);
+    expect(reconciledKind(soon.reported, "pull-request").retained).toHaveLength(120);
     expect(firstReads.every((keys) => keys.length === 10)).toBe(true);
     expect(reconciledKind(first.reported, "pull-request").observations).toHaveLength(120);
     // The search pages, and one request for the 10 read longest ago.
@@ -1075,13 +1081,41 @@ describe("the entities feed's details between polls", () => {
       }),
     );
     searches[REVIEW_REQUESTED] = searchPages([{ nodes: [pullRequestNode(1)] }]);
-    const { reported } = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
+    const { reported } = await pollEntitiesFeed(stub, { memory, at: START + 5 * MINUTE });
 
     expect(full(reconciledKind(reported, "pull-request").observations[0])).toMatchObject({
       status: "failing",
       fields: { checks: "failing" },
       concerns: ["opened", "review-requested"],
     });
+  });
+
+  it("reads no unchanged pull request again while the GraphQL budget is tight, but still reads a changed one", async () => {
+    const searches: Record<string, ReadonlyArray<unknown>> = {
+      [OPENED]: searchPages([{ nodes: [pullRequestNode(1), pullRequestNode(2)] }]),
+    };
+    const stub = stubGraphql(searches);
+    const memory = makeGithubIngestMemory();
+    await pollEntitiesFeed(stub, { memory });
+    // GitHub said 30% of the GraphQL points are left in this hour.
+    memory.rateLimiter.recordResponse(
+      "/graphql",
+      {
+        status: 200,
+        body: null,
+        rateLimitLimit: 5000,
+        rateLimitRemaining: 1500,
+        rateLimitResetAt: Math.floor(START / 1000) + 3600,
+      },
+      START,
+    );
+
+    const changed = pullRequestNode(2, { updatedAt: "2026-11-02T09:00:30Z" });
+    searches[OPENED] = searchPages([{ nodes: [pullRequestNode(1), changed] }]);
+    stub.requests.length = 0;
+    await pollEntitiesFeed(stub, { memory, at: START + 10 * MINUTE });
+
+    expect(stub.requests.filter(isTargetRead).map(readAskedKeys)).toEqual([[keyNode(changed)]]);
   });
 
   it("retains an unchanged issue with the concerns of this poll, and reads nothing", async () => {

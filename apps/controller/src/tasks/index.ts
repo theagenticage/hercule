@@ -16,6 +16,12 @@ export {
 } from "./service";
 export type { TakeOnRecord } from "./take-on-records";
 export { groupByTask } from "./lists";
+export {
+  buildFreshnessDue,
+  buildTaskFreshnessTier,
+  COLD_FRESHNESS_TIER,
+  HOT_FRESHNESS_TIER,
+} from "./freshness";
 export type { SessionTaskMove } from "./lead";
 export type { EntityLinkPair } from "./entity-facts";
 export {

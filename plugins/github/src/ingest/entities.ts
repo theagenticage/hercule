@@ -14,8 +14,10 @@
  *    batches of 10, the items that are new or whose last update moved, and
  *    then the open pull requests it read longest ago, a few per poll,
  *    because a check result or a review can change without moving the update
- *    time. It reports what it read as observations, and lists again what did
- *    not change as `retained`, so the host keeps its facts. When the
+ *    time. Such a pull request is read again at most every five minutes, and
+ *    not at all while the GraphQL budget is tight. It reports what it read
+ *    as observations, and lists again what did not change as `retained`, so
+ *    the host keeps its facts. When the
  *    searches were complete but the kind cannot be reported complete, it
  *    names every listed ref (`listedRefs`), so the host unlists an item that
  *    left them, such as a merged pull request.
@@ -32,7 +34,7 @@
  *
  * `../entity-reads.ts` does the reading and builds the observations.
  */
-import { Clock, Effect } from "effect";
+import { Clock, Effect, Option } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import {
   MAX_ENTITY_OBSERVATIONS,
@@ -60,6 +62,7 @@ import {
   type ReadTarget,
   type RepositoryNode,
 } from "../entity-reads";
+import { GithubRateLimiter } from "../rate-limit";
 import { buildItemRef } from "../subject";
 import type { GraphqlError } from "./requests";
 
@@ -82,6 +85,13 @@ const DETAILS_READ_PER_POLL = 150;
  * read again about every twelve polls.
  */
 const PULL_REQUESTS_REREAD_PER_POLL = 10;
+
+/**
+ * How long ago an open pull request whose update time did not move must have
+ * been read before the poll reads it again, in milliseconds. With few open
+ * pull requests, each would otherwise be read again every minute.
+ */
+const PASSIVE_PR_REREAD_MIN_AGE_MS = 5 * 60 * 1000;
 
 /** How many refs of one kind the poll asks the host for, and reads, each time. */
 const WANTED_REFS_PER_KIND = 20;
@@ -281,22 +291,29 @@ const isUpToDate = (cached: CachedDetail | undefined, listed: ListedItem): boole
  *
  * 1. the items with no details yet, or whose listed update time is later than
  *    the details', so a new or changed item is read in the poll that lists it;
- * 2. the open pull requests read longest ago, at most
- *    `PULL_REQUESTS_REREAD_PER_POLL`, so a check result that changed without
- *    moving the update time still shows.
+ * 2. the open pull requests read longest ago, and at least
+ *    `PASSIVE_PR_REREAD_MIN_AGE_MS` before `now`, at most `rereadLimit`, so
+ *    a check result that changed without moving the update time still
+ *    shows.
  */
 const chooseItemsToRead = (
   items: ReadonlyArray<ListedItem>,
   cache: EntityDetailCache,
+  now: number,
+  rereadLimit: number,
 ): ReadonlyArray<ListedItem> => {
   const changed = items.filter((listed) => !isUpToDate(cache.get(listed.ref), listed));
   const reread = items
-    .filter(
-      (listed) =>
-        listed.node.__typename === "PullRequest" && isUpToDate(cache.get(listed.ref), listed),
-    )
+    .filter((listed) => {
+      const cached = cache.get(listed.ref);
+      return (
+        listed.node.__typename === "PullRequest" &&
+        isUpToDate(cached, listed) &&
+        now - cached!.readAt >= PASSIVE_PR_REREAD_MIN_AGE_MS
+      );
+    })
     .sort((a, b) => cache.get(a.ref)!.readAt - cache.get(b.ref)!.readAt)
-    .slice(0, PULL_REQUESTS_REREAD_PER_POLL);
+    .slice(0, rereadLimit);
   return [...changed, ...reread].slice(0, DETAILS_READ_PER_POLL);
 };
 
@@ -312,6 +329,10 @@ interface DetailReads {
  * Reads the details the poll needs (`chooseItemsToRead`). Keeps none of
  * them: they are kept once the host took them. Fails as
  * `readTargetsInBatches` fails.
+ *
+ * Reads no unchanged pull request again while the Connection's GraphQL
+ * budget is tight (`GithubRateLimiter.isTight`), so what is left goes to new
+ * and changed items, wanted refs and tracked branches.
  */
 const readDetails = (
   token: string,
@@ -319,7 +340,11 @@ const readDetails = (
   cache: EntityDetailCache,
 ): Effect.Effect<DetailReads, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    const chosen = chooseItemsToRead(inventory.items, cache);
+    const now = yield* Clock.currentTimeMillis;
+    const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
+    const rereadLimit =
+      limiter?.isTight("graphql", now) === true ? 0 : PULL_REQUESTS_REREAD_PER_POLL;
+    const chosen = chooseItemsToRead(inventory.items, cache, now, rereadLimit);
     const answers = yield* readTargetsInBatches(
       token,
       chosen.map((listed): ReadTarget => ({

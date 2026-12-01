@@ -1,0 +1,218 @@
+/**
+ * The rate-limit governor of one GitHub Connection: what every feed of the
+ * Connection knows together about how much GitHub still lets its token do.
+ *
+ * GitHub counts a token's requests in three separate buckets, each with its
+ * own window:
+ *
+ * - `core`: the REST API, 5,000 requests an hour;
+ * - `search`: REST search, 30 requests a minute;
+ * - `graphql`: the GraphQL API, 5,000 points an hour.
+ *
+ * Every response says how much of its bucket is left and when the window
+ * resets. The governor keeps that, and also any wait GitHub asked for. Then:
+ *
+ * - a request that would hit a known wait is refused before it is sent, so a
+ *   rate limit one feed met pauses every feed of the Connection;
+ * - background work stops when 15% of a bucket is left, so the rest stays
+ *   free for what the user does now (interactive work);
+ * - between 30% and 15% left, background feeds poll less and less often,
+ *   up to 4 times their interval, so they slow down before they stop.
+ *
+ * It lives in memory on one ingest handle: a restart starts with nothing
+ * known, and the first responses fill it in again.
+ */
+import { Context } from "effect";
+import { readRequestedWaitSeconds, type GithubResponse } from "./api";
+
+/** One of GitHub's rate-limit buckets. */
+export type GithubBucket = "core" | "search" | "graphql";
+
+/**
+ * Who a request is for. `background` is a feed's poll; `interactive` is
+ * what a user, the Attention view or a workflow action waits on.
+ */
+export type GithubPriority = "background" | "interactive";
+
+/** The share of a bucket that background work leaves for interactive work. */
+const INTERACTIVE_RESERVE = 0.15;
+
+/** The share of a bucket left below which background feeds start to slow down. */
+const SLOW_DOWN_FROM = 0.3;
+
+/** How many times its interval a background feed waits at most while it slows down. */
+const MAX_SLOW_DOWN_FACTOR = 4;
+
+/** What the governor knows of one bucket. Every field is unknown until a response says it. */
+interface BucketState {
+  limit?: number;
+  remaining?: number;
+  /** When the current window ends, in milliseconds since the epoch. */
+  resetAtMs?: number;
+  /** Until when GitHub refused the bucket because it was empty, in milliseconds since the epoch. */
+  blockedUntilMs?: number;
+}
+
+/**
+ * Returns the bucket GitHub counts a request in, from its path or its full
+ * URL: `graphql` for `/graphql`, `search` for anything below `/search/`,
+ * and `core` for everything else.
+ */
+export const classifyGithubBucket = (path: string): GithubBucket => {
+  const pathname = URL.canParse(path) ? new URL(path).pathname : path.split("?")[0]!;
+  if (pathname === "/graphql") return "graphql";
+  return pathname.startsWith("/search/") ? "search" : "core";
+};
+
+/** Returns the whole seconds from `nowMs` until `untilMs`, at least 1. */
+const secondsUntil = (untilMs: number, nowMs: number): number =>
+  Math.max(1, Math.ceil((untilMs - nowMs) / 1000));
+
+/**
+ * Returns the share of a bucket still left in a window that has not reset,
+ * or undefined when the bucket's limit, what is left or its reset is not
+ * known, or the window is over.
+ */
+const readShareLeft = (state: BucketState, nowMs: number): number | undefined =>
+  state.limit !== undefined &&
+  state.limit > 0 &&
+  state.remaining !== undefined &&
+  state.resetAtMs !== undefined &&
+  state.resetAtMs > nowMs
+    ? state.remaining / state.limit
+    : undefined;
+
+/**
+ * Creates the empty governor of a newly opened ingest handle. Every method
+ * takes the current time in milliseconds since the epoch, so it reads no
+ * clock of its own.
+ */
+export const makeGithubRateLimiter = () => {
+  const buckets: Record<GithubBucket, BucketState> = { core: {}, search: {}, graphql: {} };
+  // Until when GitHub asked the token to wait for a reason other than an
+  // empty bucket, such as a secondary rate limit. It pauses every bucket.
+  let secondaryBlockedUntilMs = 0;
+
+  /** Returns until when a bucket is paused by a wait GitHub asked for, or 0 when it is not. */
+  const readBlockedUntil = (bucket: GithubBucket): number =>
+    Math.max(secondaryBlockedUntilMs, buckets[bucket].blockedUntilMs ?? 0);
+
+  return {
+    /**
+     * Returns how many seconds a request to `path` must wait before it may
+     * be sent, or undefined when it may be sent now. A request waits:
+     *
+     * - while GitHub's last asked-for wait lasts, for its bucket or for the
+     *   whole token;
+     * - for `background` work, while 15% or less of its bucket is left in
+     *   the current window, until the window resets;
+     * - for `interactive` work, only while nothing is left.
+     */
+    checkBudget: (path: string, priority: GithubPriority, nowMs: number): number | undefined => {
+      const bucket = classifyGithubBucket(path);
+      const blockedUntil = readBlockedUntil(bucket);
+      if (blockedUntil > nowMs) return secondsUntil(blockedUntil, nowMs);
+      const { limit, remaining, resetAtMs } = buckets[bucket];
+      if (remaining === undefined || resetAtMs === undefined || resetAtMs <= nowMs) {
+        return undefined;
+      }
+      const reserve =
+        priority === "background" && limit !== undefined && limit > 0
+          ? Math.ceil(limit * INTERACTIVE_RESERVE)
+          : 0;
+      return remaining <= reserve ? secondsUntil(resetAtMs, nowMs) : undefined;
+    },
+
+    /**
+     * Records what a response to `path` said about its bucket and about any
+     * wait GitHub asked for (`readRequestedWaitSeconds`).
+     *
+     * A response without rate-limit headers, such as some 304s, changes
+     * nothing that is known. Responses may arrive out of order: within one
+     * window the lowest count left wins, a response of an older window is
+     * ignored, and a newer window replaces the old one and ends a wait for
+     * the empty bucket. A wait with nothing left in the bucket pauses that
+     * bucket; any other wait, such as a secondary rate limit, pauses the
+     * whole token.
+     */
+    recordResponse: (path: string, response: GithubResponse, nowMs: number): void => {
+      const bucket = classifyGithubBucket(path);
+      const state = buckets[bucket];
+      if (response.rateLimitRemaining !== undefined && response.rateLimitResetAt !== undefined) {
+        const resetAtMs = response.rateLimitResetAt * 1000;
+        if (state.resetAtMs === undefined || resetAtMs > state.resetAtMs) {
+          buckets[bucket] = {
+            ...(response.rateLimitLimit === undefined ? {} : { limit: response.rateLimitLimit }),
+            remaining: response.rateLimitRemaining,
+            resetAtMs,
+          };
+        } else if (resetAtMs === state.resetAtMs) {
+          if (response.rateLimitLimit !== undefined) state.limit = response.rateLimitLimit;
+          state.remaining = Math.min(state.remaining ?? Infinity, response.rateLimitRemaining);
+        }
+      }
+      const wait = readRequestedWaitSeconds(response, nowMs);
+      if (wait === undefined) return;
+      const untilMs = nowMs + wait * 1000;
+      if (response.rateLimitRemaining === 0) {
+        buckets[bucket].blockedUntilMs = Math.max(buckets[bucket].blockedUntilMs ?? 0, untilMs);
+      } else {
+        secondaryBlockedUntilMs = Math.max(secondaryBlockedUntilMs, untilMs);
+      }
+    },
+
+    /**
+     * Checks whether 30% or less of a bucket is left in the current window,
+     * so optional background work on it should be left out. False while
+     * that is not known.
+     */
+    isTight: (bucket: GithubBucket, nowMs: number): boolean => {
+      const share = readShareLeft(buckets[bucket], nowMs);
+      return share !== undefined && share <= SLOW_DOWN_FROM;
+    },
+
+    /**
+     * Returns how long a background feed that uses `feedBuckets` should wait
+     * before its next poll, in seconds, or undefined when its usual interval
+     * of `intervalSeconds` will do. For each bucket:
+     *
+     * - while a wait GitHub asked for lasts, the time until it ends;
+     * - with 30% or less left, the interval stretched in step with what is
+     *   left, from 1 times at 30% to 4 times at 15% and below, but never past
+     *   the window's reset.
+     *
+     * The longest of these wins.
+     */
+    computePaceDelaySeconds: (
+      feedBuckets: ReadonlyArray<GithubBucket>,
+      intervalSeconds: number,
+      nowMs: number,
+    ): number | undefined => {
+      let delay = 0;
+      for (const bucket of feedBuckets) {
+        const blockedUntil = readBlockedUntil(bucket);
+        if (blockedUntil > nowMs) delay = Math.max(delay, secondsUntil(blockedUntil, nowMs));
+        const share = readShareLeft(buckets[bucket], nowMs);
+        if (share === undefined || share > SLOW_DOWN_FROM) continue;
+        const depth = Math.min(
+          1,
+          (SLOW_DOWN_FROM - share) / (SLOW_DOWN_FROM - INTERACTIVE_RESERVE),
+        );
+        const stretched = Math.ceil(intervalSeconds * (1 + (MAX_SLOW_DOWN_FACTOR - 1) * depth));
+        const untilReset = secondsUntil(buckets[bucket].resetAtMs!, nowMs);
+        delay = Math.max(delay, Math.max(intervalSeconds, Math.min(stretched, untilReset)));
+      }
+      return delay > intervalSeconds ? delay : undefined;
+    },
+  };
+};
+
+/**
+ * The rate-limit governor of the Connection a feed polls for. The ingest
+ * handle provides it around each poll; a request made outside a poll, such
+ * as a workflow action's, finds none and is not governed.
+ */
+export class GithubRateLimiter extends Context.Service<
+  GithubRateLimiter,
+  ReturnType<typeof makeGithubRateLimiter>
+>()("hercule/plugins/github/GithubRateLimiter") {}
