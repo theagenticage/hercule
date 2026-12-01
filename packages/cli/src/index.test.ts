@@ -431,6 +431,166 @@ describe("an unknown command", () => {
   });
 });
 
+// A command line is refused with every problem it has, not the first.
+describe("a command line with several problems", () => {
+  const ID = buildId("1f3a9c2e");
+  const STAGE_PROBLEM =
+    "--stage: x is not one of exploring, planned, building, in-review, landed, done, dropped";
+  const PRIORITY_PROBLEM = "--priority: y is not one of urgent, high, normal, low";
+
+  const refuse = async (...argv: ReadonlyArray<string>) => {
+    const { io, fetch, run } = createStubCli();
+    const code = await run(...argv);
+    expect(fetch.calls, "nothing is sent").toEqual([]);
+    return { code, err: io.stderr };
+  };
+
+  it("prints one line per bad flag, in the order they were typed", async () => {
+    expect(await refuse("task", "update", ID, "--stage", "x", "--priority", "y")).toEqual({
+      code: 2,
+      err: [
+        "hercule: the command line is not valid",
+        STAGE_PROBLEM,
+        PRIORITY_PROBLEM,
+        "run `hercule task update --help`",
+      ],
+    });
+    expect((await refuse("task", "update", ID, "--priority", "y", "--stage", "x")).err).toEqual([
+      "hercule: the command line is not valid",
+      PRIORITY_PROBLEM,
+      STAGE_PROBLEM,
+      "run `hercule task update --help`",
+    ]);
+  });
+
+  it("reads exactly as before when only one flag is bad", async () => {
+    expect(await refuse("task", "update", ID, "--stage", "x")).toEqual({
+      code: 2,
+      err: [`hercule: ${STAGE_PROBLEM}`, "run `hercule task update --help`"],
+    });
+  });
+
+  it("adds a missing required flag after the bad ones", async () => {
+    expect(await refuse("task", "create", "--stage", "x")).toEqual({
+      code: 2,
+      err: [
+        "hercule: the command line is not valid",
+        STAGE_PROBLEM,
+        "missing required --title",
+        "run `hercule task create --help`",
+      ],
+    });
+  });
+
+  it("reports unknown flags and flags without a value among the rest", async () => {
+    expect(
+      (await refuse("task", "create", "--nope", "--stage", "x", "-x", "--priority")).err,
+    ).toEqual([
+      "hercule: the command line is not valid",
+      "unknown flag --nope",
+      STAGE_PROBLEM,
+      "unknown flag -x",
+      "--priority needs a value",
+      "missing required --title",
+      "run `hercule task create --help`",
+    ]);
+  });
+
+  it("does not also call a required flag missing when its value was refused", async () => {
+    expect((await refuse("task", "create", "--title")).err).toEqual([
+      "hercule: --title needs a value",
+      "run `hercule task create --help`",
+    ]);
+  });
+
+  it("reports a wrong argument count beside the bad flags", async () => {
+    expect((await refuse("task", "update", "a", "b", "--stage", "x")).err).toEqual([
+      "hercule: the command line is not valid",
+      STAGE_PROBLEM,
+      "task update takes 1 argument(s): <id>",
+      "run `hercule task update --help`",
+    ]);
+  });
+
+  it("does not count arguments once an unknown flag may have taken one", async () => {
+    // `value` may be the unknown flag's value, so it is not known to be a stray argument.
+    expect((await refuse("task", "read", "a", "--bogus", "value")).err).toEqual([
+      "hercule: unknown flag --bogus",
+      "run `hercule task read --help`",
+    ]);
+  });
+
+  it("reports every paging flag the contract refuses", async () => {
+    expect(
+      (await refuse("task", "list", "--limit", "0", "--sort", "priority", "--sort", "priority"))
+        .err,
+    ).toEqual([
+      "hercule: the command line is not valid",
+      "--limit: Expected a value between 1 and 500",
+      "--sort: priority appears more than once in sort; name each field once.",
+      "run `hercule task list --help`",
+    ]);
+  });
+
+  it("puts the paging problems in the order the flags were typed", async () => {
+    expect((await refuse("task", "list", "--cursor=", "--limit", "0")).err).toEqual([
+      "hercule: the command line is not valid",
+      "--cursor: Expected a value with a length of at least 1",
+      "--limit: Expected a value between 1 and 500",
+      "run `hercule task list --help`",
+    ]);
+  });
+
+  it("reads a flag taken as a value as one problem, and counts no arguments after it", async () => {
+    expect((await refuse("task", "update", ID, "--stage", "--priority", "y")).err).toEqual([
+      "hercule: --stage: --priority is not one of exploring, planned, building, in-review, landed, done, dropped",
+      "run `hercule task update --help`",
+    ]);
+  });
+
+  it("refuses a missing setup token before it reads stdin", async () => {
+    let reads = 0;
+    const base = stubIo({ env: {}, fetch: stubFetch(() => ({})) });
+    const io = {
+      ...base,
+      stdin: () => {
+        reads++;
+        return Promise.resolve("");
+      },
+    };
+    const code = await main(
+      [
+        "--home",
+        home,
+        "setup",
+        "complete",
+        "--username",
+        "rogier",
+        "--timezone",
+        "Europe/Amsterdam",
+      ],
+      io,
+    );
+    expect(code).toBe(2);
+    expect(base.stderr).toEqual([
+      "hercule: setup.complete needs --setup-token <token>; `hercule setup-url` prints the URL that carries it",
+      "run `hercule setup complete --help`",
+    ]);
+    expect(reads).toBe(0);
+  });
+
+  it("reports the problems of a form-choosing command together", async () => {
+    expect(
+      (await refuse("mcp-server", "create", "--plugin", "a/b", "--url", "x", "--name")).err,
+    ).toEqual([
+      "hercule: the command line is not valid",
+      "--name needs a value",
+      "--url cannot be given with --plugin: give --plugin and --connection, or --url",
+      "run `hercule mcp-server create --help`",
+    ]);
+  });
+});
+
 // A stdin field when stdin is a terminal.
 describe("a stdin field with no pipe", () => {
   it("exits 2 naming the field and the piped form, and never reads stdin", async () => {

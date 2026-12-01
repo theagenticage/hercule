@@ -112,6 +112,7 @@ export const login = async (
       url = normalizeUrl(token.text);
       continue;
     }
+    if (token.kind === "stray") throw new UsageError(`unknown flag ${token.text}`, "login");
     const { name: flag, value } = token;
 
     if (flag === "username") username = value();

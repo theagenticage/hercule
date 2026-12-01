@@ -30,9 +30,29 @@ export class UsageError extends Error {
    * for a top-level mistake.
    */
   readonly help: string | undefined;
+  /**
+   * Every problem the command line has, one line each, in the order the
+   * caller typed what caused them. One problem is the message itself; with
+   * more, the message only says the command line is not valid, as the
+   * controller's `validation` error does, and the lines carry the problems.
+   */
+  readonly problems: ReadonlyArray<string>;
 
-  constructor(message: string, help?: string) {
+  constructor(message: string, help?: string, problems: ReadonlyArray<string> = [message]) {
     super(message);
     this.help = help;
+    this.problems = problems;
+  }
+
+  /**
+   * Returns the error for a command line with these problems. One problem
+   * reads exactly as a lone `UsageError` of that message does.
+   */
+  static ofProblems(problems: ReadonlyArray<string>, help?: string): UsageError {
+    return new UsageError(
+      problems.length === 1 ? problems[0]! : "the command line is not valid",
+      help,
+      problems,
+    );
   }
 }

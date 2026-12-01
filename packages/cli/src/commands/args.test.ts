@@ -541,9 +541,15 @@ describe("mcp-server create", () => {
   });
 
   it("has no --source flag", async () => {
+    // The line also names no form, so it has a second problem.
     await expect(
       parseArguments(mcpServerCreate, ["--source", "{}"], refuseStdinRead),
-    ).rejects.toThrow("unknown flag --source");
+    ).rejects.toMatchObject({
+      problems: [
+        "unknown flag --source",
+        "no flag says which form to use: give --plugin and --connection, or --url",
+      ],
+    });
   });
 });
 
