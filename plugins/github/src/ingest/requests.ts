@@ -145,14 +145,20 @@ const sendAdmitted = <A, E, R>(
  * Every response is recorded in the Connection's `GithubRateLimiter`, when
  * one is provided, so the rest of the Connection's work knows what this one
  * learned. Run it inside `sendAdmitted`, which admits the request first.
+ *
+ * Call it inside `Effect.uninterruptibleMask`, with its `restore`: only the
+ * network call runs under `restore` and can be interrupted. Once a response
+ * has arrived, it is recorded whatever happens, so an interrupt can never
+ * release the request's slot before the governor knows what was spent.
  */
-const fetchGithubResponse = (
+const sendAndRecord = (
   request: GithubRequest,
   acceptedStatuses: ReadonlyArray<number>,
+  restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
 ): Effect.Effect<GithubResponse, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
-    const response = yield* requestGithub(request).pipe(
+    const response = yield* restore(requestGithub(request)).pipe(
       Effect.mapError((error) => new PluginError({ message: error.message })),
     );
     const nowMs = yield* Clock.currentTimeMillis;
@@ -195,7 +201,12 @@ export const fetchFeedResponse = (
   request: GithubRequest,
   acceptedStatuses: ReadonlyArray<number> = [],
 ): Effect.Effect<GithubResponse, FeedError, HttpClient.HttpClient> =>
-  convertHttpError(sendAdmitted(request.path, fetchGithubResponse(request, acceptedStatuses)));
+  convertHttpError(
+    sendAdmitted(
+      request.path,
+      Effect.uninterruptibleMask((restore) => sendAndRecord(request, acceptedStatuses, restore)),
+    ),
+  );
 
 /** Every page of one listing, or the news that it has not changed. */
 interface GithubListing {
@@ -489,38 +500,45 @@ export const fetchGraphql = (
 ): Effect.Effect<unknown, GraphqlError, HttpClient.HttpClient> =>
   sendAdmitted(
     "/graphql",
-    Effect.gen(function* () {
-      const response = yield* fetchGithubResponse(
-        { method: "POST", path: "/graphql", token, body: { query, variables } },
-        [],
-      );
-      const answer = yield* decodeGithubValue(GraphqlAnswer, response.body, "a GraphQL answer");
-      const errors = answer.errors ?? [];
-      if (errors.some((error) => error.type === "RATE_LIMITED")) {
-        const nowMs = yield* Clock.currentTimeMillis;
-        // The status is 200, so the governor has not seen a rate limit yet.
-        Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter))?.recordRateLimit(
-          "/graphql",
-          response,
-          nowMs,
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const response = yield* sendAndRecord(
+          { method: "POST", path: "/graphql", token, body: { query, variables } },
+          [],
+          restore,
         );
-        return yield* new GithubRateLimited({
-          retryAfterSeconds: computeRateLimitWaitSeconds(response, nowMs),
-        });
-      }
-      const tolerated =
-        options.tolerateMissing === true &&
-        errors.every((error) => MISSING_ERROR_TYPES.has(error.type));
-      if ((errors.length > 0 && !tolerated) || answer.data === undefined || answer.data === null) {
-        const messages = errors.map((error) => error.message ?? error.type ?? "an unknown error");
-        return yield* new PluginError({
-          message: `GitHub's GraphQL API returned ${errors.length === 0 ? "no data" : "errors"}${
-            messages.length === 0 ? "." : `: ${messages.join("; ")}`
-          }`,
-        });
-      }
-      return answer.data;
-    }),
+        const answer = yield* decodeGithubValue(GraphqlAnswer, response.body, "a GraphQL answer");
+        const errors = answer.errors ?? [];
+        if (errors.some((error) => error.type === "RATE_LIMITED")) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          // The status is 200, so the governor has not seen a rate limit yet.
+          Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter))?.recordRateLimit(
+            "/graphql",
+            response,
+            nowMs,
+          );
+          return yield* new GithubRateLimited({
+            retryAfterSeconds: computeRateLimitWaitSeconds(response, nowMs),
+          });
+        }
+        const tolerated =
+          options.tolerateMissing === true &&
+          errors.every((error) => MISSING_ERROR_TYPES.has(error.type));
+        if (
+          (errors.length > 0 && !tolerated) ||
+          answer.data === undefined ||
+          answer.data === null
+        ) {
+          const messages = errors.map((error) => error.message ?? error.type ?? "an unknown error");
+          return yield* new PluginError({
+            message: `GitHub's GraphQL API returned ${errors.length === 0 ? "no data" : "errors"}${
+              messages.length === 0 ? "." : `: ${messages.join("; ")}`
+            }`,
+          });
+        }
+        return answer.data;
+      }),
+    ),
   );
 
 /** The longest string kept in an event's `raw`, in UTF-16 code units. */

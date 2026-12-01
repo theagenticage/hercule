@@ -5,7 +5,7 @@
  * host accepts.
  */
 import { describe, expect, it } from "vitest";
-import { Effect, Result } from "effect";
+import { Clock, Effect, Exit, Fiber, Result } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { TEST_TOKEN } from "../actions/testing";
@@ -268,5 +268,61 @@ describe("truncateRaw", () => {
 
     expect(countJsonBytes(raw)).toBeLessThanOrEqual(MAX_EMITTED_FIELD_BYTES);
     expect(Object.keys(raw)).toEqual(["omitted"]);
+  });
+});
+
+describe("a request interrupted once its response has arrived", () => {
+  it("still records what the response said before it gives its slot back", async () => {
+    const resetAt = Math.floor(Date.now() / 1000) + 3600;
+    const stub = stubGithub(() => ({
+      status: 200,
+      body: { data: { viewer: { login: "octocat" } } },
+      headers: {
+        "x-ratelimit-limit": "5000",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(resetAt),
+      },
+    }));
+    /**
+     * Runs the query with a clock that counts its reads, and that interrupts
+     * the query on read `interruptAt`. Returns the exit, the number of reads
+     * and the governor.
+     */
+    const runQuery = async (interruptAt: number | undefined) => {
+      const limiter = makeGithubRateLimiter();
+      let reads = 0;
+      const countingRead = Effect.gen(function* () {
+        reads += 1;
+        if (reads === interruptAt) {
+          const self = yield* Effect.fiber;
+          yield* Effect.forkDetach(Fiber.interrupt(self));
+          yield* Effect.yieldNow;
+        }
+        return Date.now();
+      });
+      const exit = await Effect.runPromiseExit(
+        Clock.clockWith((real) =>
+          fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}).pipe(
+            Effect.provideService(Clock.Clock, {
+              currentTimeMillis: countingRead,
+              currentTimeMillisUnsafe: () => real.currentTimeMillisUnsafe(),
+              currentTimeNanos: real.currentTimeNanos,
+              currentTimeNanosUnsafe: () => real.currentTimeNanosUnsafe(),
+              monotonicTimeNanos: real.monotonicTimeNanos,
+              monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
+              sleep: (duration) => real.sleep(duration),
+            }),
+          ),
+        ).pipe(Effect.provideService(GithubRateLimiter, limiter), Effect.provide(stub.layer)),
+      );
+      return { exit, reads, limiter };
+    };
+
+    // The last read of the clock is the one that stamps the response, just before it is recorded.
+    const { reads } = await runQuery(undefined);
+    const { exit, limiter } = await runQuery(reads);
+
+    expect(Exit.hasInterrupts(exit)).toBe(true);
+    expect(limiter.checkBudget("/graphql", "interactive", Date.now())).toBeGreaterThan(0);
   });
 });
