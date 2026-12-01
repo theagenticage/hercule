@@ -280,8 +280,7 @@ export const makeWorkspaces = (options: {
                       .map((workspace) => workspace.workspaceId);
               report = { ...report, derivedWorkspaceIds };
             }
-            const available =
-              isStillOnDisk(entry) && (yield* hasExpectedCheckoutIdentity(entry, substrate.gitEnv));
+            const available = report.available === true;
             if (entry.ownership === "adopted" && entry.available !== available)
               yield* substrate.registry.update((entries) =>
                 entries.map((held) =>

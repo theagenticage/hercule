@@ -91,12 +91,16 @@ export const attachWorkspace = (
       held.ownership === "adopted" &&
       (held.checkouts[0]?.commonDirectory !== identity.commonDirectory ||
         held.checkouts[0]?.commonDirectoryIdentity !== identity.commonDirectoryIdentity)
-    )
+    ) {
+      yield* Effect.logWarning(
+        `The adopted checkout ${identity.root} now uses the Git directory ${identity.commonDirectory} (inode ${identity.commonDirectoryIdentity}), recorded as ${held.checkouts[0]?.commonDirectory ?? "unrecorded"} (inode ${held.checkouts[0]?.commonDirectoryIdentity ?? "unrecorded"})`,
+      );
       return yield* Effect.fail(
         new Error(
           "The attached checkout repository was replaced. Restore its original Git repository before continuing.",
         ),
       );
+    }
     const selected: RepositorySelection = {
       resourceId: checkout.resourceId,
       mode: "existing",

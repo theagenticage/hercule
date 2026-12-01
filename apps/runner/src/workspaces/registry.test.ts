@@ -59,7 +59,6 @@ describe("resolving a workspace", () => {
     const commonDirectory = realpathSync(
       runGitOrThrow(directory, "rev-parse", "--path-format=absolute", "--git-common-dir"),
     );
-    const physical = statSync(commonDirectory);
     expect(resolved?.checkouts).toEqual([
       {
         checkoutId,
@@ -68,7 +67,7 @@ describe("resolving a workspace", () => {
         path: directory,
         canonicalRoot: realpathSync(directory),
         commonDirectory,
-        commonDirectoryIdentity: `${String(physical.dev)}:${String(physical.ino)}`,
+        commonDirectoryIdentity: String(statSync(commonDirectory).ino),
         sourceRoot: commonDirectory,
         remoteName: "origin",
         startingRevision: { kind: "remote" },
