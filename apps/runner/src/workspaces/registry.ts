@@ -100,15 +100,17 @@ type RegistryState = Schema.Schema.Type<typeof RegistryState>;
 const decodeRegistry = Schema.decodeUnknownResult(RegistryState);
 
 /**
- * Returns a recorded Git directory identity without the device number that
- * older runners recorded as `<device>:<inode>`; an identity that is
- * already an inode number is returned unchanged. The device number changes
- * across reboots on macOS and on some Linux filesystems, so the inode alone is
- * what `readDirectoryIdentity` compares with. Healing on read lets a runner
- * upgrade with its existing workspaces intact; the next registry write stores
- * the healed form.
+ * Returns a copy of the record whose Git directory identity no longer carries
+ * the device number older runners recorded as `<device>:<inode>`. A record
+ * whose identity is already an inode number, or that has none, is returned
+ * unchanged.
+ *
+ * The device number changes across reboots on macOS and on some Linux
+ * filesystems, so the inode alone is what `readDirectoryIdentity` compares
+ * with. Healing on read lets a runner upgrade with its existing workspaces
+ * intact; the next registry write stores the healed form.
  */
-const removeLegacyDevice = <T extends { readonly commonDirectoryIdentity?: string }>(
+const removeLegacyDeviceFromRecord = <T extends { readonly commonDirectoryIdentity?: string }>(
   record: T,
 ): T =>
   record.commonDirectoryIdentity === undefined
@@ -122,13 +124,13 @@ const removeLegacyDevice = <T extends { readonly commonDirectoryIdentity?: strin
 
 const healWorkspace = (workspace: RegisteredWorkspace): RegisteredWorkspace => ({
   ...workspace,
-  checkouts: workspace.checkouts.map(removeLegacyDevice),
+  checkouts: workspace.checkouts.map(removeLegacyDeviceFromRecord),
 });
 
 const healRegistry = (state: RegistryState): RegistryState => ({
   ...state,
   workspaces: state.workspaces.map(healWorkspace),
-  repositories: state.repositories.map(removeLegacyDevice),
+  repositories: state.repositories.map(removeLegacyDeviceFromRecord),
   ...(state.removals === undefined
     ? {}
     : {

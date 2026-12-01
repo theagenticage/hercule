@@ -14,12 +14,31 @@ import type { RegisteredCheckout, RegisteredWorkspace } from "./registry";
  * The device number is left out on purpose. macOS renumbers an APFS volume's
  * device at every boot, and so do Linux filesystems such as btrfs, NFS and
  * FUSE at every mount, so a recorded device number stops matching after a
- * reboot while nothing on disk changed. The directory's path, recorded beside
- * the identity, already pins which filesystem the inode belongs to. A
- * repository deleted and cloned again at the same path gets a new inode, which
- * is what the identity exists to catch.
+ * reboot while nothing on disk changed. A repository deleted and cloned again
+ * at the recorded path gets a new inode on the filesystems in use, which is
+ * what the identity exists to catch. What the inode alone no longer catches is
+ * another volume mounted at the same path whose Git directory happens to have
+ * the same inode; the recorded path and remote are checked as well, and Node
+ * offers no portable volume identifier that survives a reboot.
+ *
+ * The inode is read as a number, as older runners recorded it, so their
+ * records still compare equal. Above 2^53 two inodes can round to one number;
+ * a replacement would have to land on exactly such a neighbour to go unseen.
  */
 export const readDirectoryIdentity = (directory: string): string => String(statSync(directory).ino);
+
+/**
+ * Logs that a recorded Git directory now has another inode, so a refusal the
+ * user sees as "replaced" is explained in the runner's log.
+ */
+export const logReplacedGitDirectory = (
+  directory: string,
+  recorded: string | undefined,
+  current: string,
+): Effect.Effect<void> =>
+  Effect.logWarning(
+    `The Git directory ${directory} was replaced: its inode is ${current}, not ${recorded ?? "unrecorded"}`,
+  );
 
 /** Returns the normalized checkout root and common Git directory, or fails with a recovery action. */
 export const inspectCheckoutIdentity = (
@@ -113,8 +132,9 @@ const readRecordedCheckoutRemote = (
     if (root === undefined || common === undefined)
       return { mismatch: "Git cannot read the path as a checkout" };
     if (remote === undefined) return { mismatch: `the checkout has no remote named ${remoteName}` };
-    if (realpathSync(root) !== expectedRoot)
-      return { mismatch: `the checkout root is now ${realpathSync(root)}, not ${expectedRoot}` };
+    const actualCheckoutRoot = realpathSync(root);
+    if (actualCheckoutRoot !== expectedRoot)
+      return { mismatch: `the checkout root is now ${actualCheckoutRoot}, not ${expectedRoot}` };
     const directory = realpathSync(common);
     if (checkout.commonDirectory !== undefined && directory !== checkout.commonDirectory)
       return {

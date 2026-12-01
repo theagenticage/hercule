@@ -7,7 +7,14 @@
  * reboot although nothing on disk changed. The registry now records the inode
  * alone and drops the device from records written the old way.
  */
-import { readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
@@ -22,42 +29,52 @@ import {
   makeTestWorkspaces,
   runGitOrThrow,
 } from "./testing";
+import { makeRegistry } from "./registry";
 
 afterAll(cleanTemporaries);
 
-/** A device number the boot volume had before the reboot, as on the machine that hit this. */
-const DEVICE_BEFORE_REBOOT = "16777234";
-
 type RecordedIdentity = { commonDirectoryIdentity?: string };
+type RecordedWorkspace = { checkouts: Array<RecordedIdentity> };
 type RegistryFile = {
-  workspaces: Array<{ checkouts: Array<RecordedIdentity> }>;
+  workspaces: Array<RecordedWorkspace>;
   repositories: Array<RecordedIdentity>;
+  removals?: Array<{ workspace?: RecordedWorkspace }>;
 };
 
-const readRecordedIdentities = (storageDir: string): Array<string | undefined> => {
-  const registry = JSON.parse(
-    readFileSync(join(storageDir, "workspaces.json"), "utf8"),
-  ) as RegistryFile;
-  return [
-    ...registry.workspaces.flatMap((workspace) => workspace.checkouts),
-    ...registry.repositories,
-  ].map((record) => record.commonDirectoryIdentity);
-};
+const listRecordedIdentities = (registry: RegistryFile): Array<RecordedIdentity> => [
+  ...[
+    ...registry.workspaces,
+    ...(registry.removals ?? []).flatMap((removal) =>
+      removal.workspace === undefined ? [] : [removal.workspace],
+    ),
+  ].flatMap((workspace) => workspace.checkouts),
+  ...registry.repositories,
+];
 
-/** Rewrites every recorded identity as an older runner wrote it, with a device the machine no longer has. */
+const readRecordedIdentities = (storageDir: string): Array<string | undefined> =>
+  listRecordedIdentities(
+    JSON.parse(readFileSync(join(storageDir, "workspaces.json"), "utf8")) as RegistryFile,
+  ).map((record) => record.commonDirectoryIdentity);
+
+/**
+ * Rewrites every recorded identity as an older runner wrote it,
+ * `<device>:<inode>`, with a device number the storage's volume does not have
+ * now, as after a reboot that renumbered it.
+ */
 const recordLegacyIdentities = (storageDir: string): void => {
   const path = join(storageDir, "workspaces.json");
   const registry = JSON.parse(readFileSync(path, "utf8")) as RegistryFile;
-  const toLegacy = (record: RecordedIdentity): void => {
+  const deviceBeforeReboot = String(statSync(storageDir).dev + 1);
+  for (const record of listRecordedIdentities(registry))
     if (record.commonDirectoryIdentity !== undefined)
-      record.commonDirectoryIdentity = `${DEVICE_BEFORE_REBOOT}:${record.commonDirectoryIdentity}`;
-  };
-  for (const workspace of registry.workspaces) workspace.checkouts.forEach(toLegacy);
-  registry.repositories.forEach(toLegacy);
+      record.commonDirectoryIdentity = `${deviceBeforeReboot}:${record.commonDirectoryIdentity}`;
   writeFileSync(path, JSON.stringify(registry));
 };
 
-const createAttachedPrimary = async () => {
+const hasDevice = (identities: ReadonlyArray<string | undefined>): boolean =>
+  identities.some((identity) => identity?.includes(":"));
+
+const createAdoptedPrimary = async () => {
   const remote = makeRemote();
   const world = createTemporaryDir("hercule-identity-world-");
   const path = join(realpathSync(world), "checkout");
@@ -94,7 +111,7 @@ const createAttachedPrimary = async () => {
 
 describe("a checkout's identity across a reboot", () => {
   it("records the Git directory's inode without the device number", async () => {
-    const { path, storageDir } = await createAttachedPrimary();
+    const { path, storageDir } = await createAdoptedPrimary();
     const inode = String(
       statSync(
         realpathSync(
@@ -106,8 +123,8 @@ describe("a checkout's identity across a reboot", () => {
     expect(readRecordedIdentities(storageDir)).toEqual([inode, inode, inode]);
   });
 
-  it("keeps an attached checkout and its worktrees usable when an older record names a renumbered device", async () => {
-    const { storageDir, primary, derived, buildDerivedFrame } = await createAttachedPrimary();
+  it("keeps an adopted checkout and its worktrees usable when an older record names a renumbered device", async () => {
+    const { storageDir, primary, derived, buildDerivedFrame } = await createAdoptedPrimary();
     recordLegacyIdentities(storageDir);
     const restarted = makeTestWorkspaces({ storageDir });
 
@@ -123,10 +140,36 @@ describe("a checkout's identity across a reboot", () => {
       restarted.dispose({ _tag: "workspaceDispose", workspaceId: derived.workspaceId }),
     );
     expect(disposed.status, disposed.message).toBe("deleted");
+    const reattached = await Effect.runPromise(restarted.provision(primary));
+    expect(reattached.status, reattached.message).toBe("ready");
     // The next write stores the healed form, so the old device is gone from the file.
-    expect(readRecordedIdentities(storageDir).some((identity) => identity?.includes(":"))).toBe(
-      false,
+    expect(hasDevice(readRecordedIdentities(storageDir))).toBe(false);
+  });
+
+  it("finishes a removal an older runner left pending", async () => {
+    const { storageDir, derived } = await createAdoptedPrimary();
+    const registry = makeRegistry(storageDir);
+    const snapshot = Effect.runSync(registry.held(derived.workspaceId))!;
+    Effect.runSync(
+      registry.recordRemoval({
+        workspaceId: derived.workspaceId,
+        instruction: { _tag: "workspaceDispose", workspaceId: derived.workspaceId },
+        phase: "pending",
+        workspace: snapshot,
+      }),
     );
+    recordLegacyIdentities(storageDir);
+    expect(hasDevice(readRecordedIdentities(storageDir))).toBe(true);
+
+    const disposed = await Effect.runPromise(
+      makeTestWorkspaces({ storageDir }).dispose({
+        _tag: "workspaceDispose",
+        workspaceId: derived.workspaceId,
+      }),
+    );
+
+    expect(disposed.status, disposed.message).toBe("deleted");
+    expect(existsSync(snapshot.root)).toBe(false);
   });
 
   it("keeps a managed repository usable when an older record names a renumbered device", async () => {
@@ -144,6 +187,7 @@ describe("a checkout's identity across a reboot", () => {
     expect(
       (await Effect.runPromise(makeTestWorkspaces({ storageDir }).provision(first))).status,
     ).toBe("ready");
+    expect(hasDevice(readRecordedIdentities(storageDir))).toBe(false);
     recordLegacyIdentities(storageDir);
     const restarted = makeTestWorkspaces({ storageDir });
 
@@ -154,10 +198,11 @@ describe("a checkout's identity across a reboot", () => {
       restarted.dispose({ _tag: "workspaceDispose", workspaceId: first.workspaceId }),
     );
     expect(disposed.status, disposed.message).toBe("deleted");
+    expect(hasDevice(readRecordedIdentities(storageDir))).toBe(false);
   });
 
   it("still refuses a repository replaced at the recorded path, and logs why", async () => {
-    const { world, path, storageDir, primary } = await createAttachedPrimary();
+    const { world, path, storageDir, primary } = await createAdoptedPrimary();
     recordLegacyIdentities(storageDir);
     const remoteUrl = runGitOrThrow(path, "remote", "get-url", "origin");
     renameSync(path, `${path}.original`);
@@ -174,7 +219,9 @@ describe("a checkout's identity across a reboot", () => {
     );
 
     expect(report).toMatchObject({ status: "failed", available: false });
-    expect(warnings.join("\n")).toContain(
+    // One inspection logs the reason once, not once per internal check.
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(
       `Workspace ${primary.workspaceId} is unavailable: checkout ${path} no longer matches its record, because the Git directory ${join(path, ".git")} was replaced`,
     );
   });

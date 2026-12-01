@@ -5,6 +5,7 @@ import type { ProvisionCheckout, StartingRevision, RepositoryMode } from "@hercu
 import {
   hasExpectedCheckoutIdentity,
   inspectCheckoutIdentity,
+  logReplacedGitDirectory,
   readDirectoryIdentity,
 } from "./identity";
 import { buildCacheDir, ensureCache, fetchRemote, resolveCommit, runGit, type GitEnv } from "./git";
@@ -111,12 +112,18 @@ export const ensureSelectedRepository = (
         try: () => readDirectoryIdentity(commonDirectory),
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       });
-      if (selected.commonDirectoryIdentity !== currentIdentity)
+      if (selected.commonDirectoryIdentity !== currentIdentity) {
+        yield* logReplacedGitDirectory(
+          commonDirectory,
+          selected.commonDirectoryIdentity,
+          currentIdentity,
+        );
         return yield* Effect.fail(
           new Error(
             "The selected Git repository was replaced. Restore its original repository before continuing.",
           ),
         );
+      }
       const bare = yield* runGit(["-C", sourceRoot, "rev-parse", "--is-bare-repository"], { env });
       if (!bare.ok)
         return yield* Effect.fail(
@@ -135,12 +142,16 @@ export const ensureSelectedRepository = (
           identity.root !== sourceRoot ||
           identity.commonDirectory !== commonDirectory ||
           identity.commonDirectoryIdentity !== selected.commonDirectoryIdentity
-        )
+        ) {
+          yield* Effect.logWarning(
+            `The selected source checkout ${sourceRoot} now uses another Git repository: its root is ${identity.root} and its Git directory ${identity.commonDirectory} (inode ${identity.commonDirectoryIdentity}), recorded as ${commonDirectory} (inode ${selected.commonDirectoryIdentity ?? "unrecorded"})`,
+          );
           return yield* Effect.fail(
             new Error(
               "The selected source checkout now uses another Git repository. Restore its original root and Git binding before continuing.",
             ),
           );
+        }
       } else {
         const configured = yield* runGit(
           ["-C", sourceRoot, "config", "--get", `remote.${selected.remoteName}.url`],

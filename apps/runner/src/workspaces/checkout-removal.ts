@@ -9,10 +9,14 @@ import { existsSync, realpathSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import * as Effect from "effect/Effect";
 import { buildCacheDir, removeWorktree, runGit } from "./git";
-import { hasExpectedCheckoutIdentity, readDirectoryIdentity } from "./identity";
+import {
+  hasExpectedCheckoutIdentity,
+  logReplacedGitDirectory,
+  readDirectoryIdentity,
+} from "./identity";
 import { observeWorkspace } from "./inspection";
 import { isInsideDirectory, normalizeError, validateManagedPath } from "./managed-paths";
-import { isStillOnDisk, type RegisteredCheckout, type RegisteredWorkspace } from "./registry";
+import type { RegisteredCheckout, RegisteredWorkspace } from "./registry";
 import type { Substrate } from "./substrate";
 
 /** The steps that remove every checkout of one workspace. */
@@ -181,12 +185,14 @@ export const planCheckoutRemovals = (
         if (
           checkout.commonDirectoryIdentity !== undefined &&
           checkout.commonDirectoryIdentity !== identity
-        )
+        ) {
+          yield* logReplacedGitDirectory(common, checkout.commonDirectoryIdentity, identity);
           return yield* Effect.fail(
             new Error(
               "The recorded source Git repository was replaced. Restore the original repository before disposal.",
             ),
           );
+        }
         if (
           existsSync(checkout.path) &&
           !(yield* hasExpectedCheckoutIdentity(
@@ -274,12 +280,7 @@ export const observeCheckoutsAfterFailedRemoval = (
   entry: RegisteredWorkspace | undefined,
 ) =>
   Effect.gen(function* () {
-    const observation = entry === undefined ? {} : yield* observeWorkspace(entry, substrate.gitEnv);
-    return {
-      ...observation,
-      available:
-        entry !== undefined &&
-        isStillOnDisk(entry) &&
-        (yield* hasExpectedCheckoutIdentity(entry, substrate.gitEnv)),
-    };
+    if (entry === undefined) return { available: false };
+    const observation = yield* observeWorkspace(entry, substrate.gitEnv);
+    return { ...observation, available: observation.available === true };
   });
