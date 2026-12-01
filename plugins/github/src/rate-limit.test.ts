@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { GithubResponse } from "./api";
 import {
   classifyGithubBucket,
-  forgetConnectionRateLimiter,
+  forgetConnectionRateLimiters,
   makeGithubRateLimiter,
   readConnectionRateLimiter,
 } from "./rate-limit";
@@ -241,77 +241,93 @@ describe("how the governor slows background feeds down", () => {
   });
 });
 
-describe("the governor of each Connection", () => {
-  it("is one governor per Connection until its ingest handle forgets it", () => {
-    const first = readConnectionRateLimiter("governor-a");
-    first.recordResponse("/graphql", counted(0), NOW);
+describe("the governor of each Connection and token", () => {
+  it("is one governor per Connection and token, until the ingest handle forgets them", () => {
+    const first = readConnectionRateLimiter("governor-a", "token-1", NOW);
 
-    const again = readConnectionRateLimiter("governor-a");
-    const other = readConnectionRateLimiter("governor-b");
-    forgetConnectionRateLimiter("governor-a");
-    const afresh = readConnectionRateLimiter("governor-a");
+    const again = readConnectionRateLimiter("governor-a", "token-1", NOW);
+    const otherConnection = readConnectionRateLimiter("governor-b", "token-1", NOW);
+    forgetConnectionRateLimiters("governor-a");
+    const afresh = readConnectionRateLimiter("governor-a", "token-1", NOW);
+    forgetConnectionRateLimiters("governor-a");
+    forgetConnectionRateLimiters("governor-b");
 
     expect(again).toBe(first);
-    expect(other.checkBudget("/graphql", "interactive", NOW)).toBeUndefined();
-    expect(afresh.checkBudget("/graphql", "interactive", NOW)).toBeUndefined();
+    expect(otherConnection).not.toBe(first);
+    expect(afresh).not.toBe(first);
+  });
+
+  it("keeps a new token apart, so the old token's late rate limit or counts never touch it", () => {
+    const oldToken = readConnectionRateLimiter("signed-in-again", "token-a", NOW);
+    const newToken = readConnectionRateLimiter("signed-in-again", "token-b", NOW);
+
+    oldToken.recordResponse("/graphql", { status: 429, body: null, retryAfterSeconds: 60 }, NOW);
+    oldToken.recordResponse("/graphql", counted(0), NOW);
+    forgetConnectionRateLimiters("signed-in-again");
+
+    expect(oldToken.checkBudget("/graphql", "interactive", NOW)).toBe(60);
+    expect(newToken.checkBudget("/graphql", "background", NOW)).toBeUndefined();
+  });
+
+  it("drops a governor after an hour without use", () => {
+    const idle = readConnectionRateLimiter("idle-lookup", "token-1", NOW);
+
+    const later = NOW + 60 * 60 * 1000 + 1;
+    const idleAgain = readConnectionRateLimiter("idle-lookup", "token-1", later);
+    forgetConnectionRateLimiters("idle-lookup");
+
+    expect(idleAgain).not.toBe(idle);
   });
 });
 
 describe("admitting a request", () => {
-  it("takes a unit at once, so two requests at the same time cannot both spend the last one", () => {
+  it("counts what is in flight as spent, so two requests at the same time cannot both take the last unit", () => {
     const limiter = makeGithubRateLimiter();
-    limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
     limiter.recordResponse("/graphql", counted(1), NOW);
 
-    const first = limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
-    const second = limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
+    const first = limiter.admitRequest("/graphql", "interactive", NOW);
+    const second = limiter.admitRequest("/graphql", "interactive", NOW);
 
     expect([first, second]).toEqual([undefined, 3600]);
   });
 
   it("lets one background request past the reserve's edge, and keeps the rest for interactive work", () => {
     const limiter = makeGithubRateLimiter();
-    limiter.admitRequest("/graphql", "token-a", "background", NOW);
     limiter.recordResponse("/graphql", counted(751), NOW);
 
-    const poll = limiter.admitRequest("/graphql", "token-a", "background", NOW);
-    const racingPoll = limiter.admitRequest("/graphql", "token-a", "background", NOW);
-    const lookup = limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
+    const poll = limiter.admitRequest("/graphql", "background", NOW);
+    const racingPoll = limiter.admitRequest("/graphql", "background", NOW);
+    const lookup = limiter.admitRequest("/graphql", "interactive", NOW);
 
     expect([poll, racingPoll, lookup]).toEqual([undefined, 3600, undefined]);
   });
 
-  it("starts afresh when the Connection signs in with another token", () => {
+  it("gives back the unit of a request that spent nothing, such as a 304, or that failed", () => {
     const limiter = makeGithubRateLimiter();
-    limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
-    limiter.recordResponse("/graphql", counted(0), NOW);
-    limiter.recordResponse(
-      "/repos/acme/web/pulls",
-      { status: 403, body: null, retryAfterSeconds: 60 },
-      NOW,
-    );
+    limiter.recordResponse("/notifications", counted(751), NOW);
 
-    const oldToken = limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
-    const newToken = limiter.admitRequest("/graphql", "token-b", "background", NOW);
+    // A conditional request that GitHub answers with a 304, which costs nothing.
+    limiter.admitRequest("/notifications", "background", NOW);
+    limiter.releaseRequest("/notifications");
+    limiter.recordResponse("/notifications", { ...counted(751), status: 304 }, NOW);
+    const afterNotModified = limiter.admitRequest("/notifications", "background", NOW);
+    // That request could not reach GitHub, so it is released with no response.
+    limiter.releaseRequest("/notifications");
+    const afterFailure = limiter.admitRequest("/notifications", "background", NOW);
 
-    expect([oldToken, newToken]).toEqual([60, undefined]);
-    expect(limiter.checkBudget("/repos/acme/web/pulls", "background", NOW)).toBeUndefined();
+    expect([afterNotModified, afterFailure]).toEqual([undefined, undefined]);
   });
-});
 
-describe("the governors no ingest handle holds", () => {
-  it("are dropped after an hour without use, while a held one stays", () => {
-    const hour = 60 * 60 * 1000;
-    const idle = readConnectionRateLimiter("idle-lookup", { nowMs: NOW });
-    const held = readConnectionRateLimiter("held-handle", { held: true, nowMs: NOW });
+  it("keeps one request's unit while another of the same bucket ends", () => {
+    const limiter = makeGithubRateLimiter();
+    limiter.recordResponse("/graphql", counted(2), NOW);
 
-    const later = NOW + hour + 1;
-    const idleAgain = readConnectionRateLimiter("idle-lookup", { nowMs: later });
-    const heldAgain = readConnectionRateLimiter("held-handle", { nowMs: later });
-    forgetConnectionRateLimiter("idle-lookup");
-    forgetConnectionRateLimiter("held-handle");
+    limiter.admitRequest("/graphql", "interactive", NOW);
+    limiter.admitRequest("/graphql", "interactive", NOW);
+    limiter.releaseRequest("/graphql");
+    const third = limiter.admitRequest("/graphql", "interactive", NOW);
+    const fourth = limiter.admitRequest("/graphql", "interactive", NOW);
 
-    expect(idleAgain).not.toBe(idle);
-    expect(heldAgain).toBe(held);
+    expect([third, fourth]).toEqual([undefined, 3600]);
   });
 });

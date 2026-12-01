@@ -67,7 +67,8 @@ const make = Effect.gen(function* () {
    * - an entity: its own ref;
    * - a Task: every ref it links, and the branches of all its Threads;
    * - a Thread: its own branches, and, when it has a Task, that Task's refs
-   *   and branches.
+   *   and branches. A session that is not a Thread, such as a run step's,
+   *   shows nothing.
    *
    * A Task merged into another stands for the Task it was merged into, as
    * `task.read` answers. Only the sessions that are Threads count: the
@@ -97,7 +98,7 @@ const make = Effect.gen(function* () {
         taskId = id;
       } else {
         const [session] = yield* sql<{ readonly task_id: Uint8Array | null }>`
-          SELECT task_id FROM sessions WHERE id = ${id}`;
+          SELECT task_id FROM sessions WHERE id = ${id} AND kind = 'thread'`;
         if (session === undefined) return { refs: [], branches: [] };
         sessionId = id;
         taskId = session.task_id;
@@ -173,17 +174,25 @@ const make = Effect.gen(function* () {
 
   /**
    * Reads `due` again at the source and stores what each Connection read.
-   * What a plugin read is dropped when the plugin stopped while it read, so
-   * nothing is written after `plugin.disable`. Each write waits while a
-   * promotion freezes the database, as every write of a driver does.
+   * Each write waits while a promotion freezes the database, as every write
+   * of a driver does. What a plugin read is dropped when the plugin is not
+   * active by then. The check and the write run under the host's lifecycle
+   * gate, which `plugin.disable` holds while it stops the plugin, so no
+   * write can commit after a disable finished.
    */
   const refreshAndStore = (due: RefreshRequest): Effect.Effect<void> =>
     Effect.gen(function* () {
       for (const { reporter, observations: read } of yield* lookups.refresh(due)) {
-        if (read.length === 0 || !(yield* host.isActive(reporter.pluginId))) continue;
+        if (read.length === 0) continue;
         yield* absorbFailures(
           `Storing what the plugin ${reporter.pluginId} read again for a screen in view failed`,
-          promotion.whenServing(observations.refresh(reporter, read, lookups.recognize)),
+          promotion.whenServing(
+            host.serialized(
+              Effect.flatMap(host.isActive(reporter.pluginId), (isActive) =>
+                isActive ? observations.refresh(reporter, read, lookups.recognize) : Effect.void,
+              ),
+            ),
+          ),
         );
       }
     });

@@ -10,7 +10,7 @@
  * - that an unknown id reads nothing, and that a session may not report.
  */
 import { describe, expect, it } from "vitest";
-import { Deferred, Effect, Exit, Layer } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Semaphore } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { AttentionTarget } from "@hercule/contract";
@@ -78,6 +78,8 @@ interface FakeLookups {
   gate: Deferred.Deferred<void> | undefined;
   /** Whether the plugin is active when what was read is about to be stored. */
   pluginActive: boolean;
+  /** The host's lifecycle gate, which `plugin.disable` holds while it stops a plugin. */
+  readonly lifecycle: Semaphore.Semaphore;
   /** How many writes passed the promotion gate. */
   gatedWrites: number;
 }
@@ -122,8 +124,12 @@ const run = <A>(body: (fake: FakeLookups) => Effect.Effect<A, unknown, TestServi
     gate: undefined,
     pluginActive: true,
     gatedWrites: 0,
+    lifecycle: Semaphore.makeUnsafe(1),
   };
-  const host = { isActive: () => Effect.sync(() => fake.pluginActive) };
+  const host = {
+    isActive: () => Effect.sync(() => fake.pluginActive),
+    serialized: <A, E, R>(move: Effect.Effect<A, E, R>) => fake.lifecycle.withPermits(1)(move),
+  };
   const promotion = {
     whenServing: <A, E, R>(work: Effect.Effect<A, E, R>) =>
       Effect.suspend(() => {
@@ -400,7 +406,7 @@ describe("what a screen in view reads again", () => {
     expect(requests.map(({ refs }) => refs)).toEqual([[{ ref: pr(1), observedBy: [] }]]);
   });
 
-  it("stores through the promotion gate, and stores nothing once the plugin stopped", async () => {
+  it("stores through the promotion gate, and nothing after a disable that raced the store", async () => {
     const { gatedWrites, title } = await run((fake) =>
       Effect.gen(function* () {
         yield* arrange({ ref: pr(1) });
@@ -408,12 +414,29 @@ describe("what a screen in view reads again", () => {
         yield* report({ kind: "task", id: task.id });
         yield* awaitTitle(pr(1), "Read 1");
 
-        // The plugin stops while the next read is out.
+        // The next read is out when a disable takes the lifecycle gate.
         fake.gate = yield* Deferred.make<void>();
         yield* TestClock.adjust(45_000);
         yield* report({ kind: "task", id: task.id });
-        fake.pluginActive = false;
+        const gateTaken = yield* Deferred.make<void>();
+        const finishDisable = yield* Deferred.make<void>();
+        const disable = yield* Effect.forkChild(
+          fake.lifecycle.withPermits(1)(
+            Effect.gen(function* () {
+              yield* Deferred.succeed(gateTaken, undefined);
+              yield* Deferred.await(finishDisable);
+              fake.pluginActive = false;
+            }),
+          ),
+        );
+        yield* Deferred.await(gateTaken);
+        // The read answers while the disable still runs, so its store waits at the gate.
         yield* Deferred.succeed(fake.gate, undefined);
+        for (let attempt = 0; attempt < 20; attempt++) {
+          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)));
+        }
+        yield* Deferred.succeed(finishDisable, undefined);
+        yield* Fiber.join(disable);
         for (let attempt = 0; attempt < 50; attempt++) {
           yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)));
         }
@@ -421,8 +444,28 @@ describe("what a screen in view reads again", () => {
       }),
     );
 
-    expect(gatedWrites).toBe(1);
+    expect(gatedWrites).toBe(2);
     expect(title).toBe("Read 1");
+  });
+
+  it("reads nothing for a session that is not a Thread, even when asked as one", async () => {
+    const requests = await run((fake) =>
+      Effect.gen(function* () {
+        yield* arrange({ ref: pr(1) });
+        const task = yield* createTaskLinking("Slots", pr(1));
+        const step = yield* arrangeThread({
+          taskId: task.id,
+          branch: "run-step",
+          archived: false,
+          runStep: true,
+        });
+
+        yield* report({ kind: "thread", id: step });
+        return fake.requests;
+      }),
+    );
+
+    expect(requests).toEqual([]);
   });
 
   it("reads nothing for an unknown id, and answers as for a known one", async () => {

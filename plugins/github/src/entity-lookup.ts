@@ -188,7 +188,11 @@ export const buildGithubEntityLookup = (
     use: (token: string) => Effect.Effect<A, GraphqlError, HttpClient.HttpClient>,
   ): Effect.Effect<A, AuthError | PluginError> =>
     readConnectionToken(context).pipe(
-      Effect.flatMap((token) => convertHttpError(use(token))),
+      Effect.flatMap((token) =>
+        convertHttpError(use(token)).pipe(
+          Effect.provideService(GithubRateLimiter, readConnectionRateLimiter(connection.id, token)),
+        ),
+      ),
       Effect.catchTag("GithubRateLimited", (limit) =>
         Effect.fail(
           new PluginError({
@@ -196,7 +200,6 @@ export const buildGithubEntityLookup = (
           }),
         ),
       ),
-      Effect.provideService(GithubRateLimiter, readConnectionRateLimiter(connection.id)),
       Effect.provideService(GithubRequestPriority, "interactive"),
       Effect.provide(httpClient),
     );
