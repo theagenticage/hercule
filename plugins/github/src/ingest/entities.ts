@@ -47,6 +47,7 @@ import {
 import { ISSUE_KIND, PULL_REQUEST_KIND, REPOSITORY_KIND } from "../entity-kinds";
 import {
   GITHUB_REMOTE_PREFIX,
+  MAX_TARGET_BATCH,
   buildFoundObservation,
   buildItemObservation,
   buildRepositoryObservation,
@@ -292,7 +293,7 @@ const isUpToDate = (cached: CachedDetail | undefined, listed: ListedItem): boole
  * - `changed`: the items with no details yet, or whose listed update time is
  *   later than the details', so a new or changed item is read in the poll
  *   that lists it;
- * - `reread`: in the room left, at most `PULL_REQUESTS_REREAD_PER_POLL` open
+ * - `reread`: in the whole batches left, at most `PULL_REQUESTS_REREAD_PER_POLL` open
  *   pull requests read longest ago, and at least
  *   `PASSIVE_PR_REREAD_MIN_AGE_MS` before `now`, so a check result that
  *   changed without moving the update time still shows. Reading them is
@@ -306,6 +307,11 @@ const chooseItemsToRead = (
   const changed = items
     .filter((listed) => !isUpToDate(cache.get(listed.ref), listed))
     .slice(0, DETAILS_READ_PER_POLL);
+  // The two lists are read in separate batches, so a part-filled last batch
+  // of changed items leaves no room: together they stay within
+  // `DETAILS_READ_PER_POLL / MAX_TARGET_BATCH` requests.
+  const roomInWholeBatches =
+    DETAILS_READ_PER_POLL - Math.ceil(changed.length / MAX_TARGET_BATCH) * MAX_TARGET_BATCH;
   const reread = items
     .filter((listed) => {
       const cached = cache.get(listed.ref);
@@ -316,7 +322,7 @@ const chooseItemsToRead = (
       );
     })
     .sort((a, b) => cache.get(a.ref)!.readAt - cache.get(b.ref)!.readAt)
-    .slice(0, Math.min(PULL_REQUESTS_REREAD_PER_POLL, DETAILS_READ_PER_POLL - changed.length));
+    .slice(0, Math.min(PULL_REQUESTS_REREAD_PER_POLL, roomInWholeBatches));
   return { changed, reread };
 };
 

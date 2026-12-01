@@ -1041,6 +1041,23 @@ describe("the entities feed's details between polls", () => {
     expect(inventory.retained?.[0]).toMatchObject({ concerns: ["opened"], ownedByYou: true });
   });
 
+  it("sends at most 15 detail requests when 141 new pull requests leave a part-filled batch", async () => {
+    const cached = Array.from({ length: 9 }, (_, index) => pullRequestNode(index + 1));
+    const searches: Record<string, ReadonlyArray<unknown>> = { [OPENED]: openedPages(cached) };
+    const stub = stubGraphql(searches);
+    const memory = makeGithubIngestMemory();
+    await pollEntitiesFeed(stub, { memory });
+
+    const added = Array.from({ length: 141 }, (_, index) => pullRequestNode(index + 100));
+    searches[OPENED] = openedPages([...cached, ...added]);
+    stub.requests.length = 0;
+    await pollEntitiesFeed(stub, { memory, at: START + 5 * MINUTE });
+
+    const reads = stub.requests.filter(isTargetRead).map(readAskedKeys);
+    expect(reads).toHaveLength(15);
+    expect(new Set(reads.flat())).toEqual(new Set(added.map(keyNode)));
+  });
+
   it("lists 400 pull requests over three polls on a cold start, and never unlists one", async () => {
     const nodes = Array.from({ length: 400 }, (_, index) => pullRequestNode(index + 1));
     const stub = stubGraphql({ [OPENED]: openedPages(nodes) });
