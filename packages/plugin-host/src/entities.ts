@@ -581,6 +581,25 @@ export const EntityObservation = Schema.Union([FullEntityObservation, PartialEnt
 
 export type EntityObservation = Schema.Schema.Type<typeof EntityObservation>;
 
+/**
+ * A thing an inventory lists again without reading it again: the plugin
+ * knows from its listing that the thing did not change since it last
+ * reported it, so it sends only how the thing concerns the user now. The
+ * core updates only this Connection's concerns, listing and ownership of the
+ * thing. It never touches the thing's facts, and never counts it as read, so
+ * a newer read from elsewhere is never overwritten and an unread thing never
+ * looks fresh.
+ */
+export const RetainedEntity = Schema.Struct({
+  ref: ExternalRef,
+  /** Why the thing concerns the user now. */
+  concerns: atMost(Schema.Literals(ENTITY_CONCERNS), ENTITY_CONCERNS.length),
+  /** True when the thing is the user's own, as the source says. */
+  ownedByYou: Schema.optionalKey(Schema.Boolean),
+});
+
+export type RetainedEntity = Schema.Schema.Type<typeof RetainedEntity>;
+
 /** The observations of one kind that a `reconcile` call replaces what the Connection said with. */
 export interface EntityInventory {
   /** The unqualified word of the kind. */
@@ -591,7 +610,15 @@ export interface EntityInventory {
    * listed and this one does not.
    */
   readonly complete: boolean;
+  /** What the plugin read now. */
   readonly observations: ReadonlyArray<EntityObservation>;
+  /**
+   * What the inventory lists again unread (`RetainedEntity`). A retained
+   * thing counts as listed, so `complete: true` keeps it. It counts toward
+   * `MAX_ENTITY_OBSERVATIONS`, and a ref may not be both observed and
+   * retained.
+   */
+  readonly retained?: ReadonlyArray<RetainedEntity>;
 }
 
 /** A branch on a remote that a Task's checkout is on. `remote` is the address as the core stores it. */
@@ -610,8 +637,9 @@ export interface IngestEntities {
    * inserts and updates every observation, and when `complete` is true, empties the
    * concerns of what the Connection reported before and left out now. Fails with a
    * `PluginError`, before writing anything, when it is given more than
-   * `MAX_ENTITY_OBSERVATIONS`, a ref that does not start with the kind's
-   * `refPrefix`, an oversized field, or the concern `following`.
+   * `MAX_ENTITY_OBSERVATIONS` observed and retained things together, a ref that
+   * does not start with the kind's `refPrefix` or appears twice, an oversized
+   * field, or the concern `following`.
    */
   readonly reconcile: (inventory: EntityInventory) => Effect.Effect<void, PluginError>;
   /** Updates what is known of entities without touching any concern. */

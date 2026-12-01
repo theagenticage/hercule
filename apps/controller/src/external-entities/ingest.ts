@@ -26,6 +26,7 @@ import {
   EntityObservation,
   MAX_ENTITY_OBSERVATIONS,
   PluginError,
+  RetainedEntity,
   type EntityInventory,
   type QualifiedEntityKindDeclaration,
 } from "@hercule/plugin-host";
@@ -258,6 +259,77 @@ export const prepareObservations = (
     return prepared;
   });
 
+const decodeRetained = Schema.decodeUnknownEffect(Schema.Array(RetainedEntity), {
+  errors: "all",
+});
+
+/**
+ * Checks the things an inventory retains (`EntityInventory.retained`) and
+ * returns them decoded. Fails with a `PluginError`, naming the first thing
+ * wrong, when:
+ *
+ * - the observed and retained things together are more than
+ *   `MAX_ENTITY_OBSERVATIONS`;
+ * - a retained thing does not match the schema;
+ * - its ref does not start with the `refPrefix` of the inventory's kind;
+ * - its ref is also observed, or retained twice;
+ * - it has the concern `following`, or the kind is a place and it has any
+ *   concern.
+ */
+export const prepareRetained = (
+  declaration: QualifiedEntityKindDeclaration,
+  input: ReadonlyArray<unknown>,
+  observed: ReadonlyArray<ObservedEntity>,
+): Effect.Effect<ReadonlyArray<RetainedEntity>, PluginError> =>
+  Effect.gen(function* () {
+    if (input.length + observed.length > MAX_ENTITY_OBSERVATIONS) {
+      return yield* Effect.fail(
+        refuse(
+          `${observed.length} observed and ${input.length} retained things is more than the limit of ${MAX_ENTITY_OBSERVATIONS} in one call. Report fewer, or report only what concerns the user.`,
+        ),
+      );
+    }
+    const retained = yield* Effect.mapError(decodeRetained(input), (error) =>
+      refuse(
+        `the retained things are invalid: ${listDecodeIssues(error)
+          .slice(0, MAX_LISTED_ISSUES)
+          .map(formatIssue)
+          .join("; ")}`,
+      ),
+    );
+    const seen = new Set(observed.map(({ observation }) => observation.ref));
+    for (const { ref, concerns } of retained) {
+      if (!ref.startsWith(declaration.refPrefix)) {
+        return yield* Effect.fail(
+          refuse(`${ref}: a ${declaration.word} ref must start with "${declaration.refPrefix}".`),
+        );
+      }
+      if (seen.has(ref)) {
+        return yield* Effect.fail(
+          refuse(
+            `${ref}: the ref is both observed and retained, or retained twice. Report each thing once.`,
+          ),
+        );
+      }
+      seen.add(ref);
+      if (concerns.includes("following")) {
+        return yield* Effect.fail(
+          refuse(
+            `${declaration.word} ${ref}: the concern "following" is set by the core, from a Task that follows the thing. A plugin cannot report it, so leave it out.`,
+          ),
+        );
+      }
+      if (declaration.pace === "context" && concerns.length > 0) {
+        return yield* Effect.fail(
+          refuse(
+            `${declaration.word} ${ref}: ${declaration.word} is a place, and a place concerns no one. Retain it with an empty concerns list.`,
+          ),
+        );
+      }
+    }
+    return retained;
+  });
+
 /** The most things one text may name. The rest of the text is not searched for more. */
 const MAX_TARGETS_PER_TEXT = 20;
 
@@ -488,15 +560,20 @@ const make = Effect.gen(function* () {
           yield* prepareObservations(reporter, inventory.observations, inventory.kind),
           recognize,
         );
+        const retained = yield* prepareRetained(declaration, inventory.retained ?? [], observed);
         yield* writeAsReporter(reporter, (environment) =>
           Effect.gen(function* () {
             const changes = yield* recordingEntityFacts(
-              observed.map((entry) => entry.observation.ref),
+              [
+                ...observed.map((entry) => entry.observation.ref),
+                ...retained.map(({ ref }) => ref),
+              ],
               repository.reconcile({
                 connectionId: reporter.connectionId,
                 kind: declaration.word,
                 complete: inventory.complete,
                 observed,
+                retained,
                 actor: `plugin:${reporter.pluginId}`,
                 environment,
               }),

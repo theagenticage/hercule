@@ -274,6 +274,45 @@ describe("a call that breaks a rule of the contract", () => {
       message: 'needs the field "key"',
     },
     {
+      name: "a retained ref that is also observed",
+      call: (ingest: Ingest) =>
+        ingest.reconcile(reporter, {
+          ...complete([ticket("a")]),
+          retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
+        }),
+      message: "both observed and retained",
+    },
+    {
+      name: "a retained ref that fails the refPrefix of its kind",
+      call: (ingest: Ingest) =>
+        ingest.reconcile(reporter, {
+          ...complete([]),
+          retained: [{ ref: "acme-tracker:project:harbour", concerns: [] }],
+        }),
+      message: `must start with "${TICKET_PREFIX}"`,
+    },
+    {
+      name: "the concern following on a retained ref",
+      call: (ingest: Ingest) =>
+        ingest.reconcile(reporter, {
+          ...complete([]),
+          retained: [{ ref: ticketRef("a"), concerns: ["following"] }],
+        }),
+      message: "set by the core",
+    },
+    {
+      name: "more observed and retained things than one call takes",
+      call: (ingest: Ingest) =>
+        ingest.reconcile(reporter, {
+          ...complete([ticket("a")]),
+          retained: Array.from({ length: MAX_ENTITY_OBSERVATIONS }, (_, index) => ({
+            ref: ticketRef(`r${index}`),
+            concerns: ["assigned" as const],
+          })),
+        }),
+      message: `more than the limit of ${MAX_ENTITY_OBSERVATIONS}`,
+    },
+    {
       name: "the concern following in a refresh",
       call: (ingest: Ingest) =>
         ingest.refresh(reporter, [ticket("ok"), ticket("bad", { concerns: ["following"] })]),
@@ -444,6 +483,129 @@ describe("a poll that is accepted", () => {
       id: CONNECTION,
       kind: "updated",
     });
+  });
+});
+
+describe("an inventory that retains things", () => {
+  /** Reads this Connection's observation row of a ref. */
+  const readObservationRow = (sql: SqlClient.SqlClient, ref: string) =>
+    Effect.map(
+      sql<{
+        readonly concerns: string;
+        readonly listed: number;
+        readonly access: string;
+        readonly last_refreshed_at: string | null;
+      }>`SELECT concerns, listed, access, last_refreshed_at FROM external_entity_observations
+         WHERE ref = ${ref}`,
+      (rows) => rows[0],
+    );
+
+  const readTitle = (sql: SqlClient.SqlClient, ref: string) =>
+    Effect.map(
+      sql<{ readonly title: string }>`SELECT title FROM external_entities WHERE ref = ${ref}`,
+      (rows) => rows[0]?.title,
+    );
+
+  it("keeps a newer read made between two polls, and writes only the concerns", async () => {
+    const result = await run(({ ingest, sql }) =>
+      Effect.gen(function* () {
+        yield* ingest.reconcile(reporter, complete([ticket("a")]));
+        // A read made between polls, as a user's refresh does, at the same source time.
+        yield* ingest.refresh(reporter, [ticket("a", { title: "Ticket a, now failing" })]);
+        const before = yield* readObservationRow(sql, ticketRef("a"));
+        yield* ingest.reconcile(reporter, {
+          ...complete([]),
+          retained: [{ ref: ticketRef("a"), concerns: ["assigned", "mentioned"] }],
+        });
+        return {
+          before,
+          after: yield* readObservationRow(sql, ticketRef("a")),
+          title: yield* readTitle(sql, ticketRef("a")),
+        };
+      }),
+    );
+
+    expect(result.title).toBe("Ticket a, now failing");
+    expect(result.after).toEqual({
+      ...result.before,
+      concerns: JSON.stringify(["assigned", "mentioned"]),
+      listed: 1,
+    });
+  });
+
+  it("never counts a retained thing as read, so a thing that could not be read stays so", async () => {
+    const result = await run(({ ingest, sql }) =>
+      Effect.gen(function* () {
+        yield* ingest.reconcile(reporter, { ...complete([ticket("a")]), complete: false });
+        yield* ingest.reportMissing(reporter, ticketRef("a"), "inaccessible");
+        const before = yield* readObservationRow(sql, ticketRef("a"));
+        yield* ingest.reconcile(reporter, {
+          ...complete([]),
+          complete: false,
+          retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
+        });
+        return { before, after: yield* readObservationRow(sql, ticketRef("a")) };
+      }),
+    );
+
+    expect(result.before?.access).toBe("inaccessible");
+    expect(result.after).toEqual(result.before);
+  });
+
+  it("keeps a retained thing listed through a complete call, and unlists what it left out", async () => {
+    const rows = await run(({ ingest, sql }) =>
+      Effect.gen(function* () {
+        yield* ingest.reconcile(reporter, complete([ticket("a"), ticket("b")]));
+        yield* ingest.reconcile(reporter, {
+          ...complete([]),
+          retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
+        });
+        return {
+          a: yield* readObservationRow(sql, ticketRef("a")),
+          b: yield* readObservationRow(sql, ticketRef("b")),
+        };
+      }),
+    );
+
+    expect(rows.a).toMatchObject({ listed: 1, concerns: JSON.stringify(["assigned"]) });
+    expect(rows.b).toMatchObject({ listed: 0, concerns: "[]" });
+  });
+
+  it("skips a retained ref the Connection never reported, and writes nothing for it", async () => {
+    const written = await run(({ ingest, sql }) =>
+      Effect.gen(function* () {
+        yield* ingest.reconcile(reporter, {
+          ...complete([]),
+          retained: [{ ref: ticketRef("unknown"), concerns: ["assigned"] }],
+        });
+        return yield* countWrittenRows(sql);
+      }),
+    );
+
+    expect(written).toEqual({ entities: 0, observations: 0, scans: 1 });
+  });
+
+  it("writes nothing and announces nothing when retained concerns did not change", async () => {
+    const result = await run(({ ingest, sql, announced }) =>
+      Effect.gen(function* () {
+        yield* ingest.reconcile(reporter, complete([ticket("a")]));
+        const rowsBefore = yield* snapshotRows(sql);
+        const announcedBefore = announced.length;
+        yield* ingest.reconcile(reporter, {
+          ...complete([]),
+          retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
+        });
+        return {
+          rowsBefore,
+          rowsAfter: yield* snapshotRows(sql),
+          announcedBefore,
+          announcedAfter: announced.length,
+        };
+      }),
+    );
+
+    expect(result.rowsAfter).toEqual(result.rowsBefore);
+    expect(result.announcedAfter).toBe(result.announcedBefore);
   });
 });
 

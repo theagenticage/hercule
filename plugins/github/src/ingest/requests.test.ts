@@ -17,6 +17,7 @@ import {
   fetchListing,
   fetchNewestItems,
   GithubHttpError,
+  GithubRateLimited,
   truncateRaw,
 } from "./requests";
 
@@ -27,10 +28,10 @@ describe("a call that GitHub answers with an error status", () => {
   const gatewayTimeout: StubResponse = {
     status: 504,
     text: GATEWAY_PAGE,
-    headers: { "x-github-request-id": "0400:1A2B:3C4D", "retry-after": "20" },
+    headers: { "x-github-request-id": "0400:1A2B:3C4D" },
   };
 
-  it("fails a GraphQL query with a GithubHttpError holding the status, request id and wait", async () => {
+  it("fails a GraphQL query with a GithubHttpError holding the status and request id", async () => {
     const result = await runAgainstStub(
       fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}),
       stubGithub(() => gatewayTimeout),
@@ -43,10 +44,21 @@ describe("a call that GitHub answers with an error status", () => {
       method: "POST",
       path: "/graphql",
       requestId: "0400:1A2B:3C4D",
-      retryAfterSeconds: 20,
       message: "GitHub returned status 504 for POST /graphql (request id 0400:1A2B:3C4D)",
     });
   });
+
+  it.each([502, 503, 504])(
+    "fails with GithubRateLimited when a %s says how long to wait",
+    async (status) => {
+      const result = await runAgainstStub(
+        fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}),
+        stubGithub(() => ({ ...gatewayTimeout, status, headers: { "retry-after": "90" } })),
+      );
+
+      expect(result).toEqual(Result.fail(new GithubRateLimited({ retryAfterSeconds: 90 })));
+    },
+  );
 
   it("fails a REST call with a PluginError holding the same message", async () => {
     const result = await runAgainstStub(

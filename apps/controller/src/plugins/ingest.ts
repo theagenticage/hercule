@@ -13,7 +13,8 @@
  * - polls every feed right after the open, then once per interval, and never
  *   runs two polls of one handle at a time;
  * - stops a poll that runs longer than 5 minutes, and counts it as a failure;
- * - logs every failed poll or open as a warning, naming the feed;
+ * - logs every failed poll or open, naming the feed: a `PluginError` as a
+ *   warning, a defect as an error;
  * - sets the Connection to `error`, and raises one `core.connection-error`
  *   notification, when one feed or the open has failed five times in a row.
  *   The status detail names the feed that failed, such as `entities: ...`,
@@ -261,7 +262,10 @@ const make = Effect.gen(function* () {
           failures.set(key, count);
           if (typeof key === "string") healthyFeeds.delete(key);
           if (count < FAILURES_BEFORE_ERROR) {
-            if (mayBeInError) yield* writeStatus((at) => updateErrorDetail(message, at));
+            // The stored status decides, not `mayBeInError`: the Connection
+            // may have been set to `error` from outside this loop, such as by
+            // a failed token refresh.
+            yield* writeStatus((at) => updateErrorDetail(message, at));
             return count;
           }
           mayBeInError = true;
@@ -361,20 +365,20 @@ const make = Effect.gen(function* () {
             if (yield* markNeedsReauth(credentialsVersion, cause)) return yield* Effect.fail(error);
             return intervalSeconds;
           }
+          const attempt = typeof key === "string" ? `poll the feed ${key}` : "open";
+          const summary = summarizeCause(cause);
           if (error === undefined) {
             const defect = Cause.findDefect(cause);
             if (Result.isSuccess(defect) && defect.success instanceof ConnectionNotIngesting) {
               return intervalSeconds;
             }
             yield* Effect.logError(
-              `The event source ${source.id} crashed on the Connection ${connection.id}`,
+              `The event source ${source.id} crashed trying to ${attempt} on the Connection ${connection.id}`,
               cause,
             );
-          }
-          const summary = summarizeCause(cause);
-          if (error !== undefined) {
+          } else {
             yield* Effect.logWarning(
-              `The event source ${source.id} failed to ${typeof key === "string" ? `poll the feed ${key}` : "open"} on the Connection ${connection.id}: ${summary}`,
+              `The event source ${source.id} failed to ${attempt} on the Connection ${connection.id}: ${summary}`,
             );
           }
           const failed = typeof key === "string" ? key : "open";

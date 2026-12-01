@@ -37,7 +37,7 @@ import {
   type SignalEntity,
   type TaskStage,
 } from "@hercule/contract";
-import type { EntityObservation } from "@hercule/plugin-host";
+import type { EntityObservation, RetainedEntity } from "@hercule/plugin-host";
 import { INGESTING_STATUSES } from "../connections";
 import { mintUuid, uuidFromString, uuidToString } from "../db";
 import { OPEN_THREAD_REFS_SQL, signalRepository } from "../signals";
@@ -496,6 +496,8 @@ interface ObservedWrite {
   readonly isInventory: boolean;
   readonly stampsRead: boolean;
   readonly observed: ReadonlyArray<ObservedEntity>;
+  /** What an inventory lists again unread: only the Connection's own concerns, listing and ownership change. */
+  readonly retained: ReadonlyArray<RetainedEntity>;
   readonly leaving: ReadonlyArray<string>;
   readonly environment: EntityEnvironment;
 }
@@ -709,7 +711,8 @@ const make = Effect.gen(function* () {
    * returns what changed. This is the part `reconcile` and `refresh` share.
    *
    * 1. Reads the state of the refs before the write.
-   * 2. Writes the Connection's own observation rows. A reconcile also empties
+   * 2. Writes the Connection's own observation rows. A reconcile also writes
+   *    the concerns, listing and ownership of what it retains, and empties
    *    the concerns of `leaving`, the refs a complete inventory left out.
    * 3. Writes the shared fields of each entity, by `decideSharedWrite`.
    * 4. Applies each observation's relations.
@@ -730,6 +733,7 @@ const make = Effect.gen(function* () {
     );
     const touched = sortUnique([
       ...observed.map((entry) => entry.observation.ref),
+      ...input.retained.map(({ ref }) => ref),
       ...input.leaving,
     ]);
     return inbox.recordArrivalsAfterObservations(
@@ -768,6 +772,29 @@ const make = Effect.gen(function* () {
           now,
         });
         if (values !== undefined) yield* writeObservation(connection, ref, values);
+      }
+      // A retained thing keeps its facts, access and time of the last read:
+      // only how it concerns the user is written, and only when it changed.
+      // A thing with no row of this Connection is skipped, because there is
+      // nothing read to keep.
+      for (const { ref, concerns, ownedByYou } of input.retained) {
+        const existing = (before.observations.get(ref) ?? []).find(
+          (row) => uuidToString(row.connection_id) === input.connectionId,
+        );
+        if (existing === undefined || !before.entities.has(ref)) continue;
+        const sortedConcerns = JSON.stringify([...new Set(concerns)].sort());
+        const owned = ownedByYou === true ? 1 : 0;
+        if (
+          existing.concerns === sortedConcerns &&
+          existing.listed === 1 &&
+          existing.owned_by_you === owned
+        ) {
+          continue;
+        }
+        yield* sql`
+          UPDATE external_entity_observations
+          SET concerns = ${sortedConcerns}, listed = 1, owned_by_you = ${owned}
+          WHERE ref = ${ref} AND connection_id = ${connection}`;
       }
       for (const ref of input.leaving) {
         yield* sql`
@@ -1168,6 +1195,10 @@ const make = Effect.gen(function* () {
      *   the time of the read.
      * - A thing that unchanged data reports again writes nothing but the scan
      *   row.
+     * - A retained thing counts as listed. Only this Connection's concerns,
+     *   listing and ownership of it are written, when they changed: never its
+     *   facts, its access or the time of its last read. A retained ref with
+     *   no row of this Connection is skipped.
      *
      * The caller has validated the observations (each ref appears once) and
      * runs this in a transaction.
@@ -1177,13 +1208,18 @@ const make = Effect.gen(function* () {
       readonly kind: string;
       readonly complete: boolean;
       readonly observed: ReadonlyArray<ObservedEntity>;
+      /** What the inventory lists again unread; none when absent. */
+      readonly retained?: ReadonlyArray<RetainedEntity>;
       /** The actor of the plugin, `plugin:<id>`, stamped on the scan row. */
       readonly actor: string;
       readonly environment: EntityEnvironment;
     }): Effect.Effect<ReconcileChanges, SqlError> =>
       Effect.gen(function* () {
         const { now } = input.environment;
-        const reported = new Set(input.observed.map((entry) => entry.observation.ref));
+        const reported = new Set([
+          ...input.observed.map((entry) => entry.observation.ref),
+          ...(input.retained ?? []).map(({ ref }) => ref),
+        ]);
         const listed = input.complete
           ? yield* sql<{ readonly ref: string }>`
               SELECT o.ref FROM external_entity_observations o
@@ -1196,6 +1232,7 @@ const make = Effect.gen(function* () {
           isInventory: true,
           stampsRead: !input.complete,
           observed: input.observed,
+          retained: input.retained ?? [],
           leaving: listed.map((row) => row.ref).filter((ref) => !reported.has(ref)),
           environment: input.environment,
         });
@@ -1232,6 +1269,7 @@ const make = Effect.gen(function* () {
           ...input,
           isInventory: false,
           stampsRead: true,
+          retained: [],
           leaving: [],
         });
         return { entityIds, affectedTaskIds, signalIds };

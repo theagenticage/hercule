@@ -67,6 +67,7 @@ export {
   EntityFieldDeclaration,
   EntityKindDeclaration,
   EntityObservation,
+  RetainedEntity,
   EntityObservationRelations,
   EntityProgress,
   EntityReasonDeclaration,

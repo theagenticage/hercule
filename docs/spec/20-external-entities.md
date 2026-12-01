@@ -168,6 +168,8 @@ A poll returns no data. A plugin that has the `entities` capability reports what
 
 A plugin reads its whole inventory of one kind, then calls `reconcile({ kind, complete, observations })` once. So a failed page, a rate limit or a restart between pages stores nothing and removes nothing, and the next poll starts again.
 
+*(Added 2026-12-01, [#1377](https://github.com/theagenticage/hercule/issues/1377).)* **`retained`.** A plugin that knows from its listing that a thing did not change since it last reported it may list it in `retained: [{ ref, concerns, ownedByYou? }]` instead of reading it again. A retained thing counts as listed, so `complete: true` keeps it. The core writes only this Connection's `concerns`, `listed` and `owned_by_you` of it, and only when they changed: never the shared facts, field rows, relations or texts, and never `access` or `last_refreshed_at`. So an equal-time read that a user's refresh stored between two polls is never replaced by an older copy, and a thing that was not read never looks fresh. A retained ref with no observation row of this Connection, or no entity, is skipped. The refusals below hold for retained things too: the observed and retained things together count toward `MAX_ENTITY_OBSERVATIONS`, a ref may not be both observed and retained, and the concern `following`, or a concern on a context kind, is refused.
+
 **Refused before anything is written** (a `PluginError`; nothing is stored, claims and scan included):
 
 - more than `MAX_ENTITY_OBSERVATIONS` (2,000) observations;

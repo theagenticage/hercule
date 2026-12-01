@@ -396,6 +396,38 @@ describe("IngestLoops failures", () => {
     });
   });
 
+  it("follows a failure in the detail of a Connection set to error from outside the loop, with no notification", async () => {
+    const fixture = createEventSourceFixture();
+    let failing = false;
+    fixture.poll = () => (failing ? failWithBadGateway() : Effect.succeed({}));
+
+    const seen = await run(
+      Effect.gen(function* () {
+        const { connection } = yield* openConnection(fixture);
+        // Set to error as a failed token refresh would, while the handle is open.
+        const connections = yield* connectionRepository;
+        yield* inTransaction(
+          connections.update(
+            connection.id,
+            { status: "error", statusDetail: "The token could not be refreshed" },
+            yield* nowIso,
+          ),
+        );
+        failing = true;
+        yield* advance(60);
+        return {
+          status: yield* readStatus(connection),
+          titles: yield* listConnectionErrorTitles,
+        };
+      }),
+    );
+
+    expect(seen).toEqual({
+      status: { status: "error", detail: "notifications: Acme answered 502" },
+      titles: [],
+    });
+  });
+
   it("never writes a failure's detail over needs-reauth", async () => {
     const fixture = createEventSourceFixture();
     fixture.poll = failWithBadGateway;

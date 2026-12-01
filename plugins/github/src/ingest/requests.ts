@@ -5,9 +5,10 @@
  * - 200 and 304 are answers. A 304 means nothing changed since the ETag or
  *   `Last-Modified` the request carried, and costs no quota.
  * - 401 is an `AuthError`: the token was rejected, so retrying cannot help.
- * - A rate limit (a 429, or a 403 that `isRateLimited` recognises) is
- *   `GithubRateLimited`. The feed stops its tick there, and the poll succeeds
- *   with `nextAfterSeconds` set to the wait GitHub asked for. A rate limit is
+ * - A rate limit (a 429, or a 403 that `isRateLimited` recognises), and a
+ *   502, 503 or 504 that carries `Retry-After`, is `GithubRateLimited`. The
+ *   feed stops its tick there, and the poll succeeds with
+ *   `nextAfterSeconds` set to the wait GitHub asked for. A rate limit is
  *   GitHub pacing the token, not a fault in the Connection, so it must not
  *   count toward the five failures that set the Connection to `error`.
  * - Anything else, and a request that never reached GitHub, is a
@@ -49,8 +50,6 @@ export class GithubHttpError extends Schema.TaggedError<GithubHttpError>()("Gith
   path: Schema.String,
   /** `X-GitHub-Request-Id`, when GitHub sent it. */
   requestId: Schema.optionalKey(Schema.String),
-  /** `Retry-After`, in seconds, when GitHub sent it with the error. */
-  retryAfterSeconds: Schema.optionalKey(Schema.Number),
   message: Schema.String,
 }) {}
 
@@ -120,15 +119,18 @@ const fetchGithubResponse = (
         retryAfterSeconds: computeRateLimitWaitSeconds(response, yield* Clock.currentTimeMillis),
       });
     }
+    // A gateway failure that says how long to wait is GitHub pacing the
+    // token as much as a rate limit is: the feed waits that long, and
+    // splitting the request would only send more.
+    if (GATEWAY_STATUSES.has(response.status) && response.retryAfterSeconds !== undefined) {
+      return yield* new GithubRateLimited({ retryAfterSeconds: response.retryAfterSeconds });
+    }
     if (acceptedStatuses.includes(response.status)) return response;
     return yield* new GithubHttpError({
       status: response.status,
       method: request.method,
       path: readRequestPath(request),
       ...(response.requestId === undefined ? {} : { requestId: response.requestId }),
-      ...(response.retryAfterSeconds === undefined
-        ? {}
-        : { retryAfterSeconds: response.retryAfterSeconds }),
       message: `GitHub returned status ${String(response.status)} for ${describeRequest(request)}${describeRequestId(response.requestId)}${githubDetail}`,
     });
   });
