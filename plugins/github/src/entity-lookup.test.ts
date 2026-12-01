@@ -468,6 +468,38 @@ describe("the rate limit of a lookup", () => {
     expect(results.map(Result.isSuccess).sort()).toEqual([false, true]);
   });
 
+  it("holds the unit until the response is recorded, so no other request is admitted on the old count", async () => {
+    const connection = buildConnection("interactive-hold");
+    const stub = stubGithub((request) => withRemaining(answerItemReads(request), 0));
+    const lookup = buildGithubEntityLookup(stub.layer);
+    const governor = readConnectionRateLimiter(connection.id, TEST_TOKEN);
+    governor.recordResponse(
+      "/graphql",
+      {
+        status: 200,
+        body: null,
+        rateLimitLimit: 5000,
+        rateLimitRemaining: 1,
+        rateLimitResetAt: Math.floor(Date.now() / 1000) + 3600,
+      },
+      Date.now(),
+    );
+    const recordResponse = governor.recordResponse;
+    // What a request arriving at the moment the response is recorded is told.
+    const competing: Array<number | undefined> = [];
+    Object.assign(governor, {
+      recordResponse: (...args: Parameters<typeof recordResponse>) => {
+        competing.push(governor.checkBudget("/graphql", "interactive", Date.now()));
+        recordResponse(...args);
+      },
+    });
+
+    await Effect.runPromise(lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(1)]));
+
+    expect(competing).toHaveLength(1);
+    expect(competing[0]).toBeGreaterThan(0);
+  });
+
   it("gives the unit back when a call fails, so the next call may still be sent", async () => {
     const connection = buildConnection("interactive-release");
     let calls = 0;

@@ -96,6 +96,11 @@ export interface RefreshRequest {
 export interface RefreshedObservations {
   readonly reporter: EntityReporter;
   readonly observations: ReadonlyArray<EntityObservation>;
+  /**
+   * The plugin's activation the read began under (`PluginHost.readActivation`).
+   * Store what was read only while the plugin still runs under it.
+   */
+  readonly activation: number;
 }
 
 /** An observation a lookup read, with the Connection that read it. `observation.kind` is unqualified. */
@@ -359,8 +364,9 @@ const make = Effect.gen(function* () {
 
   /**
    * Asks one Connection of `source` to read again with `call`, and returns
-   * what it read with the reporter to store it as, or undefined when the
-   * call failed or timed out (`ask` logs why).
+   * what it read with the reporter to store it as and the plugin's activation
+   * the read began under. Returns undefined when the plugin is not running,
+   * or the call failed or timed out (`ask` logs why).
    */
   const askRefresh = (
     source: RegisteredEventSource,
@@ -370,18 +376,21 @@ const make = Effect.gen(function* () {
       context: EntityLookupContext,
     ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError>,
   ): Effect.Effect<RefreshedObservations | undefined> =>
-    Effect.map(ask(source, connection, call, REFRESH_TIMEOUT_SECONDS), (asked) =>
-      asked.status === "answered"
-        ? {
-            reporter: {
-              connectionId: connection.id,
-              pluginId: source.pluginId,
-              kinds: source.entityKinds,
-            },
-            observations: asked.value,
-          }
-        : undefined,
-    );
+    Effect.gen(function* () {
+      const activation = yield* host.readActivation(source.pluginId);
+      if (activation === undefined) return undefined;
+      const asked = yield* ask(source, connection, call, REFRESH_TIMEOUT_SECONDS);
+      if (asked.status !== "answered") return undefined;
+      return {
+        reporter: {
+          connectionId: connection.id,
+          pluginId: source.pluginId,
+          kinds: source.entityKinds,
+        },
+        observations: asked.value,
+        activation,
+      };
+    });
 
   return {
     /**

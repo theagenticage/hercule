@@ -1697,6 +1697,27 @@ const buildEventSourcePlugin = (
   activate: () => Effect.succeed(Effect.void),
 });
 
+describe("the activation of a plugin", () => {
+  it("is a new number each time the plugin starts, and none while it is stopped", async () => {
+    const activations = await run(
+      Effect.gen(function* () {
+        const host = yield* PluginHost;
+        yield* host.boot([buildMcpServerPlugin("acme")]);
+        const first = yield* host.readActivation("acme");
+        yield* host.stop("acme");
+        const stopped = yield* host.readActivation("acme");
+        yield* host.refresh("acme");
+        return { first, stopped, again: yield* host.readActivation("acme") };
+      }),
+    );
+
+    expect(activations.first).toBeTypeOf("number");
+    expect(activations.stopped).toBeUndefined();
+    expect(activations.again).toBeTypeOf("number");
+    expect(activations.again).not.toBe(activations.first);
+  });
+});
+
 describe("the MCP server catalog", () => {
   it("finds the live server whatever its plugin's status, and lists every server the boot registered", async () => {
     const found = await run(

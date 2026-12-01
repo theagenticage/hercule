@@ -165,6 +165,12 @@ interface Entry extends LoadedPlugin {
    */
   readonly startable: boolean;
   /**
+   * The number of the plugin's current activation, new each time `activate`
+   * succeeds, so a stop and a start in between can be told apart from no
+   * change at all. Absent before the first activation.
+   */
+  readonly activation?: number;
+  /**
    * Whether `register` ran to the end. False for a `refused` plugin, whose
    * code never ran, and for a plugin whose `register` failed. Neither has a
    * registered event source, so its kinds are unknown.
@@ -571,6 +577,9 @@ const make = Effect.gen(function* () {
    */
   const gate = yield* Semaphore.make(1);
 
+  // The number the next successful activation of any plugin gets.
+  let nextActivation = 1;
+
   const patchEntry = (id: string, change: Partial<Entry>): Effect.Effect<void> =>
     Ref.update(entries, (current) => {
       const entry = current.get(id);
@@ -820,7 +829,11 @@ const make = Effect.gen(function* () {
       }
       const exit = finished.value;
       yield* Exit.isSuccess(exit)
-        ? patchEntry(id, { status: { _tag: "active" }, deactivate: exit.value })
+        ? patchEntry(id, {
+            status: { _tag: "active" },
+            deactivate: exit.value,
+            activation: nextActivation++,
+          })
         : markErrored(id, "activate", summarizeCause(exit.cause));
     }).pipe(
       Effect.catchTag("SchemaError", (error) =>
@@ -1210,6 +1223,18 @@ const make = Effect.gen(function* () {
     /** Checks whether the plugin is running, as `listActivePluginIds` defines it. */
     isActive: (pluginId: string): Effect.Effect<boolean> =>
       Effect.map(listActivePluginIds, (active) => active.has(pluginId)),
+
+    /**
+     * Returns the number of the plugin's current activation while it is
+     * running, or undefined while it is not. A plugin stopped and started
+     * again has a new number, so work that began under one activation can
+     * check that it still runs under the same one before it writes.
+     */
+    readActivation: (pluginId: string): Effect.Effect<number | undefined> =>
+      Effect.map(Ref.get(entries), (booted) => {
+        const entry = booted.get(pluginId);
+        return entry?.status._tag === "active" ? entry.activation : undefined;
+      }),
 
     /**
      * Returns the qualified names of the Connection types of every active

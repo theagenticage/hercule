@@ -76,8 +76,8 @@ interface FakeLookups {
   readonly branchPullRequests: Map<string, number>;
   /** When set, each `refresh` waits for it, so a test can hold a read open. */
   gate: Deferred.Deferred<void> | undefined;
-  /** Whether the plugin is active when what was read is about to be stored. */
-  pluginActive: boolean;
+  /** The plugin's current activation, or undefined while it is not running. */
+  activation: number | undefined;
   /** The host's lifecycle gate, which `plugin.disable` holds while it stops a plugin. */
   readonly lifecycle: Semaphore.Semaphore;
   /** How many writes passed the promotion gate. */
@@ -94,6 +94,9 @@ const buildFakeLookups = (fake: FakeLookups): EntityLookups["Service"] => ({
   refresh: (request) =>
     Effect.gen(function* () {
       fake.requests.push(request);
+      // The activation the read begins under, as the real lookups capture it.
+      const activation = fake.activation;
+      if (activation === undefined) return [];
       if (fake.gate !== undefined) yield* Deferred.await(fake.gate);
       const title = `Read ${String(fake.requests.length)}`;
       const observations = [
@@ -109,6 +112,7 @@ const buildFakeLookups = (fake: FakeLookups): EntityLookups["Service"] => ({
         {
           reporter: { connectionId: CONNECTION, pluginId: PLUGIN, kinds: [PULL_REQUEST_KIND] },
           observations,
+          activation,
         },
       ];
     }),
@@ -122,12 +126,12 @@ const run = <A>(body: (fake: FakeLookups) => Effect.Effect<A, unknown, TestServi
     requests: [],
     branchPullRequests: new Map(),
     gate: undefined,
-    pluginActive: true,
+    activation: 1,
     gatedWrites: 0,
     lifecycle: Semaphore.makeUnsafe(1),
   };
   const host = {
-    isActive: () => Effect.sync(() => fake.pluginActive),
+    readActivation: () => Effect.sync(() => fake.activation),
     serialized: <A, E, R>(move: Effect.Effect<A, E, R>) => fake.lifecycle.withPermits(1)(move),
   };
   const promotion = {
@@ -425,7 +429,7 @@ describe("what a screen in view reads again", () => {
             Effect.gen(function* () {
               yield* Deferred.succeed(gateTaken, undefined);
               yield* Deferred.await(finishDisable);
-              fake.pluginActive = false;
+              fake.activation = undefined;
             }),
           ),
         );
@@ -446,6 +450,27 @@ describe("what a screen in view reads again", () => {
 
     expect(gatedWrites).toBe(2);
     expect(title).toBe("Read 1");
+  });
+
+  it("stores nothing from a read that began before the plugin was disabled and enabled again", async () => {
+    const title = await run((fake) =>
+      Effect.gen(function* () {
+        yield* arrange({ ref: pr(1) });
+        const task = yield* createTaskLinking("Slots", pr(1));
+        fake.gate = yield* Deferred.make<void>();
+        yield* report({ kind: "task", id: task.id });
+
+        // While the read is out, the plugin stops and starts again: a new activation.
+        fake.activation = 2;
+        yield* Deferred.succeed(fake.gate, undefined);
+        for (let attempt = 0; attempt < 50; attempt++) {
+          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)));
+        }
+        return yield* readTitle(pr(1));
+      }),
+    );
+
+    expect(title).toBe("A change");
   });
 
   it("reads nothing for a session that is not a Thread, even when asked as one", async () => {

@@ -175,21 +175,24 @@ const make = Effect.gen(function* () {
   /**
    * Reads `due` again at the source and stores what each Connection read.
    * Each write waits while a promotion freezes the database, as every write
-   * of a driver does. What a plugin read is dropped when the plugin is not
-   * active by then. The check and the write run under the host's lifecycle
-   * gate, which `plugin.disable` holds while it stops the plugin, so no
-   * write can commit after a disable finished.
+   * of a driver does. What a plugin read is dropped unless the plugin still
+   * runs under the activation the read began under: a disable, or a disable
+   * and an enable, in between drops it. The check and the write run under
+   * the host's lifecycle gate, which `plugin.disable` holds while it stops
+   * the plugin, so no write can commit after a disable finished.
    */
   const refreshAndStore = (due: RefreshRequest): Effect.Effect<void> =>
     Effect.gen(function* () {
-      for (const { reporter, observations: read } of yield* lookups.refresh(due)) {
+      for (const { reporter, observations: read, activation } of yield* lookups.refresh(due)) {
         if (read.length === 0) continue;
         yield* absorbFailures(
           `Storing what the plugin ${reporter.pluginId} read again for a screen in view failed`,
           promotion.whenServing(
             host.serialized(
-              Effect.flatMap(host.isActive(reporter.pluginId), (isActive) =>
-                isActive ? observations.refresh(reporter, read, lookups.recognize) : Effect.void,
+              Effect.flatMap(host.readActivation(reporter.pluginId), (current) =>
+                current === activation
+                  ? observations.refresh(reporter, read, lookups.recognize)
+                  : Effect.void,
               ),
             ),
           ),
