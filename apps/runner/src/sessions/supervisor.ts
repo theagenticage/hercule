@@ -60,6 +60,7 @@ import {
   buildSessionNotRunning,
   buildSessionStopping,
 } from "../harnesses/adapter-error-builders";
+import { unobservedFolderProblems, type FolderProblems } from "../folder-problems";
 import { describeCause, endSentence, now } from "../report";
 import {
   buildLoadedSkills,
@@ -491,6 +492,12 @@ export interface Supervising {
    * supervisor. A second call replaces the first observer.
    */
   readonly observeWorkspaceSessions: (observer: WorkspaceChangeObserver) => void;
+  /**
+   * Makes the supervisor tell `folderProblems` about each session folder it
+   * removes at teardown, from now on. Lives as long as the process, like this
+   * supervisor. Until it is called, removals are not reported.
+   */
+  readonly observeFolderProblems: (folderProblems: FolderProblems) => void;
 }
 
 /**
@@ -606,6 +613,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
   let attached: Connection | undefined;
   // Told when a session starts or exits in a workspace. Set by `observeWorkspaceSessions`.
   let workspaceSessions: WorkspaceChangeObserver | undefined;
+  // Told which session folders could not be removed. Set by `observeFolderProblems`.
+  let folderProblems: FolderProblems = unobservedFolderProblems;
   // Whether the attached controller reads `filesEdited` frames. Set with `attached`.
   let attachedReadsFilesEdited = false;
   // The edit watch of each workspace that has one, by workspace id. A watch
@@ -650,8 +659,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
     );
 
   /**
-   * Removes a start's session skills folder in the background, and logs a
-   * failure. Returns at once, so the caller's teardown stays one step that
+   * Removes a start's session skills folder in the background, and reports a
+   * failure to `folderProblems`. Returns at once, so the caller's teardown stays one step that
    * nothing can run in the middle of. A session skills folder can hold many
    * files, and removing them synchronously would hold up the events of every
    * other session on the runner. No other start uses the folder, because its path
@@ -664,9 +673,10 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
       : Effect.asVoid(
           Effect.forkDetach(
             Effect.tryPromise(() => rm(path, { recursive: true, force: true })).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning(`could not remove ${path}: ${String(error.cause)}`),
-              ),
+              Effect.match({
+                onSuccess: () => folderProblems.removed(path),
+                onFailure: (error) => folderProblems.couldNotRemove(path, error.cause),
+              }),
             ),
           ),
         );
@@ -700,9 +710,9 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
     directories: SessionDirectories | undefined,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      yield* removeSessionDirectory(directories?.scratch);
-      yield* removeSessionDirectory(directories?.attachmentsDir);
-      yield* removeSessionDirectory(directories?.sessionMarksDir ?? undefined);
+      yield* removeSessionDirectory(folderProblems, directories?.scratch);
+      yield* removeSessionDirectory(folderProblems, directories?.attachmentsDir);
+      yield* removeSessionDirectory(folderProblems, directories?.sessionMarksDir ?? undefined);
     });
 
   /**
@@ -2197,6 +2207,9 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
     shutdown,
     observeWorkspaceSessions: (observer) => {
       workspaceSessions = observer;
+    },
+    observeFolderProblems: (observer) => {
+      folderProblems = observer;
     },
   };
 };

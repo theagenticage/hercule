@@ -46,6 +46,7 @@ import {
   REPOSITORY_SKILLS_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FOLDER_PROBLEMS_CAPABILITY,
   LOGIN_ENDED_CAPABILITY,
   GITHUB_TOKEN_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
@@ -94,6 +95,7 @@ import {
   type SessionSkillsFolders,
 } from "./skills";
 import { reportMetrics, type DiskAndMemory } from "./metrics";
+import type { FolderProblems } from "./folder-problems";
 import type { RecordedFolders } from "./recorded-folders";
 import { WORKSPACE_ACTION_IDS } from "./workspace-actions";
 import type { WorkspaceSteps } from "./workspace-steps";
@@ -125,6 +127,9 @@ const NONCE_BYTES = 16;
  * - `DISK_USAGE_CAPABILITY`: this runner measures the disk usage of its
  *   workspaces, repository caches and Harness Homes, and sends it in a
  *   `DiskUsageReport`.
+ * - `FOLDER_PROBLEMS_CAPABILITY`: this runner reports the folders it could
+ *   not remove, in a `FolderProblemsReport`. The controller keeps the list it
+ *   reports only from a runner that lists it.
  * - one for each harness whose adapter hands the MCP Gateway entry of a start
  *   frame (`SessionSpec.mcpServers`) to its harness.
  * - `MCP_SERVERS_CAPABILITY`, the retired plain form, so a controller of the
@@ -142,6 +147,7 @@ const CAPABILITIES: ReadonlyArray<string> = [
   REPOSITORY_SKILLS_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FOLDER_PROBLEMS_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
   ...adapters
     .filter((adapter) => adapter.mapsMcpServers === true)
@@ -238,6 +244,8 @@ export interface ConnectOptions {
   readonly herculeTool: HarnessRunnerContext["herculeTool"];
   /** The record of the folders harness adapters make for their processes. */
   readonly recordedFolders: RecordedFolders;
+  /** The folders this runner could not remove. It outlives this connection, and each connection reports its list. */
+  readonly folderProblems: FolderProblems;
   /**
    * Follows a forwarding pointer from a controller that moved. Returns
    * `accepted` when the runner rewrote its controller URL, and this
@@ -425,6 +433,7 @@ export const connect = (
     const proven = Deferred.makeUnsafe<{
       readonly controllerReadsFilesEdited: boolean;
       readonly controllerReadsDiskUsage: boolean;
+      readonly controllerReadsFolderProblems: boolean;
     }>();
     // The proof deadline starts when the socket opens. It limits how long the
     // peer takes to respond, not how long the network takes to connect.
@@ -508,6 +517,7 @@ export const connect = (
         binDir: options.binDir,
         herculeTool: options.herculeTool,
         recordedFolders: options.recordedFolders,
+        folderProblems: options.folderProblems,
         controllerUrl: pin.controllerUrl,
         baseEnv: process.env,
         findBinary: findBinaryPath,
@@ -840,6 +850,9 @@ export const connect = (
             Effect.succeed({
               controllerReadsFilesEdited: message.capabilities.includes(FILES_EDITED_CAPABILITY),
               controllerReadsDiskUsage: message.capabilities.includes(DISK_USAGE_CAPABILITY),
+              controllerReadsFolderProblems: message.capabilities.includes(
+                FOLDER_PROBLEMS_CAPABILITY,
+              ),
             }),
           );
           return;
@@ -1139,6 +1152,14 @@ export const connect = (
           // read, so the disk usage is reported only when the hello lists it.
           proved.controllerReadsDiskUsage
             ? options.diskMeasurements.reportTo((diskUsage) => write(encodeFrameText(diskUsage)))
+            : Effect.never,
+          // An older controller closes the connection on a frame it cannot
+          // read, so the folder problems are reported only when the hello
+          // lists the capability.
+          proved.controllerReadsFolderProblems
+            ? options.folderProblems.reportTo((problems) =>
+                write(encodeFrameText({ _tag: "folderProblemsReport", problems })),
+              )
             : Effect.never,
           refreshFacts({
             probe: reportFacts,

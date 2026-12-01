@@ -6,7 +6,7 @@
  * Managed workspace paths stay on the runner; an attached checkout's path is
  * explicitly registered on the controller.
  */
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join as joinPath } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -22,6 +22,7 @@ import {
 } from "../workspaces";
 import type { HarnessRunnerContext, ResolvedMcpServer, SessionStartContext } from "../harnesses";
 import { createHarnessHome } from "../harnesses/account";
+import { removeFolder, type FolderProblems } from "../folder-problems";
 import { endSentence } from "../report";
 import {
   listWorkspaceRepositorySkills,
@@ -64,6 +65,8 @@ export interface Machine {
   readonly herculeTool: HarnessRunnerContext["herculeTool"];
   /** The record of the folders harness adapters make for their processes. */
   readonly recordedFolders: RecordedFolders;
+  /** Told about every removal of a session's folders, so a folder the runner cannot remove reaches the user. */
+  readonly folderProblems: FolderProblems;
   /** What a session reads as `HERCULE_API_URL`. */
   readonly controllerUrl: string;
   /** The runner's own environment. A session's environment is built on top of it. */
@@ -203,23 +206,23 @@ const tryFilesystem = <A>(work: () => A): Effect.Effect<A, string> =>
   });
 
 /**
- * Removes a directory a session used, and logs a failure instead of
- * failing. Removal can fail while a file is still being written into the
- * directory, such as an image download that outlived its input; the
- * session has ended either way, and its teardown must still finish.
+ * Removes a directory a session used, and never fails. A directory that cannot
+ * be removed is reported to `folderProblems`, which logs it and tells the user.
+ * Removal can fail while a file is still being written into the directory,
+ * such as an image download that outlived its input; the session has ended
+ * either way, and its teardown must still finish.
  *
  * The removal is synchronous, because these paths are named by the session
  * id alone: a fresh start of the same session reuses them, and must not
  * find a removal of the old ones still running.
  */
-export const removeSessionDirectory = (path: string | undefined): Effect.Effect<void> =>
+export const removeSessionDirectory = (
+  folderProblems: FolderProblems,
+  path: string | undefined,
+): Effect.Effect<void> =>
   path === undefined
     ? Effect.void
-    : Effect.try(() => rmSync(path, { recursive: true, force: true })).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning(`could not remove ${path}: ${String(error.cause)}`),
-        ),
-      );
+    : Effect.try(() => removeFolder(folderProblems, path)).pipe(Effect.ignore);
 
 /**
  * Builds the message that refuses a start for a reason found while the
@@ -272,7 +275,7 @@ const placeSession = (
         // Remove and recreate rather than only create: the directory must be
         // empty, and one left behind by an earlier session with the same id
         // may not be.
-        rmSync(scratch, { recursive: true, force: true });
+        removeFolder(machine.folderProblems, scratch);
         mkdirSync(scratch, { recursive: true, mode: 0o700 });
         return {
           cwd: scratch,
@@ -423,7 +426,9 @@ export const resolveSessionContext = (
     }).pipe(
       Effect.onExit((exit) =>
         Exit.isFailure(exit)
-          ? Effect.forEach(made, (path) => removeSessionDirectory(path), { discard: true })
+          ? Effect.forEach(made, (path) => removeSessionDirectory(machine.folderProblems, path), {
+              discard: true,
+            })
           : Effect.void,
       ),
     );

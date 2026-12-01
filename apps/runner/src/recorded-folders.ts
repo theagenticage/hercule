@@ -28,6 +28,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import * as Effect from "effect/Effect";
 import { isDaemonGone } from "./credentials";
+import { removeFolder, type FolderProblems } from "./folder-problems";
 
 /** What an adapter uses to make and remove the folders the runner records. */
 export interface RecordedFolders {
@@ -42,7 +43,8 @@ export interface RecordedFolders {
   /**
    * Removes a folder made by `make`, with everything in it, and then its
    * record. Throws when the folder cannot be removed. The record then stays,
-   * so the next runner start tries again.
+   * so the next runner start tries again. The failure is also reported to
+   * the runner's `FolderProblems`, which logs it and tells the user.
    */
   readonly remove: (path: string) => void;
 }
@@ -68,9 +70,14 @@ const hasCode = (error: unknown, code: string): boolean =>
 /**
  * Returns the `RecordedFolders` that keeps its records in `recordsDir`, each
  * stamped with `ownerSocket`: the path of the credential socket of the daemon
- * that makes the folders.
+ * that makes the folders. A folder it cannot remove is reported to
+ * `folderProblems`.
  */
-export const makeRecordedFolders = (recordsDir: string, ownerSocket: string): RecordedFolders => ({
+export const makeRecordedFolders = (
+  recordsDir: string,
+  ownerSocket: string,
+  folderProblems: FolderProblems,
+): RecordedFolders => ({
   make: (parent, prefix) => {
     mkdirSync(recordsDir, { recursive: true, mode: 0o700 });
     for (;;) {
@@ -104,7 +111,7 @@ export const makeRecordedFolders = (recordsDir: string, ownerSocket: string): Re
   remove: (path) => {
     // A few retries cover a process that has just been killed and is still
     // closing a file in the folder.
-    rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+    removeFolder(folderProblems, path, { recursive: true, force: true, maxRetries: 3 });
     rmSync(recordFile(recordsDir, path), { force: true });
   },
 });
@@ -152,12 +159,17 @@ const readWholeRecord = (recordsDir: string, name: string): FolderRecord | undef
 
 /**
  * Handles one record: removes the folder it names, and then the record, and
- * logs what it did. Never fails: a folder that cannot be removed is logged with
- * the reason. A record that is not whole is dropped with a warning, and the
+ * logs what it did. Never fails: a folder that cannot be removed is reported to
+ * `folderProblems`, and its record stays. A record that is not whole is dropped with a warning, and the
  * path in it is never touched. A record of another daemon that is still
  * listening on its socket is left alone, with a log line.
  */
-const sweepRecord = (recordsDir: string, ownerSocket: string, name: string): Effect.Effect<void> =>
+const sweepRecord = (
+  recordsDir: string,
+  ownerSocket: string,
+  name: string,
+  folderProblems: FolderProblems,
+): Effect.Effect<void> =>
   Effect.gen(function* () {
     const record = join(recordsDir, name);
     // `make` creates the file empty and writes it a moment later. A daemon that
@@ -189,20 +201,22 @@ const sweepRecord = (recordsDir: string, ownerSocket: string, name: string): Eff
         `kept the folder ${whole.folder}: the runner that made it may still run (its socket ${whole.owner} answers, or could not be checked)`,
       );
     }
-    yield* Effect.try({
-      try: () => {
-        rmSync(whole.folder, { recursive: true, force: true });
-        rmSync(record, { force: true });
-      },
-      catch: describeFailure,
+    // The record stays when the folder does, so the next start tries again.
+    // `removeFolder` has already reported why.
+    const removed = yield* Effect.sync(() => {
+      try {
+        removeFolder(folderProblems, whole.folder);
+        return true;
+      } catch {
+        return false;
+      }
     });
+    if (!removed) return;
+    yield* Effect.try({ try: () => rmSync(record, { force: true }), catch: describeFailure });
     yield* Effect.logInfo(`removed the leftover folder ${whole.folder} of an earlier run`);
   }).pipe(
     Effect.catch((reason) =>
-      Effect.logWarning(
-        `could not delete the leftover folder recorded in ${join(recordsDir, name)}: ${reason}. ` +
-          "Delete the folder by hand, or change the owner of the files in it to the runner's user.",
-      ),
+      Effect.logWarning(`could not handle the record ${join(recordsDir, name)}: ${reason}`),
     ),
   );
 
@@ -222,8 +236,8 @@ const sweepRecord = (recordsDir: string, ownerSocket: string, name: string): Eff
  *
  * Never fails, because a leftover is cleanup and must not keep the runner from
  * starting. A folder that cannot be removed (for example one that holds files
- * a container created as root) is logged with its path and the reason, and
- * its record stays for the next start. Each removed folder is logged with its
+ * a container created as root) is reported to `folderProblems` with its path
+ * and the reason, and its record stays for the next start. Each removed folder is logged with its
  * path (see `sweepRecord`).
  *
  * Whether another daemon still runs is decided by `isDaemonGone`, which says
@@ -238,6 +252,7 @@ const sweepRecord = (recordsDir: string, ownerSocket: string, name: string): Eff
 export const sweepRecordedFolders = (
   recordsDir: string,
   ownerSocket: string,
+  folderProblems: FolderProblems,
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
     const names = yield* Effect.try({
@@ -252,5 +267,5 @@ export const sweepRecordedFolders = (
             ).pipe(Effect.as([])),
       ),
     );
-    for (const name of names) yield* sweepRecord(recordsDir, ownerSocket, name);
+    for (const name of names) yield* sweepRecord(recordsDir, ownerSocket, name, folderProblems);
   });

@@ -39,6 +39,7 @@ import {
 } from "@hercule/protocol";
 import { ANTIGRAVITY_VERSION } from "@hercule/home/version";
 import type { AdapterError, ModelDescriptor } from "@hercule/protocol";
+import { unobservedFolderProblems } from "../../folder-problems";
 import { makeRecordedFolders, sweepRecordedFolders } from "../../recorded-folders";
 import type { Run } from "../process";
 import { cleanupHomes, createScratchHome, settle, waitUntil } from "../testing";
@@ -341,11 +342,14 @@ describe("the login command's folder", () => {
   it("is recorded, so a sign-in that a crash cut short is swept at the next start", async () => {
     const home = createScratchHome("agy");
     const recordsDir = createScratchHome("agy-records");
-    const ctx = { ...buildContext(home), recordedFolders: makeRecordedFolders(recordsDir, OWNER) };
+    const ctx = {
+      ...buildContext(home),
+      recordedFolders: makeRecordedFolders(recordsDir, OWNER, unobservedFolderProblems),
+    };
 
     const login = buildLoginCommand(ctx, BINARY);
     expect(readdirSync(recordsDir)).toHaveLength(1);
-    await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER));
+    await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER, unobservedFolderProblems));
 
     expect(existsSync(login.scratchFolder!)).toBe(false);
     expect(readdirSync(recordsDir)).toEqual([]);
@@ -942,7 +946,10 @@ describe("closing the scope", () => {
   it("leaves the log folder and the temporary folder of a crashed runner for the next start to remove, and nothing else", async () => {
     const { home, fake } = setUp();
     const recordsDir = createScratchHome("agy-records");
-    const ctx = { ...buildContext(home), recordedFolders: makeRecordedFolders(recordsDir, OWNER) };
+    const ctx = {
+      ...buildContext(home),
+      recordedFolders: makeRecordedFolders(recordsDir, OWNER, unobservedFolderProblems),
+    };
     // The folder of a process this runner never made, with a name that fits the pattern.
     const strangerLog = join(home, "hercule-log-someoneelse");
     mkdirSync(strangerLog);
@@ -967,7 +974,7 @@ describe("closing the scope", () => {
     expect(readdirSync(recordsDir)).toHaveLength(2);
 
     // The runner crashes here: its scope never closes. The next start sweeps.
-    await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER));
+    await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER, unobservedFolderProblems));
 
     expect(existsSync(tempFolder)).toBe(false);
     expect(existsSync(logFolder)).toBe(false);

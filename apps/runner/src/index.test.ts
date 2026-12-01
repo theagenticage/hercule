@@ -5,7 +5,10 @@
  *   log, `<home>/logs/runner.log`, and not only to standard error;
  * - the same holds when plain code on the start path throws, which is not a
  *   typed failure;
- * - a stop on SIGTERM writes no error line to the log.
+ * - a stop on SIGTERM writes no error line to the log;
+ * - a local runner that fails with a typed failure writes it as a `failed`
+ *   line on stdout, cut to 1,000 characters, and nothing else does: not a
+ *   defect and not a runner that was not started with `--local`.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +24,25 @@ afterEach(() => {
   vi.restoreAllMocks();
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
 });
+
+/** Collects what the code under test writes to stdout. */
+const captureStdout = (): ReadonlyArray<string> => {
+  const written: Array<string> = [];
+  vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    written.push(String(chunk));
+    return true;
+  });
+  return written;
+};
+
+/** Makes a Home whose `runner.json` exists but cannot be decoded, so the runner fails with a typed failure. */
+const createHomeWithBrokenRunnerFile = (parent = tmpdir()): string => {
+  const home = mkdtempSync(join(parent, "hercule-runner-entry-"));
+  homes.push(home);
+  mkdirSync(locateRunnerDir(home), { recursive: true });
+  writeFileSync(join(locateRunnerDir(home), "runner.json"), "{}");
+  return home;
+};
 
 describe("hercule runner", () => {
   it("writes why the daemon could not start to the runner's log", async () => {
@@ -106,5 +128,73 @@ describe("hercule runner", () => {
     } finally {
       await server.stop(true);
     }
+  });
+
+  it("tells its controller why a local runner failed, on a last stdout line", async () => {
+    const home = createHomeWithBrokenRunnerFile();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const written = captureStdout();
+
+    await run(["--local", "--home", home]);
+
+    expect(process.exitCode).toBe(1);
+    expect(written).toHaveLength(1);
+    const line = JSON.parse(written[0]!) as { failed: string };
+    expect(line.failed).toContain("is not a valid runner configuration");
+    expect(written[0]!.endsWith("\n")).toBe(true);
+  });
+
+  it("cuts the failure it tells its controller to 1,000 characters", async () => {
+    // The message names the runner.json path, so a deep Home makes it long.
+    let parent = mkdtempSync(join(tmpdir(), "hercule-runner-deep-"));
+    homes.push(parent);
+    for (let level = 0; level < 5; level++) {
+      parent = join(parent, "d".repeat(240));
+      mkdirSync(parent);
+    }
+    const home = createHomeWithBrokenRunnerFile(parent);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const written = captureStdout();
+
+    await run(["--local", "--home", home]);
+
+    expect((JSON.parse(written[0]!) as { failed: string }).failed).toHaveLength(1000);
+  });
+
+  it("writes no failed line for a runner that was not started with --local", async () => {
+    const home = createHomeWithBrokenRunnerFile();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const written = captureStdout();
+
+    await run(["--home", home]);
+
+    expect(process.exitCode).toBe(1);
+    expect(written).toEqual([]);
+  });
+
+  it("writes no failed line for a defect, whose text Hercule did not build", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hercule-runner-entry-"));
+    homes.push(home);
+    mkdirSync(locateRunnerDir(home), { recursive: true });
+    writeFileSync(
+      join(locateRunnerDir(home), "runner.json"),
+      JSON.stringify({
+        runnerId: "0199e0e7-0000-7000-8000-000000000000",
+        credential: "x",
+        controllerUrl: "http://127.0.0.1:9",
+        controllerIdentityId: "0199e0e7-1111-7000-8000-000000000000",
+        controllerPublicKey: "AAAA",
+        storageDirectory: "deadbeefdeadbeef",
+      }),
+    );
+    // A file where the storage folder belongs: creating the folder throws EEXIST.
+    writeFileSync(join(locateRunnerDir(home), "deadbeefdeadbeef"), "");
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const written = captureStdout();
+
+    await run(["--local", "--home", home]).catch(() => undefined);
+
+    // Only the runner id announcement: no line carries a failure.
+    expect(written.join("")).not.toContain("failed");
   });
 });

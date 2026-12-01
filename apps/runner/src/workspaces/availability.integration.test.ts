@@ -1,4 +1,5 @@
 import { makeTestWorkspaces } from "./testing";
+import { unobservedFolderProblems } from "../folder-problems";
 import { unrecordedFolders } from "../recorded-folders.testing";
 import {
   existsSync,
@@ -63,6 +64,7 @@ const refuseSessionPlacement = async (
       claudePluginDir: join(storageDir, "claude-plugin"),
     },
     recordedFolders: unrecordedFolders,
+    folderProblems: unobservedFolderProblems,
     controllerUrl: "http://controller.invalid",
     baseEnv: {},
     findBinary: () => undefined,

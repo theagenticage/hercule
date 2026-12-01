@@ -340,11 +340,10 @@ const buildAccountFlags = (home: string, logFolder: string): ReadonlyArray<strin
 /**
  * Makes an empty folder named `prefix` plus random characters in `parent`,
  * readable by the runner's user only (mode 0700), and removes it with
- * everything in it when the scope closes. A failed removal is logged as a
- * warning with the reason the operating system gave and nothing of the
- * folder's contents. Fails with an `AdapterFailed` that names `what` when the
- * folder cannot be made. The runner records the folder, so a runner that
- * crashes removes it at its next start.
+ * everything in it when the scope closes. A failed removal is reported as a
+ * folder problem (`RecordedFolders.remove`). Fails with an `AdapterFailed`
+ * that names `what` when the folder cannot be made. The runner records the
+ * folder, so a runner that crashes removes it at its next start.
  */
 const makeScopedFolder = (
   recordedFolders: RecordedFolders,
@@ -360,14 +359,10 @@ const makeScopedFolder = (
           `Could not make ${what} for ${ANTIGRAVITY_NAME} on this runner: ${describeFileFailure(error)}`,
         ),
     }),
-    (folder) =>
-      Effect.try(() => recordedFolders.remove(folder)).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning(
-            `Could not remove ${what} of ${ANTIGRAVITY_NAME}: ${describeFileFailure(error.cause)}. The runner tries again when it starts.`,
-          ),
-        ),
-      ),
+    // A folder that cannot be removed is reported to the runner's
+    // `FolderProblems` by `remove`, which logs it. Its record stays, so the
+    // runner tries again when it starts.
+    (folder) => Effect.try(() => recordedFolders.remove(folder)).pipe(Effect.ignore),
   );
 
 /**

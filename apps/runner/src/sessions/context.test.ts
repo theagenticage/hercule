@@ -10,8 +10,10 @@ import { makeTestWorkspaces } from "../workspaces/testing";
  * - a credential that reaches the environment before the adapter puts it
  *   there.
  */
+import { makeFolderProblems, unobservedFolderProblems } from "../folder-problems";
 import { unrecordedFolders } from "../recorded-folders.testing";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -28,7 +30,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import type { SessionStart } from "@hercule/protocol";
-import { resolveSessionContext, type Machine } from "./context";
+import { removeSessionDirectory, resolveSessionContext, type Machine } from "./context";
 import { ANTIGRAVITY, CODEX } from "../harnesses";
 import { NO_USER_MATERIAL } from "../harnesses/testing";
 
@@ -131,6 +133,7 @@ const buildMachine = (overrides: Partial<Machine> = {}): Machine => {
       claudePluginDir: join(under, "claude-plugin"),
     },
     recordedFolders: unrecordedFolders,
+    folderProblems: unobservedFolderProblems,
     controllerUrl: "https://controller.example:4938",
     baseEnv: { PATH: "/usr/bin", HOME: "/home/somebody" },
     findBinary: (name) => `/usr/local/bin/${name}`,
@@ -229,6 +232,64 @@ describe("what a workspace-less session runs in", () => {
     // No guessed path: when the machine has no harness, it is up to the
     // adapter to fail the start.
     expect(outcome._tag === "Success" ? outcome.success.ctx.binary : "").toBeUndefined();
+  });
+});
+
+describe.skipIf(process.getuid?.() === 0)("a session folder the runner cannot remove", () => {
+  /** Makes `<parent>/<name>/locked/file`, so the user cannot remove `<parent>/<name>`. */
+  const createStuckFolder = (folder: string): string => {
+    mkdirSync(join(folder, "locked"), { recursive: true });
+    writeFileSync(join(folder, "locked", "file"), "");
+    chmodSync(join(folder, "locked"), 0o500);
+    return folder;
+  };
+
+  it("is reported when the teardown removes it, and teardown still finishes", async () => {
+    const stuck = createStuckFolder(join(createRoot(), "scratch", SESSION));
+
+    try {
+      const held = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const folderProblems = yield* makeFolderProblems();
+            yield* removeSessionDirectory(folderProblems, stuck);
+            return (yield* folderProblems.current).map((problem) => problem.path);
+          }),
+        ),
+      );
+
+      expect(held).toEqual([stuck]);
+    } finally {
+      chmodSync(join(stuck, "locked"), 0o700);
+    }
+  });
+
+  it("fails the next start of the same session, and clears once that start can remove it", async () => {
+    const machine = buildMachine();
+    const stuck = createStuckFolder(join(machine.scratchDir, SESSION));
+
+    const outcome = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const folderProblems = yield* makeFolderProblems();
+          const failed = yield* Effect.result(
+            resolveSessionContext(buildSessionStart(), { ...machine, folderProblems }, "claude"),
+          );
+          const whileStuck = (yield* folderProblems.current).map((problem) => problem.path);
+          chmodSync(join(stuck, "locked"), 0o700);
+          const retried = yield* Effect.result(
+            resolveSessionContext(buildSessionStart(), { ...machine, folderProblems }, "claude"),
+          );
+          return { failed, whileStuck, retried, after: yield* folderProblems.current };
+        }),
+      ),
+    );
+
+    // The start keeps failing in the user's thread, as before, and the problem is held too.
+    expect(outcome.failed._tag).toBe("Failure");
+    expect(outcome.whileStuck).toEqual([stuck]);
+    expect(outcome.retried._tag).toBe("Success");
+    expect(outcome.after).toEqual([]);
   });
 });
 

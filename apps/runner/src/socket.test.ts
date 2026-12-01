@@ -10,17 +10,19 @@
  * This package must not import controller code, so the stub is `Bun.serve`
  * with an Ed25519 key pair generated here.
  */
+import { makeFolderProblems, unobservedFolderProblems } from "./folder-problems";
 import { unrecordedFolders } from "./recorded-folders.testing";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { Duration, Effect, Fiber, Logger, PubSub, Schema, Stream } from "effect";
+import { Duration, Effect, Exit, Fiber, Logger, PubSub, Schema, Scope, Stream } from "effect";
 import { locateRunnerFile } from "@hercule/home";
 import {
   AGENT_STEPS_CAPABILITY,
   ATTACHMENTS_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FOLDER_PROBLEMS_CAPABILITY,
   GITHUB_TOKEN_CAPABILITY,
   LOGIN_ENDED_CAPABILITY,
   PROTOCOL_VERSION,
@@ -384,6 +386,7 @@ const runConnection = (pin: ControllerPin, overrides: Partial<Omit<ConnectOption
         binDir: BIN_DIR,
         herculeTool: HERCULE_TOOL,
         recordedFolders: unrecordedFolders,
+        folderProblems: unobservedFolderProblems,
         proofDeadline: PATIENT,
         followForwardingPointer: () => Effect.succeed("ignored" as const),
         ...overrides,
@@ -574,6 +577,54 @@ describe("which controller a runner accepts", () => {
     },
   );
 
+  it("reports its folder problems after hello and after each change, when the controller lists the capability", async () => {
+    const stub = await stubController((real) => ({
+      ...real,
+      capabilities: [FOLDER_PROBLEMS_CAPABILITY],
+    }));
+    const scope = Effect.runSync(Scope.make());
+    const folderProblems = await Effect.runPromise(makeFolderProblems().pipe(Scope.provide(scope)));
+    folderProblems.couldNotRemove("/data/scratch/one", new Error("busy"));
+    const pending = runConnection(buildPin(stub), { folderProblems });
+    const reports = () =>
+      stub.received.filter((frame) => frame._tag === "folderProblemsReport") as ReadonlyArray<{
+        readonly problems: ReadonlyArray<{ readonly path: string }>;
+      }>;
+
+    await stub.connected();
+    await waitUntil(() => reports().length === 1);
+    folderProblems.couldNotRemove("/data/scratch/two", new Error("busy"));
+    await waitUntil(() => reports().length === 2);
+    folderProblems.removed("/data/scratch");
+    await waitUntil(() => reports().length === 3);
+
+    expect(reports().map((report) => report.problems.map((problem) => problem.path))).toEqual([
+      ["/data/scratch/one"],
+      ["/data/scratch/one", "/data/scratch/two"],
+      [],
+    ]);
+    stub.hangUp();
+    await pending;
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  });
+
+  it("sends no folder problems to a controller that does not list the capability", async () => {
+    const stub = await stubController((real) => ({ ...real, capabilities: [] }));
+    const scope = Effect.runSync(Scope.make());
+    const folderProblems = await Effect.runPromise(makeFolderProblems().pipe(Scope.provide(scope)));
+    folderProblems.couldNotRemove("/data/scratch/one", new Error("busy"));
+    const pending = runConnection(buildPin(stub), { folderProblems });
+
+    await stub.connected();
+    await waitUntilProven(stub);
+    await delay(50);
+
+    expect(stub.received.some((frame) => frame._tag === "folderProblemsReport")).toBe(false);
+    stub.hangUp();
+    await pending;
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  });
+
   it("sends the metrics as soon as the controller has proved its identity", async () => {
     const stub = await stubController();
 
@@ -654,6 +705,7 @@ describe("which controller a runner accepts", () => {
         ATTACHMENTS_CAPABILITY,
         REPOSITORY_SKILLS_CAPABILITY,
         DISK_USAGE_CAPABILITY,
+        FOLDER_PROBLEMS_CAPABILITY,
       ]) as unknown,
     });
     // One MCP Servers capability for each adapter that maps the gateway's

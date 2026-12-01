@@ -1,4 +1,5 @@
 import { makeTestWorkspaces } from "./testing";
+import { unobservedFolderProblems } from "../folder-problems";
 import { unrecordedFolders } from "../recorded-folders.testing";
 import {
   existsSync,
@@ -307,6 +308,7 @@ describe("recovering attachment availability", () => {
         claudePluginDir: join(fixture.storageDir, "claude-plugin"),
       },
       recordedFolders: unrecordedFolders,
+      folderProblems: unobservedFolderProblems,
       controllerUrl: "http://controller.invalid",
       baseEnv: {},
       findBinary: () => undefined,

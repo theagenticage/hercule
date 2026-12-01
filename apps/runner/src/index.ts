@@ -19,7 +19,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Latch from "effect/Latch";
 import type * as Scope from "effect/Scope";
-import { Result } from "effect";
+import { Result, Schema } from "effect";
 import {
   loadBootstrapConfig,
   locateCompiledBinary,
@@ -28,6 +28,7 @@ import {
   type ConfigOverrides,
 } from "@hercule/home";
 import { makeProcessLogLayer } from "@hercule/process-log";
+import { LocalAnnouncement } from "@hercule/protocol";
 import { makeSupervisorLayer } from "@hercule/service";
 import { runCredentialAction } from "./credentials";
 import { runDaemon } from "./daemon";
@@ -39,6 +40,11 @@ import { setController } from "./set-controller";
 
 /** The same exit codes the CLI uses. */
 const EXIT = { failed: 1, usage: 2 } as const;
+
+/** The most characters of a failure message the runner writes for its controller. */
+const MAX_FAILURE_ANNOUNCEMENT_LENGTH = 1000;
+
+const encodeAnnouncement = Schema.encodeUnknownSync(LocalAnnouncement);
 
 const USAGE = [
   "usage: hercule runner",
@@ -76,6 +82,11 @@ const untilStopped: Effect.Effect<Effect.Effect<void>, never, Scope.Scope> = Eff
  * daemon fails, prints the error and sets exit code 1. Does the same without
  * starting the daemon when `config.toml`, a `-c` flag or a `HERCULE_*`
  * variable is invalid.
+ *
+ * With `tellController`, a typed failure is also written as a last line on
+ * stdout, which the controller that spawned this local runner shows the user
+ * as the reason the runner stopped. Only a typed failure is written: its text
+ * is built by Hercule, whereas the message of a defect can carry anything.
  */
 const runUntilStopped = async (
   options: {
@@ -83,6 +94,7 @@ const runUntilStopped = async (
     readonly overrides: ConfigOverrides;
   },
   work: Effect.Effect<void, { readonly message: string }>,
+  tellController: boolean,
 ): Promise<void> => {
   const config = await Effect.runPromise(
     Effect.result(
@@ -125,6 +137,10 @@ const runUntilStopped = async (
   );
   if (outcome._tag === "Failure") {
     console.error(`hercule: ${outcome.failure.message}`);
+    if (tellController && outcome.failure.message !== "") {
+      const failed = outcome.failure.message.slice(0, MAX_FAILURE_ANNOUNCEMENT_LENGTH);
+      process.stdout.write(`${JSON.stringify(encodeAnnouncement({ failed }))}\n`);
+    }
     process.exitCode = EXIT.failed;
   }
 };
@@ -171,6 +187,7 @@ export async function run(argv: readonly string[]): Promise<void> {
     return await runUntilStopped(
       { home, overrides: options.success.overrides },
       verb === "--local" ? runLocalRunner(home) : runDaemon(home),
+      verb === "--local",
     );
   }
   if (verb === "git-credential") {

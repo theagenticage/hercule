@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+import { unobservedFolderProblems } from "../../folder-problems";
 import { makeRecordedFolders, sweepRecordedFolders } from "../../recorded-folders";
 import { unrecordedFolders } from "../../recorded-folders.testing";
 import { createAgentFolder, makeModelFilesBuilder, removeAgentFolder } from "./agent-folder";
@@ -25,10 +26,13 @@ describe("a private agent folder", () => {
   it("is recorded, so the next start of a runner that crashed removes it", async () => {
     const recordsDir = mkdtempSync(join(tmpdir(), "hercule-pi-records-"));
     try {
-      const folder = createAgentFolder(makeRecordedFolders(recordsDir, OWNER), NO_FILES);
+      const folder = createAgentFolder(
+        makeRecordedFolders(recordsDir, OWNER, unobservedFolderProblems),
+        NO_FILES,
+      );
       expect(readdirSync(recordsDir)).toHaveLength(1);
 
-      await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER));
+      await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER, unobservedFolderProblems));
 
       expect(existsSync(folder)).toBe(false);
     } finally {

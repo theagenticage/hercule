@@ -1,4 +1,5 @@
 import { makeGithubTokenCopies } from "../credentials";
+import { unobservedFolderProblems } from "../folder-problems";
 import { unrecordedFolders } from "../recorded-folders.testing";
 import { makeTestWorkspaces } from "../workspaces/testing";
 /**
@@ -403,6 +404,7 @@ const buildConnection = (
       claudePluginDir: join(under, "claude-plugin"),
     },
     recordedFolders: unrecordedFolders,
+    folderProblems: unobservedFolderProblems,
     controllerUrl: "https://controller.example:4938",
     baseEnv: { PATH: path },
     findBinary: (name) => `/usr/local/bin/${name}`,

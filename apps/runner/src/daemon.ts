@@ -3,7 +3,7 @@
  * the connection to the controller open. Sessions are hosted through that
  * connection.
  */
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import * as Effect from "effect/Effect";
@@ -21,6 +21,7 @@ import {
 import { makeAttachmentCache, makeAttachmentUploader } from "./attachments";
 import { makeDiskMeasurements, makeFolderMeasurer } from "./disk-usage";
 import { openFileClock } from "./edit-marks";
+import { makeFolderProblems, removeFolderChildren } from "./folder-problems";
 import { makeRecordedFolders, sweepRecordedFolders } from "./recorded-folders";
 import { serveIdentity } from "./identity";
 import { buildThisMachine, probeFacts } from "./probe";
@@ -202,7 +203,11 @@ export const runDaemon = (
       // the folders its earlier identity left in the temp directory.
       const recordedFoldersDir = joinPath(locateRunnerDir(home), "recorded-folders");
       const socketPath = buildSocketPath(storageDir);
-      const recordedFolders = makeRecordedFolders(recordedFoldersDir, socketPath);
+      // The folders this runner could not remove. Every place that removes
+      // folders tells it the outcome, and each connection reports its list.
+      const folderProblems = yield* makeFolderProblems();
+      sessions.observeFolderProblems(folderProblems);
+      const recordedFolders = makeRecordedFolders(recordedFoldersDir, socketPath, folderProblems);
       // The runner's own git gets its credentials the same way a session's git
       // does: through this socket, with nothing written to disk.
       // Lives as long as the daemon, like the workspaces it measures. Its
@@ -254,26 +259,18 @@ export const runDaemon = (
       // was left behind by the last run. Delete them here, so they do not
       // grow with every crash.
       //
-      // A folder that cannot be deleted (for example one that holds files a
-      // container created as root) is logged with its path and the reason, and
-      // does not stop the start: leftovers are cleanup, not a precondition.
-      for (const leftover of [scratchDir, attachmentsDir, editMarksDir, sessionSkillsDir]) {
-        yield* Effect.try({
-          try: () => rmSync(leftover, { recursive: true, force: true }),
-          catch: (error) => (error instanceof Error ? error.message : String(error)),
-        }).pipe(
-          Effect.catch((reason) =>
-            Effect.logWarning(
-              `could not delete the leftover folder ${leftover}: ${reason}. ` +
-                "Delete it by hand, or change the owner of the files in it to the runner's user.",
-            ),
-          ),
-        );
+      // Each leftover is removed on its own, so every one that cannot be
+      // deleted (for example one that holds files a container created as
+      // root) is found, and each is reported with its path and the reason
+      // (`removeFolderChildren`). None stops the start: leftovers are
+      // cleanup, not a precondition.
+      for (const leftovers of [scratchDir, attachmentsDir, editMarksDir, sessionSkillsDir]) {
+        removeFolderChildren(folderProblems, leftovers);
       }
       // The folders harness processes had when the last run ended. They are in
       // the machine's temp directory and the Harness Homes, so they are found
       // through the record the adapters keep, never by name.
-      yield* sweepRecordedFolders(recordedFoldersDir, socketPath);
+      yield* sweepRecordedFolders(recordedFoldersDir, socketPath, folderProblems);
       // A token login keeps its scratch folder in the machine's temp directory,
       // where a runner killed in the middle of one leaves it.
       removeStaleSetupTokenFolders(tmpdir(), Date.now());
@@ -342,6 +339,7 @@ export const runDaemon = (
             binDir,
             herculeTool,
             recordedFolders,
+            folderProblems,
             followForwardingPointer: applyControllerMove,
           });
         }),
