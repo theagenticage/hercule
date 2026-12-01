@@ -1,16 +1,100 @@
 /**
- * Tests `fetchNewestItems`, which reads a listing GitHub sorts oldest first
- * from its last page backwards, and `truncateRaw`, which keeps an event's
- * `raw` within what the host accepts.
+ * Tests how a feed's call fails on an error status, `fetchNewestItems`,
+ * which reads a listing GitHub sorts oldest first from its last page
+ * backwards, and `truncateRaw`, which keeps an event's `raw` within what the
+ * host accepts.
  */
 import { describe, expect, it } from "vitest";
 import { Result } from "effect";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { TEST_TOKEN } from "../actions/testing";
 import { readStubRequestTarget, runAgainstStub, stubGithub, type StubResponse } from "../testing";
-import { MAX_EMITTED_FIELD_BYTES } from "@hercule/plugin-host";
+import { MAX_EMITTED_FIELD_BYTES, PluginError } from "@hercule/plugin-host";
 import { countJsonBytes } from "../text";
-import { fetchNewestItems, truncateRaw } from "./requests";
+import {
+  fetchFeedResponse,
+  fetchGraphql,
+  fetchListing,
+  fetchNewestItems,
+  GithubHttpError,
+  GithubRateLimited,
+  truncateRaw,
+} from "./requests";
+
+/** The page GitHub's gateway sends when a request took too long. Invented, but the same shape. */
+const GATEWAY_PAGE = "<html><body><h1>504 Gateway Time-out</h1></body></html>";
+
+describe("a call that GitHub answers with an error status", () => {
+  const gatewayTimeout: StubResponse = {
+    status: 504,
+    text: GATEWAY_PAGE,
+    headers: { "x-github-request-id": "0400:1A2B:3C4D" },
+  };
+
+  it("fails a GraphQL query with a GithubHttpError holding the status and request id", async () => {
+    const result = await runAgainstStub(
+      fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}),
+      stubGithub(() => gatewayTimeout),
+    );
+
+    if (!Result.isFailure(result)) throw new Error("the query was expected to fail");
+    expect(result.failure).toBeInstanceOf(GithubHttpError);
+    expect(result.failure).toMatchObject({
+      status: 504,
+      method: "POST",
+      path: "/graphql",
+      requestId: "0400:1A2B:3C4D",
+      message: "GitHub returned status 504 for POST /graphql (request id 0400:1A2B:3C4D)",
+    });
+  });
+
+  it.each([502, 503, 504])(
+    "fails with GithubRateLimited when a %s says how long to wait",
+    async (status) => {
+      const result = await runAgainstStub(
+        fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}),
+        stubGithub(() => ({ ...gatewayTimeout, status, headers: { "retry-after": "90" } })),
+      );
+
+      expect(result).toEqual(Result.fail(new GithubRateLimited({ retryAfterSeconds: 90 })));
+    },
+  );
+
+  it("fails a REST call with a PluginError holding the same message", async () => {
+    const result = await runAgainstStub(
+      fetchFeedResponse({ method: "GET", path: "/notifications", token: TEST_TOKEN }),
+      stubGithub(() => gatewayTimeout),
+    );
+
+    if (!Result.isFailure(result)) throw new Error("the call was expected to fail");
+    expect(result.failure).toBeInstanceOf(PluginError);
+    expect(result.failure.message).toBe(
+      "GitHub returned status 504 for GET /notifications (request id 0400:1A2B:3C4D)",
+    );
+  });
+
+  it("names a next page by its path, without the cursor in its query", async () => {
+    const result = await runAgainstStub(
+      fetchListing({ method: "GET", path: "/notifications", token: TEST_TOKEN }, 2),
+      stubGithub((request) =>
+        readStubRequestTarget(request).query["page"] === undefined
+          ? {
+              status: 200,
+              body: [],
+              headers: {
+                link: '<https://api.github.com/notifications?page=2&before=secret-cursor>; rel="next"',
+              },
+            }
+          : { status: 502, body: { message: "Server Error" } },
+      ),
+    );
+
+    if (!Result.isFailure(result)) throw new Error("the listing was expected to fail");
+    expect(result.failure.message).toBe(
+      "Reading another page of GET /notifications failed. GitHub returned status 502 for GET /notifications: Server Error",
+    );
+  });
+});
 
 const PATH = "/repos/acme/webshop/issues/7/events";
 

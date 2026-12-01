@@ -37,7 +37,7 @@ import {
   type SignalEntity,
   type TaskStage,
 } from "@hercule/contract";
-import type { EntityObservation } from "@hercule/plugin-host";
+import type { EntityObservation, RetainedEntity } from "@hercule/plugin-host";
 import { INGESTING_STATUSES } from "../connections";
 import { mintUuid, uuidFromString, uuidToString } from "../db";
 import { OPEN_THREAD_REFS_SQL, signalRepository } from "../signals";
@@ -79,7 +79,12 @@ import { buildWorkflowOfferTarget, makeEntityRowReads, readTargetRemote } from "
 import { makeWorkflowOfferReads } from "./workflow-offer-reads";
 import { makeInboxPopulation, RETAINED_ROOT_REFS_SQL, WANTED_REFS_SQL } from "./inbox-population";
 import { buildEligibleEntities } from "./inbox-relation";
-import { claimRepository, type ClaimChanges, type RecognizedEvidence } from "./claims";
+import {
+  claimRepository,
+  explainConflict,
+  type ClaimChanges,
+  type RecognizedEvidence,
+} from "./claims";
 import { computeRetryDelaySeconds } from "./retry-backoff";
 import { buildDetailSignalFields } from "./signal-lines";
 import type { EntitySlots, FullEntityObservation, StoredEntityStatus } from "./slots";
@@ -496,6 +501,8 @@ interface ObservedWrite {
   readonly isInventory: boolean;
   readonly stampsRead: boolean;
   readonly observed: ReadonlyArray<ObservedEntity>;
+  /** What an inventory lists again unread: only the Connection's own concerns, listing and ownership change. */
+  readonly retained: ReadonlyArray<RetainedEntity>;
   readonly leaving: ReadonlyArray<string>;
   readonly environment: EntityEnvironment;
 }
@@ -709,10 +716,12 @@ const make = Effect.gen(function* () {
    * returns what changed. This is the part `reconcile` and `refresh` share.
    *
    * 1. Reads the state of the refs before the write.
-   * 2. Writes the Connection's own observation rows. A reconcile also empties
+   * 2. Writes the Connection's own observation rows. A reconcile also writes
+   *    the concerns, listing and ownership of what it retains, and empties
    *    the concerns of `leaving`, the refs a complete inventory left out.
    * 3. Writes the shared fields of each entity, by `decideSharedWrite`.
-   * 4. Applies each observation's relations.
+   * 4. Applies each observation's relations, except those of a read older
+   *    than the stored facts.
    * 5. Gives a thing that went from no concern to some concern the start of
    *    its wait.
    * 6. Reads the state again and compares it with the first.
@@ -730,6 +739,7 @@ const make = Effect.gen(function* () {
     );
     const touched = sortUnique([
       ...observed.map((entry) => entry.observation.ref),
+      ...input.retained.map(({ ref }) => ref),
       ...input.leaving,
     ]);
     return inbox.recordArrivalsAfterObservations(
@@ -769,6 +779,29 @@ const make = Effect.gen(function* () {
         });
         if (values !== undefined) yield* writeObservation(connection, ref, values);
       }
+      // A retained thing keeps its facts, access and time of the last read:
+      // only how it concerns the user is written, and only when it changed.
+      // A thing with no row of this Connection is skipped, because there is
+      // nothing read to keep.
+      for (const { ref, concerns, ownedByYou } of input.retained) {
+        const existing = (before.observations.get(ref) ?? []).find(
+          (row) => uuidToString(row.connection_id) === input.connectionId,
+        );
+        if (existing === undefined || !before.entities.has(ref)) continue;
+        const sortedConcerns = JSON.stringify([...new Set(concerns)].sort());
+        const owned = ownedByYou === true ? 1 : 0;
+        if (
+          existing.concerns === sortedConcerns &&
+          existing.listed === 1 &&
+          existing.owned_by_you === owned
+        ) {
+          continue;
+        }
+        yield* sql`
+          UPDATE external_entity_observations
+          SET concerns = ${sortedConcerns}, listed = 1, owned_by_you = ${owned}
+          WHERE ref = ${ref} AND connection_id = ${connection}`;
+      }
       for (const ref of input.leaving) {
         yield* sql`
           UPDATE external_entity_observations SET concerns = '[]', listed = 0
@@ -780,16 +813,32 @@ const make = Effect.gen(function* () {
       // rejected observation writes nothing.
       const sourceChanges: Array<EntityChangeRecord> = [];
       const acceptedFieldSets: Array<FieldSet> = [];
+      // The refs read at a known source time older than the stored one:
+      // their texts and relations are as old as their facts, so they make no
+      // claim.
+      const olderReads = new Set<string>();
       for (const entry of observed) {
         const ref = entry.observation.ref;
         const existing = before.entities.get(ref);
         const incomingIsPartial = entry.observation.partial === true;
+        const incoming = buildIncomingValues(entry);
         const write = decideSharedWrite({
           existing,
-          incoming: buildIncomingValues(entry),
+          incoming,
           incomingIsPartial,
           reporterId: input.connectionId,
         });
+        // Only when both times are known: a partial observation may carry
+        // no time at all, and its relations are not older for that.
+        if (
+          write.action === "rejected" &&
+          existing !== undefined &&
+          incoming.source_updated_at != null &&
+          existing.source_updated_at !== null &&
+          compareSourceTimes(incoming.source_updated_at, existing.source_updated_at) < 0
+        ) {
+          olderReads.add(ref);
+        }
         // The field rows are shared fields too: only an accepted full
         // observation replaces them, whether or not its columns changed.
         if (isAccepted(write) && entry.fieldRows !== undefined) {
@@ -826,17 +875,39 @@ const make = Effect.gen(function* () {
         before.entities.get(ref)?.completeness !== "full";
       const claimChanges = yield* claims.applyObservedClaims({
         connectionId: input.connectionId,
-        entries: observed.map(({ observation, recognized }) => ({
-          fromRef: observation.ref,
-          relations: observation.relations,
-          texts: observation.texts,
-          recognized,
-          observedRevision: observation.sourceRevision,
-          inBaseline: isBaseline(observation.ref),
-        })),
+        entries: observed
+          .filter(({ observation }) => !olderReads.has(observation.ref))
+          .map(({ observation, recognized }) => ({
+            fromRef: observation.ref,
+            relations: observation.relations,
+            texts: observation.texts,
+            recognized,
+            observedRevision: observation.sourceRevision,
+            inBaseline: isBaseline(observation.ref),
+          })),
         now,
       });
       yield* recordNewLinks(claimChanges, now);
+      // A ref whose claims were skipped keeps the conflicts it has stored:
+      // they still stand, and the Connection's warning must not clear.
+      const keptConflicts: ReadonlyArray<EntityConflict> =
+        olderReads.size === 0
+          ? []
+          : (yield* sql<{
+              readonly from_ref: string;
+              readonly relation: EntityConflict["relation"];
+              readonly to_ref: string;
+            }>`
+              SELECT from_ref, relation, to_ref
+              FROM external_entity_relation_claims
+              WHERE connection_id = ${connection} AND state = 'conflicted'
+                AND from_ref IN (SELECT value FROM json_each(${refsJson([...olderReads])}))
+              ORDER BY id`).map((row) => ({
+              fromRef: row.from_ref,
+              relation: row.relation,
+              toRef: row.to_ref,
+              reason: explainConflict(row.from_ref, row.to_ref),
+            }));
 
       const afterWrite = yield* readRefStates(touched, environment);
       const becameWorkRecord = touched.filter((ref) => {
@@ -899,7 +970,7 @@ const make = Effect.gen(function* () {
           return entity === undefined ? [] : [uuidToString(entity.id)];
         }),
         affectedTaskIds,
-        conflicts: claimChanges.conflicts,
+        conflicts: [...claimChanges.conflicts, ...keptConflicts],
         signalIds,
       };
     });
@@ -1151,6 +1222,52 @@ const make = Effect.gen(function* () {
       });
     });
 
+  /**
+   * Copies the time of the scan row of one Connection and kind into the time
+   * of the last read of its observation rows, where that is later: the rows
+   * of `refs`, or every listed row when `refs` is "listed". A scan dates only
+   * the listed rows, so a row about to leave the listing, or a scan about to
+   * be deleted, would otherwise make an `observedAt` move back. Returns
+   * whether there was a scan row.
+   */
+  const keepScanTime = (
+    connectionId: string,
+    kind: string,
+    refs: ReadonlyArray<string> | "listed",
+  ): Effect.Effect<boolean, SqlError> =>
+    Effect.gen(function* () {
+      const connection = uuidFromString(connectionId);
+      const scans = yield* sql<{ readonly last_complete_at: string }>`
+        SELECT last_complete_at FROM external_entity_scans
+        WHERE connection_id = ${connection} AND kind = ${kind}`;
+      const scannedAt = scans[0]?.last_complete_at;
+      if (scannedAt === undefined) return false;
+      if (refs !== "listed" && refs.length === 0) return true;
+      const which =
+        refs === "listed"
+          ? sql`listed = 1 AND ref IN (SELECT ref FROM external_entities WHERE kind = ${kind})`
+          : sql`ref IN (SELECT value FROM json_each(${refsJson(refs)}))`;
+      yield* sql`
+        UPDATE external_entity_observations SET last_refreshed_at = ${scannedAt}
+        WHERE connection_id = ${connection} AND ${which}
+          AND (last_refreshed_at IS NULL OR last_refreshed_at < ${scannedAt})`;
+      return true;
+    });
+
+  /**
+   * Retires the scan row of one Connection and kind, keeping what it dated
+   * (`keepScanTime` of every listed row), so no `observedAt` moves, and a
+   * thing listed later without a read is never dated by the scan. Does
+   * nothing when there is no scan row.
+   */
+  const retireScan = (connectionId: string, kind: string): Effect.Effect<void, SqlError> =>
+    Effect.gen(function* () {
+      if (!(yield* keepScanTime(connectionId, kind, "listed"))) return;
+      yield* sql`
+        DELETE FROM external_entity_scans
+        WHERE connection_id = ${uuidFromString(connectionId)} AND kind = ${kind}`;
+    });
+
   return {
     applyClaimChanges,
 
@@ -1162,12 +1279,25 @@ const make = Effect.gen(function* () {
      *   ownership, access), the shared fields of the entity when this
      *   Connection wins them, and the relations.
      * - `complete: true` empties the concerns of what this Connection listed
-     *   before and leaves out now. No entity row is deleted. It also writes
+     *   before and leaves out now, and keeps the time of the scan that last
+     *   dated it as its time of the last read. No entity row is deleted. It also writes
      *   the one scan row of the Connection and kind.
      * - `complete: false` takes nothing away, stamps each observed row with
      *   the time of the read.
      * - A thing that unchanged data reports again writes nothing but the scan
      *   row.
+     * - A retained thing counts as listed. Only this Connection's concerns,
+     *   listing and ownership of it are written, when they changed: never its
+     *   facts, its access or the time of its last read. A retained ref with
+     *   no row of this Connection is skipped.
+     * - With retained things, a call stamps each observed row with the time
+     *   of the read and writes no scan row: the scan's time would date every
+     *   listed thing, the unread retained ones included. It also retires the
+     *   scan row of an earlier complete call (`retireScan`), so a retained
+     *   thing listed again is not dated by a scan that never read it.
+     * - `listedRefs`, read only with `complete: false`, unlists what this
+     *   Connection listed before and is in none of the observed, retained
+     *   and listed refs, as a complete call does, but writes no scan row.
      *
      * The caller has validated the observations (each ref appears once) and
      * runs this in a transaction.
@@ -1177,29 +1307,44 @@ const make = Effect.gen(function* () {
       readonly kind: string;
       readonly complete: boolean;
       readonly observed: ReadonlyArray<ObservedEntity>;
+      /** What the inventory lists again unread; none when absent. */
+      readonly retained?: ReadonlyArray<RetainedEntity>;
+      /** With `complete: false`, every ref the inventory holds now (`EntityInventory.listedRefs`). */
+      readonly listedRefs?: ReadonlyArray<string>;
       /** The actor of the plugin, `plugin:<id>`, stamped on the scan row. */
       readonly actor: string;
       readonly environment: EntityEnvironment;
     }): Effect.Effect<ReconcileChanges, SqlError> =>
       Effect.gen(function* () {
         const { now } = input.environment;
-        const reported = new Set(input.observed.map((entry) => entry.observation.ref));
-        const listed = input.complete
-          ? yield* sql<{ readonly ref: string }>`
+        const retained = input.retained ?? [];
+        const reported = new Set([
+          ...input.observed.map((entry) => entry.observation.ref),
+          ...retained.map(({ ref }) => ref),
+          ...(input.complete ? [] : (input.listedRefs ?? [])),
+        ]);
+        const listed =
+          input.complete || input.listedRefs !== undefined
+            ? yield* sql<{ readonly ref: string }>`
               SELECT o.ref FROM external_entity_observations o
               JOIN external_entities e ON e.ref = o.ref
               WHERE o.connection_id = ${uuidFromString(input.connectionId)}
                 AND e.kind = ${input.kind} AND o.listed = 1`
-          : [];
+            : [];
+        const leaving = listed.map((row) => row.ref).filter((ref) => !reported.has(ref));
+        yield* keepScanTime(input.connectionId, input.kind, leaving);
+        const writesScan = input.complete && retained.length === 0;
+        if (retained.length > 0) yield* retireScan(input.connectionId, input.kind);
         const written = yield* writeObservedEntities({
           connectionId: input.connectionId,
           isInventory: true,
-          stampsRead: !input.complete,
+          stampsRead: !writesScan,
           observed: input.observed,
-          leaving: listed.map((row) => row.ref).filter((ref) => !reported.has(ref)),
+          retained,
+          leaving,
           environment: input.environment,
         });
-        if (input.complete) {
+        if (writesScan) {
           yield* sql`
             INSERT INTO external_entity_scans (connection_id, kind, last_complete_at, actor)
             VALUES (${uuidFromString(input.connectionId)}, ${input.kind}, ${now}, ${input.actor})
@@ -1232,6 +1377,7 @@ const make = Effect.gen(function* () {
           ...input,
           isInventory: false,
           stampsRead: true,
+          retained: [],
           leaving: [],
         });
         return { entityIds, affectedTaskIds, signalIds };

@@ -8,7 +8,7 @@ import { Effect, Schema } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import { PluginError, type EntityBlockDraft } from "@hercule/plugin-host";
 import { isFailedConclusion, isPassingConclusion } from "./github-objects";
-import { decodeGithubValue, fetchGraphql, type FeedError } from "./ingest/requests";
+import { decodeGithubValue, fetchGraphql, type GraphqlError } from "./ingest/requests";
 import { buildChangeBlock, buildChecksBlock, type CheckToShow } from "./signal-kinds";
 import { parseItemRef, splitRepoName, type GithubItem } from "./subject";
 import { cutText } from "./text";
@@ -241,7 +241,7 @@ const buildIssueBlocks = (node: typeof IssueBlocksNode.Type): ReadonlyArray<Enti
 export const readItemBlocks = (
   token: string,
   ref: string,
-): Effect.Effect<ReadonlyArray<EntityBlockDraft>, FeedError, HttpClient.HttpClient> =>
+): Effect.Effect<ReadonlyArray<EntityBlockDraft>, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const item: Pick<GithubItem, "repo" | "kind" | "number"> | undefined = parseItemRef(ref);
     if (item === undefined) {

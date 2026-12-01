@@ -25,7 +25,7 @@ import {
   readTargets,
 } from "./entity-reads";
 import { readConnectionToken } from "./ingest";
-import type { FeedError } from "./ingest/requests";
+import { convertHttpError, type GraphqlError } from "./ingest/requests";
 import { REPO_NAME_PATTERN } from "./repo-name";
 import { buildItemPlace, buildItemRef, parseRepoRef } from "./subject";
 
@@ -102,7 +102,7 @@ const ITEM_IDENTIFIER = new RegExp(`^(${REPO_NAME_PATTERN})#(\\d{1,9})$`);
 export const searchItems = (
   token: string,
   query: { readonly text: string; readonly scopeRef?: string; readonly limit: number },
-): Effect.Effect<ReadonlyArray<EntityObservation>, FeedError, HttpClient.HttpClient> =>
+): Effect.Effect<ReadonlyArray<EntityObservation>, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const scope = query.scopeRef === undefined ? undefined : parseRepoRef(query.scopeRef);
     if (query.scopeRef !== undefined && scope === undefined) {
@@ -145,7 +145,7 @@ export const searchItems = (
 export const resolveItem = (
   token: string,
   target: EntityRecognition,
-): Effect.Effect<EntityResolution, FeedError, HttpClient.HttpClient> =>
+): Effect.Effect<EntityResolution, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     if (target.recognized === "ref") {
       const { observations } = yield* readEntitiesByRef(token, [target.ref]);
@@ -166,14 +166,15 @@ export const resolveItem = (
 
 /**
  * Runs `use` with the Connection's token and a fetch client. A rate limit is
- * a `PluginError` here, because a lookup has no way to wait.
+ * a `PluginError` here, because a lookup has no way to wait, and so is an
+ * error status from GitHub.
  */
 const withToken = <A>(
   context: EntityLookupContext,
-  use: (token: string) => Effect.Effect<A, FeedError, HttpClient.HttpClient>,
+  use: (token: string) => Effect.Effect<A, GraphqlError, HttpClient.HttpClient>,
 ): Effect.Effect<A, AuthError | PluginError> =>
   readConnectionToken(context).pipe(
-    Effect.flatMap(use),
+    Effect.flatMap((token) => convertHttpError(use(token))),
     Effect.catchTag("GithubRateLimited", (limit) =>
       Effect.fail(
         new PluginError({

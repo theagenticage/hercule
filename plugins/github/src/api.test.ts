@@ -10,10 +10,12 @@ import {
   computeRateLimitWaitSeconds,
   GITHUB_REQUEST_TIMEOUT,
   isRateLimited,
+  parseRetryAfter,
   requestGithub,
   type GithubResponse,
 } from "./api";
 import { TEST_TOKEN } from "./actions/testing";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { runAgainstStub, stubGithub, stubHttpClient } from "./testing";
 
 /** Builds a response with this status, and these rate-limit headers and body, already parsed. */
@@ -24,7 +26,150 @@ const buildResponse = (
   > = {},
 ): GithubResponse => ({ status, body: null, ...fields });
 
+/** The page GitHub's gateway sends when a request took too long. Invented, but the same shape. */
+const GATEWAY_PAGE = "<!DOCTYPE html><html><body><h1>502 Bad Gateway</h1></body></html>";
+
 describe("requestGithub", () => {
+  it("returns an error status whose body is not JSON with a null body, its status and request id", async () => {
+    const stub = stubGithub(() => ({
+      status: 502,
+      text: GATEWAY_PAGE,
+      headers: { "x-github-request-id": "0400:1A2B:3C4D", "retry-after": "30" },
+    }));
+
+    const outcome = await runAgainstStub(
+      requestGithub({ method: "POST", path: "/graphql", token: TEST_TOKEN }),
+      stub,
+    );
+
+    expect(outcome).toEqual(
+      Result.succeed({
+        status: 502,
+        body: null,
+        requestId: "0400:1A2B:3C4D",
+        retryAfterSeconds: 30,
+      }),
+    );
+  });
+
+  it("fails on a successful response whose body is not JSON, naming the request and its id but not the body", async () => {
+    const stub = stubGithub(() => ({
+      status: 200,
+      text: GATEWAY_PAGE,
+      headers: { "x-github-request-id": "0400:1A2B:3C4D" },
+    }));
+
+    const outcome = await runAgainstStub(
+      requestGithub({
+        method: "GET",
+        path: "/search/issues",
+        token: TEST_TOKEN,
+        query: { q: "secret words" },
+      }),
+      stub,
+    );
+
+    if (!Result.isFailure(outcome)) throw new Error("the request was expected to fail");
+    expect(outcome.failure.message).toBe(
+      "GitHub answered GET /search/issues with status 200 and a body that is not JSON (request id 0400:1A2B:3C4D).",
+    );
+  });
+
+  it.each([
+    [502, true],
+    [200, false],
+  ])("keeps the status and headers of a %s whose body breaks off: %s", async (status, kept) => {
+    // A body whose connection resets before it is read.
+    const broken = new ReadableStream({
+      pull: (controller) => controller.error(new Error("connection reset")),
+    });
+    const stub = stubHttpClient((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(broken, {
+            status,
+            headers: { "x-github-request-id": "0400:1A2B:3C4D", "retry-after": "30" },
+          }),
+        ),
+      ),
+    );
+
+    const outcome = await runAgainstStub(
+      requestGithub({ method: "POST", path: "/graphql", token: TEST_TOKEN }),
+      stub,
+    );
+
+    if (kept) {
+      expect(outcome).toEqual(
+        Result.succeed({
+          status,
+          body: null,
+          requestId: "0400:1A2B:3C4D",
+          retryAfterSeconds: 30,
+        }),
+      );
+    } else {
+      expect(Result.isFailure(outcome) && outcome.failure._tag).toBe("GithubUnreachable");
+    }
+  });
+
+  it.each([
+    [503, true],
+    [200, false],
+  ])(
+    "keeps the status and headers of a %s whose body stalls past the time limit: %s",
+    async (status, kept) => {
+      // A body that never arrives.
+      const stalled = new ReadableStream({ pull: () => new Promise<void>(() => {}) });
+      const stub = stubHttpClient((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(stalled, {
+              status,
+              headers: { "x-github-request-id": "0400:1A2B:3C4D", "retry-after": "90" },
+            }),
+          ),
+        ),
+      );
+
+      const outcome = await Effect.runPromise(
+        Effect.gen(function* () {
+          const running = yield* Effect.forkChild(
+            Effect.result(requestGithub({ method: "POST", path: "/graphql", token: TEST_TOKEN })),
+          );
+          yield* TestClock.adjust(GITHUB_REQUEST_TIMEOUT);
+          return yield* Fiber.join(running);
+        }).pipe(Effect.provide(stub.layer), Effect.provide(TestClock.layer())),
+      );
+
+      if (kept) {
+        expect(outcome).toEqual(
+          Result.succeed({
+            status,
+            body: null,
+            requestId: "0400:1A2B:3C4D",
+            retryAfterSeconds: 90,
+          }),
+        );
+      } else {
+        expect(Result.isFailure(outcome) && outcome.failure.message).toContain(
+          "did not answer POST /graphql within 30 seconds",
+        );
+      }
+    },
+  );
+
+  it("returns an empty successful body as null", async () => {
+    const outcome = await runAgainstStub(
+      requestGithub({ method: "DELETE", path: "/x", token: TEST_TOKEN }),
+      stubGithub(() => ({ status: 204 })),
+    );
+
+    expect(outcome).toEqual(Result.succeed({ status: 204, body: null }));
+  });
+
   it("sends a path to GitHub's API with the token", async () => {
     const stub = stubGithub(() => ({ status: 200, body: {} }));
 
@@ -179,5 +324,35 @@ describe("computeRateLimitWaitSeconds", () => {
     });
 
     expect(computeRateLimitWaitSeconds(response, NOW_MILLIS)).toBe(60);
+  });
+});
+
+describe("parseRetryAfter", () => {
+  const NOW = Date.parse("2026-11-02T09:00:00Z");
+
+  it.each([
+    ["seconds", "120", 120],
+    ["the preferred date", "Mon, 02 Nov 2026 09:01:30 GMT", 90],
+    ["the RFC 850 date", "Monday, 02-Nov-26 09:01:30 GMT", 90],
+    ["the asctime date", "Mon Nov  2 09:01:30 2026", 90],
+    ["the asctime date with a two-digit day", "Mon Nov 02 09:01:30 2026", 90],
+    ["an asctime date already past", "Sat Feb 07 09:00:00 2026", 0],
+    ["a date already past", "Mon, 02 Nov 2026 08:00:00 GMT", 0],
+  ])("reads %s", (_, value, seconds) => {
+    expect(parseRetryAfter(value, NOW)).toBe(seconds);
+  });
+
+  it.each([
+    "1.5",
+    "-1",
+    "soon",
+    "2026-11-02T09:01:30Z",
+    "",
+    "99999999999999999999",
+    "Tue, 31 Feb 2026 09:00:00 GMT",
+    "Sat Feb  28 09:00:00 2026",
+    "Sat Feb 7 09:00:00 2026",
+  ])("ignores %j, which is neither seconds nor an HTTP date", (value) => {
+    expect(parseRetryAfter(value, NOW)).toBeUndefined();
   });
 });

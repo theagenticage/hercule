@@ -13,8 +13,12 @@
  * - polls every feed right after the open, then once per interval, and never
  *   runs two polls of one handle at a time;
  * - stops a poll that runs longer than 5 minutes, and counts it as a failure;
+ * - logs every failed poll or open, naming the feed: a `PluginError` as a
+ *   warning, a defect as an error;
  * - sets the Connection to `error`, and raises one `core.connection-error`
- *   notification, when one feed or the open has failed five times in a row;
+ *   notification, when one feed or the open has failed five times in a row.
+ *   The status detail names the feed that failed, such as `entities: ...`,
+ *   and follows the latest failure while the Connection stays in `error`;
  * - sets an `error` Connection back to `connected` once every feed has polled
  *   successfully since the open. A successful open alone does not, because
  *   it proves nothing about the feeds;
@@ -39,7 +43,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
-import { MAX_FEED_INTERVAL_SECONDS, summarizeCause } from "@hercule/contract";
+import { MAX_FEED_INTERVAL_SECONDS, summarizeCause, truncateMessage } from "@hercule/contract";
 import {
   AuthError,
   type FeedDeclaration,
@@ -231,18 +235,39 @@ const make = Effect.gen(function* () {
         });
 
       /**
+       * Sets the detail of a Connection that is already in `error` to the
+       * latest failure, and announces the change. Writes and announces
+       * nothing when the detail is unchanged or the Connection has left
+       * `error`, such as for `disabled`.
+       */
+      const updateErrorDetail = (message: string, at: string) =>
+        Effect.gen(function* () {
+          if (yield* connections.changeErrorDetail(connection.id, message, at)) {
+            yield* announceConnection;
+          }
+        });
+
+      /**
        * Counts one more failure of a feed or of the open, and returns the
        * count. The failure that reaches the threshold sets a `connected`
        * Connection to `error` and raises the notification in the same
        * transaction. Gating on that change raises it once per spell of
-       * failures, even across a restart.
+       * failures, even across a restart. While the Connection is in `error`,
+       * every failure updates its detail instead, so the card shows the
+       * latest one.
        */
       const recordFailure = (key: FailureKey, message: string): Effect.Effect<number> =>
         Effect.gen(function* () {
           const count = (failures.get(key) ?? 0) + 1;
           failures.set(key, count);
           if (typeof key === "string") healthyFeeds.delete(key);
-          if (count < FAILURES_BEFORE_ERROR) return count;
+          if (count < FAILURES_BEFORE_ERROR) {
+            // The stored status decides, not `mayBeInError`: the Connection
+            // may have been set to `error` from outside this loop, such as by
+            // a failed token refresh.
+            yield* writeStatus((at) => updateErrorDetail(message, at));
+            return count;
+          }
           mayBeInError = true;
           yield* writeStatus((at) =>
             Effect.gen(function* () {
@@ -255,7 +280,7 @@ const make = Effect.gen(function* () {
                   at,
                 ))
               ) {
-                return;
+                return yield* updateErrorDetail(message, at);
               }
               yield* announceConnection;
               // The user may have renamed the Connection since it was opened.
@@ -321,8 +346,11 @@ const make = Effect.gen(function* () {
        *   instead, and the next try uses the new credentials;
        * - a write to a Connection that is no longer ingesting is not counted,
        *   because the reconciler closes the handle within seconds;
-       * - anything else is counted. A defect is also logged, because it is a
-       *   bug in the plugin that its author needs to see.
+       * - anything else is counted, under a detail that names the feed, or
+       *   `open`. A `PluginError` is logged as a warning, so a failing feed
+       *   shows in the controller's log before the Connection turns `error`.
+       *   A defect is logged as an error, because it is a bug in the plugin
+       *   that its author needs to see.
        */
       const handleFailure = (
         key: FailureKey,
@@ -337,17 +365,24 @@ const make = Effect.gen(function* () {
             if (yield* markNeedsReauth(credentialsVersion, cause)) return yield* Effect.fail(error);
             return intervalSeconds;
           }
+          const attempt = typeof key === "string" ? `poll the feed ${key}` : "open";
+          const summary = summarizeCause(cause);
           if (error === undefined) {
             const defect = Cause.findDefect(cause);
             if (Result.isSuccess(defect) && defect.success instanceof ConnectionNotIngesting) {
               return intervalSeconds;
             }
             yield* Effect.logError(
-              `The event source ${source.id} crashed on the Connection ${connection.id}`,
+              `The event source ${source.id} crashed trying to ${attempt} on the Connection ${connection.id}`,
               cause,
             );
+          } else {
+            yield* Effect.logWarning(
+              `The event source ${source.id} failed to ${attempt} on the Connection ${connection.id}: ${summary}`,
+            );
           }
-          const count = yield* recordFailure(key, summarizeCause(cause));
+          const failed = typeof key === "string" ? key : "open";
+          const count = yield* recordFailure(key, truncateMessage(`${failed}: ${summary}`));
           return computeRetryDelay(intervalSeconds, count);
         });
 

@@ -4,7 +4,7 @@
  * and returns what the response held, so every caller reads the same headers
  * the same way.
  */
-import { Duration, Effect, Option, Schema } from "effect";
+import { Clock, Duration, Effect, Option, Schema } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
@@ -51,13 +51,19 @@ export interface GithubRequest {
 /** What one response held. */
 export interface GithubResponse {
   readonly status: number;
-  /** The parsed JSON body, or null when there was none, as on a 304 or a 204. */
+  /**
+   * The parsed JSON body, or null when there was none, as on a 304 or a 204.
+   * Also null for an error status whose body is not JSON, such as the HTML
+   * page a gateway sends with a 502.
+   */
   readonly body: Schema.Json;
+  /** `X-GitHub-Request-Id`: the id GitHub's support asks for when a request failed. */
+  readonly requestId?: string;
   readonly etag?: string;
   readonly lastModified?: string;
   /** `X-Poll-Interval`: the shortest wait GitHub allows before the next poll, in seconds. */
   readonly pollIntervalSeconds?: number;
-  /** `Retry-After`, in seconds, sent with a rate limit or a server error. */
+  /** `Retry-After`, in seconds, sent with a rate limit or a server error. A date is turned into the seconds until it. */
   readonly retryAfterSeconds?: number;
   /** `X-RateLimit-Remaining`: how many requests the token has left in the current window. */
   readonly rateLimitRemaining?: number;
@@ -88,7 +94,74 @@ export class GithubUnreachable extends Schema.TaggedError<GithubUnreachable>()(
  */
 const parseWholeNumber = (value: string | undefined): number | undefined => {
   if (value === undefined || !/^\d+$/.test(value.trim())) return undefined;
-  return Number(value.trim());
+  const number = Number(value.trim());
+  return Number.isSafeInteger(number) ? number : undefined;
+};
+
+const DAY_NAME = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
+const MONTH_NAME = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
+const TIME_OF_DAY = "\\d{2}:\\d{2}:\\d{2}";
+
+/**
+ * The three forms of an HTTP date (RFC 9110 section 5.6.7):
+ *
+ * - the preferred one, `Sun, 06 Nov 1994 08:49:37 GMT`;
+ * - the obsolete RFC 850 one, `Sunday, 06-Nov-94 08:49:37 GMT`;
+ * - the obsolete asctime one, `Sun Nov  6 08:49:37 1994` or `Sun Nov 06 ...`, which is in GMT
+ *   too, but says nothing, so " GMT" is added before it is parsed.
+ */
+const HTTP_DATE_FORMS: ReadonlyArray<{ readonly pattern: RegExp; readonly suffix: string }> = [
+  {
+    pattern: new RegExp(`^${DAY_NAME}, (?<day>\\d{2}) ${MONTH_NAME} \\d{4} ${TIME_OF_DAY} GMT$`),
+    suffix: "",
+  },
+  {
+    pattern: new RegExp(
+      `^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?<day>\\d{2})-${MONTH_NAME}-\\d{2} ${TIME_OF_DAY} GMT$`,
+    ),
+    suffix: "",
+  },
+  {
+    pattern: new RegExp(
+      `^${DAY_NAME} ${MONTH_NAME} (?: (?<day>[1-9])|(?<day2>0[1-9]|[12]\\d|3[01])) ${TIME_OF_DAY} \\d{4}$`,
+    ),
+    suffix: " GMT",
+  },
+];
+
+/**
+ * Parses an HTTP date (`HTTP_DATE_FORMS`) into milliseconds since the epoch.
+ * Returns undefined for any other text, and for a day the month does not
+ * have: `Date.parse` alone takes texts such as "1.5" or "-1" as dates.
+ */
+const parseHttpDate = (value: string): number | undefined => {
+  for (const { pattern, suffix } of HTTP_DATE_FORMS) {
+    const groups = pattern.exec(value)?.groups;
+    const day = groups?.["day"] ?? groups?.["day2"];
+    if (day === undefined) continue;
+    const millis = Date.parse(`${value}${suffix}`);
+    // `Date.parse` rolls a day the month does not have, such as 31 Feb, into the next month.
+    return Number.isNaN(millis) || new Date(millis).getUTCDate() !== Number(day)
+      ? undefined
+      : millis;
+  }
+  return undefined;
+};
+
+/**
+ * Parses a `Retry-After` header into seconds to wait (RFC 9110 section
+ * 10.2.3): a whole number of seconds, or an HTTP date, counted from
+ * `nowMillis` and rounded up. A date already past is a wait of 0. Returns
+ * undefined for a header that is neither.
+ */
+export const parseRetryAfter = (
+  value: string | undefined,
+  nowMillis: number,
+): number | undefined => {
+  const seconds = parseWholeNumber(value);
+  if (seconds !== undefined || value === undefined) return seconds;
+  const date = parseHttpDate(value.trim());
+  return date === undefined ? undefined : Math.max(0, Math.ceil((date - nowMillis) / 1000));
 };
 
 /**
@@ -100,6 +173,26 @@ const parseLinkUrl = (link: string | undefined, relation: string): string | unde
     ?.split(",")
     .map((part) => new RegExp(`<([^>]+)>;\\s*rel="${relation}"`).exec(part)?.[1])
     .find((url) => url !== undefined);
+
+/**
+ * Parses a response body as JSON. Returns null for an empty body, as on a 304
+ * or a 204, and undefined for a body that is not JSON.
+ */
+const parseJsonBody = (text: string): Schema.Json | undefined => {
+  if (text.length === 0) return null;
+  try {
+    return JSON.parse(text) as Schema.Json;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Returns how an error message names GitHub's request id, such as
+ * ` (request id 0400:1A2B:3C4D)`, or an empty string when GitHub sent none.
+ */
+export const describeRequestId = (requestId: string | undefined): string =>
+  requestId === undefined ? "" : ` (request id ${requestId})`;
 
 /**
  * Returns the origin of a URL, such as `https://api.github.com`, or undefined
@@ -117,7 +210,13 @@ const readOrigin = (url: string): string | undefined =>
  * - the URL is not on GitHub's API, so the request is not sent at all;
  * - no response arrived, or the whole response did not arrive within
  *   `GITHUB_REQUEST_TIMEOUT`;
- * - the response body was not JSON.
+ * - a successful (2xx) response has a body that is not JSON. The message
+ *   names the request's method and path and GitHub's request id, never the
+ *   body, the query or the token.
+ *
+ * An error status with a body that is not JSON, such as the HTML page of a
+ * 502 from GitHub's gateway, or whose body could not be read, is returned
+ * with a null body, so the caller still sees the status and the request id.
  *
  * `path` may also be a full URL, which is how a caller follows `nextPageUrl`.
  * The origin is checked after the URL is built, because the request carries
@@ -157,52 +256,70 @@ export const requestGithub = (
     if (request.body !== undefined) {
       outgoing = HttpClientRequest.bodyJsonUnsafe(outgoing, request.body);
     }
-    const { response, text } = yield* Effect.gen(function* () {
-      const response = yield* HttpClient.execute(outgoing).pipe(
-        Effect.mapError(
-          (error) =>
-            new GithubUnreachable({ message: `GitHub could not be reached: ${error.message}` }),
-        ),
-      );
-      const text = yield* response.text.pipe(
-        Effect.mapError(
-          (error) =>
-            new GithubUnreachable({
-              message: `GitHub's response could not be read: ${error.message}`,
-            }),
-        ),
-      );
-      return { response, text };
-    }).pipe(
+    // One deadline covers sending the request and reading the whole response.
+    const timedOut = () =>
+      new GithubUnreachable({
+        message: `GitHub did not answer ${request.method} ${new URL(url).pathname} within ${String(Duration.toSeconds(GITHUB_REQUEST_TIMEOUT))} seconds.`,
+      });
+    const startedAt = yield* Clock.currentTimeMillis;
+    const response = yield* HttpClient.execute(outgoing).pipe(
+      Effect.mapError(
+        (error) =>
+          new GithubUnreachable({ message: `GitHub could not be reached: ${error.message}` }),
+      ),
       Effect.timeoutOrElse({
         duration: GITHUB_REQUEST_TIMEOUT,
-        orElse: () =>
-          Effect.fail(
-            new GithubUnreachable({
-              message: `GitHub did not answer ${request.method} ${new URL(url).pathname} within ${String(Duration.toSeconds(GITHUB_REQUEST_TIMEOUT))} seconds.`,
-            }),
-          ),
+        orElse: () => Effect.fail(timedOut()),
       }),
     );
-    const body = yield* Effect.try({
-      try: (): Schema.Json => (text.length === 0 ? null : (JSON.parse(text) as Schema.Json)),
-      catch: () =>
-        new GithubUnreachable({ message: "GitHub answered with a body that is not JSON." }),
-    });
+    const timeLeft = Duration.millis(
+      Math.max(
+        0,
+        Duration.toMillis(GITHUB_REQUEST_TIMEOUT) - ((yield* Clock.currentTimeMillis) - startedAt),
+      ),
+    );
+    // The body of an error status is only GitHub's explanation: when it
+    // cannot be read, or not in time, the status and headers still say what
+    // happened.
+    const text = yield* response.status >= 200 && response.status < 300
+      ? response.text.pipe(
+          Effect.mapError(
+            (error) =>
+              new GithubUnreachable({
+                message: `GitHub's response could not be read: ${error.message}`,
+              }),
+          ),
+          Effect.timeoutOrElse({ duration: timeLeft, orElse: () => Effect.fail(timedOut()) }),
+        )
+      : response.text.pipe(
+          Effect.orElseSucceed(() => ""),
+          Effect.timeoutOrElse({ duration: timeLeft, orElse: () => Effect.succeed("") }),
+        );
     const header = (name: string): string | undefined => response.headers[name];
+    const requestId = header("x-github-request-id");
     const etag = header("etag");
     const lastModified = header("last-modified");
     const pollIntervalSeconds = parseWholeNumber(header("x-poll-interval"));
-    const retryAfterSeconds = parseWholeNumber(header("retry-after"));
+    const retryAfterSeconds = parseRetryAfter(
+      header("retry-after"),
+      yield* Clock.currentTimeMillis,
+    );
     const rateLimitRemaining = parseWholeNumber(header("x-ratelimit-remaining"));
     const rateLimitResetAt = parseWholeNumber(header("x-ratelimit-reset"));
     const nextPageUrl = parseLinkUrl(header("link"), "next");
     const previousPageUrl = parseLinkUrl(header("link"), "prev");
     const lastPageUrl = parseLinkUrl(header("link"), "last");
     const scopesHeader = header("x-oauth-scopes");
+    const body = parseJsonBody(text);
+    if (body === undefined && response.status >= 200 && response.status < 300) {
+      return yield* new GithubUnreachable({
+        message: `GitHub answered ${request.method} ${new URL(url).pathname} with status ${String(response.status)} and a body that is not JSON${describeRequestId(requestId)}.`,
+      });
+    }
     return {
       status: response.status,
-      body,
+      body: body ?? null,
+      ...(requestId === undefined ? {} : { requestId }),
       ...(etag === undefined ? {} : { etag }),
       ...(lastModified === undefined ? {} : { lastModified }),
       ...(pollIntervalSeconds === undefined ? {} : { pollIntervalSeconds }),

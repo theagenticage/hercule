@@ -267,7 +267,8 @@ export const deriveStale = (
  * any Connection, and the newest complete scan of each Connection whose
  * inventory still lists the thing, whether or not the thing concerns the
  * user. A scan of unrelated items does not make an item that left the
- * inventory look fresh. Falls back to `fallback` when nothing was read.
+ * inventory look fresh. A thing the Connection can no longer read keeps the
+ * time it was last known true. Falls back to `fallback` when nothing was read.
  */
 export const deriveObservedAt = (
   observations: ReadonlyArray<ObservationRow>,

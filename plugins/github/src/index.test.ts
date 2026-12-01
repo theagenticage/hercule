@@ -162,7 +162,7 @@ describe("what the github plugin registers", () => {
       ["repository", "github:repo:", "context"],
     ]);
     expect(source.feeds?.["entities"]).toEqual({
-      defaultIntervalSeconds: 120,
+      defaultIntervalSeconds: 60,
       minIntervalSeconds: 60,
     });
     expect(source.entityLookup).toBeDefined();
