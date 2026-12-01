@@ -1,6 +1,6 @@
 /**
  * The runner's record of the private folders its harness adapters make for one
- * process (pi's agent folder, Antigravity's log folder and temporary folder).
+ * process (pi's agent folder and Antigravity's log folder).
  * An adapter removes its folder when the process ends. A runner that crashes
  * never gets there, and the folder stays with what is in it: model files that
  * may hold an API key, the account's email address in a log, whatever the
@@ -49,8 +49,7 @@ export interface RecordedFolders {
 
 /**
  * The name of a folder `make` creates: the caller's prefix, which starts with
- * `hercule-`, and six hex characters. Six characters, because a folder the
- * agent's programs make Unix sockets in has to keep its path short.
+ * `hercule-`, and six hex characters.
  */
 const FOLDER_NAME_PATTERN = /^hercule-[a-z-]+-[0-9a-f]{6}$/;
 
