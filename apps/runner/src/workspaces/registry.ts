@@ -100,6 +100,47 @@ type RegistryState = Schema.Schema.Type<typeof RegistryState>;
 const decodeRegistry = Schema.decodeUnknownResult(RegistryState);
 
 /**
+ * Returns a recorded Git directory identity without the device number that
+ * older runners recorded as `<device>:<inode>`; an identity that is
+ * already an inode number is returned unchanged. The device number changes
+ * across reboots on macOS and on some Linux filesystems, so the inode alone is
+ * what `readDirectoryIdentity` compares with. Healing on read lets a runner
+ * upgrade with its existing workspaces intact; the next registry write stores
+ * the healed form.
+ */
+const removeLegacyDevice = <T extends { readonly commonDirectoryIdentity?: string }>(
+  record: T,
+): T =>
+  record.commonDirectoryIdentity === undefined
+    ? record
+    : {
+        ...record,
+        commonDirectoryIdentity: record.commonDirectoryIdentity.slice(
+          record.commonDirectoryIdentity.lastIndexOf(":") + 1,
+        ),
+      };
+
+const healWorkspace = (workspace: RegisteredWorkspace): RegisteredWorkspace => ({
+  ...workspace,
+  checkouts: workspace.checkouts.map(removeLegacyDevice),
+});
+
+const healRegistry = (state: RegistryState): RegistryState => ({
+  ...state,
+  workspaces: state.workspaces.map(healWorkspace),
+  repositories: state.repositories.map(removeLegacyDevice),
+  ...(state.removals === undefined
+    ? {}
+    : {
+        removals: state.removals.map((removal) =>
+          removal.workspace === undefined
+            ? removal
+            : { ...removal, workspace: healWorkspace(removal.workspace) },
+        ),
+      }),
+});
+
+/**
  * Checks that the workspace root and every checkout directory in the entry
  * still exist. A workspace whose directory was removed cannot have a session
  * placed in it, and cannot be reported as ready. Every caller uses this one
@@ -144,7 +185,7 @@ const readRegistry = (storageDir: string): RegistryState => {
       "The workspace registry contains invalid state. Restore a valid registry before provisioning.",
       { cause: decoded.failure },
     );
-  return decoded.success;
+  return healRegistry(decoded.success);
 };
 
 /**
