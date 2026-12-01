@@ -28,7 +28,8 @@ import type { AttentionTarget, Forbidden, Unauthenticated } from "@hercule/contr
 import { absorbFailures } from "../../absorbing";
 import { requireUserActor } from "../../actor";
 import { uuidFromString, uuidToString } from "../../db";
-import { EntityLookups, EntityObservations, type RefreshRequest } from "../../plugins";
+import { EntityLookups, EntityObservations, PluginHost, type RefreshRequest } from "../../plugins";
+import { PromotionState } from "../../promotion";
 
 /**
  * How long after a read of a thing began a report reads it again, in
@@ -49,6 +50,8 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const lookups = yield* EntityLookups;
   const observations = yield* EntityObservations;
+  const host = yield* PluginHost;
+  const promotion = yield* PromotionState;
   // The reads run on fibers of the layer's scope, so the controller's
   // shutdown interrupts them.
   const fork = yield* FiberSet.makeRuntime<never>();
@@ -65,6 +68,14 @@ const make = Effect.gen(function* () {
    * - a Task: every ref it links, and the branches of all its Threads;
    * - a Thread: its own branches, and, when it has a Task, that Task's refs
    *   and branches.
+   *
+   * A Task merged into another stands for the Task it was merged into, as
+   * `task.read` answers. Only the sessions that are Threads count: the
+   * session of a run step, which may work on its own branch, does not.
+   *
+   * A ref is read through the Connections that read it before with access
+   * `ok`. A Connection whose attempt failed has an `inaccessible` row, and
+   * must not keep a Connection that can read it from being asked.
    *
    * A branch counts when a Thread's ephemeral checkout is on it, it is not
    * the checkout's default branch, it exists on the remote, and the Task
@@ -92,6 +103,11 @@ const make = Effect.gen(function* () {
         taskId = session.task_id;
       }
       if (taskId !== null) {
+        const [task] = yield* sql<{ readonly survivor_id: Uint8Array }>`
+          SELECT COALESCE(merged_into_id, id) AS survivor_id FROM tasks WHERE id = ${taskId}`;
+        taskId = task?.survivor_id ?? null;
+      }
+      if (taskId !== null) {
         const rows = yield* sql<{ readonly ref: string }>`
           SELECT ref FROM task_entity_links WHERE task_id = ${taskId}`;
         refs = rows.map(({ ref }) => ref);
@@ -111,6 +127,7 @@ const make = Effect.gen(function* () {
               JOIN checkouts c ON c.workspace_id = w.id
               JOIN resources r ON r.id = c.resource_id
               WHERE (s.task_id = ${taskId} OR s.id = ${sessionId})
+                AND s.kind = 'thread'
                 AND w.kind = 'ephemeral'
                 AND r.canonical_remote IS NOT NULL
                 AND c.branch IS NOT NULL
@@ -127,7 +144,8 @@ const make = Effect.gen(function* () {
           ? []
           : yield* sql<{ readonly ref: string; readonly connection_id: Uint8Array }>`
               SELECT ref, connection_id FROM external_entity_observations
-              WHERE ref IN (SELECT value FROM json_each(${JSON.stringify(refs)}))`;
+              WHERE ref IN (SELECT value FROM json_each(${JSON.stringify(refs)}))
+                AND access = 'ok'`;
       return {
         refs: refs.map((ref) => ({
           ref,
@@ -153,14 +171,19 @@ const make = Effect.gen(function* () {
     return true;
   };
 
-  /** Reads `due` again at the source and stores what each Connection read. */
+  /**
+   * Reads `due` again at the source and stores what each Connection read.
+   * What a plugin read is dropped when the plugin stopped while it read, so
+   * nothing is written after `plugin.disable`. Each write waits while a
+   * promotion freezes the database, as every write of a driver does.
+   */
   const refreshAndStore = (due: RefreshRequest): Effect.Effect<void> =>
     Effect.gen(function* () {
       for (const { reporter, observations: read } of yield* lookups.refresh(due)) {
-        if (read.length === 0) continue;
+        if (read.length === 0 || !(yield* host.isActive(reporter.pluginId))) continue;
         yield* absorbFailures(
           `Storing what the plugin ${reporter.pluginId} read again for a screen in view failed`,
-          observations.refresh(reporter, read, lookups.recognize),
+          promotion.whenServing(observations.refresh(reporter, read, lookups.recognize)),
         );
       }
     });
@@ -216,5 +239,5 @@ export class EntityAttention extends Context.Service<
 export const EntityAttentionLayer: Layer.Layer<
   EntityAttention,
   never,
-  SqlClient.SqlClient | EntityLookups | EntityObservations
+  SqlClient.SqlClient | EntityLookups | EntityObservations | PluginHost | PromotionState
 > = Layer.effect(EntityAttention)(make);

@@ -18,12 +18,15 @@
  * While the drawer shows a thread, it holds the `subagent` topic, as the
  * thread's own screen does, so the spawn lines stay current, and keeps the
  * thread's Request drafts, so paging between Requests keeps what was typed
- * and what was sent. An assistant's Conversation screen holds its own topics
+ * and what was sent. It also reports attention to the thread while the
+ * drawer is open on it (`useEntityAttention`), as the thread's own screen
+ * does. An assistant's Conversation screen holds its own topics
  * and drafts, exactly as on its own page, so a streamed token costs the same
  * work in the drawer as there.
  */
 import { memo, Suspense, useEffect, useState, type JSX } from "react";
 import { useRouteContext } from "@tanstack/react-router";
+import { useEntityAttention } from "../../app/entity-attention";
 import { useSubagentsLive } from "../../app/live";
 import { useKeepRequestDrafts } from "../../app/request-drafts";
 import { AssistantScreen } from "../../screens/assistant/assistant-screen";
@@ -56,6 +59,11 @@ export const OfficeDrawer = memo(function OfficeDrawer({
   const { controller, queryClient } = useRouteContext({ from: "/_connected" });
   useSubagentsLive(controller.live, queryClient, threadId);
   useKeepRequestDrafts(threadId);
+  // The things on the thread are read again at their source while the drawer is open on it.
+  useEntityAttention(
+    controller.client,
+    isOpen && threadId !== null ? { kind: "thread", id: threadId } : null,
+  );
   // A timer rather than `transitionend`: with Reduce motion on, the slide
   // takes no time and no transition event fires.
   useEffect(() => {

@@ -116,16 +116,25 @@ export const checkRequestBudget = (path: string): Effect.Effect<void, GithubRate
  * Inside a feed's poll or a lookup's call, the Connection's
  * `GithubRateLimiter` governs the request, as background or interactive
  * work (`GithubRequestPriority`): a request it says must wait is not sent and
- * fails with `GithubRateLimited` at once, and every response is recorded in
- * it, so the rest of the Connection's work knows what this one learned.
+ * fails with `GithubRateLimited` at once, an admitted one takes its unit
+ * before it is sent (`admitRequest`), and every response is recorded in it,
+ * so the rest of the Connection's work knows what this one learned.
  */
 const fetchGithubResponse = (
   request: GithubRequest,
   acceptedStatuses: ReadonlyArray<number>,
 ): Effect.Effect<GithubResponse, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    yield* checkRequestBudget(request.path);
     const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
+    if (limiter !== undefined) {
+      const wait = limiter.admitRequest(
+        request.path,
+        request.token,
+        yield* GithubRequestPriority,
+        yield* Clock.currentTimeMillis,
+      );
+      if (wait !== undefined) return yield* new GithubRateLimited({ retryAfterSeconds: wait });
+    }
     const response = yield* requestGithub(request).pipe(
       Effect.mapError((error) => new PluginError({ message: error.message })),
     );

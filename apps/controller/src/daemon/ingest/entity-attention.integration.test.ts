@@ -17,7 +17,8 @@ import type { AttentionTarget } from "@hercule/contract";
 import type { EntityObservation, QualifiedEntityKindDeclaration } from "@hercule/plugin-host";
 import { CurrentActor, type Actor } from "../../actor";
 import { mintUuid, uuidFromString, uuidToString, withTransaction } from "../../db";
-import { EntityLookups, type RefreshRequest } from "../../plugins";
+import { EntityLookups, PluginHost, type RefreshRequest } from "../../plugins";
+import { PromotionState } from "../../promotion";
 import type { TaskService } from "../../tasks";
 import {
   arrange,
@@ -75,6 +76,10 @@ interface FakeLookups {
   readonly branchPullRequests: Map<string, number>;
   /** When set, each `refresh` waits for it, so a test can hold a read open. */
   gate: Deferred.Deferred<void> | undefined;
+  /** Whether the plugin is active when what was read is about to be stored. */
+  pluginActive: boolean;
+  /** How many writes passed the promotion gate. */
+  gatedWrites: number;
 }
 
 /** Builds lookups whose `refresh` answers each ref, and each branch it knows, with a pull request titled `Read <n>`. */
@@ -111,9 +116,25 @@ type TestServices = EntityAttention | TaskService | SqlClient.SqlClient;
 
 /** Runs `body` on a fresh database that holds the northwind plugin, its kinds and a Connection. */
 const run = <A>(body: (fake: FakeLookups) => Effect.Effect<A, unknown, TestServices>) => {
-  const fake: FakeLookups = { requests: [], branchPullRequests: new Map(), gate: undefined };
+  const fake: FakeLookups = {
+    requests: [],
+    branchPullRequests: new Map(),
+    gate: undefined,
+    pluginActive: true,
+    gatedWrites: 0,
+  };
+  const host = { isActive: () => Effect.sync(() => fake.pluginActive) };
+  const promotion = {
+    whenServing: <A, E, R>(work: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => {
+        fake.gatedWrites += 1;
+        return work;
+      }),
+  };
   const layer = EntityAttentionLayer.pipe(
     Layer.provide(Layer.succeed(EntityLookups, buildFakeLookups(fake))),
+    Layer.provide(Layer.succeed(PluginHost, host as unknown as PluginHost["Service"])),
+    Layer.provide(Layer.succeed(PromotionState, promotion as unknown as PromotionState["Service"])),
     Layer.provide(EntityObservationsLayer),
     Layer.provideMerge(TaskTestLayer),
   );
@@ -172,6 +193,8 @@ const arrangeThread = (input: {
   readonly taskId: string | null;
   readonly branch: string;
   readonly archived: boolean;
+  /** Writes the session of a run step instead of a Thread. */
+  readonly runStep?: boolean;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -198,12 +221,14 @@ const arrangeThread = (input: {
         yield* sql`INSERT INTO sessions (id, permission_profile_id, provider_account_id, runner_id,
                                          requested_access_mode, access_mode, spec, title, status,
                                          created_at, last_activity_at, task_id, workspace_id,
-                                         archived_at, archived_by)
+                                         archived_at, archived_by, agent_id, run_id)
                    VALUES (${session}, ${mintUuid()}, ${mintUuid()}, ${runner}, 'default', 'default',
                            '{}', 'thread', 'idle', ${AT}, ${AT},
                            ${input.taskId === null ? null : uuidFromString(input.taskId)},
                            ${workspace}, ${input.archived ? AT : null},
-                           ${input.archived ? "user" : null})`;
+                           ${input.archived ? "user" : null},
+                           ${input.runStep === true ? mintUuid() : null},
+                           ${input.runStep === true ? mintUuid() : null})`;
       }),
     );
     return uuidToString(session);
@@ -314,6 +339,90 @@ describe("what a screen in view reads again", () => {
     );
 
     expect(requests.map(({ branches }) => branches)).toEqual([[]]);
+  });
+
+  it("reads the Task a merged Task was merged into", async () => {
+    const requests = await run((fake) =>
+      Effect.gen(function* () {
+        yield* arrange({ ref: pr(1) }, { ref: pr(2) });
+        const merged = yield* createTaskLinking("Slots", pr(1));
+        const survivor = yield* createTaskLinking("Checkout", pr(2));
+        const sql = yield* SqlClient.SqlClient;
+        yield* withTransaction(
+          sql,
+          sql`UPDATE tasks SET merged_into_id = ${uuidFromString(survivor.id)}
+              WHERE id = ${uuidFromString(merged.id)}`,
+        );
+
+        yield* report({ kind: "task", id: merged.id });
+        yield* awaitTitle(pr(2), "Read 1");
+        return fake.requests;
+      }),
+    );
+
+    expect(requests.map(({ refs }) => refs.map(({ ref }) => ref))).toEqual([[pr(2)]]);
+  });
+
+  it("leaves out the branch of a run step's session", async () => {
+    const requests = await run((fake) =>
+      Effect.gen(function* () {
+        yield* arrange({ ref: pr(1) });
+        const task = yield* createTaskLinking("Slots", pr(1));
+        yield* arrangeThread({
+          taskId: task.id,
+          branch: "run-step",
+          archived: false,
+          runStep: true,
+        });
+
+        yield* report({ kind: "task", id: task.id });
+        yield* awaitTitle(pr(1), "Read 1");
+        return fake.requests;
+      }),
+    );
+
+    expect(requests.map(({ branches }) => branches)).toEqual([[]]);
+  });
+
+  it("does not count a Connection whose read failed as one that observed the thing", async () => {
+    const requests = await run((fake) =>
+      Effect.gen(function* () {
+        yield* arrange({ ref: pr(1), access: "inaccessible" });
+        const task = yield* createTaskLinking("Slots", pr(1));
+
+        yield* report({ kind: "task", id: task.id });
+        yield* awaitTitle(pr(1), "Read 1");
+        return fake.requests;
+      }),
+    );
+
+    // No Connection read it, so the lookups ask every eligible Connection.
+    expect(requests.map(({ refs }) => refs)).toEqual([[{ ref: pr(1), observedBy: [] }]]);
+  });
+
+  it("stores through the promotion gate, and stores nothing once the plugin stopped", async () => {
+    const { gatedWrites, title } = await run((fake) =>
+      Effect.gen(function* () {
+        yield* arrange({ ref: pr(1) });
+        const task = yield* createTaskLinking("Slots", pr(1));
+        yield* report({ kind: "task", id: task.id });
+        yield* awaitTitle(pr(1), "Read 1");
+
+        // The plugin stops while the next read is out.
+        fake.gate = yield* Deferred.make<void>();
+        yield* TestClock.adjust(45_000);
+        yield* report({ kind: "task", id: task.id });
+        fake.pluginActive = false;
+        yield* Deferred.succeed(fake.gate, undefined);
+        for (let attempt = 0; attempt < 50; attempt++) {
+          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)));
+        }
+        return { gatedWrites: fake.gatedWrites, title: yield* readTitle(pr(1)) };
+      }),
+    );
+
+    expect(gatedWrites).toBe(1);
+    expect(title).toBe("Read 1");
   });
 
   it("reads nothing for an unknown id, and answers as for a known one", async () => {

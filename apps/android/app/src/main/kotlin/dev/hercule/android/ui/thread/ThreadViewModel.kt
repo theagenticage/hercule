@@ -3,7 +3,6 @@ package dev.hercule.android.ui.thread
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hercule.android.app.AppGraph
-import dev.hercule.android.controller.ControllerApiException
 import dev.hercule.android.controller.ControllerStore
 import dev.hercule.android.markdown.DocumentKey
 import dev.hercule.android.office.OfficeFace
@@ -28,8 +27,8 @@ import dev.hercule.android.wire.AttentionTarget
 import dev.hercule.android.wire.QuestionAnswers
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionInputPayload
-import java.io.IOException
 import java.time.ZoneId
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -92,15 +91,17 @@ internal const val ATTENTION_RENEW_INTERVAL_MILLIS = 45_000L
 
 /**
  * Calls [report] now and every [ATTENTION_RENEW_INTERVAL_MILLIS] until the coroutine is
- * cancelled. A report that fails is dropped without a word: it only asks for fresher data,
- * the screen already shows what is stored, and the next report asks again.
+ * cancelled. A report that fails in any way, a reply that does not decode included, is
+ * dropped without a word: it only asks for fresher data, the screen already shows what is
+ * stored, and the next report asks again. Cancellation still ends the loop.
  */
 internal suspend fun repeatAttentionReports(report: suspend () -> Unit): Nothing {
     while (true) {
         try {
             report()
-        } catch (_: IOException) {
-        } catch (_: ControllerApiException) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
         }
         delay(ATTENTION_RENEW_INTERVAL_MILLIS)
     }

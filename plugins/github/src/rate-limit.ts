@@ -91,10 +91,31 @@ const readTightShare = (state: BucketState, nowMs: number): number | undefined =
  * clock of its own.
  */
 export const makeGithubRateLimiter = () => {
-  const buckets: Record<GithubBucket, BucketState> = { core: {}, search: {}, graphql: {} };
+  let buckets: Record<GithubBucket, BucketState> = { core: {}, search: {}, graphql: {} };
   // Until when GitHub asked the token to wait for a reason other than an
   // empty bucket, such as a secondary rate limit. It pauses every bucket.
   let secondaryBlockedUntilMs = 0;
+  // The token the counts belong to. It is compared only, and never logged.
+  let currentToken: string | undefined;
+
+  /** Returns how long a request to `bucket` must wait, as `checkBudget` says. */
+  const computeWait = (
+    bucket: GithubBucket,
+    priority: GithubPriority,
+    nowMs: number,
+  ): number | undefined => {
+    const blockedUntil = readBlockedUntil(bucket);
+    if (blockedUntil > nowMs) return secondsUntil(blockedUntil, nowMs);
+    const { limit, remaining, resetAtMs } = buckets[bucket];
+    if (remaining === undefined || resetAtMs === undefined || resetAtMs <= nowMs) {
+      return undefined;
+    }
+    const reserve =
+      priority === "background" && limit !== undefined && limit > 0
+        ? Math.floor(limit * INTERACTIVE_RESERVE)
+        : 0;
+    return remaining <= reserve ? secondsUntil(resetAtMs, nowMs) : undefined;
+  };
 
   /** Returns until when a bucket is paused by a wait GitHub asked for, or 0 when it is not. */
   const readBlockedUntil = (bucket: GithubBucket): number =>
@@ -154,19 +175,41 @@ export const makeGithubRateLimiter = () => {
      *   resets;
      * - for `interactive` work, only while nothing is left.
      */
-    checkBudget: (path: string, priority: GithubPriority, nowMs: number): number | undefined => {
-      const bucket = classifyGithubBucket(path);
-      const blockedUntil = readBlockedUntil(bucket);
-      if (blockedUntil > nowMs) return secondsUntil(blockedUntil, nowMs);
-      const { limit, remaining, resetAtMs } = buckets[bucket];
-      if (remaining === undefined || resetAtMs === undefined || resetAtMs <= nowMs) {
-        return undefined;
+    checkBudget: (path: string, priority: GithubPriority, nowMs: number): number | undefined =>
+      computeWait(classifyGithubBucket(path), priority, nowMs),
+
+    /**
+     * Admits a request to `path` sent with `token`: returns how many seconds
+     * it must wait, as `checkBudget` says, or undefined when it may be sent
+     * now. An admitted request takes one unit of what is known to be left at
+     * once, before it is sent. So requests that run at the same time, such as
+     * a feed's poll and a lookup, cannot all pass on the last unit, or past
+     * the reserve, before the first response says what is left.
+     *
+     * A `token` other than the one the counts were learned with starts the
+     * governor afresh: a Connection that signed in again has a new token, and
+     * the old token's counts and waits say nothing about it.
+     */
+    admitRequest: (
+      path: string,
+      token: string,
+      priority: GithubPriority,
+      nowMs: number,
+    ): number | undefined => {
+      if (token !== currentToken) {
+        if (currentToken !== undefined) {
+          buckets = { core: {}, search: {}, graphql: {} };
+          secondaryBlockedUntilMs = 0;
+        }
+        currentToken = token;
       }
-      const reserve =
-        priority === "background" && limit !== undefined && limit > 0
-          ? Math.floor(limit * INTERACTIVE_RESERVE)
-          : 0;
-      return remaining <= reserve ? secondsUntil(resetAtMs, nowMs) : undefined;
+      const bucket = classifyGithubBucket(path);
+      const wait = computeWait(bucket, priority, nowMs);
+      const state = buckets[bucket];
+      if (wait === undefined && state.remaining !== undefined && state.remaining > 0) {
+        state.remaining -= 1;
+      }
+      return wait;
     },
 
     /**
@@ -266,23 +309,50 @@ export const GithubRequestPriority = Context.Reference<GithubPriority>(
   { defaultValue: () => "background" },
 );
 
+/**
+ * How long a governor no open ingest handle holds is kept after its last
+ * use, in milliseconds. GitHub's windows last an hour, so after that it
+ * knows nothing that still holds.
+ */
+const IDLE_GOVERNOR_MS = 60 * 60 * 1000;
+
 /** The governor of each Connection, by the Connection's id. */
-const rateLimiters = new Map<string, ReturnType<typeof makeGithubRateLimiter>>();
+const rateLimiters = new Map<
+  string,
+  {
+    readonly limiter: ReturnType<typeof makeGithubRateLimiter>;
+    /** Whether an open ingest handle holds it, so it is kept however long it is idle. */
+    held: boolean;
+    lastUsedMs: number;
+  }
+>();
 
 /**
  * Returns the governor of the Connection `connectionId`, and creates an empty
  * one the first time. The ingest handle and the entity lookup of one
  * Connection get the same governor, so a rate limit one of them met holds
- * the other back too.
+ * the other back too. The ingest handle passes `held: true`, which keeps the
+ * governor until `forgetConnectionRateLimiter`. A governor that only lookups
+ * used is dropped once it has been idle for an hour, so a Connection deleted
+ * without ever opening a handle leaves nothing behind.
  */
 export const readConnectionRateLimiter = (
   connectionId: string,
+  options: { readonly held?: boolean; readonly nowMs?: number } = {},
 ): ReturnType<typeof makeGithubRateLimiter> => {
-  const known = rateLimiters.get(connectionId);
-  if (known !== undefined) return known;
-  const created = makeGithubRateLimiter();
-  rateLimiters.set(connectionId, created);
-  return created;
+  const nowMs = options.nowMs ?? Date.now();
+  for (const [id, entry] of rateLimiters) {
+    if (!entry.held && nowMs - entry.lastUsedMs > IDLE_GOVERNOR_MS) rateLimiters.delete(id);
+  }
+  const entry = rateLimiters.get(connectionId) ?? {
+    limiter: makeGithubRateLimiter(),
+    held: false,
+    lastUsedMs: nowMs,
+  };
+  entry.held ||= options.held === true;
+  entry.lastUsedMs = nowMs;
+  rateLimiters.set(connectionId, entry);
+  return entry.limiter;
 };
 
 /**

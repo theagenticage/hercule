@@ -256,3 +256,62 @@ describe("the governor of each Connection", () => {
     expect(afresh.checkBudget("/graphql", "interactive", NOW)).toBeUndefined();
   });
 });
+
+describe("admitting a request", () => {
+  it("takes a unit at once, so two requests at the same time cannot both spend the last one", () => {
+    const limiter = makeGithubRateLimiter();
+    limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
+    limiter.recordResponse("/graphql", counted(1), NOW);
+
+    const first = limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
+    const second = limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
+
+    expect([first, second]).toEqual([undefined, 3600]);
+  });
+
+  it("lets one background request past the reserve's edge, and keeps the rest for interactive work", () => {
+    const limiter = makeGithubRateLimiter();
+    limiter.admitRequest("/graphql", "token-a", "background", NOW);
+    limiter.recordResponse("/graphql", counted(751), NOW);
+
+    const poll = limiter.admitRequest("/graphql", "token-a", "background", NOW);
+    const racingPoll = limiter.admitRequest("/graphql", "token-a", "background", NOW);
+    const lookup = limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
+
+    expect([poll, racingPoll, lookup]).toEqual([undefined, 3600, undefined]);
+  });
+
+  it("starts afresh when the Connection signs in with another token", () => {
+    const limiter = makeGithubRateLimiter();
+    limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
+    limiter.recordResponse("/graphql", counted(0), NOW);
+    limiter.recordResponse(
+      "/repos/acme/web/pulls",
+      { status: 403, body: null, retryAfterSeconds: 60 },
+      NOW,
+    );
+
+    const oldToken = limiter.admitRequest("/graphql", "token-a", "interactive", NOW);
+    const newToken = limiter.admitRequest("/graphql", "token-b", "background", NOW);
+
+    expect([oldToken, newToken]).toEqual([60, undefined]);
+    expect(limiter.checkBudget("/repos/acme/web/pulls", "background", NOW)).toBeUndefined();
+  });
+});
+
+describe("the governors no ingest handle holds", () => {
+  it("are dropped after an hour without use, while a held one stays", () => {
+    const hour = 60 * 60 * 1000;
+    const idle = readConnectionRateLimiter("idle-lookup", { nowMs: NOW });
+    const held = readConnectionRateLimiter("held-handle", { held: true, nowMs: NOW });
+
+    const later = NOW + hour + 1;
+    const idleAgain = readConnectionRateLimiter("idle-lookup", { nowMs: later });
+    const heldAgain = readConnectionRateLimiter("held-handle", { nowMs: later });
+    forgetConnectionRateLimiter("idle-lookup");
+    forgetConnectionRateLimiter("held-handle");
+
+    expect(idleAgain).not.toBe(idle);
+    expect(heldAgain).toBe(held);
+  });
+});

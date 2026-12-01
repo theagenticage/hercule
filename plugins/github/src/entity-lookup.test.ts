@@ -438,6 +438,36 @@ describe("the rate limit of a lookup", () => {
     expect(governor.checkBudget("/graphql", "background", Date.now())).toBeGreaterThan(0);
   });
 
+  it("sends one request, not two, when two calls at the same time race for the last unit", async () => {
+    const connection = buildConnection("interactive-race");
+    const stub = stubGithub(answerItemReads);
+    const lookup = buildGithubEntityLookup(stub.layer);
+    readConnectionRateLimiter(connection.id).recordResponse(
+      "/graphql",
+      {
+        status: 200,
+        body: null,
+        rateLimitLimit: 5000,
+        rateLimitRemaining: 1,
+        rateLimitResetAt: Math.floor(Date.now() / 1000) + 3600,
+      },
+      Date.now(),
+    );
+
+    const results = await Effect.runPromise(
+      Effect.all(
+        [
+          Effect.result(lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(1)])),
+          Effect.result(lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(2)])),
+        ],
+        { concurrency: "unbounded" },
+      ),
+    );
+
+    expect(stub.requests).toHaveLength(1);
+    expect(results.map(Result.isSuccess).sort()).toEqual([false, true]);
+  });
+
   it("sends nothing while the bucket is empty, and says when to try again", async () => {
     const connection = buildConnection("interactive-empty");
     const stub = stubGithub(answerItemReads);

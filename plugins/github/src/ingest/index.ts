@@ -196,7 +196,9 @@ export const openGithubIngest: EventSourceContribution["open"] = (connection, co
       ),
     ),
     (config) => {
-      const memory = makeGithubIngestMemory(readConnectionRateLimiter(connection.id));
+      const memory = makeGithubIngestMemory(
+        readConnectionRateLimiter(connection.id, { held: true }),
+      );
       return {
         // The host polls only the feeds the event source declares, which are
         // the keys of `FEED_POLLS`. The Connection's account is the user:
