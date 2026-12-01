@@ -6,7 +6,8 @@
  * or a newly linked repository is used from the next poll on. The handle
  * keeps two things in memory between polls: the details the `entities` feed
  * reported last (`EntityDetailCache`), and what GitHub said about the
- * Connection's rate limits (`GithubRateLimiter`), which all four feeds share.
+ * Connection's rate limits (`GithubRateLimiter`), which all four feeds and the
+ * Connection's entity lookup share.
  */
 import { Clock, Effect, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -21,7 +22,13 @@ import {
 import { readToken } from "../api";
 import { DEFAULT_CHECKS_WINDOW_DAYS, GithubConnectionConfig } from "../connection-type";
 import type { GithubIdentity } from "../identity";
-import { GithubRateLimiter, makeGithubRateLimiter, type GithubBucket } from "../rate-limit";
+import {
+  forgetConnectionRateLimiters,
+  GithubRateLimiter,
+  makeGithubRateLimiter,
+  readConnectionRateLimiter,
+  type GithubBucket,
+} from "../rate-limit";
 import { readWatchList } from "../watch-list";
 import { pollChecks } from "./checks";
 import { makeEntityDetailCache, pollEntities, type EntityDetailCache } from "./entities";
@@ -53,14 +60,23 @@ export const readConnectionToken = (
 /** What one ingest handle keeps in memory between polls. */
 export interface GithubIngestMemory {
   readonly entityDetails: EntityDetailCache;
-  readonly rateLimiter: ReturnType<typeof makeGithubRateLimiter>;
+  /** Returns the governor of the handle's Connection for the token a poll read. */
+  readonly readRateLimiter: (token: string) => ReturnType<typeof makeGithubRateLimiter>;
 }
 
-/** Creates the memory of a newly opened ingest handle: empty. */
-export const makeGithubIngestMemory = (): GithubIngestMemory => ({
-  entityDetails: makeEntityDetailCache(),
-  rateLimiter: makeGithubRateLimiter(),
-});
+/**
+ * Creates the memory of a newly opened ingest handle: no details, and
+ * `readRateLimiter`, or else one empty governor for every token.
+ */
+export const makeGithubIngestMemory = (
+  readRateLimiter?: (token: string) => ReturnType<typeof makeGithubRateLimiter>,
+): GithubIngestMemory => {
+  const only = makeGithubRateLimiter();
+  return {
+    entityDetails: makeEntityDetailCache(),
+    readRateLimiter: readRateLimiter ?? (() => only),
+  };
+};
 
 /**
  * Polls one feed once, with the Connection's token, config and GitHub
@@ -132,7 +148,8 @@ const FEED_INTERVAL_SECONDS = 60;
  * `nextAfterSeconds` set to the wait GitHub asked for, or the governor
  * (`GithubRateLimiter`) asked for before any request was sent.
  *
- * Every request of the poll goes through the handle's governor. When one of
+ * Every request of the poll goes through the governor of the Connection and
+ * the token the poll read. When one of
  * the feed's buckets runs low, the poll asks the host to wait longer than
  * the feed's interval (`computePaceDelaySeconds`), so background polling
  * slows down before it has to stop.
@@ -147,26 +164,27 @@ export const pollGithubFeed = (
   identity: GithubIdentity,
   memory: GithubIngestMemory,
 ): Effect.Effect<PollResult, AuthError | PluginError, HttpClient.HttpClient> =>
-  Effect.flatMap(readConnectionToken(context), (token) =>
-    convertHttpError(FEED_POLLS[feed](token, config, context, identity, memory)),
-  ).pipe(
-    Effect.catchTag("GithubRateLimited", (limit) =>
-      Effect.succeed({ nextAfterSeconds: limit.retryAfterSeconds }),
-    ),
-    Effect.flatMap((result) =>
-      Effect.map(Clock.currentTimeMillis, (nowMs): PollResult => {
-        const pace = memory.rateLimiter.computePaceDelaySeconds(
-          FEED_BUCKETS[feed],
-          FEED_INTERVAL_SECONDS,
-          nowMs,
-        );
-        return pace === undefined
-          ? result
-          : { ...result, nextAfterSeconds: Math.max(result.nextAfterSeconds ?? 0, pace) };
-      }),
-    ),
-    Effect.provideService(GithubRateLimiter, memory.rateLimiter),
-  );
+  Effect.flatMap(readConnectionToken(context), (token) => {
+    const rateLimiter = memory.readRateLimiter(token);
+    return convertHttpError(FEED_POLLS[feed](token, config, context, identity, memory)).pipe(
+      Effect.catchTag("GithubRateLimited", (limit) =>
+        Effect.succeed({ nextAfterSeconds: limit.retryAfterSeconds }),
+      ),
+      Effect.flatMap((result) =>
+        Effect.map(Clock.currentTimeMillis, (nowMs): PollResult => {
+          const pace = rateLimiter.computePaceDelaySeconds(
+            FEED_BUCKETS[feed],
+            FEED_INTERVAL_SECONDS,
+            nowMs,
+          );
+          return pace === undefined
+            ? result
+            : { ...result, nextAfterSeconds: Math.max(result.nextAfterSeconds ?? 0, pace) };
+        }),
+      ),
+      Effect.provideService(GithubRateLimiter, rateLimiter),
+    );
+  });
 
 /**
  * Opens the ingest handle for one GitHub Connection. Fails with a
@@ -187,7 +205,9 @@ export const openGithubIngest: EventSourceContribution["open"] = (connection, co
       ),
     ),
     (config) => {
-      const memory = makeGithubIngestMemory();
+      const memory = makeGithubIngestMemory((token) =>
+        readConnectionRateLimiter(connection.id, token),
+      );
       return {
         // The host polls only the feeds the event source declares, which are
         // the keys of `FEED_POLLS`. The Connection's account is the user:
@@ -200,7 +220,7 @@ export const openGithubIngest: EventSourceContribution["open"] = (connection, co
             { accountId: connection.accountId, login: connection.displayName },
             memory,
           ).pipe(Effect.provide(FetchHttpClient.layer)),
-        close: Effect.void,
+        close: Effect.sync(() => forgetConnectionRateLimiters(connection.id)),
       };
     },
   );

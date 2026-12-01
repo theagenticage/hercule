@@ -780,9 +780,11 @@ export const parseRefTarget = (ref: string): ReadTarget | undefined => {
 };
 
 /**
- * Reads the pull requests, issues and repositories that `refs` name, in one
- * request (`readTargets`). A ref that names nothing this plugin can read, or
- * that GitHub answers with `null`, is `missing`. Fails as `fetchGraphql` fails.
+ * Reads the pull requests, issues and repositories that `refs` name, in
+ * batches (`readTargetsInBatches`, so a batch GitHub's gateway gives up on is
+ * read again without check results). A ref that names nothing this plugin can
+ * read, or that GitHub answers with `null`, is `missing`. Fails as
+ * `fetchGraphql` fails.
  */
 export const readEntitiesByRef = (
   token: string,
@@ -800,13 +802,15 @@ export const readEntitiesByRef = (
       const target = parseRefTarget(ref);
       return target === undefined ? [] : [{ ref, target }];
     });
-    const answers = yield* readTargets(
+    const answers = yield* readTargetsInBatches(
       token,
       readable.map(({ target }) => target),
     );
-    const observations = answers.flatMap((answer) => (answer === undefined ? [] : [answer]));
+    const observations = answers.flatMap(({ found, viewerLogin }) =>
+      found === null ? [] : [buildFoundObservation(found, viewerLogin, [])],
+    );
     const answered = new Set(
-      readable.filter((_, index) => answers[index] !== undefined).map(({ ref }) => ref),
+      readable.filter((_, index) => answers[index]?.found !== null).map(({ ref }) => ref),
     );
     return { observations, missing: refs.filter((ref) => !answered.has(ref)) };
   });

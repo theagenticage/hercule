@@ -271,6 +271,34 @@ describe("the thread drawer", () => {
     expect(findCard(runbook.title).dataset.open).toBe("false");
   });
 
+  it("reports attention to the thread while the drawer is open on it, and none while it is closed", async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    try {
+      const { user, calls } = await openOffice(`/office?session=${runbook.id}`);
+      const reports = () =>
+        calls.filter((call) => call.path === "/api/v1/external-entities/attention");
+      await waitFor(() => {
+        expect(reports()).toHaveLength(1);
+      });
+      expect(reports()[0]?.body).toEqual({ target: { kind: "thread", id: runbook.id } });
+      (document.activeElement as HTMLElement | null)?.blur();
+
+      await user.keyboard("{Escape}");
+      await waitFor(() => {
+        expect(findDrawer().dataset.open).toBe("false");
+      });
+      const whileClosed = reports().length;
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(reports()).toHaveLength(2);
+      });
+
+      expect(whileClosed).toBe(1);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
   it("keeps showing the thread when the read of its transcript finds it gone, and stays on the Office", async () => {
     const waiting = THREAD_FIXTURES.waiting;
     const { router, context } = await openOffice("/office", waiting, {

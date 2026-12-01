@@ -30,7 +30,7 @@ import {
   type GithubRequest,
   type GithubResponse,
 } from "../api";
-import { GithubRateLimiter } from "../rate-limit";
+import { GithubRateLimiter, GithubRequestPriority } from "../rate-limit";
 import { countJsonBytes } from "../text";
 
 /** GitHub asked the token to wait before its next request. */
@@ -93,17 +93,47 @@ const describeRequest = (request: GithubRequest): string =>
 
 /**
  * Fails with `GithubRateLimited` when the Connection's `GithubRateLimiter`
- * says background work on `path` must wait now. Succeeds outside a feed's
- * poll, where no governor is provided. A feed calls it before it takes work
- * from the host that it would then not do, such as refs `listWanted` marks
- * as tried.
+ * says a request to `path` must wait now, for the `GithubRequestPriority` it
+ * runs with. Succeeds where no governor is provided. A feed calls it before
+ * it takes work from the host that it would then not do, such as refs
+ * `listWanted` marks as tried.
  */
-export const checkBackgroundBudget = (path: string): Effect.Effect<void, GithubRateLimited> =>
+export const checkRequestBudget = (path: string): Effect.Effect<void, GithubRateLimited> =>
   Effect.gen(function* () {
     const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
     if (limiter === undefined) return;
-    const wait = limiter.checkBudget(path, "background", yield* Clock.currentTimeMillis);
+    const priority = yield* GithubRequestPriority;
+    const wait = limiter.checkBudget(path, priority, yield* Clock.currentTimeMillis);
     if (wait !== undefined) return yield* new GithubRateLimited({ retryAfterSeconds: wait });
+  });
+
+/**
+ * Runs `send`, one request to `path`, as the Connection's `GithubRateLimiter`
+ * admits it, for the `GithubRequestPriority` it runs with. A request the
+ * governor says must wait is not sent and fails with `GithubRateLimited` at
+ * once. An admitted one counts as in flight until `send` has ended, however
+ * it ends, and `send` records what the response said before it ends. So no
+ * other request is admitted on counts this response is about to change.
+ * Where no governor is provided, `send` runs ungoverned.
+ */
+const sendAdmitted = <A, E, R>(
+  path: string,
+  send: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | GithubRateLimited, R> =>
+  Effect.gen(function* () {
+    const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
+    if (limiter === undefined) return yield* send;
+    const priority = yield* GithubRequestPriority;
+    return yield* Effect.acquireUseRelease(
+      Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
+        const wait = limiter.admitRequest(path, priority, nowMs);
+        return wait === undefined
+          ? Effect.void
+          : Effect.fail(new GithubRateLimited({ retryAfterSeconds: wait }));
+      }),
+      () => send,
+      () => Effect.sync(() => limiter.releaseRequest(path)),
+    );
   });
 
 /**
@@ -112,19 +142,23 @@ export const checkBackgroundBudget = (path: string): Effect.Effect<void, GithubR
  * `GithubRateLimited` on a rate limit, with a `GithubHttpError` for any other
  * status, and with a `PluginError` when GitHub could not be reached.
  *
- * Inside a feed's poll the Connection's `GithubRateLimiter` governs the
- * request as background work: a request it says must wait is not sent and
- * fails with `GithubRateLimited` at once, and every response is recorded in
- * it, so the other feeds of the Connection know what this one learned.
+ * Every response is recorded in the Connection's `GithubRateLimiter`, when
+ * one is provided, so the rest of the Connection's work knows what this one
+ * learned. Run it inside `sendAdmitted`, which admits the request first.
+ *
+ * Call it inside `Effect.uninterruptibleMask`, with its `restore`: only the
+ * network call runs under `restore` and can be interrupted. Once a response
+ * has arrived, it is recorded whatever happens, so an interrupt can never
+ * release the request's slot before the governor knows what was spent.
  */
-const fetchGithubResponse = (
+const sendAndRecord = (
   request: GithubRequest,
   acceptedStatuses: ReadonlyArray<number>,
+  restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
 ): Effect.Effect<GithubResponse, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    yield* checkBackgroundBudget(request.path);
     const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
-    const response = yield* requestGithub(request).pipe(
+    const response = yield* restore(requestGithub(request)).pipe(
       Effect.mapError((error) => new PluginError({ message: error.message })),
     );
     const nowMs = yield* Clock.currentTimeMillis;
@@ -167,7 +201,12 @@ export const fetchFeedResponse = (
   request: GithubRequest,
   acceptedStatuses: ReadonlyArray<number> = [],
 ): Effect.Effect<GithubResponse, FeedError, HttpClient.HttpClient> =>
-  convertHttpError(fetchGithubResponse(request, acceptedStatuses));
+  convertHttpError(
+    sendAdmitted(
+      request.path,
+      Effect.uninterruptibleMask((restore) => sendAndRecord(request, acceptedStatuses, restore)),
+    ),
+  );
 
 /** Every page of one listing, or the news that it has not changed. */
 interface GithubListing {
@@ -459,38 +498,48 @@ export const fetchGraphql = (
   variables: Readonly<Record<string, string | number | null>>,
   options: GraphqlOptions = {},
 ): Effect.Effect<unknown, GraphqlError, HttpClient.HttpClient> =>
-  Effect.gen(function* () {
-    const response = yield* fetchGithubResponse(
-      { method: "POST", path: "/graphql", token, body: { query, variables } },
-      [],
-    );
-    const answer = yield* decodeGithubValue(GraphqlAnswer, response.body, "a GraphQL answer");
-    const errors = answer.errors ?? [];
-    if (errors.some((error) => error.type === "RATE_LIMITED")) {
-      const nowMs = yield* Clock.currentTimeMillis;
-      // The status is 200, so the governor has not seen a rate limit yet.
-      Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter))?.recordRateLimit(
-        "/graphql",
-        response,
-        nowMs,
-      );
-      return yield* new GithubRateLimited({
-        retryAfterSeconds: computeRateLimitWaitSeconds(response, nowMs),
-      });
-    }
-    const tolerated =
-      options.tolerateMissing === true &&
-      errors.every((error) => MISSING_ERROR_TYPES.has(error.type));
-    if ((errors.length > 0 && !tolerated) || answer.data === undefined || answer.data === null) {
-      const messages = errors.map((error) => error.message ?? error.type ?? "an unknown error");
-      return yield* new PluginError({
-        message: `GitHub's GraphQL API returned ${errors.length === 0 ? "no data" : "errors"}${
-          messages.length === 0 ? "." : `: ${messages.join("; ")}`
-        }`,
-      });
-    }
-    return answer.data;
-  });
+  sendAdmitted(
+    "/graphql",
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const response = yield* sendAndRecord(
+          { method: "POST", path: "/graphql", token, body: { query, variables } },
+          [],
+          restore,
+        );
+        const answer = yield* decodeGithubValue(GraphqlAnswer, response.body, "a GraphQL answer");
+        const errors = answer.errors ?? [];
+        if (errors.some((error) => error.type === "RATE_LIMITED")) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          // The status is 200, so the governor has not seen a rate limit yet.
+          Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter))?.recordRateLimit(
+            "/graphql",
+            response,
+            nowMs,
+          );
+          return yield* new GithubRateLimited({
+            retryAfterSeconds: computeRateLimitWaitSeconds(response, nowMs),
+          });
+        }
+        const tolerated =
+          options.tolerateMissing === true &&
+          errors.every((error) => MISSING_ERROR_TYPES.has(error.type));
+        if (
+          (errors.length > 0 && !tolerated) ||
+          answer.data === undefined ||
+          answer.data === null
+        ) {
+          const messages = errors.map((error) => error.message ?? error.type ?? "an unknown error");
+          return yield* new PluginError({
+            message: `GitHub's GraphQL API returned ${errors.length === 0 ? "no data" : "errors"}${
+              messages.length === 0 ? "." : `: ${messages.join("; ")}`
+            }`,
+          });
+        }
+        return answer.data;
+      }),
+    ),
+  );
 
 /** The longest string kept in an event's `raw`, in UTF-16 code units. */
 const MAX_RAW_STRING_LENGTH = 2000;

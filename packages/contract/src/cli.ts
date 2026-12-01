@@ -1697,6 +1697,10 @@ export const CLI = {
   // Exists only for the undo line that follows `takeOnTogether`, as `undoTakeOn`
   // does: it needs the `recordId` the call answered.
   "externalEntity.undoTakeOnTogether": { hidden: true },
+  // Exists only for the screens of the desktop, web and Android apps, which
+  // report what the user is looking at while it is in view, so the things
+  // on it are read again. A terminal shows no screen to keep fresh.
+  "externalEntity.reportAttention": { hidden: true },
   "externalEntity.dismiss": {
     command: "entity dismiss",
     help: "Takes things off your Inbox, as you, all or none in one call. They keep their history and nothing is told to their source. An ask raised on a thing after you dismissed it brings it back; a new concern, an ask that was open when you dismissed it, or a signal that asks nothing does not. `hercule entity restore` brings them back at once. At most 1000 things.",

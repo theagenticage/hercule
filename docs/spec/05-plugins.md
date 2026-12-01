@@ -389,6 +389,12 @@ interface EntityLookup {
          query: { text: string; scopeRef?: string; limit: number }): Effect<EntityObservation[], AuthError | PluginError>
   resolve(connection: IngestConnection, ctx: EntityLookupContext,
           target: EntityRecognition): Effect<EntityResolution, AuthError | PluginError>
+  readBlocks?(connection: IngestConnection, ctx: EntityLookupContext,
+              ref: string): Effect<EntityBlockDraft[], AuthError | PluginError>
+  refreshRefs?(connection: IngestConnection, ctx: EntityLookupContext,
+               refs: string[]): Effect<EntityObservation[], AuthError | PluginError>
+  refreshBranches?(connection: IngestConnection, ctx: EntityLookupContext,
+                   branches: TrackedBranch[]): Effect<EntityObservation[], AuthError | PluginError>
 }
 type EntityRecognition =
   | { recognized: "ref"; form: "url" | "identifier"; ref: string; kind: string }
@@ -432,6 +438,7 @@ interface EntityLookupContext { credentials(): Effect<Record<string, string>, Co
   - neither. A mark is then drawn in the colour of the text around it, and a status icon in the colour of its status's `tone`. *(Amended 2026-11-15, [#1163](https://github.com/theagenticage/hercule/issues/1163).)*
   The decoded type is a union, so TypeScript refuses an object that sets both, and so does the host.
 - *(Added 2026-11-10, [#1105](https://github.com/theagenticage/hercule/issues/1105).)* **A status may carry the plugin's own icon,** `icon: { paths }`, checked as a mark is: SVG path data on a 16x16 grid, at most 16 paths and 4 KB. It is filled, like a mark, in the status's plugin colour. The apps draw it in place of the status's `shape`. `shape` and `tone` stay required: they are what the status means to Hercule, and the apps draw them for a status with no icon. The GitHub plugin draws GitHub's Octicons in GitHub's colours, and the Linear plugin draws icons after Linear's in Linear's colours.
+- *(Added 2026-12-01, [#1380](https://github.com/theagenticage/hercule/issues/1380).)* **Refreshing what the user looks at.** The `entityLookup` may have `refreshRefs(connection, context, refs)`, which reads the things `refs` name now and returns what it read, and `refreshBranches(connection, context, branches)`, which reads the pull requests whose head is each branch, as `listTrackedBranches` asks a poll to. Both are optional and additive, so `hostApi` stays 8. The core calls them for a screen the user is looking at ([./20-external-entities.md](./20-external-entities.md#56-attention)) and stores what they return as `IngestEntities.refresh` does, by the Connection that read it. A ref the source does not answer is left out of the list, never reported missing. Each call has 15 seconds, because it reads a batch. They fail with `AuthError` when the credentials were rejected and with `PluginError` for anything else.
 - *(Added 2026-11-07, [#1032](https://github.com/theagenticage/hercule/issues/1032).)* **A plugin declares at most one `entityLookup`.** The host reaches a plugin's lookup by plugin id, through the Connections of that source's type. A second source of the same plugin that declares a lookup is refused at load, naming both sources. A plugin with several sources puts the lookup on one of them.
 
 ### 4.4 Workflow action

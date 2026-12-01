@@ -753,8 +753,10 @@ export type EntityBlockDraft = { readonly type: string; readonly [field: string]
 
 /**
  * Searching, recognizing and reading things at the source, for the Add button
- * on Work. A lookup runs outside any transaction, and the host gives each call
- * a timeout of 8 seconds and fails it with `PluginError`.
+ * on Work, and refreshing the things on a screen the user is looking at. A
+ * lookup runs outside any transaction, and the host gives each call a timeout
+ * of 8 seconds (15 for `refreshRefs` and `refreshBranches`) and fails it with
+ * `PluginError`.
  */
 export interface EntityLookup {
   /** Returns everything `text` names, in order, at most 20. Pure: no fetch, no credentials, no redirects. */
@@ -789,4 +791,29 @@ export interface EntityLookup {
     context: EntityLookupContext,
     ref: string,
   ) => Effect.Effect<ReadonlyArray<EntityBlockDraft>, AuthError | PluginError>;
+  /**
+   * Reads the things `refs` name, now, for a screen the user is looking at,
+   * and returns what it read. A ref the source does not answer is left out of
+   * the list; it is never reported missing. Optional. The core stores the
+   * observations as `IngestEntities.refresh` does. The host gives each call 15
+   * seconds. Fails with `AuthError` when the credentials were rejected, and
+   * with `PluginError` for any other failure.
+   */
+  readonly refreshRefs?: (
+    connection: IngestConnection,
+    context: EntityLookupContext,
+    refs: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError>;
+  /**
+   * Reads the pull requests whose head is each of `branches`, now, for a
+   * screen the user is looking at, as `IngestEntities.listTrackedBranches`
+   * asks a poll to. A branch on a remote the plugin does not serve is
+   * skipped. Optional, and called with the same timeout as `refreshRefs`.
+   * Fails as `refreshRefs` fails.
+   */
+  readonly refreshBranches?: (
+    connection: IngestConnection,
+    context: EntityLookupContext,
+    branches: ReadonlyArray<TrackedBranch>,
+  ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError>;
 }

@@ -19,9 +19,12 @@
  * - between 30% and 15% left, background feeds poll less and less often,
  *   up to 4 times their interval, so they slow down before they stop.
  *
- * It lives in memory on one ingest handle: a restart starts with nothing
- * known, and the first responses fill it in again.
+ * It lives in memory, one per Connection and token, shared by the
+ * Connection's ingest handle and its entity lookup
+ * (`readConnectionRateLimiter`): a restart
+ * starts with nothing known, and the first responses fill it in again.
  */
+import { createHash } from "node:crypto";
 import { Context } from "effect";
 import { computeRateLimitWaitSeconds, readRequestedWaitSeconds, type GithubResponse } from "./api";
 
@@ -91,9 +94,32 @@ const readTightShare = (state: BucketState, nowMs: number): number | undefined =
  */
 export const makeGithubRateLimiter = () => {
   const buckets: Record<GithubBucket, BucketState> = { core: {}, search: {}, graphql: {} };
+  // How many admitted requests of each bucket have not answered yet. Kept
+  // apart from what GitHub says is left, so a response that spends nothing,
+  // such as a 304, never makes the bucket look emptier than it is.
+  const inFlight: Record<GithubBucket, number> = { core: 0, search: 0, graphql: 0 };
   // Until when GitHub asked the token to wait for a reason other than an
   // empty bucket, such as a secondary rate limit. It pauses every bucket.
   let secondaryBlockedUntilMs = 0;
+
+  /** Returns how long a request to `bucket` must wait, as `checkBudget` says. */
+  const computeWait = (
+    bucket: GithubBucket,
+    priority: GithubPriority,
+    nowMs: number,
+  ): number | undefined => {
+    const blockedUntil = readBlockedUntil(bucket);
+    if (blockedUntil > nowMs) return secondsUntil(blockedUntil, nowMs);
+    const { limit, remaining, resetAtMs } = buckets[bucket];
+    if (remaining === undefined || resetAtMs === undefined || resetAtMs <= nowMs) {
+      return undefined;
+    }
+    const reserve =
+      priority === "background" && limit !== undefined && limit > 0
+        ? Math.floor(limit * INTERACTIVE_RESERVE)
+        : 0;
+    return remaining - inFlight[bucket] <= reserve ? secondsUntil(resetAtMs, nowMs) : undefined;
+  };
 
   /** Returns until when a bucket is paused by a wait GitHub asked for, or 0 when it is not. */
   const readBlockedUntil = (bucket: GithubBucket): number =>
@@ -153,19 +179,31 @@ export const makeGithubRateLimiter = () => {
      *   resets;
      * - for `interactive` work, only while nothing is left.
      */
-    checkBudget: (path: string, priority: GithubPriority, nowMs: number): number | undefined => {
+    checkBudget: (path: string, priority: GithubPriority, nowMs: number): number | undefined =>
+      computeWait(classifyGithubBucket(path), priority, nowMs),
+
+    /**
+     * Admits a request to `path`: returns how many seconds it must wait, as
+     * `checkBudget` says, or undefined when it may be sent now. An admitted
+     * request counts as in flight until `releaseRequest`, and what is in
+     * flight counts as spent. So requests that run at the same time, such as
+     * a feed's poll and a lookup, cannot all pass on the last unit, or past
+     * the reserve, before the first response says what is left.
+     */
+    admitRequest: (path: string, priority: GithubPriority, nowMs: number): number | undefined => {
       const bucket = classifyGithubBucket(path);
-      const blockedUntil = readBlockedUntil(bucket);
-      if (blockedUntil > nowMs) return secondsUntil(blockedUntil, nowMs);
-      const { limit, remaining, resetAtMs } = buckets[bucket];
-      if (remaining === undefined || resetAtMs === undefined || resetAtMs <= nowMs) {
-        return undefined;
-      }
-      const reserve =
-        priority === "background" && limit !== undefined && limit > 0
-          ? Math.floor(limit * INTERACTIVE_RESERVE)
-          : 0;
-      return remaining <= reserve ? secondsUntil(resetAtMs, nowMs) : undefined;
+      const wait = computeWait(bucket, priority, nowMs);
+      if (wait === undefined) inFlight[bucket] += 1;
+      return wait;
+    },
+
+    /**
+     * Ends a request `admitRequest` admitted, however it ended: answered,
+     * failed or interrupted. Call it once for each admitted request.
+     */
+    releaseRequest: (path: string): void => {
+      const bucket = classifyGithubBucket(path);
+      inFlight[bucket] = Math.max(0, inFlight[bucket] - 1);
     },
 
     /**
@@ -246,11 +284,80 @@ export const makeGithubRateLimiter = () => {
 };
 
 /**
- * The rate-limit governor of the Connection a feed polls for. The ingest
- * handle provides it around each poll; a request made outside a poll, such
- * as a workflow action's, finds none and is not governed.
+ * The rate-limit governor of the Connection a request is for. The ingest
+ * handle provides it around each poll, and the entity lookup around each
+ * call; a request made outside both, such as a workflow action's, finds none
+ * and is not governed.
  */
 export class GithubRateLimiter extends Context.Service<
   GithubRateLimiter,
   ReturnType<typeof makeGithubRateLimiter>
 >()("hercule/plugins/github/GithubRateLimiter") {}
+
+/**
+ * Who the requests of an effect are for, `background` unless the effect is
+ * run with `interactive`, as the entity lookup's calls are.
+ */
+export const GithubRequestPriority = Context.Reference<GithubPriority>(
+  "hercule/plugins/github/GithubRequestPriority",
+  { defaultValue: () => "background" },
+);
+
+/**
+ * How long a governor is kept after its last use, in milliseconds. GitHub's
+ * windows last an hour, so after that it knows nothing that still holds.
+ */
+const IDLE_GOVERNOR_MS = 60 * 60 * 1000;
+
+/**
+ * The governor of each Connection and token, by a SHA-256 digest of both, so
+ * no token is kept in memory here. A Connection that signs in again gets a
+ * governor of its own for the new token: a late rate limit of a request
+ * still out with the old token can never hold the new one back.
+ */
+const rateLimiters = new Map<
+  string,
+  {
+    readonly connectionId: string;
+    readonly limiter: ReturnType<typeof makeGithubRateLimiter>;
+    lastUsedMs: number;
+  }
+>();
+
+/**
+ * Returns the governor of the Connection `connectionId` with `token`, and
+ * creates an empty one the first time. The ingest handle and the entity
+ * lookup of one Connection get the same governor, so a rate limit one of
+ * them met holds the other back too. A governor unused for an hour is
+ * dropped, so a Connection deleted without ever opening a handle leaves
+ * nothing behind.
+ */
+export const readConnectionRateLimiter = (
+  connectionId: string,
+  token: string,
+  nowMs: number = Date.now(),
+): ReturnType<typeof makeGithubRateLimiter> => {
+  for (const [key, entry] of rateLimiters) {
+    if (nowMs - entry.lastUsedMs > IDLE_GOVERNOR_MS) rateLimiters.delete(key);
+  }
+  const key = createHash("sha256").update(`${connectionId}\0${token}`).digest("hex");
+  const entry = rateLimiters.get(key) ?? {
+    connectionId,
+    limiter: makeGithubRateLimiter(),
+    lastUsedMs: nowMs,
+  };
+  entry.lastUsedMs = nowMs;
+  rateLimiters.set(key, entry);
+  return entry.limiter;
+};
+
+/**
+ * Forgets every governor of the Connection `connectionId`, when its ingest
+ * handle closes. A handle opens again after the Connection's config changed,
+ * and starts with nothing known.
+ */
+export const forgetConnectionRateLimiters = (connectionId: string): void => {
+  for (const [key, entry] of rateLimiters) {
+    if (entry.connectionId === connectionId) rateLimiters.delete(key);
+  }
+};

@@ -17,7 +17,7 @@ import {
   type PollResult,
   type TrackedBranch,
 } from "@hercule/plugin-host";
-import { readJsonBody } from "../actions/testing";
+import { readJsonBody, TEST_TOKEN } from "../actions/testing";
 import {
   buildIngestHarness,
   expectValidGraphqlFragments,
@@ -1132,7 +1132,7 @@ describe("the entities feed's details between polls", () => {
     const memory = makeGithubIngestMemory();
     await pollEntitiesFeed(stub, { memory });
     // GitHub said 30% of the GraphQL points are left in this hour.
-    memory.rateLimiter.recordResponse(
+    memory.readRateLimiter(TEST_TOKEN).recordResponse(
       "/graphql",
       {
         status: 200,

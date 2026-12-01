@@ -27,6 +27,8 @@ export {
   type BlocksOutcome,
   type DecidedResolution,
   type LookupObservation,
+  type RefreshedObservations,
+  type RefreshRequest,
   type SearchOutcome,
 } from "./entity-lookups";
 export { EntityObservations, type EntityReporter } from "./entity-observations";

@@ -65,7 +65,7 @@ import {
 } from "../entity-reads";
 import { GithubRateLimiter } from "../rate-limit";
 import { buildItemRef } from "../subject";
-import { checkBackgroundBudget, type GraphqlError } from "./requests";
+import { checkRequestBudget, type GraphqlError } from "./requests";
 
 /**
  * How many results one page of the inventory search lists. The search reads
@@ -539,7 +539,7 @@ const refreshWantedEntities = (
 ): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     // Refs the host hands out count as tried, so none are taken that would not be read.
-    yield* checkBackgroundBudget("/graphql");
+    yield* checkRequestBudget("/graphql");
     const refs: Array<string> = [];
     for (const kind of [PULL_REQUEST_KIND, ISSUE_KIND, REPOSITORY_KIND]) {
       refs.push(...(yield* entities.listWanted(kind, WANTED_REFS_PER_KIND)));
@@ -585,7 +585,7 @@ const refreshTrackedBranches = (
 ): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     // Branches the host hands out count as tried, so none are taken that would not be read.
-    yield* checkBackgroundBudget("/graphql");
+    yield* checkRequestBudget("/graphql");
     const branches = yield* entities.listTrackedBranches(
       GITHUB_REMOTE_PREFIX,
       TRACKED_BRANCHES_PER_POLL,

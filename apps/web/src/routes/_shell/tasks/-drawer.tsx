@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { isNotFound, type HerculeClient } from "@hercule/client-core";
 import type { Project, Task, TaskUpdateInput } from "@hercule/contract";
 import { Drawer } from "@hercule/ui";
+import { useEntityAttention } from "../../../app/entity-attention";
 import { taskQuery } from "../../../app/queries";
 import { TaskDetail } from "./-detail";
 
@@ -72,6 +73,9 @@ export function TaskDrawer({
   // would contradict the list.
   const gone = isNotFound(opened.error);
   const selected = gone ? undefined : (opened.data ?? listed);
+  // The things the task links are read again at their source while its drawer is open, even when the
+  // task is finished.
+  useEntityAttention(client, openId === undefined || gone ? null : { kind: "task", id: openId });
 
   if (selected === undefined) {
     // If the task in the URL cannot be read - it was deleted, or never

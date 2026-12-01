@@ -35,15 +35,17 @@ import {
 } from "@hercule/contract";
 
 /**
- * The handlers of the reads every app makes as it boots, whatever the
- * controller holds: the setup check, the live connection's ticket, the
- * machines' metrics and the Initiatives.
+ * The handlers of the calls every app makes, whatever the controller holds:
+ * the setup check, the live connection's ticket, the machines' metrics and
+ * the Initiatives, read as it boots, and the attention reports of a thread,
+ * a Task or an Inbox thing in view, which the controller answers with `{}`.
  */
 export const BOOT_HANDLERS: Readonly<Record<string, Handler>> = {
   "GET /api/v1/setup": { body: { complete: true } },
   "POST /api/v1/auth/ws-ticket": { body: { ticket: "ws-ticket" } },
   "GET /api/v1/runner-metrics": { body: { items: [] } },
   "GET /api/v1/initiatives": { body: { items: [] } },
+  "POST /api/v1/external-entities/attention": { body: {} },
 };
 
 /** The records the sidebar reads, as the stubbed controller holds them. */
