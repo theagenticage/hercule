@@ -212,6 +212,10 @@ interface GraphqlStubOptions {
   readonly answer?: (request: HttpClientRequest.HttpClientRequest) => StubResponse | undefined;
   /** The answer to a read of branches. */
   readonly branches?: StubResponse;
+  /** Headers added to every answer, such as GitHub's rate-limit headers, when it returns some. */
+  readonly headers?: (
+    request: HttpClientRequest.HttpClientRequest,
+  ) => Readonly<Record<string, string>> | undefined;
 }
 
 /**
@@ -226,36 +230,49 @@ const stubGraphql = (
   options: GraphqlStubOptions = {},
 ): GithubStub =>
   stubGithub((request) => {
-    const answered = options.answer?.(request);
-    if (answered !== undefined) return answered;
-    const body = readGraphqlBody(request);
-    if (isBranchRead(request)) {
-      return options.branches ?? { status: 200, body: { data: { viewer: VIEWER } } };
-    }
-    if (isTargetRead(request)) {
-      const details = new Map<string, TestNode>();
-      for (const pages of Object.values(searches)) {
-        for (const page of pages as ReadonlyArray<{
-          data: { search: { nodes: Array<TestNode> } };
-        }>) {
-          for (const node of page.data.search.nodes) details.set(keyNode(node), node);
-        }
-      }
-      for (const node of options.details ?? []) details.set(keyNode(node), node);
-      return answerTargets(body, details);
-    }
-    const pages = searches[String(body.variables["query"])] ?? searchPages([{ nodes: [] }]);
-    const cursor = body.variables["after"];
-    const index = cursor === null ? 0 : Number(String(cursor).replace("cursor-", ""));
-    const page = pages[index] as { data: { search: { nodes: ReadonlyArray<unknown> } } };
-    // GitHub never answers with more than a page holds.
-    if (page.data.search.nodes.length > Number(body.variables["first"])) {
-      throw new Error(
-        `a page of ${String(page.data.search.nodes.length)} answers first: ${String(body.variables["first"])}`,
-      );
-    }
-    return { status: 200, body: page };
+    const response = answerGraphql(searches, options, request);
+    const headers = options.headers?.(request);
+    return headers === undefined
+      ? response
+      : { ...response, headers: { ...response.headers, ...headers } };
   });
+
+/** Answers one request as `stubGraphql` does, before any added headers. */
+const answerGraphql = (
+  searches: Record<string, ReadonlyArray<unknown>>,
+  options: GraphqlStubOptions,
+  request: HttpClientRequest.HttpClientRequest,
+): StubResponse => {
+  const answered = options.answer?.(request);
+  if (answered !== undefined) return answered;
+  const body = readGraphqlBody(request);
+  if (isBranchRead(request)) {
+    return options.branches ?? { status: 200, body: { data: { viewer: VIEWER } } };
+  }
+  if (isTargetRead(request)) {
+    const details = new Map<string, TestNode>();
+    for (const pages of Object.values(searches)) {
+      for (const page of pages as ReadonlyArray<{
+        data: { search: { nodes: Array<TestNode> } };
+      }>) {
+        for (const node of page.data.search.nodes) details.set(keyNode(node), node);
+      }
+    }
+    for (const node of options.details ?? []) details.set(keyNode(node), node);
+    return answerTargets(body, details);
+  }
+  const pages = searches[String(body.variables["query"])] ?? searchPages([{ nodes: [] }]);
+  const cursor = body.variables["after"];
+  const index = cursor === null ? 0 : Number(String(cursor).replace("cursor-", ""));
+  const page = pages[index] as { data: { search: { nodes: ReadonlyArray<unknown> } } };
+  // GitHub never answers with more than a page holds.
+  if (page.data.search.nodes.length > Number(body.variables["first"])) {
+    throw new Error(
+      `a page of ${String(page.data.search.nodes.length)} answers first: ${String(body.variables["first"])}`,
+    );
+  }
+  return { status: 200, body: page };
+};
 
 /** What a fake host was told. */
 interface Reported {
@@ -1116,6 +1133,58 @@ describe("the entities feed's details between polls", () => {
     await pollEntitiesFeed(stub, { memory, at: START + 10 * MINUTE });
 
     expect(stub.requests.filter(isTargetRead).map(readAskedKeys)).toEqual([[keyNode(changed)]]);
+  });
+
+  it("reads the changed pull requests, then no unchanged one once those reads made the GraphQL budget tight", async () => {
+    const nodes = Array.from({ length: 20 }, (_, index) => pullRequestNode(index + 1));
+    const searches: Record<string, ReadonlyArray<unknown>> = { [OPENED]: openedPages(nodes) };
+    const resetAt = String(Math.floor(START / 1000) + 3600);
+    let counted = false;
+    const stub = stubGraphql(searches, {
+      headers: (request) =>
+        counted
+          ? {
+              "x-ratelimit-limit": "5000",
+              // 31% left after the searches; the read of the changed ones leaves 30%.
+              "x-ratelimit-remaining": isTargetRead(request) ? "1500" : "1550",
+              "x-ratelimit-reset": resetAt,
+            }
+          : undefined,
+    });
+    const memory = makeGithubIngestMemory();
+    await pollEntitiesFeed(stub, { memory });
+
+    const changed = nodes
+      .slice(0, 10)
+      .map((node) => ({ ...node, updatedAt: "2026-11-02T09:00:30Z" }));
+    searches[OPENED] = openedPages([...changed, ...nodes.slice(10)]);
+    counted = true;
+    stub.requests.length = 0;
+    await pollEntitiesFeed(stub, { memory, at: START + 5 * MINUTE });
+
+    expect(stub.requests.filter(isTargetRead).map(readAskedKeys)).toEqual([changed.map(keyNode)]);
+  });
+
+  it("asks the host for no wanted ref or branch when the GraphQL budget is down to the reserve", async () => {
+    const stub = stubGraphql(
+      { [OPENED]: searchPages([{ nodes: [] }]) },
+      {
+        headers: () => ({
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "750",
+          "x-ratelimit-reset": String(Math.floor(START / 1000) + 90),
+        }),
+      },
+    );
+
+    const { result, reported } = await pollEntitiesFeed(stub, {
+      wanted: { "pull-request": ["github:pr:acme/storefront-web#9"] },
+      tracked: [{ remote: "github.com/acme/storefront-web", branch: "fix" }],
+    });
+
+    expect(result).toEqual(Result.succeed({ nextAfterSeconds: 90 }));
+    expect(reported.listed).toEqual([]);
+    expect(reported.listedBranches).toEqual([]);
   });
 
   it("retains an unchanged issue with the concerns of this poll, and reads nothing", async () => {

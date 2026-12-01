@@ -21,8 +21,11 @@
  *
  * Callers decide the tier of things no Task explains, such as a ref that
  * concerns the user (`HOT_FRESHNESS_TIER`) or a repository above the work
- * (`COLD_FRESHNESS_TIER`), and use `buildFreshnessDue` for when any tier is
- * due. The tiers are spec 20 section 5.3's.
+ * (`COLD_FRESHNESS_TIER`), and use `buildFreshnessDueAt` for when a thing of
+ * any tier is due. Ordering due things by that time, longest overdue first,
+ * keeps the rotation fair: a hot thing is read 30 times as often as a cold
+ * one, yet a cold thing that has waited longer than the hot ones is never
+ * pushed back for good. The tiers are spec 20 section 5.3's.
  */
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
@@ -71,19 +74,22 @@ export const buildTaskFreshnessTier = (
 };
 
 /**
- * Builds the SQL condition that a thing is due to be read again as of `now`:
- * it was never tried (`lastAttemptedColumn` is null), or its last try is at
- * least its tier's wait ago. `tierColumn` and `lastAttemptedColumn` are the
- * SQL of the columns that hold the tier and the time of the last try.
+ * Builds the SQL expression of when a thing is due to be read again: its
+ * last try plus its tier's wait, as an ISO 8601 string written the way
+ * `nowIso` writes one, so it compares with the current time as text. It is
+ * null when the thing was never tried (`lastAttemptedColumn` is null), which
+ * means it is due at once. `tierColumn` and `lastAttemptedColumn` are the SQL
+ * of the columns that hold the tier and the time of the last try.
  */
-export const buildFreshnessDue = (
+export const buildFreshnessDueAt = (
   sql: SqlClient.SqlClient,
   tierColumn: string,
   lastAttemptedColumn: string,
-  now: string,
 ): Statement.Fragment => {
-  const [hot, warm, cool, cold] = REREAD_AFTER_SECONDS.map((seconds) => addSeconds(now, -seconds));
-  const lastAttempted = sql.literal(lastAttemptedColumn);
-  return sql`(${lastAttempted} IS NULL OR ${lastAttempted} <= CASE ${sql.literal(tierColumn)}
-    WHEN 0 THEN ${hot} WHEN 1 THEN ${warm} WHEN 2 THEN ${cool} ELSE ${cold} END)`;
+  const [hot, warm, cool, cold] = REREAD_AFTER_SECONDS.map(
+    (seconds) => `+${String(seconds)} seconds`,
+  );
+  return sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${sql.literal(lastAttemptedColumn)},
+    CASE ${sql.literal(tierColumn)}
+      WHEN 0 THEN ${hot} WHEN 1 THEN ${warm} WHEN 2 THEN ${cool} ELSE ${cold} END)`;
 };

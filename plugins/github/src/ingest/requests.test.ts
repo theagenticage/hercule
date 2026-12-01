@@ -5,11 +5,13 @@
  * host accepts.
  */
 import { describe, expect, it } from "vitest";
-import { Result } from "effect";
+import { Effect, Result } from "effect";
+import type * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { TEST_TOKEN } from "../actions/testing";
 import { readStubRequestTarget, runAgainstStub, stubGithub, type StubResponse } from "../testing";
 import { MAX_EMITTED_FIELD_BYTES, PluginError } from "@hercule/plugin-host";
+import { GithubRateLimiter, makeGithubRateLimiter } from "../rate-limit";
 import { countJsonBytes } from "../text";
 import {
   fetchFeedResponse,
@@ -59,6 +61,33 @@ describe("a call that GitHub answers with an error status", () => {
       expect(result).toEqual(Result.fail(new GithubRateLimited({ retryAfterSeconds: 90 })));
     },
   );
+
+  it("pauses the Connection's other requests when a GraphQL 200 says RATE_LIMITED with requests left", async () => {
+    const limiter = makeGithubRateLimiter();
+    const stub = stubGithub(() => ({
+      status: 200,
+      body: { data: null, errors: [{ type: "RATE_LIMITED", message: "slow down" }] },
+      headers: {
+        "retry-after": "120",
+        "x-ratelimit-limit": "5000",
+        "x-ratelimit-remaining": "4000",
+        "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+      },
+    }));
+    const governed = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
+      runAgainstStub(effect.pipe(Effect.provideService(GithubRateLimiter, limiter)), stub);
+
+    const query = await governed(fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}));
+    const notifications = await governed(
+      fetchFeedResponse({ method: "GET", path: "/notifications", token: TEST_TOKEN }),
+    );
+
+    expect(query).toEqual(Result.fail(new GithubRateLimited({ retryAfterSeconds: 120 })));
+    expect(Result.isFailure(notifications) && notifications.failure).toBeInstanceOf(
+      GithubRateLimited,
+    );
+    expect(stub.requests).toHaveLength(1);
+  });
 
   it("fails a REST call with a PluginError holding the same message", async () => {
     const result = await runAgainstStub(

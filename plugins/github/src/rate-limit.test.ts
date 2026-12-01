@@ -94,6 +94,38 @@ describe("the rate-limit governor's budget", () => {
     expect(limiter.computePaceDelaySeconds(["graphql"], 60, NOW + 1000)).toBeUndefined();
   });
 
+  it("rounds the reserve down to whole requests: 4 of search's 30, 750 of 5,000", () => {
+    const limiter = makeGithubRateLimiter();
+    const searchReset = NOW / 1000 + 60;
+
+    limiter.recordResponse("/search/issues", counted(5, 30, searchReset), NOW);
+    const five = limiter.checkBudget("/search/issues", "background", NOW);
+    limiter.recordResponse("/search/issues", counted(4, 30, searchReset), NOW);
+    const four = limiter.checkBudget("/search/issues", "background", NOW);
+
+    expect({ five, four }).toEqual({ five: undefined, four: 60 });
+  });
+
+  it("lets no late refusal of an older window pause the newer one", () => {
+    const limiter = makeGithubRateLimiter();
+
+    limiter.recordResponse("/graphql", counted(4000, 5000, RESET_AT + 3600), NOW);
+    limiter.recordResponse(
+      "/graphql",
+      { ...counted(0), status: 403, body: { message: "API rate limit exceeded" } },
+      NOW,
+    );
+    limiter.recordResponse("/repos/acme/web/issues", counted(4000, 5000, RESET_AT + 3600), NOW);
+    limiter.recordResponse(
+      "/repos/acme/web/issues",
+      { ...counted(4000), status: 429, body: null, retryAfterSeconds: 90 },
+      NOW,
+    );
+    limiter.recordRateLimit("/graphql", { ...counted(10), status: 200, body: null }, NOW);
+
+    expect(limiter.checkBudget("/graphql", "background", NOW)).toBeUndefined();
+  });
+
   it("ignores a response of a window that already ended", () => {
     const limiter = makeGithubRateLimiter();
 

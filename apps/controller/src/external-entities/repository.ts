@@ -43,7 +43,7 @@ import { mintUuid, uuidFromString, uuidToString } from "../db";
 import { OPEN_THREAD_REFS_SQL, signalRepository } from "../signals";
 import {
   ALL_LIVE_TASK_LINKS_SQL,
-  buildFreshnessDue,
+  buildFreshnessDueAt,
   buildTaskFreshnessTier,
   COLD_FRESHNESS_TIER,
   HOT_FRESHNESS_TIER,
@@ -1444,8 +1444,8 @@ const make = Effect.gen(function* () {
      * when no entity exists yet: a mention of a thing no
      * inventory lists then gets a card. A ref backing off after a failure waits.
      *
-     * A ref never tried is due at once. A ref tried before is due again by
-     * its freshness tier (`buildFreshnessDue`):
+     * A ref never tried is due at once. A ref tried before is due again once
+     * its freshness tier's wait has passed (`buildFreshnessDueAt`):
      *
      * - tier 0 (every minute): the ref concerns the user or holds an open
      *   signal, or a live Task linking it works or moved in the last 30 minutes;
@@ -1454,9 +1454,9 @@ const make = Effect.gen(function* () {
      * - tier 3 (every 30 minutes): a context record, such as a repository,
      *   and a ref wanted only because it sits above or next to a root.
      *
-     * Order: refs never tried first, then the hottest tier, then the oldest
-     * attempt, then the ref, so every due ref gets its turn however many
-     * there are.
+     * Order: refs never tried first, then the one due longest ago, then the
+     * ref. So a hot ref comes before a cold one that became due later, and
+     * every due ref gets its turn however many hot refs there are.
      *
      * Writes `last_attempted_at` on the refs it returns, before they are read,
      * and creates an observation row for each ref that had none (`access:
@@ -1485,7 +1485,7 @@ const make = Effect.gen(function* () {
                     AND substr(thread_ref, 1, ${input.refPrefix.length}) = ${input.refPrefix}`
                 : sql``
             }),
-          ranked(ref, last_attempted_at, tier) AS (
+          ranked(ref, last_attempted_at, tier) AS MATERIALIZED (
             SELECT w.ref, o.last_attempted_at,
               CASE
                 WHEN w.ref IN (${sql.literal(CONCERNED_REFS_SQL)})
@@ -1504,9 +1504,10 @@ const make = Effect.gen(function* () {
             WHERE substr(w.ref, 1, ${input.refPrefix.length}) = ${input.refPrefix}
               AND (o.listed IS NULL OR o.listed = 0)
               AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ${input.now}))
-          SELECT ref FROM ranked
-          WHERE ${buildFreshnessDue(sql, "tier", "last_attempted_at", input.now)}
-          ORDER BY last_attempted_at IS NOT NULL, tier, last_attempted_at, ref
+          SELECT ref, ${buildFreshnessDueAt(sql, "tier", "last_attempted_at")} AS due_at
+          FROM ranked
+          WHERE due_at IS NULL OR due_at <= ${input.now}
+          ORDER BY due_at IS NOT NULL, due_at, ref
           LIMIT ${input.limit}`;
         const refs = rows.map((row) => row.ref);
         if (refs.length > 0) {

@@ -92,6 +92,21 @@ const describeRequest = (request: GithubRequest): string =>
   `${request.method} ${readRequestPath(request)}`;
 
 /**
+ * Fails with `GithubRateLimited` when the Connection's `GithubRateLimiter`
+ * says background work on `path` must wait now. Succeeds outside a feed's
+ * poll, where no governor is provided. A feed calls it before it takes work
+ * from the host that it would then not do, such as refs `listWanted` marks
+ * as tried.
+ */
+export const checkBackgroundBudget = (path: string): Effect.Effect<void, GithubRateLimited> =>
+  Effect.gen(function* () {
+    const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
+    if (limiter === undefined) return;
+    const wait = limiter.checkBudget(path, "background", yield* Clock.currentTimeMillis);
+    if (wait !== undefined) return yield* new GithubRateLimited({ retryAfterSeconds: wait });
+  });
+
+/**
  * Sends one request and returns the response when its status is 200 or 304,
  * or one of `acceptedStatuses`. Fails with `AuthError` on a 401, with
  * `GithubRateLimited` on a rate limit, with a `GithubHttpError` for any other
@@ -107,11 +122,8 @@ const fetchGithubResponse = (
   acceptedStatuses: ReadonlyArray<number>,
 ): Effect.Effect<GithubResponse, GraphqlError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
+    yield* checkBackgroundBudget(request.path);
     const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
-    if (limiter !== undefined) {
-      const wait = limiter.checkBudget(request.path, "background", yield* Clock.currentTimeMillis);
-      if (wait !== undefined) return yield* new GithubRateLimited({ retryAfterSeconds: wait });
-    }
     const response = yield* requestGithub(request).pipe(
       Effect.mapError((error) => new PluginError({ message: error.message })),
     );
@@ -455,8 +467,15 @@ export const fetchGraphql = (
     const answer = yield* decodeGithubValue(GraphqlAnswer, response.body, "a GraphQL answer");
     const errors = answer.errors ?? [];
     if (errors.some((error) => error.type === "RATE_LIMITED")) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      // The status is 200, so the governor has not seen a rate limit yet.
+      Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter))?.recordRateLimit(
+        "/graphql",
+        response,
+        nowMs,
+      );
       return yield* new GithubRateLimited({
-        retryAfterSeconds: computeRateLimitWaitSeconds(response, yield* Clock.currentTimeMillis),
+        retryAfterSeconds: computeRateLimitWaitSeconds(response, nowMs),
       });
     }
     const tolerated =

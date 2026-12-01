@@ -2683,4 +2683,32 @@ describe("listWanted: how often a ref is read again", () => {
     );
     expect(asked).toEqual([ticketRef("b-hot")]);
   });
+
+  it("never starves a cold ref behind more hot refs than the limit: the one due longest ago goes first", async () => {
+    const asked = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        const hotNames = ["h1", "h2", "h3"];
+        yield* reconcile(
+          ACCOUNT_A,
+          ["cold", ...hotNames].map((name) => ticket(name, { concerns: [] })),
+          { minutes: 0 },
+        );
+        yield* linkTaskToRef(ticketRef("cold"), 0);
+        for (const name of hotNames) {
+          const task = yield* linkTaskToRef(ticketRef(name), 0);
+          yield* insertSession(sql, task.id, { status: "busy", lastActivityAt: at(0) });
+        }
+        const quiet = 8 * DAY;
+        yield* askTickets(repository, quiet, 4);
+        // Every hot ref is due again each minute, and they fill the limit of 3.
+        const whenColdBecameDue = yield* askTickets(repository, quiet + 30 * MINUTE, 3);
+        const aMinuteLater = yield* askTickets(repository, quiet + 31 * MINUTE, 3);
+        return { whenColdBecameDue, aMinuteLater };
+      }),
+    );
+    expect(asked).toEqual({
+      whenColdBecameDue: [ticketRef("h1"), ticketRef("h2"), ticketRef("h3")],
+      aMinuteLater: [ticketRef("cold"), ticketRef("h1"), ticketRef("h2")],
+    });
+  });
 });

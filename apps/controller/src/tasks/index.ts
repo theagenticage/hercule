@@ -17,7 +17,7 @@ export {
 export type { TakeOnRecord } from "./take-on-records";
 export { groupByTask } from "./lists";
 export {
-  buildFreshnessDue,
+  buildFreshnessDueAt,
   buildTaskFreshnessTier,
   COLD_FRESHNESS_TIER,
   HOT_FRESHNESS_TIER,

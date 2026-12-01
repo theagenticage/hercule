@@ -25,7 +25,7 @@ import type { NotFound, Validation } from "@hercule/contract";
 import type { TrackedBranch } from "@hercule/plugin-host";
 import { nowIso, uuidFromString, uuidToString, withTransaction } from "../../db";
 import {
-  buildFreshnessDue,
+  buildFreshnessDueAt,
   buildTaskFreshnessTier,
   JOINABLE_TASK_SQL,
   TaskService,
@@ -269,12 +269,13 @@ const make = Effect.gen(function* () {
      * branch. A branch that several Tasks track is returned once.
      *
      * A branch never tried is due at once. A branch tried before is due
-     * again by its freshness tier: the tier of the liveliest Task on it
-     * (`buildTaskFreshnessTier`), so a branch a session works on now is read
-     * every minute and one whose Task has been quiet for a week every half
-     * hour. Only the due branches are returned: the branches never tried
-     * first, then the hottest tier, then the one tried longest ago, so every
-     * branch gets its turn however many there are. The turn is kept in
+     * again once its freshness tier's wait has passed: the tier of the
+     * liveliest Task on it (`buildTaskFreshnessTier`), so a branch a session
+     * works on now is read every minute and one whose Task has been quiet for
+     * a week every half hour. Only the due branches are returned: the
+     * branches never tried first, then the one due longest ago
+     * (`buildFreshnessDueAt`), so every branch gets its turn however many
+     * hot branches there are. The turn is kept in
      * `tracked_branch_attempts`, written before the caller reads anything, so
      * a read that fails still moves the rotation on. Rows for branches that
      * are not tracked any more are deleted; a branch that is tracked but not
@@ -295,9 +296,9 @@ const make = Effect.gen(function* () {
           // The whole set is read once, in turn order. It is small: one row for
           // each branch of a joinable Task. The rows to forget come from all of
           // it, and the rows to return from its due part.
-          const tracked = yield* sql<TrackedBranch & { readonly due: number }>`
+          const tracked = yield* sql<TrackedBranch & { readonly due_at: string | null }>`
             SELECT b.remote, b.branch,
-                   ${buildFreshnessDue(sql, "b.tier", "a.last_attempted_at", now)} AS due
+                   ${buildFreshnessDueAt(sql, "b.tier", "a.last_attempted_at")} AS due_at
             FROM (
               SELECT t.remote AS remote, t.branch AS branch,
                      MIN(${buildTaskFreshnessTier(sql, "t.task_id", now)}) AS tier
@@ -318,7 +319,7 @@ const make = Effect.gen(function* () {
             ) b
             LEFT JOIN tracked_branch_attempts a
               ON a.connection_id = ${connection} AND a.remote = b.remote AND a.branch = b.branch
-            ORDER BY a.last_attempted_at IS NOT NULL, b.tier, a.last_attempted_at, b.remote, b.branch`;
+            ORDER BY due_at IS NOT NULL, due_at, b.remote, b.branch`;
           const trackedJson = JSON.stringify(
             tracked.map(({ remote, branch }) => ({ remote, branch })),
           );
@@ -330,7 +331,10 @@ const make = Effect.gen(function* () {
                 SELECT 1 FROM json_each(${trackedJson}) j
                 WHERE json_extract(j.value, '$.remote') = tracked_branch_attempts.remote
                   AND json_extract(j.value, '$.branch') = tracked_branch_attempts.branch)`;
-          const branches = tracked.filter(({ due }) => due === 1).slice(0, limit);
+          const branches = tracked
+            .filter(({ due_at }) => due_at === null || due_at <= now)
+            .slice(0, limit)
+            .map(({ remote, branch }) => ({ remote, branch }));
           if (branches.length > 0) {
             yield* sql`
               INSERT INTO tracked_branch_attempts (connection_id, remote, branch, last_attempted_at)
@@ -339,7 +343,7 @@ const make = Effect.gen(function* () {
               ON CONFLICT (connection_id, remote, branch) DO UPDATE SET
                 last_attempted_at = excluded.last_attempted_at`;
           }
-          return branches.map(({ remote, branch }) => ({ remote, branch }));
+          return branches;
         }),
       ),
   };

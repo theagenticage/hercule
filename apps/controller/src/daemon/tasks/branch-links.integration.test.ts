@@ -1039,6 +1039,32 @@ describe("how often a tracked branch is looked up again", () => {
     );
     expect(asked).toEqual(["hot"]);
   });
+
+  it("never starves a cold branch behind more hot branches than the limit", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* arrangeIdleBranch("cold", 8 * A_DAY);
+        yield* arrangeIdleBranch("hot-1", 0);
+        yield* arrangeIdleBranch("hot-2", 0);
+        yield* withTransaction(
+          sql,
+          sql`UPDATE sessions SET status = 'busy'
+              WHERE task_id IN (SELECT id FROM tasks WHERE title LIKE 'Work on hot-%')`,
+        );
+        yield* askBranchNames();
+        yield* TestClock.adjust(30 * A_MINUTE);
+        const whenColdBecameDue = yield* askBranchNames(2);
+        yield* TestClock.adjust(A_MINUTE);
+        const aMinuteLater = yield* askBranchNames(2);
+        return { whenColdBecameDue, aMinuteLater };
+      }),
+    );
+    expect(asked).toEqual({
+      whenColdBecameDue: ["hot-1", "hot-2"],
+      aMinuteLater: ["cold", "hot-1"],
+    });
+  });
 });
 
 describe("the plan of the match", () => {
