@@ -411,6 +411,10 @@ _Avoid_: re-probe
 What a runner measures about its machine every minute, because it changes: free disk, available memory, and CPU use (the minute's average and peak). The controller keeps a history of them with the minute's session counts, for the Fleet graphs. The disk limit a runner's free disk is checked against is its **watermark**; the metrics are not.
 _Avoid_: watermark (the old name of the report; now only the disk limit), readings, stats, telemetry
 
+**Runner Problem**:
+*(Added 2026-12-01, [#1116](https://github.com/theagenticage/hercule/issues/1116).)* Something wrong on a runner's machine that Hercule cannot fix by itself and the user can: the controller's local runner stopped, or a runner could not remove a folder. Part of the runner's record (`problems`). The runner reports the folders it could not remove; the controller records its local runner's exits itself. Each clears by itself once the cause is gone: the runner says hello again, or the folder is gone. The desktop app shows it as a red dot and says what it is on the machine's page. Not a Notification and not an audit entry. [Spec 03 §Runner Problems](./docs/spec/03-controller-and-runners.md#9-runner-problems).
+_Avoid_: alert, fault, health, warning
+
 **Promotion**:
 Moving the controller to another machine by migrating its state bundle. A migration, never a live handoff; the old controller ends up sealed.
 _Avoid_: failover, handoff

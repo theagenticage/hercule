@@ -244,6 +244,13 @@ Versions are still not compared, and section 2.4 is unchanged: the only hard ref
 - **This amends the capability list above: it also holds `diskUsage`**, `DISK_USAGE_CAPABILITY`, and **`archivedSessionFiles`**, `ARCHIVED_SESSION_FILES_CAPABILITY`. Both sides list each. The runner sends `DiskUsageReport` only when the controller's hello lists `diskUsage`, and the controller sends `archivedSessions` only to a runner whose hello lists `archivedSessionFiles`.
 - **`PROTOCOL_VERSION` does not change.** The new fields of `RunnerFacts` and `RunnerMetrics` are optional, a protocol struct drops a key it does not know when it decodes, and the capabilities keep the new frame and field away from a side built before them. A runner without them stays online for everything else.
 
+*(Added 2026-12-01, [#1116](https://github.com/theagenticage/hercule/issues/1116).)* **Folders a runner could not remove.** One frame and one capability, in `@hercule/protocol`. Section 9 says what they are for.
+
+- **`FolderProblemsReport { problems }`**, runner to controller, latest-wins like the facts and the metrics: unsequenced, never buffered, so a report that finds no socket is dropped. On the wire its tag is `folderProblemsReport`. `problems` is the runner's whole list, oldest first, and at most 20 (`MAX_FOLDER_PROBLEMS`) entries of `{ path, since, reason, fix }`: `path` is an absolute path of 1 to 4,096 characters, `since` a timestamp by the runner's clock, `reason` at most 4,096 characters, and `fix` a shell command or `null`. The runner may hold more than it sends (section 9.4), so a list of 20 can be a part of what is wrong.
+- **When it is sent.** Right after every hello, the empty list too, so a list the controller stored before is replaced; and again after each change of the runner's list. Changes that arrive together are sent once, and what is sent is the list as it is at that moment.
+- **This amends the capability list above: it also holds `folderProblems`**, `FOLDER_PROBLEMS_CAPABILITY`. Both sides list it. The runner sends `FolderProblemsReport` only when the controller's hello lists it, because a controller that does not know the frame closes the socket on it. A runner that does not list it never reports, so the controller treats its list as empty: a hello whose negotiated capabilities do not hold `folderProblems` sets the stored list to empty, because a list stored earlier would otherwise stay for good (section 9.2).
+- **`PROTOCOL_VERSION` does not change.** The capability keeps the frame away from a side that cannot read it, and that side stays online for everything else.
+
 *(Added 2026-11-20, [#1207](https://github.com/theagenticage/hercule/issues/1207).)* **MCP Servers in the session spec.** The harness of a session on a runner and harness that support it is given one MCP server, the MCP Gateway in the controller ([21-mcp.md](./21-mcp.md)). The field that carries it is `SessionSpec.mcpServers`, which [06-providers](./06-providers.md) section 4 owns, with the entry's shape and the adapter mappings. This section covers only what the controller and the runner each do with it.
 
 - **This amends the capability list above: it also holds `mcpServers`**, `MCP_SERVERS_CAPABILITY` in `@hercule/protocol`. A runner lists it when it reads `SessionSpec.mcpServers`. The controller puts the field in a `SessionStart` only for a runner whose negotiated capabilities hold it. It decides this when it builds each start's frame, a resume included, from the runner's capabilities and the harness at that moment. It never reads the entry from an older stored spec. *(Amended 2026-11-21, [#1209](https://github.com/theagenticage/hercule/issues/1209).)* **The capability is per harness.** One runner build can map the entry for one harness and not yet for another. A runner of the #1208 build listed `mcpServers` and ignored the entry for Codex, so a controller that declared Codex `native` would have recorded a Codex Thread's servers as callable while Codex never connected. So the capability is `mcpServers:<qualified harness id>` (`buildMcpServersCapability`, `@hercule/protocol`), such as `mcpServers:codex/codex`. A runner lists it for each harness whose adapter maps the entry (`mapsMcpServers` on the adapter). The controller lists it for each harness a plugin registered. The entry goes only when the negotiated capabilities hold the session's harness's string (`readMcpServersHarnessIds`). **The plain `mcpServers` is retired, and both sides still list it** while a fleet is upgraded. A peer that negotiated only the plain string is a #1208 build, whose one mapping is Claude Code's, so it counts as having the capability for `claude-code/claude-code` alone. A #1208 runner thus keeps Claude Code's servers working with a new controller, and gets `runner-too-old` for a Codex Thread. That fallback is the one place a harness id is named, and it is deleted once no #1208 build remains.
@@ -328,6 +335,15 @@ Hercule installs the ~~provider CLIs~~ harnesses *(Amended 2026-10-30, [#406](ht
 The default install starts an ordinary local runner, auto-joined at first boot, hosted as a supervised child process of the controller. It gets the same random storage directory, credential and states as any other runner ([15-packaging-and-operations](./15-packaging-and-operations.md)).
 
 *(Amended 2026-09-05, [#61](https://github.com/theagenticage/hercule/issues/61).)* **Nothing persists which runner is local**; the child says who it is. Its first line on stdout is one JSON object: `{"runnerId": "<id>"}` when it holds a `runner.json`, `{"join": true}` when it does not. The controller writes a join token to stdin only in the second case and then closes it, holds the reported id in memory for as long as it holds the child, and never reads `runner.json`, which is the runner's. A first line of any other shape fails the boot step. The only persisted consequence of the first join is `defaultRunnerId`, taken by the fleet's first member. *(Amended 2026-10-02, [#313](https://github.com/theagenticage/hercule/issues/313).)* After `{"join": true}` and a join that succeeded, the child writes a second line, `{"runnerId": "<id>"}` with the id the join gave it, so the controller knows its local runner from the first boot on rather than from the child's next start. The controller reads that second line only after a join request; every other line goes to its log. `controller.read` returns the id it holds as `localRunnerId`, read from the child on every call and still persisted nowhere: null until the child has said who it is, and null on a controller that starts no local runner.
+
+*(Amended 2026-12-01, [#1116](https://github.com/theagenticage/hercule/issues/1116).)* **Why the child stopped is recorded, and the user is told** (section 9.1). Four changes:
+
+- **A `failed` line.** A child that exits on a failure writes one last line on stdout, `{"failed": "<message>"}`, with a message of 1 to 1,000 characters. The message is the text of the runner's typed failure, which Hercule words itself (a path, an error code), cut to 1,000 characters. An exception nobody expected writes no `failed` line, because its text can carry anything; the controller then uses the exit code or the signal (below). Only a child started with `--local` writes it. stderr is as it was: inherited, and the controller's log holds it.
+- **It may be the first line.** A child can fail before it has said who it is. A first line of the `failed` form does not fail the controller's boot, which is the one exception to "a first line of any other shape fails the boot step": the controller keeps it as the child's last word and the supervisor records the exit like any other. The controller keeps the last `failed` line of the current child, forwards it nowhere, and reads the child's stdout to its end before it records the exit. It waits at most 2 seconds for that end after the child has exited, because a process the child started can hold the pipe.
+- **The exit is recorded.** When the child exits and the controller did not ask for it, and the controller knows which runner it is (a child told it, now or at an earlier start), it writes the runner's `exited` Runner Problem: `error` is the `failed` message, or else "It exited with code 1." or "It was killed by signal SIGKILL.", and `since` is now, unless the runner already holds an exit problem, whose `since` stays. An exit with the same `error` as the one held writes nothing and publishes nothing. When no child has ever said who it is, there is no row to write to: the log tells of the exit and nothing else. A write the database refuses, such as one during a promotion freeze, is logged and dropped, and the next exit writes again. The runner's next accepted hello clears the problem (section 9.2).
+- **A child that cannot be started counts as an exit.** Its failure is recorded the same way, with the failure's message as the `error` or "It could not be started.", and the supervisor waits out its backoff and tries to start a child again.
+
+The `runner.crashLooping` audit entry and its log line stay as they were. The `RunnerAlerts` hook, which no code provided, is gone.
 
 ## 4. Runner capabilities
 
@@ -821,6 +837,70 @@ When A and B cannot see each other: export a bundle file on A, carry it, import 
 - The fleet-level default runner is unchanged by promotion. Promotion changes who the brain is, not where work runs.
 - "Local" (section 5.4) resolves on the client device and therefore follows the user, not the controller.
 
+## 9. Runner Problems
+
+*(Added 2026-12-01, [#1116](https://github.com/theagenticage/hercule/issues/1116).)* A Runner Problem ([GLOSSARY](../../GLOSSARY.md)) is something wrong on a runner's machine that Hercule cannot fix by itself and the user can. A runner that keeps stopping showed only "offline", and a folder it could not remove was a line in a log file nobody reads. A Runner Problem puts both in the runner's record, so a screen can say which machine, what is wrong, and what to do.
+
+### 9.1 The two kinds
+
+The runner's record (`Runner.problems`, [02-domain-model.md](./02-domain-model.md)) holds a list of Runner Problems, empty when nothing is wrong:
+
+- **`exited { since, error }`**: the controller's own local runner stopped without being asked (section 3.4). `since` is the first such exit since the runner's last hello. `error` is at most 1,000 characters. Only the local runner can have one, because it is the only runner the controller starts.
+- **`folderNotRemoved { since, path, reason, fix }`**: the runner could not remove `path`, a folder that should be gone. `reason` is one sentence. `fix` is a shell command to run on that machine, or `null` (section 9.3). `since` is the runner's clock at the first failure.
+
+The order is the `exited` problem first, then the folders, oldest first. A record holds at most 21: one exit and the 20 folders of a report.
+
+A Runner Problem is a state, not an event: it is not a Notification and not an audit entry, and nothing is sent to anyone when it appears. A screen that wants to show it reads the runner ([11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md)).
+
+### 9.2 Who sets it, who clears it, where it is kept
+
+Two writers own the two kinds, and neither rewrites the other's. The `runners` row has one column for each (migration 137, which only adds them, so every runner starts with none): `exit_problem` (a JSON document `{ since, error }`, or `NULL`) and `folder_problems` (a JSON array, `'[]'` when there is none). The runners domain merges them into `problems`.
+
+| Kind | Set by | Cleared by |
+|---|---|---|
+| `exited` | the controller, when the local runner's child exits unasked (section 3.4) | that runner's next accepted hello, in the write that records the hello |
+| `folderNotRemoved` | the runner, in a `FolderProblemsReport` (section 2) | the runner's next report that no longer holds the folder |
+
+- **A write that changes nothing publishes nothing.** The controller announces the runner on the `runner` topic only when the stored value changed.
+- **The report is written only for the connection that is current.** A report from a connection the runner has since replaced is ignored, so an old connection cannot overwrite a newer list.
+- **A hello replaces what an earlier connection left.** The exit problem is cleared, because the runner is back. The stored folders are cleared too when the hello did not negotiate `folderProblems`, and a runner that did negotiate it sends its list again right after the hello.
+
+### 9.3 Folders the runner could not remove
+
+The runner removes folders in several places, and each place keeps its own removal code. Each tells one tracker the outcome (`apps/runner/src/folder-problems.ts`): the removal succeeded, or it failed with this error. The places are:
+
+- the folders the runner wipes at start (`scratch`, `attachments`, `edit-marks` and `session-skills` of its storage directory), and the recorded folders of the harness adapters it sweeps then;
+- a session's folders at teardown: its scratch folder, its attachments folder, its edit marks, and its session skills folder, which is removed in the background;
+- a recorded folder an adapter removes when its session ends (Pi and Antigravity);
+- a session start's removal of its own scratch folder before it makes the folder again. A failure there still fails the start in the user's thread, as before, and is also held.
+
+**The tracker never deletes anything.** Deleting stays with the code that owns the folder's lifetime. `scratch/<sessionId>` and the start folders are used again, so a retry on a timer could delete files that are live. A problem therefore clears in two ways only:
+
+- **A removal succeeds.** A successful removal of the path, or of a folder above it, clears every problem at or under it. Every removal of a tracked path reports to the tracker, the one that comes before a folder is made again included, so a held path can only be live again after a removal that succeeded and cleared it.
+- **The path is seen to be gone.** While any problem is held, the tracker looks at each held path once a minute (`lstat`), and clears the one that does not exist. Only "does not exist" counts: a path it cannot look at is not gone. A runner that holds nothing has no timer.
+
+Every change of the held list is one synchronous step, so a slow diagnosis can never add again a problem that a success cleared in the meantime. A path that fails again keeps its first `since` and takes the new `reason` and `fix`.
+
+**The path held is the folder that should be gone.** A start folder is removed child by child, each direct child of it through the tracker, and then the empty folder itself, so every stuck leftover is found and the path names the one child that holds the failure, such as `scratch/01a1c4f9-...`, never the whole folder the runner is about to use. A start folder that cannot even be listed is held whole.
+
+**The diagnosis is cheap and bounded, and runs only after a failure.**
+
+- Only a failure with the code `EACCES` can get a `fix`, and only when a folder under the path is owned by another user than the runner's. Node names the entry that failed in the error's `path`: when it is inside the path being removed, its parent is the folder to check. When the error names no such entry, as with Bun, which names the folder it was asked to remove, the runner looks through the tree level by level, over at most 2,000 entries, skips links and folders it cannot read, and takes the first folder not owned by the runner's user. The bound keeps a failed removal of a checkout with a hundred thousand files from turning into a long walk.
+- With such a folder, `reason` is "It holds folders owned by root, such as bin/Debug." and `fix` is `sudo rm -rf -- '<path>'`. The owner is `root` for user 0, the name in `/etc/passwd` when it is found, and "user 1001" (the number) when not. "bin/Debug" stands for the folder's path under the folder being removed; when the folder being removed is itself the foreign one, `reason` is "It is owned by root." The path in `fix` is single-quoted, and a single quote inside it is written `'\''`.
+- In every other case, `EPERM` included, `reason` is the error's own message (at most 4,096 characters) and `fix` is `null`. `EPERM` also comes from flags and mounts, which `sudo rm` may not fix, and Hercule offers a command only for the case it verified. A control character, and a character that changes the direction of text, in a `reason` is replaced by U+FFFD, because the names in it were made by an agent.
+- The tracker writes the same sentence to the runner's log: "could not remove the folder `<path>`. `<reason>`", then "To remove it, run: `<fix>`" or "Remove it by hand."
+
+### 9.4 Bounds
+
+- The runner holds at most 1,000 problems. A removal that fails with 1,000 held is logged and not held.
+- A report holds the oldest 20. As those clear, the next ones appear, so the dot never goes away while any remains. There is no flag that says the list was cut.
+- The reason is at most 4,096 characters, the `fix` at most 16,448, and the exit's `error` at most 1,000.
+- The look at the held paths covers at most the 1,000 held.
+
+### 9.5 Promotion
+
+The bundle carries the `runners` rows, so a problem comes along. A copied exit problem stays on the new controller until that runner's next accepted hello there clears it, which comes as soon as the runner reconnects (section 8.2). A runner's folder list is replaced by the report it sends right after that hello. A report the old controller skipped during the freeze (section 8.2, step 5) is not recorded: the runner sends its list again at its next hello or at its next change, as it does for facts.
+
 ## Post-v1
 
 - Fleet auto-discovery and push-install; v1 keeps the fully programmatic join exchange and the reserved "Add machine" spot.
@@ -849,6 +929,7 @@ Tickets:
 - [Runner substrate details: protocol guarantees, defaults, provider CLI delivery](https://github.com/theagenticage/hercule/issues/43) (reconciliation delivery, thresholds and defaults, reserved runners, join/login split, re-point command)
 - [Write the provider remodel into the specs, CONTEXT.md and an ADR, and its build tickets](https://github.com/theagenticage/hercule/issues/406) (frames name an account, a harness and a Harness Home; sign-in per account; placement)
 - [MCP support through a gateway in the controller](https://github.com/theagenticage/hercule/issues/1207) (the `mcpServers` capability)
+- [A file the runner cannot delete in scratch keeps it from starting, and nobody is told why](https://github.com/theagenticage/hercule/issues/1116) (Runner Problems, section 9)
 
 ADRs:
 
