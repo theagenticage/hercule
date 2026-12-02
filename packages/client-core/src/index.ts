@@ -6,7 +6,7 @@
  * error classes below.
  */
 export { joinNamesWithOr } from "./join-names";
-export { startAttentionReports } from "./attention";
+export { startAttentionReports } from "./entity-attention";
 export { describeActor, readActorSessionId, type ActorReading } from "./actor-display";
 export { decideConversationActivity, type ConversationActivity } from "./assistants/activity";
 export {

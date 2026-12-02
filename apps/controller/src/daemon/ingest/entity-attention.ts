@@ -3,19 +3,17 @@
  *
  * A client reports, while a screen is in view, which External Entity, Task or
  * Thread it shows, and reports again every 45 seconds. Each report reads the
- * things on that screen again at their source, in the background, through the
- * plugins' lookups (`EntityLookups.refresh`), and stores what was read as a
- * poll's refresh does, which announces the changes live. When the reports
- * stop, so do the reads: nothing is kept that would read on its own.
+ * things on that screen again at their source, in the background, through
+ * the plugins' `EntityRefresh`, which stores what was read as a poll's
+ * refresh does and so announces the changes live. When the reports stop, so
+ * do the reads: nothing is kept that would read on its own.
  *
  * Background polls skip finished Tasks and archived Threads. Attention does
  * not: a screen in view is read whatever state its Task or Thread is in.
  *
  * It lives in the controller daemon because it joins the External Entities,
- * Tasks, sessions and workspaces tables, as Branch Links does, and because it
- * reads through the plugins domain and stores through the External Entities
- * ingest, which only the controller daemon joins. It keeps its state in
- * memory only.
+ * Tasks and sessions tables, and asks Branch Links for a screen's branches.
+ * It keeps its state in memory only.
  */
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -25,11 +23,10 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import type { AttentionTarget, Forbidden, Unauthenticated } from "@hercule/contract";
-import { absorbFailures } from "../../absorbing";
 import { requireUserActor } from "../../actor";
 import { uuidFromString, uuidToString } from "../../db";
-import { EntityLookups, EntityObservations, PluginHost, type RefreshRequest } from "../../plugins";
-import { PromotionState } from "../../promotion";
+import { EntityRefresh, type RefreshRequest } from "../../plugins";
+import { BranchLinks } from "../tasks";
 
 /**
  * How long after a read of a thing began a report reads it again, in
@@ -48,10 +45,8 @@ const buildBranchKey = (branch: RefreshRequest["branches"][number]): string =>
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const lookups = yield* EntityLookups;
-  const observations = yield* EntityObservations;
-  const host = yield* PluginHost;
-  const promotion = yield* PromotionState;
+  const entityRefresh = yield* EntityRefresh;
+  const branchLinks = yield* BranchLinks;
   // The reads run on fibers of the layer's scope, so the controller's
   // shutdown interrupts them.
   const fork = yield* FiberSet.makeRuntime<never>();
@@ -65,24 +60,20 @@ const make = Effect.gen(function* () {
    * pull requests it shows:
    *
    * - an entity: its own ref;
-   * - a Task: every ref it links, and the branches of all its Threads;
+   * - a Task: every ref it links, and the unlinked branches of all its
+   *   sessions, its Threads' and its runs' (`BranchLinks.listUnlinkedBranches`);
    * - a Thread: its own branches, and, when it has a Task, that Task's refs
    *   and branches. A session that is not a Thread, such as a run step's,
-   *   shows nothing.
+   *   shows nothing when it is reported as a Thread.
    *
    * A Task merged into another stands for the Task it was merged into, as
-   * `task.read` answers. Only the sessions that are Threads count: the
-   * session of a run step, which may work on its own branch, does not.
+   * `task.read` answers.
    *
    * A ref is read through the Connections that read it before with access
    * `ok`. A Connection whose attempt failed has an `inaccessible` row, and
    * must not keep a Connection that can read it from being asked.
    *
-   * A branch counts when a Thread's ephemeral checkout is on it, it is not
-   * the checkout's default branch, it exists on the remote, and the Task
-   * links no entity whose head is that branch already: that entity is among
-   * the refs. Finished Tasks and archived Threads count. An unknown id
-   * shows nothing.
+   * Finished Tasks and archived Threads count. An unknown id shows nothing.
    */
   const readAttended = (target: AttentionTarget): Effect.Effect<RefreshRequest, SqlError> =>
     Effect.gen(function* () {
@@ -116,30 +107,7 @@ const make = Effect.gen(function* () {
       const branches =
         taskId === null && sessionId === null
           ? []
-          : yield* sql<{
-              readonly remote: string;
-              readonly branch: string;
-              readonly connection_id: Uint8Array | null;
-            }>`
-              SELECT DISTINCT r.canonical_remote AS remote, c.branch AS branch,
-                     r.connection_id AS connection_id
-              FROM sessions s
-              JOIN workspaces w ON w.id = s.workspace_id
-              JOIN checkouts c ON c.workspace_id = w.id
-              JOIN resources r ON r.id = c.resource_id
-              WHERE (s.task_id = ${taskId} OR s.id = ${sessionId})
-                AND s.kind = 'thread'
-                AND w.kind = 'ephemeral'
-                AND r.canonical_remote IS NOT NULL
-                AND c.branch IS NOT NULL
-                AND c.branch IS NOT c.default_branch
-                AND EXISTS (SELECT 1 FROM json_each(c.remote_branches) WHERE value = c.branch)
-                AND NOT EXISTS (
-                  SELECT 1 FROM task_entity_links l
-                  JOIN external_entities e ON e.ref = l.ref
-                  WHERE l.task_id = s.task_id
-                    AND json_extract(e.repository, '$.head.remote') = r.canonical_remote
-                    AND json_extract(e.repository, '$.head.branch') = c.branch)`;
+          : yield* branchLinks.listUnlinkedBranches({ taskId, sessionId });
       const observers =
         refs.length === 0
           ? []
@@ -154,11 +122,7 @@ const make = Effect.gen(function* () {
             .filter((observer) => observer.ref === ref)
             .map(({ connection_id }) => uuidToString(connection_id)),
         })),
-        branches: branches.map(({ remote, branch, connection_id }) => ({
-          remote,
-          branch,
-          connectionId: connection_id === null ? null : uuidToString(connection_id),
-        })),
+        branches,
       };
     });
 
@@ -171,34 +135,6 @@ const make = Effect.gen(function* () {
     reads.set(key, { startedAtMs: nowMs, running: true });
     return true;
   };
-
-  /**
-   * Reads `due` again at the source and stores what each Connection read.
-   * Each write waits while a promotion freezes the database, as every write
-   * of a driver does. What a plugin read is dropped unless the plugin still
-   * runs under the activation the read began under: a disable, or a disable
-   * and an enable, in between drops it. The check and the write run under
-   * the host's lifecycle gate, which `plugin.disable` holds while it stops
-   * the plugin, so no write can commit after a disable finished.
-   */
-  const refreshAndStore = (due: RefreshRequest): Effect.Effect<void> =>
-    Effect.gen(function* () {
-      for (const { reporter, observations: read, activation } of yield* lookups.refresh(due)) {
-        if (read.length === 0) continue;
-        yield* absorbFailures(
-          `Storing what the plugin ${reporter.pluginId} read again for a screen in view failed`,
-          promotion.whenServing(
-            host.serialized(
-              Effect.flatMap(host.readActivation(reporter.pluginId), (current) =>
-                current === activation
-                  ? observations.refresh(reporter, read, lookups.recognize)
-                  : Effect.void,
-              ),
-            ),
-          ),
-        );
-      }
-    });
 
   return {
     /**
@@ -228,7 +164,7 @@ const make = Effect.gen(function* () {
         const keys = [...due.refs.map(({ ref }) => ref), ...due.branches.map(buildBranchKey)];
         fork(
           Effect.ensuring(
-            refreshAndStore(due),
+            entityRefresh.refresh(due),
             Effect.sync(() => {
               for (const key of keys) {
                 const read = reads.get(key);
@@ -251,5 +187,5 @@ export class EntityAttention extends Context.Service<
 export const EntityAttentionLayer: Layer.Layer<
   EntityAttention,
   never,
-  SqlClient.SqlClient | EntityLookups | EntityObservations | PluginHost | PromotionState
+  SqlClient.SqlClient | EntityRefresh | BranchLinks
 > = Layer.effect(EntityAttention)(make);
