@@ -146,6 +146,13 @@ sealed interface MarkdownInline {
         val height: Int? = null,
     ) : MarkdownInline
 
+    /**
+     * An internal `hercule://` link that passed validation. [label] is the decoded display text,
+     * or null for an autolink or bare URI.
+     */
+    @Immutable
+    data class AppLink(val kind: AppLinkKind, val target: String, val label: String?) : MarkdownInline
+
     /** A task item's box, ticked or not. It is drawn read-only. */
     @Immutable
     data class Checkbox(val checked: Boolean) : MarkdownInline

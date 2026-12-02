@@ -23,6 +23,7 @@ import {
 } from "../../app/queries";
 import { useKeepRequestDrafts } from "../../app/request-drafts";
 import { buildAssistantLook, Face, type Look } from "../../faces";
+import { CopyLinkButton } from "../copy-link-button";
 import { NotFound } from "../not-found";
 import { useSessionLive, type AttachOpenParagraph } from "../session/use-session-live";
 import { Conversation, type ConversationHandle } from "./conversation";
@@ -114,7 +115,7 @@ function AssistantPage({ assistant }: { readonly assistant: Assistant }): JSX.El
   };
   return (
     <>
-      <AssistantHeader look={look} name={assistant.name} pose={pose} />
+      <AssistantHeader assistantId={assistant.id} look={look} name={assistant.name} pose={pose} />
       {shownSession === null ? (
         <Conversation
           {...conversation}
@@ -201,10 +202,12 @@ function SessionConversation({
  * assistant waits on the user.
  */
 function AssistantHeader({
+  assistantId,
   look,
   name,
   pose,
 }: {
+  readonly assistantId: string;
   readonly look: Look;
   readonly name: string;
   readonly pose: Pose;
@@ -217,6 +220,9 @@ function AssistantHeader({
         <span className={pose === "waiting" ? "presence you-ink" : "presence"}>
           {describePose(pose)}
         </span>
+      </span>
+      <span className="pill">
+        <CopyLinkButton kind="assistant" target={assistantId} label={name} />
       </span>
     </header>
   );

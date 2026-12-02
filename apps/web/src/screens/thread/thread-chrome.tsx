@@ -16,6 +16,7 @@ import {
 import type { Session, Subagent } from "@hercule/contract";
 import { DoneMark, WorkingMark, cn, useElementWidth } from "@hercule/ui";
 import { projectsQuery, sessionsQuery, workspacesQuery } from "../../app/queries";
+import { CopyLinkButton } from "../copy-link-button";
 import { HeaderRow } from "../header-row";
 import { SubagentMarkGlyph } from "../subagents/subagent-mark-glyph";
 import { useSidePaneLayout } from "../subagents/use-side-pane";
@@ -112,6 +113,7 @@ function SessionAgentChrome({
               compact={compact}
             />
           )}
+          <CopyLinkButton kind="session" target={session.id} label={session.title} />
           <ChromeAction title="More (not built)" icon disabled>
             …
           </ChromeAction>

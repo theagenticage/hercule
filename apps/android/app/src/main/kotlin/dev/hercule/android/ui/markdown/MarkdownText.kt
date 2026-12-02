@@ -25,6 +25,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,7 +86,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import dev.hercule.android.markdown.AppLinkKind
 import dev.hercule.android.markdown.MarkdownInline
+import dev.hercule.android.markdown.describeAppLinkFallback
+import dev.hercule.android.markdown.describeAppLinkKind
 import dev.hercule.android.markdown.extractPlainText
 import dev.hercule.android.theme.StrongWeight
 import dev.hercule.android.ui.InlineCodeStyle
@@ -138,13 +142,32 @@ internal class BlockText(
  */
 internal class TextLink(val start: Int, val end: Int, val description: String, val follow: (() -> Unit)?)
 
+/** Handles tapping an internal `hercule://` link chip when the Android app has a screen for it. */
+@Stable
+class AppLinkOpener(
+    val canOpen: (AppLinkKind, String) -> Boolean,
+    val open: (AppLinkKind, String) -> Unit,
+) {
+    companion object {
+        val None = AppLinkOpener(canOpen = { _, _ -> false }, open = { _, _ -> })
+    }
+}
+
+/** Provides in-app navigation for `hercule://` link chips rendered inside Compose Markdown. */
+val LocalAppLinkOpener = compositionLocalOf { AppLinkOpener.None }
+
 /**
- * What a tap on a message's link does: open it in the browser, or go to a footnote target.
- * [exploringByTouch] holds whether TalkBack's touch exploration is on, when a touch only explores
- * and a link opens only through its accessibility action.
+ * What a tap on a message's link does: open it in the browser, open an internal link in-app, or
+ * go to a footnote target. [exploringByTouch] holds whether TalkBack's touch exploration is on,
+ * when a touch only explores and a link opens only through its accessibility action.
  */
 @Stable
-internal class MarkdownActions(private val context: Context, val navigator: FootnoteNavigator, val exploringByTouch: State<Boolean>) {
+internal class MarkdownActions(
+    private val context: Context,
+    val navigator: FootnoteNavigator,
+    val exploringByTouch: State<Boolean>,
+    val appLinks: AppLinkOpener = AppLinkOpener.None,
+) {
     fun openLink(href: String) = openLink(context, href)
 }
 
@@ -231,6 +254,18 @@ internal fun buildBlockText(
                     }
                     MarkdownInline.Break -> append('\n')
                     is MarkdownInline.Link -> appendLink(inline.href, extractPlainText(inline.children), inline.title) { appendInlines(inline.children) }
+                    is MarkdownInline.AppLink -> {
+                        val start = length
+                        val display = inline.label ?: describeAppLinkFallback(inline.kind, inline.target)
+                        withStyle(SpanStyle(fontWeight = StrongWeight)) { append(display) }
+                        chips += start until length
+                        if (actions.appLinks.canOpen(inline.kind, inline.target)) {
+                            links +=
+                                TextLink(start, length, "${describeAppLinkKind(inline.kind)}: $display") {
+                                    actions.appLinks.open(inline.kind, inline.target)
+                                }
+                        }
+                    }
                     is MarkdownInline.Image -> {
                         val name = inline.alt.ifEmpty { inline.src }
                         if (inline.src.isEmpty()) append(inline.alt) else appendLink(inline.src, name, inline.title) { append(name) }

@@ -3,6 +3,7 @@ import { useLocation } from "@tanstack/react-router";
 import { decideWorkflowHeaderStatus, type HerculeClient, type Live } from "@hercule/client-core";
 import { STARTER_WORKFLOW_SOURCE, type Workflow } from "@hercule/contract";
 import { InPlaceQuestion } from "../../../screens/in-place-question";
+import { CopyLinkButton } from "../../../screens/copy-link-button";
 import { RunFormDrawer } from "../../../screens/runs/run-form-drawer";
 import type { WorkflowView } from "../../../screens/workflow-editor";
 import { WorkflowEditorBody } from "./-body";
@@ -115,6 +116,9 @@ export function WorkflowEditorPage({
         onViewChange={onViewChange}
       >
         {question}
+        {existingWorkflow === undefined || question !== undefined ? null : (
+          <CopyLinkButton kind="workflow" target={existingWorkflow.id} label={name ?? "Workflow"} />
+        )}
         <WorkflowHeaderActions
           isHidden={question !== undefined}
           status={decideWorkflowHeaderStatus({

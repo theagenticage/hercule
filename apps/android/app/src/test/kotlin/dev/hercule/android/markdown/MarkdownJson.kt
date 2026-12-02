@@ -76,6 +76,13 @@ private fun encodeInline(inline: MarkdownInline): JsonObject =
         MarkdownInline.Break -> node("break")
         is MarkdownInline.Link ->
             node("link", "href" to JsonPrimitive(inline.href), "title" to inline.title?.let(::JsonPrimitive), "children" to encodeInlines(inline.children))
+        is MarkdownInline.AppLink ->
+            node(
+                "appLink",
+                "kind" to JsonPrimitive(inline.kind.wireName),
+                "target" to JsonPrimitive(inline.target),
+                "label" to inline.label?.let(::JsonPrimitive),
+            )
         is MarkdownInline.Image ->
             node(
                 "image",

@@ -288,7 +288,7 @@ describe("Assistant conversation: an empty conversation", () => {
       return found;
     });
     const chrome = readPageText(crumb.parentElement);
-    expect(chrome).toMatch(/^Assistants(?: \/)? Ada$/);
+    expect(chrome).toMatch(/^Assistants(?: \/)? Ada(?:\s*Copy link)?$/);
   });
 
   it("explains how to start above the composer, which is addressed to the assistant", async () => {

@@ -222,6 +222,7 @@ function OpenWorkflow({ workflowId }: { readonly workflowId: string }): JSX.Elem
     <section ref={setPane} className="open-pane" aria-labelledby={headingId}>
       <div className="pill-room" />
       <WorkflowLead
+        workflowId={workflowId}
         headingId={headingId}
         name={definition.name}
         description={definition.description}

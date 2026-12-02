@@ -413,7 +413,7 @@ describe("the thread header", () => {
       within(header)
         .getAllByRole("button")
         .map((button) => button.getAttribute("aria-label") ?? button.title),
-    ).toEqual(["Side pane", "Mark done", "More"]);
+    ).toEqual(["Copy link", "Side pane", "Mark done", "More"]);
   });
 });
 
@@ -967,7 +967,7 @@ describe("Archiving from the thread header", () => {
         within(screen.getByRole("banner"))
           .getAllByRole("button")
           .map((button) => button.getAttribute("aria-label")),
-      ).toEqual(["Side pane"]);
+      ).toEqual(["Copy link", "Side pane"]);
       expect(readLinkNames()).toEqual(["Bump the Bun pin, done", "New thread in this project"]);
     });
 

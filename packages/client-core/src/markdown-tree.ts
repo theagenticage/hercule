@@ -3,6 +3,7 @@
  * React elements in its own look. See `markdown.ts` for what goes into it and
  * what stays out.
  */
+import type { AppLinkKind } from "./app-link";
 
 /** The alignment a table's delimiter row sets for a column, or undefined when it sets none. */
 export type ColumnAlignment = "left" | "center" | "right" | undefined;
@@ -115,6 +116,17 @@ export type MarkdownInline =
       readonly title: string | undefined;
       readonly width?: number;
       readonly height?: number;
+    }
+  /**
+   * An internal link (`[Title](hercule://<kind>/<target>)` or a bare UUIDv7
+   * `hercule://<kind>/<id>`) that passed validation. `label` is the decoded
+   * display text, or `undefined` for an autolink or bare URI.
+   */
+  | {
+      readonly type: "appLink";
+      readonly kind: AppLinkKind;
+      readonly target: string;
+      readonly label: string | undefined;
     }
   /**
    * A Skill Reference, `$review` or `$webshop:release`, that names a skill the

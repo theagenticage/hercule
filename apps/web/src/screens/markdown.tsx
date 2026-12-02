@@ -16,6 +16,7 @@
 import { parseMarkdown } from "@hercule/client-core";
 import type { MarkdownBlock, MarkdownInline, MarkdownTableCell } from "@hercule/client-core";
 import { Component, Fragment, memo, useId, type JSX, type ReactNode } from "react";
+import { AppLinkChip } from "./app-link-chip";
 import { CodeBlock } from "./code-block";
 
 /** The gap between two blocks, with no gap above the first block in its container. */
@@ -140,6 +141,8 @@ const drawInline = (inline: MarkdownInline, idPrefix: string): string | JSX.Elem
   switch (inline.type) {
     case "text":
       return inline.text;
+    case "appLink":
+      return <AppLinkChip kind={inline.kind} target={inline.target} label={inline.label} />;
     case "skill":
       return `$${inline.name}`;
     case "strong":

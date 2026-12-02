@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -43,6 +44,9 @@ import dev.hercule.android.threads.SenderLink
 import dev.hercule.android.ui.BureauTheme
 import dev.hercule.android.ui.ShowCallFailures
 import dev.hercule.android.ui.Tab
+import dev.hercule.android.markdown.AppLinkKind
+import dev.hercule.android.ui.markdown.AppLinkOpener
+import dev.hercule.android.ui.markdown.LocalAppLinkOpener
 import dev.hercule.android.ui.assistant.AssistantScreen
 import dev.hercule.android.ui.assistant.AssistantViewModel
 import dev.hercule.android.ui.assistant.rememberOnDeviceSpeechInput
@@ -223,6 +227,26 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
         }
     }
 
+    val appLinkOpener = remember(backStack, graph) {
+        AppLinkOpener(
+            canOpen = { kind, target ->
+                when (kind) {
+                    AppLinkKind.Session -> graph.client.value?.store?.threadSessions?.value?.any { it.id == target } == true
+                    AppLinkKind.Assistant -> graph.client.value?.store?.assistants?.value?.any { it.id == target } == true
+                    else -> false
+                }
+            },
+            open = { kind, target ->
+                when (kind) {
+                    AppLinkKind.Session -> openSender(SenderLink.Thread(target))
+                    AppLinkKind.Assistant -> openSender(SenderLink.Assistant(target))
+                    else -> Unit
+                }
+            },
+        )
+    }
+
+    CompositionLocalProvider(LocalAppLinkOpener provides appLinkOpener) {
     NavDisplay(
         backStack = backStack,
         onBack = { backStack.removeLastOrNull() },
@@ -366,6 +390,7 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
             }
         },
     )
+    }
 }
 
 /**

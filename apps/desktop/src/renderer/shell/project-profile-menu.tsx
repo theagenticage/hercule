@@ -3,6 +3,7 @@ import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-q
 import { useRouteContext } from "@tanstack/react-router";
 import {
   findProjectModelProfile,
+  formatAppLink,
   queryKeys,
   readErrorMessage,
   type HerculeClient,
@@ -10,6 +11,8 @@ import {
 import { useDoneMoves } from "../app/done-moves";
 import { modelProfilesQuery, projectsQuery } from "../app/queries";
 import { CheckIcon } from "../icons/check";
+import { LinkIcon } from "../icons/link";
+import { copyText } from "../screens/clipboard";
 import { usePopoverMenu } from "../screens/use-popover-menu";
 import "../screens/thread/menus.css";
 import "./project-profile-menu.css";
@@ -113,6 +116,23 @@ export function ProjectProfileMenu({
         {profiles.map((profile) => item(profile.id, profile.id, profile.name))}
         {item("none", null, "None")}
       </div>
+      <div className="q-sep" role="separator" />
+      <button
+        type="button"
+        {...buildItemProps("copy-link")}
+        onClick={() => {
+          const projectName =
+            projects.find((project) => project.id === projectId)?.name ?? "Project";
+          copyText(formatAppLink("project", projectId, projectName));
+          close();
+          onClose();
+        }}
+      >
+        <span className="project-menu-check">
+          <LinkIcon size={14} />
+        </span>
+        Copy link
+      </button>
     </div>
   );
 }

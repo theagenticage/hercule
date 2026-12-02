@@ -8,6 +8,7 @@ import { describeSessionsAndPosts, stripCodeMarks } from "@hercule/client-core/d
 import { formatRepositoryPath } from "@hercule/client-core";
 import type { DiscussionSummary } from "@hercule/contract";
 import { BranchIcon } from "../../icons/branch";
+import { CopyLinkButton } from "../copy-link-button";
 import { InlineCode } from "../inline-code";
 import { DiscussionKindMark } from "./discussion-kind-mark";
 import "../workflows/workflow-detail.css";
@@ -40,6 +41,7 @@ export function DiscussionLead({
         <h1 id={headingId} title={subject}>
           <InlineCode text={discussion.subject} />
         </h1>
+        <CopyLinkButton kind="discussion" target={discussion.id} label={subject} />
       </div>
       <ul className="chip-row" aria-label="About this discussion">
         <li className="chip">

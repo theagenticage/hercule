@@ -14,6 +14,7 @@ import {
 } from "@hercule/client-core/work";
 import { BOARD_STAGES, type BoardStage, type TaskDetail, type WorkCard } from "@hercule/contract";
 import { buildLook } from "../../faces";
+import { CopyLinkButton } from "../copy-link-button";
 import { Colleague } from "../desk";
 import { BlockerSections } from "./task-pane-blockers";
 import { ContextSections } from "./task-pane-context";
@@ -293,6 +294,9 @@ export function TaskPane({
                 .filter((name): name is string => name !== null && name !== undefined)
                 .join(" · ")}
             </span>
+            {card === undefined ? null : (
+              <CopyLinkButton kind="task" target={card.id} label={card.title} />
+            )}
           </p>
           {card !== undefined ? (
             <h2 className="task-pane-title" tabIndex={-1} data-sheet-focus>

@@ -4854,5 +4854,41 @@
   {
     "id": "known:tab-after-quote-marker-fence-2",
     "input": ">\t```c&#43;&#43;\n>\ta\n>\t```"
+  },
+  {
+    "id": "app-link:labeled-session",
+    "input": "See [Auth race](hercule://session/0193c4a2-7b1e-7000-8000-000000000001)."
+  },
+  {
+    "id": "app-link:autolink-workflow",
+    "input": "Open <hercule://workflow/0193c4a2-7b1e-7000-8000-000000000002>."
+  },
+  {
+    "id": "app-link:bare-task-with-period",
+    "input": "Check hercule://task/0193c4a2-7b1e-7000-8000-000000000001."
+  },
+  {
+    "id": "app-link:inbox-ref-special-chars",
+    "input": "[PR #42](hercule://inbox/linear:issue:ENG-42%29100%25%26copy%3B%C3%A9)"
+  },
+  {
+    "id": "app-link:bare-inbox-stays-text",
+    "input": "Check hercule://inbox/github:pr:owner/repo#42."
+  },
+  {
+    "id": "app-link:nested-in-web-link",
+    "input": "[hercule://session/0193c4a2-7b1e-7000-8000-000000000001](https://example.com)"
+  },
+  {
+    "id": "app-link:invalid-id-stays-text",
+    "input": "[Bad](hercule://session/not-a-uuid)"
+  },
+  {
+    "id": "app-link:inline-code-stays-code",
+    "input": "`hercule://session/0193c4a2-7b1e-7000-8000-000000000001`"
+  },
+  {
+    "id": "app-link:html-anchor",
+    "input": "<a href=\"hercule://machine/0193c4a2-7b1e-7000-8000-000000000001\">Mac Studio</a>"
   }
 ]

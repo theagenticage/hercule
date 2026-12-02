@@ -104,7 +104,10 @@ fun Markdown(document: MarkdownDocument, modifier: Modifier = Modifier, containe
     SideEffect { navigator.referenceDetails = referenceDetails }
     val context = LocalContext.current
     val exploringByTouch = rememberTouchExploration()
-    val actions = remember(context, navigator, exploringByTouch) { MarkdownActions(context, navigator, exploringByTouch) }
+    val appLinks = LocalAppLinkOpener.current
+    val actions = remember(context, navigator, exploringByTouch, appLinks) {
+        MarkdownActions(context, navigator, exploringByTouch, appLinks)
+    }
     val flushLastParagraph = container == MarkdownContainer.AgentMessage
     val scope = remember(look, details, actions, flushLastParagraph) { MessageScope(look, details, actions, flushLastParagraph) }
     Column(modifier) {

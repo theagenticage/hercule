@@ -229,6 +229,7 @@ private fun appendPlainText(inlines: List<MarkdownInline>, breakText: String, ou
             is MarkdownInline.Emphasis -> appendPlainText(inline.children, breakText, out)
             is MarkdownInline.Strikethrough -> appendPlainText(inline.children, breakText, out)
             is MarkdownInline.Link -> appendPlainText(inline.children, breakText, out)
+            is MarkdownInline.AppLink -> out.append(inline.label ?: "$APP_LINK_URI_PREFIX${inline.kind.wireName}/${inline.target}")
             MarkdownInline.Break -> out.append(breakText)
             is MarkdownInline.Checkbox,
             is MarkdownInline.FootnoteReference,
@@ -246,6 +247,8 @@ fun removeNestedLinks(inlines: List<MarkdownInline>): List<MarkdownInline> =
     inlines.flatMap { inline ->
         when (inline) {
             is MarkdownInline.Link -> removeNestedLinks(inline.children)
+            is MarkdownInline.AppLink ->
+                listOf(MarkdownInline.Text(inline.label ?: "$APP_LINK_URI_PREFIX${inline.kind.wireName}/${inline.target}"))
             is MarkdownInline.Strong -> listOf(MarkdownInline.Strong(removeNestedLinks(inline.children)))
             is MarkdownInline.Emphasis -> listOf(MarkdownInline.Emphasis(removeNestedLinks(inline.children)))
             is MarkdownInline.Strikethrough -> listOf(MarkdownInline.Strikethrough(removeNestedLinks(inline.children)))

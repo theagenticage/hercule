@@ -563,7 +563,14 @@ private fun closeParagraph(element: OpenElement): List<ElementContent> =
  */
 private fun closeLink(element: OpenElement): List<ElementContent> {
     val children = convertToInlines(element.content, element.preservesSpace)
-    val href = normalizeAddress(element.attributes["href"] ?: "")
+    val rawHref = element.attributes["href"] ?: ""
+    parseAppLinkUri(rawHref)?.let { appLink ->
+        if (isBlankRun(children)) return children.map(::wrapInline)
+        val plain = extractPlainText(children).trim()
+        val label = if (plain.isEmpty() || plain == rawHref) null else plain
+        return listOf(wrapInline(MarkdownInline.AppLink(appLink.kind, appLink.target, label)))
+    }
+    val href = normalizeAddress(rawHref)
     if (href.isEmpty() || !isSafeAddress(href) || isBlankRun(children)) return children.map(::wrapInline)
     return listOf(wrapInline(MarkdownInline.Link(href, readAttribute(element, "title"), removeNestedLinks(children))))
 }

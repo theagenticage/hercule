@@ -21,6 +21,7 @@ import { useDurationText } from "../../app/age-clock";
 import { BoltIcon } from "../../icons/bolt";
 import { ClockIcon } from "../../icons/clock";
 import { Mark } from "../../marks";
+import { CopyLinkButton } from "../copy-link-button";
 import "../session/messages.css";
 import "./workflow-detail.css";
 
@@ -56,6 +57,7 @@ function FittedText({
  * while there is one.
  */
 export function WorkflowLead({
+  workflowId,
   headingId,
   name,
   description,
@@ -65,6 +67,7 @@ export function WorkflowLead({
   timezone,
   onToggle,
 }: {
+  readonly workflowId?: string | undefined;
   readonly headingId: string;
   readonly name: string;
   readonly description: string | undefined;
@@ -83,6 +86,9 @@ export function WorkflowLead({
         <h1 id={headingId} title={name}>
           {name}
         </h1>
+        {workflowId === undefined ? null : (
+          <CopyLinkButton kind="workflow" target={workflowId} label={name} />
+        )}
         <label className="open-switch">
           Enabled
           <button
