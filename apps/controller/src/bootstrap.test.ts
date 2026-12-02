@@ -291,6 +291,7 @@ const buildBootPlugin = (id: string, failure?: string): Plugin => ({
         disallowedTools: "native",
         structuredOutput: "supported",
         textGeneration: "supported",
+        autoCompactTokenLimit: "native",
       },
     }),
   activate: () =>

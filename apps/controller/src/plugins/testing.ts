@@ -103,6 +103,7 @@ export const buildHarnessDefinition = (
     disallowedTools: "native",
     structuredOutput: "supported",
     textGeneration: "supported",
+    autoCompactTokenLimit: "native",
     ...declared,
   },
   runs,

@@ -23,6 +23,7 @@ const definition: HarnessDefinition = {
     disallowedTools: "native",
     structuredOutput: "supported",
     textGeneration: "supported",
+    autoCompactTokenLimit: "native",
   },
   runs: [],
 };

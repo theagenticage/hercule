@@ -197,8 +197,13 @@ export {
  *   error, so the two refuse each other at hello. It also raised the most models a probe
  *   result may list from 256 to 1024 (`MAX_PROBE_MODELS`), because pi ships 366
  *   OpenRouter models. A controller on 18 cannot decode more than 256 models.
+ * - Version 20 widened `SessionSpec.autoCompaction` to also carry
+ *   `{ tokenLimit }`, and added `UsageWindow.scope` for a window that limits
+ *   only part of an account. A runner on 19 cannot decode a spec with a token
+ *   limit and would fail the start, and a controller on 19 would refuse a
+ *   probe result with a scoped window, so the two refuse each other at hello.
  */
-export const PROTOCOL_VERSION = 19;
+export const PROTOCOL_VERSION = 20;
 
 /**
  * The close code and reason the controller uses to end the connection of a

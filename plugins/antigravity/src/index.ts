@@ -44,6 +44,7 @@ const definition: HarnessDefinition = {
     // ACP takes no output schema for a prompt.
     structuredOutput: "unsupported",
     textGeneration: "unsupported",
+    autoCompactTokenLimit: "unsupported",
   },
   // The login of a Google subscription lives in the Harness Home, so that kind
   // has no credential variable. Antigravity accepts every model the account

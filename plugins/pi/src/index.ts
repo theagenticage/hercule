@@ -35,6 +35,7 @@ const definition: HarnessDefinition = {
     disallowedTools: "native",
     structuredOutput: "supported",
     textGeneration: "supported",
+    autoCompactTokenLimit: "native",
   },
   // pi runs the keys of several providers. It names a model `<provider>/<id>`,
   // runs only the ones in its own list (but see OpenRouter below), and reads

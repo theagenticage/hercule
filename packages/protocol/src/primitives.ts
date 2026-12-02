@@ -92,8 +92,18 @@ export const UsageWindow = Schema.Struct({
   usedPercent: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   /** When the window resets and its usage starts again; `null` when the provider gave no time. */
   resetsAt: Schema.NullOr(Timestamp),
-  /** Whether the limit has been reached, so the account cannot run until the reset. */
+  /**
+   * Whether the limit has been reached, so the account cannot run until the
+   * reset. For a scoped window it means only that scope is out, not the whole
+   * account.
+   */
   hit: Schema.Boolean,
+  /**
+   * The part of the account the window limits, as a stable id the provider
+   * gives it, such as `gemini` for one model family's quota. Absent when the
+   * window covers the whole account.
+   */
+  scope: Schema.optionalKey(Fact),
   /** When the reporter read this window. */
   takenAt: Timestamp,
 });

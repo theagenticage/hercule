@@ -953,6 +953,7 @@ Auth, account, rate-limit and MCP-status events are snapshot material (section 3
 | `system/memory_recall` | notice, "Recalled 3 memories" ("Recalled 1 memory" for one; nothing for none) |
 | `conversation_reset` | notice, "Conversation was cleared" |
 | `system/api_retry` | warning |
+| `system/session_writes_lost` | warning: Claude Code could not save part of the transcript (a resume may miss part of the conversation) or its settings, because the disk is full or its quota is used up |
 | `system/task_started`, `system/task_notification` | a subagent's turn boundaries when `task_type` is `local_agent` (section 13.6); dropped for shell tasks |
 | `system/permission_denied` | dropped: the denied tool item already ends failed |
 | `system/mirror_error` | dropped: the adapter uses no SessionStore |

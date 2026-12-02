@@ -89,3 +89,19 @@ describe("the Inbox rail settings", () => {
     ).toBe("Failure");
   });
 });
+
+describe("the auto-compaction token limit setting", () => {
+  const patch = (limit: unknown) => ({ controller: { "session.autoCompactTokenLimit": limit } });
+
+  it("accepts a limit within Claude Code's bounds, and null for the harness default", () => {
+    for (const limit of [100_000, 1_000_000, null]) {
+      expect(decode(SettingsPatch)(patch(limit))._tag, String(limit)).toBe("Success");
+    }
+  });
+
+  it("rejects a limit outside the bounds, or one that is not a whole number", () => {
+    for (const limit of [99_999, 1_000_001, 150_000.5, "200000"]) {
+      expect(decode(SettingsPatch)(patch(limit))._tag, String(limit)).toBe("Failure");
+    }
+  });
+});

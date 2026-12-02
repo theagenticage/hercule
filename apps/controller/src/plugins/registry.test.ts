@@ -54,6 +54,7 @@ const SHIPPED = [
         disallowedTools: "native",
         structuredOutput: "supported",
         textGeneration: "supported",
+        autoCompactTokenLimit: "native",
       },
       runs: [
         {
@@ -94,6 +95,7 @@ const SHIPPED = [
         disallowedTools: "unsupported",
         structuredOutput: "supported",
         textGeneration: "supported",
+        autoCompactTokenLimit: "native",
       },
       runs: [
         {
@@ -129,6 +131,7 @@ const SHIPPED = [
         disallowedTools: "native",
         structuredOutput: "supported",
         textGeneration: "supported",
+        autoCompactTokenLimit: "native",
       },
       runs: [
         {
@@ -231,6 +234,7 @@ const SHIPPED = [
         disallowedTools: "unsupported",
         structuredOutput: "unsupported",
         textGeneration: "unsupported",
+        autoCompactTokenLimit: "unsupported",
       },
       runs: [
         {
