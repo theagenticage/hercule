@@ -18,6 +18,8 @@ import {
   registerWorkflowAction,
   type ActionContext,
   type ActivationContext,
+  type Deactivate,
+  type EntityLookup,
   type AuthError,
   type EntityKindDeclaration,
   type EventSourceContribution,
@@ -40,6 +42,7 @@ import { TestDatabase } from "../db/testing";
 import { AuditLogLayer, PlatformEventsLayer } from "../events";
 import { NotificationServiceTestLayer } from "../notifications/testing";
 import { masterKeyLayer, SecretLayer, secretsLayer } from "../secrets";
+import type { ConnectionStatus } from "@hercule/contract";
 import { connectionRepository, ConnectionTypesLayer, type StoredConnection } from "../connections";
 import { EntityObservationsLayer, IngestExecutorLayer, OpenSignalsLayer } from "../daemon/ingest";
 import { nowIso, withTransaction } from "../db";
@@ -745,6 +748,96 @@ export const insertFixtureConnection = (
       }),
     );
   });
+
+/**
+ * Builds a plugin with one Connection type, and one event source with
+ * `lookup` and the entity kind `ticket` (refs `tracker:ticket:`). `deactivate`
+ * runs when the plugin stops; by default it returns at once.
+ */
+export const buildLookupPlugin = (
+  id: string,
+  lookup: EntityLookup | undefined,
+  deactivate: Deactivate = Effect.void,
+): Plugin => ({
+  manifest: {
+    id,
+    displayName: id,
+    hostApi: HOST_API,
+    capabilities: ["connections", "event-sources", "events", "entities"],
+    configSchema: Schema.Struct({}),
+  },
+  register: (host) =>
+    Effect.andThen(
+      registerConnectionType(host, {
+        type: id,
+        displayName: id,
+        setup: [],
+        validate: () => Effect.succeed({ displayName: id, accountId: id }),
+      }),
+      registerEventSource(host, {
+        id,
+        connectionType: `${id}/${id}`,
+        feeds: IDLE_FEEDS,
+        kinds: {
+          [`${id}.thing.done`]: {
+            description: "Something was done.",
+            schema: Schema.Struct({ title: Schema.String }),
+            availableToTriage: true,
+          },
+        },
+        entityKinds: [
+          {
+            word: "ticket",
+            noun: "Ticket",
+            refPrefix: "tracker:ticket:",
+            pace: "slow",
+            patience: 48,
+            identifier: "{key}",
+            person: null,
+            owner: null,
+            status: null,
+            facts: [],
+            reasons: {},
+          },
+        ],
+        ...(lookup === undefined ? {} : { entityLookup: lookup }),
+        open: IDLE_INGEST_OPEN,
+      }),
+    ),
+  activate: () => Effect.succeed(deactivate),
+});
+
+/** Inserts a Connection of `buildLookupPlugin`'s plugin `pluginId`, named by `accountId`, created at the `order`th second. */
+export const insertLookupConnection = (
+  pluginId: string,
+  accountId: string,
+  order: number,
+  status: ConnectionStatus = "connected",
+): Effect.Effect<StoredConnection, never, SqlClient.SqlClient> =>
+  Effect.orDie(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const connections = yield* connectionRepository;
+      const at = new Date(Date.UTC(2026, 0, 1, 0, 0, order)).toISOString();
+      return yield* withTransaction(
+        sql,
+        Effect.gen(function* () {
+          const inserted = yield* connections.insert({
+            pluginId,
+            type: `${pluginId}/${pluginId}`,
+            label: accountId,
+            displayName: accountId,
+            accountId,
+            labels: [],
+            config: {},
+            at,
+          });
+          if (status !== "connected") yield* connections.update(inserted.id, { status }, at);
+          return inserted;
+        }),
+      );
+    }),
+  );
 
 /**
  * The plugin id, Connection type, event kinds and signal kinds of

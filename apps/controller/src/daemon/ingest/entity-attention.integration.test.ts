@@ -1,24 +1,24 @@
 /**
- * Tests Entity Attention on real rows, the real Task service and the real
- * Entity Observations port, with a fake of the plugins' lookups that answers
- * every read with a newer title:
+ * Tests Entity Attention on real rows, the real Task service, Branch Links
+ * and Entity Observations port, with a fake of the plugins' Entity Refresh
+ * that answers every read with a newer title and stores it through the port:
  *
- * - what each kind of screen reads again: an entity, a finished Task, and an
- *   archived Thread with an unlinked branch;
+ * - what each kind of screen reads again: an entity, a finished Task, a
+ *   Task's run step's unlinked branch, and an archived Thread with an
+ *   unlinked branch;
  * - that a ref read less than 30 seconds ago, or still being read, is not
  *   read again, and that nothing is read once reports stop;
  * - that an unknown id reads nothing, and that a session may not report.
  */
 import { describe, expect, it } from "vitest";
-import { Deferred, Effect, Exit, Fiber, Layer, Semaphore } from "effect";
+import { Deferred, Effect, Exit, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { AttentionTarget } from "@hercule/contract";
 import type { EntityObservation, QualifiedEntityKindDeclaration } from "@hercule/plugin-host";
 import { CurrentActor, type Actor } from "../../actor";
 import { mintUuid, uuidFromString, uuidToString, withTransaction } from "../../db";
-import { EntityLookups, PluginHost, type RefreshRequest } from "../../plugins";
-import { PromotionState } from "../../promotion";
+import { EntityObservations, EntityRefresh, type RefreshRequest } from "../../plugins";
 import type { TaskService } from "../../tasks";
 import {
   arrange,
@@ -34,6 +34,7 @@ import {
   USER,
 } from "../../tasks/testing";
 import { EntityAttention, EntityAttentionLayer } from "./entity-attention";
+import { BranchLinksLayer } from "../tasks";
 import { EntityObservationsLayer } from "./entity-observations";
 
 const REMOTE = "github.com/northwind/web";
@@ -70,82 +71,56 @@ const pullRequest = (number: number, title: string, branch?: string): EntityObse
   },
 });
 
-/** The fake lookups: every request `refresh` got, and the pull request each branch has. */
-interface FakeLookups {
+/** The fake Entity Refresh: every request it got, and the pull request each branch has. */
+interface FakeRefresh {
   readonly requests: Array<RefreshRequest>;
   readonly branchPullRequests: Map<string, number>;
   /** When set, each `refresh` waits for it, so a test can hold a read open. */
   gate: Deferred.Deferred<void> | undefined;
-  /** The plugin's current activation, or undefined while it is not running. */
-  activation: number | undefined;
-  /** The host's lifecycle gate, which `plugin.disable` holds while it stops a plugin. */
-  readonly lifecycle: Semaphore.Semaphore;
-  /** How many writes passed the promotion gate. */
-  gatedWrites: number;
 }
 
-/** Builds lookups whose `refresh` answers each ref, and each branch it knows, with a pull request titled `Read <n>`. */
-const buildFakeLookups = (fake: FakeLookups): EntityLookups["Service"] => ({
-  recognize: () => Effect.succeed([]),
-  listLinkSources: () => Effect.succeed([PLUGIN]),
-  search: () => Effect.die("not used"),
-  resolve: () => Effect.die("not used"),
-  readBlocks: () => Effect.die("not used"),
+/**
+ * Builds an Entity Refresh that answers each ref, and each branch it knows,
+ * with a pull request titled `Read <n>`, and stores it through `observations`.
+ */
+const buildFakeRefresh = (
+  fake: FakeRefresh,
+  observations: EntityObservations["Service"],
+): EntityRefresh["Service"] => ({
   refresh: (request) =>
     Effect.gen(function* () {
       fake.requests.push(request);
-      // The activation the read begins under, as the real lookups capture it.
-      const activation = fake.activation;
-      if (activation === undefined) return [];
       if (fake.gate !== undefined) yield* Deferred.await(fake.gate);
       const title = `Read ${String(fake.requests.length)}`;
-      const observations = [
-        ...request.refs.map(({ ref }) =>
-          pullRequest(Number(ref.slice(PULL_REQUEST_PREFIX.length)), title),
+      yield* Effect.orDie(
+        observations.refresh(
+          { connectionId: CONNECTION, pluginId: PLUGIN, kinds: [PULL_REQUEST_KIND] },
+          [
+            ...request.refs.map(({ ref }) =>
+              pullRequest(Number(ref.slice(PULL_REQUEST_PREFIX.length)), title),
+            ),
+            ...request.branches.flatMap(({ branch }) => {
+              const number = fake.branchPullRequests.get(branch);
+              return number === undefined ? [] : [pullRequest(number, title, branch)];
+            }),
+          ],
         ),
-        ...request.branches.flatMap(({ branch }) => {
-          const number = fake.branchPullRequests.get(branch);
-          return number === undefined ? [] : [pullRequest(number, title, branch)];
-        }),
-      ];
-      return [
-        {
-          reporter: { connectionId: CONNECTION, pluginId: PLUGIN, kinds: [PULL_REQUEST_KIND] },
-          observations,
-          activation,
-        },
-      ];
+      );
     }),
 });
 
 type TestServices = EntityAttention | TaskService | SqlClient.SqlClient;
 
 /** Runs `body` on a fresh database that holds the northwind plugin, its kinds and a Connection. */
-const run = <A>(body: (fake: FakeLookups) => Effect.Effect<A, unknown, TestServices>) => {
-  const fake: FakeLookups = {
-    requests: [],
-    branchPullRequests: new Map(),
-    gate: undefined,
-    activation: 1,
-    gatedWrites: 0,
-    lifecycle: Semaphore.makeUnsafe(1),
-  };
-  const host = {
-    readActivation: () => Effect.sync(() => fake.activation),
-    serialized: <A, E, R>(move: Effect.Effect<A, E, R>) => fake.lifecycle.withPermits(1)(move),
-  };
-  const promotion = {
-    whenServing: <A, E, R>(work: Effect.Effect<A, E, R>) =>
-      Effect.suspend(() => {
-        fake.gatedWrites += 1;
-        return work;
-      }),
-  };
+const run = <A>(body: (fake: FakeRefresh) => Effect.Effect<A, unknown, TestServices>) => {
+  const fake: FakeRefresh = { requests: [], branchPullRequests: new Map(), gate: undefined };
   const layer = EntityAttentionLayer.pipe(
-    Layer.provide(Layer.succeed(EntityLookups, buildFakeLookups(fake))),
-    Layer.provide(Layer.succeed(PluginHost, host as unknown as PluginHost["Service"])),
-    Layer.provide(Layer.succeed(PromotionState, promotion as unknown as PromotionState["Service"])),
-    Layer.provide(EntityObservationsLayer),
+    Layer.provide(
+      Layer.effect(EntityRefresh)(
+        Effect.map(EntityObservations, (observations) => buildFakeRefresh(fake, observations)),
+      ).pipe(Layer.provide(EntityObservationsLayer)),
+    ),
+    Layer.provide(BranchLinksLayer),
     Layer.provideMerge(TaskTestLayer),
   );
   return Effect.runPromise(
@@ -373,7 +348,7 @@ describe("what a screen in view reads again", () => {
     expect(requests.map(({ refs }) => refs.map(({ ref }) => ref))).toEqual([[pr(2)]]);
   });
 
-  it("leaves out the branch of a run step's session", async () => {
+  it("reads the unlinked branch of a run step on the Task", async () => {
     const requests = await run((fake) =>
       Effect.gen(function* () {
         yield* arrange({ ref: pr(1) });
@@ -384,14 +359,17 @@ describe("what a screen in view reads again", () => {
           archived: false,
           runStep: true,
         });
+        fake.branchPullRequests.set("run-step", 2);
 
         yield* report({ kind: "task", id: task.id });
-        yield* awaitTitle(pr(1), "Read 1");
+        yield* awaitTitle(pr(2), "Read 1");
         return fake.requests;
       }),
     );
 
-    expect(requests.map(({ branches }) => branches)).toEqual([[]]);
+    expect(requests.map(({ branches }) => branches)).toEqual([
+      [{ remote: REMOTE, branch: "run-step", connectionId: null }],
+    ]);
   });
 
   it("does not count a Connection whose read failed as one that observed the thing", async () => {
@@ -408,69 +386,6 @@ describe("what a screen in view reads again", () => {
 
     // No Connection read it, so the lookups ask every eligible Connection.
     expect(requests.map(({ refs }) => refs)).toEqual([[{ ref: pr(1), observedBy: [] }]]);
-  });
-
-  it("stores through the promotion gate, and nothing after a disable that raced the store", async () => {
-    const { gatedWrites, title } = await run((fake) =>
-      Effect.gen(function* () {
-        yield* arrange({ ref: pr(1) });
-        const task = yield* createTaskLinking("Slots", pr(1));
-        yield* report({ kind: "task", id: task.id });
-        yield* awaitTitle(pr(1), "Read 1");
-
-        // The next read is out when a disable takes the lifecycle gate.
-        fake.gate = yield* Deferred.make<void>();
-        yield* TestClock.adjust(45_000);
-        yield* report({ kind: "task", id: task.id });
-        const gateTaken = yield* Deferred.make<void>();
-        const finishDisable = yield* Deferred.make<void>();
-        const disable = yield* Effect.forkChild(
-          fake.lifecycle.withPermits(1)(
-            Effect.gen(function* () {
-              yield* Deferred.succeed(gateTaken, undefined);
-              yield* Deferred.await(finishDisable);
-              fake.activation = undefined;
-            }),
-          ),
-        );
-        yield* Deferred.await(gateTaken);
-        // The read answers while the disable still runs, so its store waits at the gate.
-        yield* Deferred.succeed(fake.gate, undefined);
-        for (let attempt = 0; attempt < 20; attempt++) {
-          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)));
-        }
-        yield* Deferred.succeed(finishDisable, undefined);
-        yield* Fiber.join(disable);
-        for (let attempt = 0; attempt < 50; attempt++) {
-          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)));
-        }
-        return { gatedWrites: fake.gatedWrites, title: yield* readTitle(pr(1)) };
-      }),
-    );
-
-    expect(gatedWrites).toBe(2);
-    expect(title).toBe("Read 1");
-  });
-
-  it("stores nothing from a read that began before the plugin was disabled and enabled again", async () => {
-    const title = await run((fake) =>
-      Effect.gen(function* () {
-        yield* arrange({ ref: pr(1) });
-        const task = yield* createTaskLinking("Slots", pr(1));
-        fake.gate = yield* Deferred.make<void>();
-        yield* report({ kind: "task", id: task.id });
-
-        // While the read is out, the plugin stops and starts again: a new activation.
-        fake.activation = 2;
-        yield* Deferred.succeed(fake.gate, undefined);
-        for (let attempt = 0; attempt < 50; attempt++) {
-          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)));
-        }
-        return yield* readTitle(pr(1));
-      }),
-    );
-
-    expect(title).toBe("A change");
   });
 
   it("reads nothing for a session that is not a Thread, even when asked as one", async () => {

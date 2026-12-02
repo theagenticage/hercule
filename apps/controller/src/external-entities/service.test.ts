@@ -166,7 +166,6 @@ const buildLookups = (script: Script): EntityLookups["Service"] => ({
   listLinkSources: () => Effect.succeed(["acme"]),
   readBlocks: () => Effect.sync(() => script.readBlocks()),
   search: () => Effect.sync(() => script.search()),
-  refresh: () => Effect.succeed([]),
   resolve: (_pluginId, target) =>
     Effect.sync(() => {
       script.resolved.push(target);

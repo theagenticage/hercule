@@ -5,15 +5,12 @@
  * touches a network. The database, the host and the Connections are real.
  */
 import { describe, expect, it } from "vitest";
-import { Deferred, Effect, Exit, Fiber, Layer, Logger, Redacted, Schema } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Logger, Redacted } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import {
   AuthError,
-  HOST_API,
   PluginError,
-  registerConnectionType,
-  registerEventSource,
   type EntityBlockDraft,
   type EntityLookup,
   type EntityLookupContext,
@@ -21,15 +18,14 @@ import {
   type EntityRecognition,
   type EntityResolution,
   type IngestConnection,
-  type Plugin,
 } from "@hercule/plugin-host";
-import { connectionRepository, type StoredConnection } from "../connections";
+import { connectionRepository } from "../connections";
 import type { ConnectionStatus } from "@hercule/contract";
 import { withTransaction } from "../db";
 import { Secrets } from "../secrets";
 import { PluginHost, Plugins } from "./index";
 import { EntityLookups, EntityLookupsLayer } from "./entity-lookups";
-import { asUser, buildPluginStack, IDLE_FEEDS, IDLE_INGEST_OPEN } from "./testing";
+import { asUser, buildLookupPlugin, buildPluginStack, insertLookupConnection } from "./testing";
 
 /** What a fake Connection does when asked, by the Connection's account id. */
 type Behavior<A> = (accountId: string) => Effect.Effect<A, AuthError | PluginError>;
@@ -48,10 +44,6 @@ interface FakeLookup {
   search: Behavior<ReadonlyArray<EntityObservation>>;
   resolve: Behavior<EntityResolution>;
   readBlocks: Behavior<ReadonlyArray<EntityBlockDraft>>;
-  /** What `refreshRefs` and `refreshBranches` were asked, by account id, in order. */
-  readonly refreshes: Array<{ readonly accountId: string; readonly asked: ReadonlyArray<string> }>;
-  /** Makes `refreshRefs` and `refreshBranches` fail for this account id. */
-  refreshFailsFor: string | undefined;
 }
 
 const buildObservation = (ref: string): EntityObservation => ({
@@ -76,8 +68,6 @@ const buildFakeLookup = (withReadBlocks = true): FakeLookup => {
     search: () => Effect.succeed([]),
     resolve: () => Effect.succeed({ missing: "unknown" }),
     readBlocks: () => Effect.succeed([]),
-    refreshes: [],
-    refreshFailsFor: undefined,
     lookup: {
       recognize: () => {
         if (fake.recognizeThrows) throw new Error("boom");
@@ -95,21 +85,6 @@ const buildFakeLookup = (withReadBlocks = true): FakeLookup => {
           fake.targets.push(target);
           return fake.resolve(connection.accountId);
         }),
-      refreshRefs: (connection: IngestConnection, _context, refs) =>
-        Effect.suspend(() => {
-          fake.refreshes.push({ accountId: connection.accountId, asked: refs });
-          return connection.accountId === fake.refreshFailsFor
-            ? Effect.fail(new PluginError({ message: "the tracker is down" }))
-            : Effect.succeed(refs.map(buildObservation));
-        }),
-      refreshBranches: (connection: IngestConnection, _context, branches) =>
-        Effect.suspend(() => {
-          const asked = branches.map(({ remote, branch }) => `${remote}#${branch}`);
-          fake.refreshes.push({ accountId: connection.accountId, asked });
-          return connection.accountId === fake.refreshFailsFor
-            ? Effect.fail(new PluginError({ message: "the tracker is down" }))
-            : Effect.succeed([buildObservation(`tracker:ticket:${asked.join(",")}`)]);
-        }),
       ...(withReadBlocks
         ? {
             readBlocks: (connection: IngestConnection) =>
@@ -124,89 +99,7 @@ const buildFakeLookup = (withReadBlocks = true): FakeLookup => {
   return fake;
 };
 
-/** Builds a plugin with one Connection type, and one event source with `lookup`. */
-const buildLookupPlugin = (id: string, lookup: EntityLookup | undefined): Plugin => ({
-  manifest: {
-    id,
-    displayName: id,
-    hostApi: HOST_API,
-    capabilities: ["connections", "event-sources", "events", "entities"],
-    configSchema: Schema.Struct({}),
-  },
-  register: (host) =>
-    Effect.andThen(
-      registerConnectionType(host, {
-        type: id,
-        displayName: id,
-        setup: [],
-        validate: () => Effect.succeed({ displayName: id, accountId: id }),
-      }),
-      registerEventSource(host, {
-        id,
-        connectionType: `${id}/${id}`,
-        feeds: IDLE_FEEDS,
-        kinds: {
-          [`${id}.thing.done`]: {
-            description: "Something was done.",
-            schema: Schema.Struct({ title: Schema.String }),
-            availableToTriage: true,
-          },
-        },
-        entityKinds: [
-          {
-            word: "ticket",
-            noun: "Ticket",
-            refPrefix: "tracker:ticket:",
-            pace: "slow",
-            patience: 48,
-            identifier: "{key}",
-            person: null,
-            owner: null,
-            status: null,
-            facts: [],
-            reasons: {},
-          },
-        ],
-        ...(lookup === undefined ? {} : { entityLookup: lookup }),
-        open: IDLE_INGEST_OPEN,
-      }),
-    ),
-  activate: () => Effect.succeed(Effect.void),
-});
-
 const layer = EntityLookupsLayer.pipe(Layer.provideMerge(buildPluginStack()));
-
-/** Inserts a Connection of the plugin `pluginId`, named by `accountId`, created at the `order`th second. */
-const insertConnection = (
-  pluginId: string,
-  accountId: string,
-  order: number,
-  status: ConnectionStatus = "connected",
-): Effect.Effect<StoredConnection, never, SqlClient.SqlClient> =>
-  Effect.orDie(
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const connections = yield* connectionRepository;
-      const at = new Date(Date.UTC(2026, 0, 1, 0, 0, order)).toISOString();
-      return yield* withTransaction(
-        sql,
-        Effect.gen(function* () {
-          const inserted = yield* connections.insert({
-            pluginId,
-            type: `${pluginId}/${pluginId}`,
-            label: accountId,
-            displayName: accountId,
-            accountId,
-            labels: [],
-            config: {},
-            at,
-          });
-          if (status !== "connected") yield* connections.update(inserted.id, { status }, at);
-          return inserted;
-        }),
-      );
-    }),
-  );
 
 /** Boots `plugin` with the fake lookup, inserts one Connection per account id, and runs the test body. */
 const runWith = <A>(
@@ -224,7 +117,7 @@ const runWith = <A>(
       yield* host.boot([buildLookupPlugin("tracker", fake.lookup)]);
       for (const [index, account] of accounts.entries()) {
         const [accountId, status] = typeof account === "string" ? [account, undefined] : account;
-        yield* insertConnection("tracker", accountId, index, status);
+        yield* insertLookupConnection("tracker", accountId, index, status);
       }
       return yield* body(fake, yield* EntityLookups);
     }).pipe(Effect.provide(layer), Effect.provide(TestClock.layer())) as Effect.Effect<A>,
@@ -477,10 +370,10 @@ describe("resolve", () => {
           buildLookupPlugin("tracker", target.lookup),
           buildLookupPlugin("other", mentioner.lookup),
         ]);
-        const connection = yield* insertConnection("tracker", "t-ok", 1);
-        yield* insertConnection("tracker", "t-reauth", 0, "needs-reauth");
-        yield* insertConnection("tracker", "t-disabled", 0, "disabled");
-        yield* insertConnection("other", "o-1", 0);
+        const connection = yield* insertLookupConnection("tracker", "t-ok", 1);
+        yield* insertLookupConnection("tracker", "t-reauth", 0, "needs-reauth");
+        yield* insertLookupConnection("tracker", "t-disabled", 0, "disabled");
+        yield* insertLookupConnection("other", "o-1", 0);
         const lookups = yield* EntityLookups;
         const answer = yield* lookups.resolve("tracker", byRef);
         return { answer, connection, asked: target.calls, askedOther: mentioner.calls };
@@ -809,85 +702,5 @@ describe("search", () => {
       lookups.search("tracker", { text: "x", limit: 20 }),
     );
     expect(none.outcome).toBe("source-unavailable");
-  });
-});
-
-describe("refresh", () => {
-  /** Returns the ids of the tracker's Connections, by account id. */
-  const readConnectionIds = Effect.map(
-    Effect.orDie(
-      Effect.flatMap(connectionRepository, (connections) => connections.ofPlugin("tracker")),
-    ),
-    (connections) => new Map(connections.map(({ accountId, id }) => [accountId, id])),
-  );
-
-  it("reads a ref through the Connections that observed it, or through all when none of them can", async () => {
-    await runWith(["a", "b", ["c", "disabled"]], (fake, lookups) =>
-      Effect.gen(function* () {
-        const ids = yield* readConnectionIds;
-        const read = yield* lookups.refresh({
-          refs: [
-            { ref: "tracker:ticket:1", observedBy: [ids.get("b")!] },
-            { ref: "tracker:ticket:2", observedBy: [] },
-            // Only a disabled Connection observed it, so the eligible ones read it.
-            { ref: "tracker:ticket:3", observedBy: [ids.get("c")!] },
-            // No kind of the plugin owns it.
-            { ref: "elsewhere:ticket:4", observedBy: [] },
-          ],
-          branches: [],
-        });
-
-        expect(fake.refreshes).toEqual([
-          { accountId: "a", asked: ["tracker:ticket:2", "tracker:ticket:3"] },
-          { accountId: "b", asked: ["tracker:ticket:1", "tracker:ticket:2", "tracker:ticket:3"] },
-        ]);
-        expect(
-          read.map(({ reporter, observations }) => [
-            reporter.connectionId,
-            reporter.pluginId,
-            reporter.kinds.map(({ word }) => word),
-            observations.length,
-          ]),
-        ).toEqual([
-          [ids.get("a"), "tracker", ["tracker/ticket"], 2],
-          [ids.get("b"), "tracker", ["tracker/ticket"], 3],
-        ]);
-      }),
-    );
-  });
-
-  it("reads a branch through every eligible Connection, or only the one its Resource is bound to", async () => {
-    await runWith(["a", "b"], (fake, lookups) =>
-      Effect.gen(function* () {
-        const ids = yield* readConnectionIds;
-        yield* lookups.refresh({
-          refs: [],
-          branches: [
-            { remote: "tracker.example/web", branch: "slots", connectionId: null },
-            { remote: "tracker.example/web", branch: "fix", connectionId: ids.get("b")! },
-          ],
-        });
-
-        expect(fake.refreshes).toEqual([
-          { accountId: "a", asked: ["tracker.example/web#slots"] },
-          { accountId: "b", asked: ["tracker.example/web#slots", "tracker.example/web#fix"] },
-        ]);
-      }),
-    );
-  });
-
-  it("leaves a failing Connection out of the answer and keeps what the others read", async () => {
-    await runWith(["a", "b"], (fake, lookups) =>
-      Effect.gen(function* () {
-        const ids = yield* readConnectionIds;
-        fake.refreshFailsFor = "a";
-        const read = yield* lookups.refresh({
-          refs: [{ ref: "tracker:ticket:1", observedBy: [] }],
-          branches: [],
-        });
-
-        expect(read.map(({ reporter }) => reporter.connectionId)).toEqual([ids.get("b")]);
-      }),
-    );
   });
 });

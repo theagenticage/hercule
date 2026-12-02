@@ -55,6 +55,7 @@ import {
 } from "../promotion";
 import {
   BoundOperationsLayer,
+  BranchLinksLayer,
   ArrivalLayer,
   TextGenerationTargetChangesLayer,
   AssistantSessionsLayer,
@@ -116,7 +117,7 @@ import {
   SignalServiceLayer,
 } from "../signals";
 import { Profiles, ProfilesLayer } from "../permissions";
-import { EntityLookupsLayer, EventKindCatalogLayer, Plugins } from "../plugins";
+import { EntityLookupsLayer, EntityRefreshLayer, EventKindCatalogLayer, Plugins } from "../plugins";
 import {
   ExternalEntityHandoffs,
   ExternalEntityHandoffsLayer,
@@ -1178,12 +1179,17 @@ const operationServices = Layer.mergeAll(
   // Taking an entity on makes a Task through the task service, and reading a
   // thing at its source goes through the plugin host's lookups.
   ExternalEntityDomainLayer,
-  // Attention reads what a screen in view shows through the plugin host's
-  // lookups, and stores it through the Entity Observations port, as a poll's
-  // refresh does. It keeps in memory what it read last, so it is one
-  // instance, built here.
+  // Attention reads what a screen in view shows through the plugins'
+  // Entity Refresh, which stores it through the Entity Observations port, as
+  // a poll's refresh does, and asks Branch Links for the screen's branches.
+  // It keeps in memory what it read last, so it is one instance, built here.
   EntityAttentionLayer.pipe(
-    Layer.provide(Layer.mergeAll(EntityLookupsLayer, EntityObservationsLayer)),
+    Layer.provide(
+      Layer.mergeAll(
+        EntityRefreshLayer.pipe(Layer.provide(EntityObservationsLayer)),
+        BranchLinksLayer.pipe(Layer.provide(TaskServiceWithPortsLayer)),
+      ),
+    ),
   ),
   ResourceServiceLayer,
   // The controller daemon's retirement uses the runner service, so the runner
