@@ -287,9 +287,10 @@ const changeDraftState = (
     const nowMillis = yield* Clock.currentTimeMillis;
     if (!isSuccessful(response)) return yield* convertGithubFailure(response, subject, nowMillis);
     const errors = (yield* decodeGithubBody(GraphqlErrors, response.body)).errors ?? [];
-    const first = errors[0];
+    // A rate limit wins over any other error: GraphQL answers it with a 200,
+    // so the wait is read here.
+    const first = errors.find((error) => error.type === "RATE_LIMITED") ?? errors[0];
     if (first === undefined) return;
-    // GraphQL answers a rate limit with a 200, so the wait is read here.
     const wait =
       first.type === "RATE_LIMITED"
         ? ` ${describeRateLimitWait(computeRateLimitWaitSeconds(response, nowMillis), nowMillis)}`
@@ -459,7 +460,8 @@ const isBranchAlreadyDeleted = (response: GithubResponse): boolean =>
  * is in, which for a pull request from a fork is the fork. Succeeds when the
  * branch is already gone, for example because the repository deletes merged
  * branches by itself. Fails with GitHub's error otherwise, with a message
- * that says the merge itself succeeded.
+ * that says the merge itself succeeded, and, when no answer arrived, that
+ * the deletion could not be confirmed.
  */
 const deleteMergedBranch = (
   headRepo: string,
@@ -468,28 +470,39 @@ const deleteMergedBranch = (
   token: string,
 ): Effect.Effect<void, ActionError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
+    const merged = `The pull request was merged as ${mergeSha}, but`;
+    const branch = `its branch ${headRef} of ${headRepo}`;
+    const reportNotDeleted = (error: ActionError) =>
+      new ActionError({
+        code: error.code,
+        message: `${merged} ${branch} was not deleted. ${error.message}`,
+      });
     const response = yield* sendGithubRequest({
       method: "DELETE",
       path: buildBranchRefPath(headRepo, headRef),
       token,
-    });
-    if (isSuccessful(response) || isBranchAlreadyDeleted(response)) return;
-    return yield* convertGithubFailure(
-      response,
-      `The branch ${headRef} of ${headRepo}`,
-      yield* Clock.currentTimeMillis,
+    }).pipe(
+      // `unavailable` here means no answer arrived: GitHub may have deleted
+      // the branch all the same. Any other failure, such as a rate limit the
+      // Connection waits out, means the request was never sent.
+      Effect.mapError((error) =>
+        error.code === "unavailable"
+          ? new ActionError({
+              code: error.code,
+              message: `${merged} whether ${branch} was deleted could not be confirmed. ${error.message}`,
+            })
+          : reportNotDeleted(error),
+      ),
     );
-  }).pipe(
-    // Also when the request was never sent, such as while the Connection
-    // waits out a rate limit: the merge is done either way.
-    Effect.mapError(
-      (error) =>
-        new ActionError({
-          code: error.code,
-          message: `The pull request was merged as ${mergeSha}, but its branch ${headRef} of ${headRepo} was not deleted. ${error.message}`,
-        }),
-    ),
-  );
+    if (isSuccessful(response) || isBranchAlreadyDeleted(response)) return;
+    return yield* reportNotDeleted(
+      convertGithubFailure(
+        response,
+        `The branch ${headRef} of ${headRepo}`,
+        yield* Clock.currentTimeMillis,
+      ),
+    );
+  });
 
 /**
  * Returns the end of a merge's describe line: how it merges, the commit

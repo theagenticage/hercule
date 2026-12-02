@@ -5,9 +5,17 @@
  * becomes the step's error is tested in `call.test.ts`.
  */
 import { describe, expect, it } from "vitest";
-import { Result, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { fetchFeedResponse, governGithubRequests, GithubRateLimited } from "../github-client";
-import { runAgainstStub, stubAnswer, stubGithub, type StubResponse } from "../testing";
+import {
+  runAgainstStub,
+  stubAnswer,
+  stubGithub,
+  stubHttpClient,
+  type StubResponse,
+} from "../testing";
 import { prComment, prCreate, prMerge, prRead, prReview, prUpdate } from "./pr";
 import { buildActionContext, readJsonBody, readSuccess, TEST_TOKEN } from "./testing";
 
@@ -321,7 +329,11 @@ describe("pr.update", () => {
         status: 200,
         body: {
           data: null,
-          errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }],
+          // The rate limit wins, though another error comes first.
+          errors: [
+            { type: "FORBIDDEN", message: "Resource not accessible" },
+            { type: "RATE_LIMITED", message: "API rate limit exceeded" },
+          ],
         },
         headers: { "retry-after": "90" },
       },
@@ -605,6 +617,37 @@ describe("pr.merge", () => {
       `The pull request was merged as ${MERGED.sha}, but its branch new-topic of octocat/hello-world was not deleted.`,
     );
     expect(listRequests(stub)).toEqual([`GET ${PULL_URL}`, `PUT ${PULL_URL}/merge`]);
+  });
+
+  it("says the deletion could not be confirmed when GitHub's answer to it never arrived", async () => {
+    const stub = stubHttpClient((request) =>
+      request.method === "DELETE"
+        ? Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({ request, description: "timed out" }),
+            }),
+          )
+        : Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                JSON.stringify(request.method === "PUT" ? MERGED : GITHUB_PULL_REQUEST),
+                { status: 200, headers: { "content-type": "application/json" } },
+              ),
+            ),
+          ),
+    );
+
+    const outcome = await runAgainstStub(
+      prMerge.perform({ ...ADDRESS, deleteBranch: true }, buildActionContext()),
+      stub,
+    );
+
+    if (!Result.isFailure(outcome)) throw new Error("the action was expected to fail");
+    expect(outcome.failure.code).toBe("unavailable");
+    expect(outcome.failure.message).toContain(
+      `The pull request was merged as ${MERGED.sha}, but whether its branch new-topic of octocat/hello-world was deleted could not be confirmed.`,
+    );
   });
 
   it("refuses before merging when the branch to delete is in a fork that is gone", async () => {
