@@ -123,15 +123,8 @@ import {
 import { computeDigest } from "./digest";
 import { ListedComment, ListedIssue, ListedPull } from "./feed-objects";
 import { pollFollowedItems } from "./followed";
-import {
-  countRequests,
-  decodeGithubValue,
-  fetchFeedResponse,
-  fetchListing,
-  readGithubObject,
-  truncateRaw,
-  type FeedError,
-} from "./requests";
+import { decodeGithubValue, fetchFeedResponse, type FeedError } from "../github-client";
+import { countRequests, fetchListing, readGithubObject, truncateRaw } from "./requests";
 import { pollWatchedRepos, type RepoPollBudget } from "./state";
 import { readUserTeams } from "./teams";
 

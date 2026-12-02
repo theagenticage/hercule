@@ -31,13 +31,8 @@ import type { EmittedEvent, IngestContext, PollResult } from "@hercule/plugin-ho
 import { buildItemEvent, buildItemPlace, buildItemRef, buildRepoEvent } from "../subject";
 import { recordFollowedHints } from "./followed";
 import { GithubNotification } from "./feed-objects";
-import {
-  decodeGithubValue,
-  fetchFeedResponse,
-  fetchListing,
-  truncateRaw,
-  type FeedError,
-} from "./requests";
+import { decodeGithubValue, fetchFeedResponse, type FeedError } from "../github-client";
+import { fetchListing, truncateRaw } from "./requests";
 import { readFeedState } from "./state";
 
 /** The key of this feed's state. */

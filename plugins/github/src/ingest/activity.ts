@@ -13,14 +13,8 @@ import { readReviewVerdict, type ReviewVerdict } from "../github-objects";
 import { findMention, isUserAccount, type GithubIdentity } from "../identity";
 import { buildItemEvent, buildItemPlace, type GithubItem } from "../subject";
 import { IssueEvent, ListedPull, ListedReview, type ListedComment } from "./feed-objects";
-import {
-  decodeGithubValue,
-  fetchFeedResponse,
-  fetchNewestItems,
-  readGithubObject,
-  truncateRaw,
-  type FeedError,
-} from "./requests";
+import { decodeGithubValue, fetchFeedResponse, type FeedError } from "../github-client";
+import { fetchNewestItems, readGithubObject, truncateRaw } from "./requests";
 import { buildTeamName } from "./teams";
 
 /** What the activity emitters need besides the item: where events go, and who the user is. */

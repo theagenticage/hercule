@@ -4,11 +4,11 @@
  * (`ingest/entities.ts`) and the Add button's lookup (`entity-lookup.ts`)
  * share it, so a thing reads the same whichever way it was found.
  *
- * - The lookup reads a few named things in one request (`readTargets`) and
- *   searches with every field (`readSearchPage`).
+ * - The lookup searches with every field (`readSearchPage`).
  * - The feed lists what concerns the user with a light search
- *   (`readInventoryPage`), then reads the details of named things and of
- *   branches in small batches (`readTargetsInBatches`,
+ *   (`readInventoryPage`).
+ * - Both read the details of named things and of branches in small batches
+ *   (`readTargetsInBatches`, `readEntitiesByRef`,
  *   `readPullRequestsByBranch`). GitHub gives up on a GraphQL query that
  *   runs longer than about ten seconds and answers 502 or 504, and a query
  *   of many pull requests with their check results can run that long. So
@@ -31,14 +31,12 @@ import {
   type TrackedBranch,
 } from "@hercule/plugin-host";
 import { ISSUE_KIND, PULL_REQUEST_KIND, REPOSITORY_KIND } from "./entity-kinds";
-import { describeRequestId } from "./api";
 import {
   decodeGithubValue,
   fetchGraphql,
-  isGatewayFailure,
-  type GithubHttpError,
-  type GraphqlError,
-} from "./ingest/requests";
+  fallBackOnGatewayFailure,
+  type FeedError,
+} from "./github-client";
 import {
   buildItemRef,
   buildRepoRef,
@@ -412,14 +410,14 @@ const summarizeLabels = (names: ReadonlyArray<string>): string | null => {
  *   The user missing from a cut list may be the sixth, so nothing is claimed.
  */
 const decideIssueOwnership = (
-  node: IssueNode,
   assignees: ReadonlyArray<string>,
+  assigneeCount: number,
   viewerLogin: string,
   concerns: ReadonlyArray<EntityConcern>,
 ): boolean | undefined => {
   if (concerns.includes("assigned")) return true;
   if (assignees.some((login) => isViewer(login, viewerLogin))) return true;
-  return node.assignees.totalCount > assignees.length ? undefined : false;
+  return assigneeCount > assignees.length ? undefined : false;
 };
 
 /** Builds the observation of an issue, as `buildPullRequestObservation` builds a pull request's. */
@@ -434,7 +432,12 @@ const buildIssueObservation = (
     account === null ? [] : [account.login],
   );
   const labels = (node.labels.nodes ?? []).flatMap((label) => (label === null ? [] : [label.name]));
-  const ownedByYou = decideIssueOwnership(node, assignees, viewerLogin, concerns);
+  const ownedByYou = decideIssueOwnership(
+    assignees,
+    node.assignees.totalCount,
+    viewerLogin,
+    concerns,
+  );
   return {
     kind: ISSUE_KIND,
     ref: buildItemRef({ repo, kind: "issue", number: node.number }),
@@ -458,32 +461,52 @@ const buildIssueObservation = (
 };
 
 /**
- * Builds what an inventory sends for an item it lists again without reading
- * it (`RetainedEntity`): its ref, the concerns, and whether it is the user's
- * own, decided from the details read before as `buildItemObservation` does.
+ * Who owns a pull request or an issue, as a read found it: all a retained
+ * item needs of its details (`buildRetainedItem`).
+ */
+export type ItemOwners =
+  | { readonly kind: "pr"; readonly author: string | undefined }
+  | {
+      readonly kind: "issue";
+      /** The first few assignees, as the read lists them. */
+      readonly assignees: ReadonlyArray<string>;
+      readonly assigneeCount: number;
+    };
+
+/** Returns who owns a pull request or an issue a read found. */
+export const readItemOwners = (node: ItemNode): ItemOwners =>
+  node.__typename === "PullRequest"
+    ? { kind: "pr", author: node.author?.login }
+    : {
+        kind: "issue",
+        assignees: (node.assignees.nodes ?? []).flatMap((account) =>
+          account === null ? [] : [account.login],
+        ),
+        assigneeCount: node.assignees.totalCount,
+      };
+
+/**
+ * Builds what an inventory sends for the item `ref` when it lists it again
+ * without reading it (`RetainedEntity`): its ref, the concerns, and whether
+ * it is the user's own, decided from who owned it when it was read last, as
+ * `buildItemObservation` decides it.
  */
 export const buildRetainedItem = (
-  node: ItemNode,
+  ref: string,
+  owners: ItemOwners,
   viewerLogin: string,
   concerns: ReadonlyArray<EntityConcern>,
 ): RetainedEntity => {
-  const repo = node.repository.nameWithOwner.toLowerCase();
-  if (node.__typename === "PullRequest") {
-    return {
-      ref: buildItemRef({ repo, kind: "pr", number: node.number }),
-      concerns,
-      ownedByYou: isViewer(node.author?.login, viewerLogin),
-    };
+  if (owners.kind === "pr") {
+    return { ref, concerns, ownedByYou: isViewer(owners.author, viewerLogin) };
   }
-  const assignees = (node.assignees.nodes ?? []).flatMap((account) =>
-    account === null ? [] : [account.login],
-  );
-  const ownedByYou = decideIssueOwnership(node, assignees, viewerLogin, concerns);
-  return {
-    ref: buildItemRef({ repo, kind: "issue", number: node.number }),
+  const ownedByYou = decideIssueOwnership(
+    owners.assignees,
+    owners.assigneeCount,
+    viewerLogin,
     concerns,
-    ...(ownedByYou === undefined ? {} : { ownedByYou }),
-  };
+  );
+  return { ref, concerns, ...(ownedByYou === undefined ? {} : { ownedByYou }) };
 };
 
 /** Builds the observation of a pull request or an issue, as its kind does. */
@@ -523,10 +546,6 @@ const chunk = <T>(items: ReadonlyArray<T>, size: number): Array<ReadonlyArray<T>
     items.slice(index * size, index * size + size),
   );
 
-/** Returns how a log line names a gateway failure, such as `status 502 (request id 0400:1A2B)`. */
-const describeGatewayFailure = (error: GithubHttpError): string =>
-  `status ${String(error.status)}${describeRequestId(error.requestId)}`;
-
 /**
  * Reads one batch with `read`. When GitHub's gateway gives up on it (502,
  * 503 or 504) and the batch holds pull requests, reads it once more without
@@ -537,15 +556,15 @@ const describeGatewayFailure = (error: GithubHttpError): string =>
  * `what` names the batch in the warning.
  */
 const readWithChecksFallback = <A>(
-  read: (withoutChecks: boolean) => Effect.Effect<A, GraphqlError, HttpClient.HttpClient>,
+  read: (withoutChecks: boolean) => Effect.Effect<A, FeedError, HttpClient.HttpClient>,
   hasChecks: boolean,
   what: string,
-): Effect.Effect<A, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<A, FeedError, HttpClient.HttpClient> =>
   hasChecks
-    ? Effect.catchIf(read(false), isGatewayFailure, (error) =>
+    ? fallBackOnGatewayFailure(read(false), (detail) =>
         Effect.andThen(
           Effect.logWarning(
-            `GitHub's gateway failed to read ${what} (${describeGatewayFailure(error)}), so it is read again without the check results of its pull requests.`,
+            `GitHub's gateway failed to read ${what} (${detail}), so it is read again without the check results of its pull requests.`,
           ),
           read(true),
         ),
@@ -617,7 +636,7 @@ const buildSelection = (target: ReadTarget, index: number): string => {
 const decodeTargetAnswer = (
   target: ReadTarget,
   value: unknown,
-): Effect.Effect<FoundTarget | null, GraphqlError> => {
+): Effect.Effect<FoundTarget | null, FeedError> => {
   if (target.kind === "repo") {
     return Effect.map(
       decodeGithubValue(Schema.NullOr(RepositoryNode), value, "a repository"),
@@ -632,7 +651,7 @@ const decodeTargetAnswer = (
       value,
       "an item",
     ),
-    (answer): Effect.Effect<FoundTarget | null, GraphqlError> => {
+    (answer): Effect.Effect<FoundTarget | null, FeedError> => {
       if (answer === null) return Effect.succeed(null);
       const node = answer[field];
       if (node === undefined) {
@@ -653,7 +672,7 @@ const decodeTargetAnswer = (
 const readTargetBatch = (
   token: string,
   targets: ReadonlyArray<ReadTarget>,
-): Effect.Effect<ReadonlyArray<TargetAnswer>, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<ReadonlyArray<TargetAnswer>, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     if (targets.length === 0) return [];
 
@@ -710,28 +729,6 @@ export const buildFoundObservation = (
     ? buildRepositoryObservation(found.repository)
     : buildItemObservation(found.item, viewerLogin, concerns);
 
-/**
- * Reads `targets` in one GraphQL request with one alias per target, and
- * returns one entry per target, in order: its observation, or undefined when
- * GitHub answers `null` (deleted, or not visible to the token). GitHub says
- * the same for both, so the callers decide what undefined means. Sends no
- * request for no targets. Fails as `fetchGraphql` fails. Meant for the few
- * things a lookup names; the feed reads with `readTargetsInBatches`.
- */
-export const readTargets = (
-  token: string,
-  targets: ReadonlyArray<ReadTarget>,
-): Effect.Effect<
-  ReadonlyArray<EntityObservation | undefined>,
-  GraphqlError,
-  HttpClient.HttpClient
-> =>
-  Effect.map(readTargetBatch(token, targets), (answers) =>
-    answers.map(({ found, viewerLogin }) =>
-      found === null ? undefined : buildFoundObservation(found, viewerLogin, []),
-    ),
-  );
-
 /** The most targets one request of `readTargetsInBatches` reads. */
 export const MAX_TARGET_BATCH = 10;
 
@@ -748,7 +745,7 @@ const mayBePullRequest = (target: ReadTarget): boolean =>
 export const readTargetsInBatches = (
   token: string,
   targets: ReadonlyArray<ReadTarget>,
-): Effect.Effect<ReadonlyArray<TargetAnswer>, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<ReadonlyArray<TargetAnswer>, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const answers: Array<TargetAnswer> = [];
     for (const batch of chunk(targets, MAX_TARGET_BATCH)) {
@@ -779,6 +776,15 @@ export const parseRefTarget = (ref: string): ReadTarget | undefined => {
   return repo === undefined ? undefined : { kind: "repo", repo };
 };
 
+/** What `readEntitiesByRef` read. */
+export interface EntitiesByRef {
+  readonly observations: ReadonlyArray<EntityObservation>;
+  /** The pull requests and issues read, by the ref asked for, for a caller that keeps details. */
+  readonly items: ReadonlyMap<string, ItemNode>;
+  /** The refs this plugin cannot read, and those GitHub answered with `null`, in order. */
+  readonly missing: ReadonlyArray<string>;
+}
+
 /**
  * Reads the pull requests, issues and repositories that `refs` name, in
  * batches (`readTargetsInBatches`, so a batch GitHub's gateway gives up on is
@@ -789,14 +795,7 @@ export const parseRefTarget = (ref: string): ReadTarget | undefined => {
 export const readEntitiesByRef = (
   token: string,
   refs: ReadonlyArray<string>,
-): Effect.Effect<
-  {
-    readonly observations: ReadonlyArray<EntityObservation>;
-    readonly missing: ReadonlyArray<string>;
-  },
-  GraphqlError,
-  HttpClient.HttpClient
-> =>
+): Effect.Effect<EntitiesByRef, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const readable = refs.flatMap((ref) => {
       const target = parseRefTarget(ref);
@@ -806,13 +805,17 @@ export const readEntitiesByRef = (
       token,
       readable.map(({ target }) => target),
     );
-    const observations = answers.flatMap(({ found, viewerLogin }) =>
-      found === null ? [] : [buildFoundObservation(found, viewerLogin, [])],
-    );
-    const answered = new Set(
-      readable.filter((_, index) => answers[index]?.found !== null).map(({ ref }) => ref),
-    );
-    return { observations, missing: refs.filter((ref) => !answered.has(ref)) };
+    const observations: Array<EntityObservation> = [];
+    const items = new Map<string, ItemNode>();
+    const answered = new Set<string>();
+    for (const [index, { found, viewerLogin }] of answers.entries()) {
+      if (found === null) continue;
+      const { ref } = readable[index]!;
+      answered.add(ref);
+      if (found.kind === "item") items.set(ref, found.item);
+      observations.push(buildFoundObservation(found, viewerLogin, []));
+    }
+    return { observations, items, missing: refs.filter((ref) => !answered.has(ref)) };
   });
 
 // ---------------------------------------------------------------------------
@@ -863,7 +866,7 @@ const readBranchBatch = (
   token: string,
   branches: ReadonlyArray<ReadableBranch>,
   withoutChecks: boolean,
-): Effect.Effect<ReadonlyArray<BranchPullRequest>, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<ReadonlyArray<BranchPullRequest>, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const declarations: Array<string> = [];
     const variables: Record<string, string> = {};
@@ -926,7 +929,7 @@ ${buildFragments({ pullRequest: !withoutChecks, pullRequestWithoutChecks: withou
 export const readPullRequestsByBranch = (
   token: string,
   branches: ReadonlyArray<TrackedBranch>,
-): Effect.Effect<ReadonlyArray<BranchPullRequest>, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<ReadonlyArray<BranchPullRequest>, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const readable = branches.flatMap((branch) => {
       const repository = parseGithubRemote(branch.remote);
@@ -995,7 +998,7 @@ export type SearchPage = Schema.Schema.Type<typeof SearchPage>;
 export const readSearchPage = (
   token: string,
   search: { readonly query: string; readonly first: number; readonly after: string | null },
-): Effect.Effect<SearchPage, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<SearchPage, FeedError, HttpClient.HttpClient> =>
   Effect.flatMap(fetchGraphql(token, SEARCH_QUERY, search), (data) =>
     decodeGithubValue(SearchPage, data, "a page of search results"),
   );
@@ -1051,7 +1054,7 @@ export type InventoryPage = Schema.Schema.Type<typeof InventoryPage>;
 export const readInventoryPage = (
   token: string,
   search: { readonly query: string; readonly first: number; readonly after: string | null },
-): Effect.Effect<InventoryPage, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<InventoryPage, FeedError, HttpClient.HttpClient> =>
   Effect.flatMap(fetchGraphql(token, INVENTORY_SEARCH_QUERY, search), (data) =>
     decodeGithubValue(InventoryPage, data, "a page of search results"),
   );

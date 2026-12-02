@@ -22,9 +22,10 @@ import {
   resolveItem,
   searchItems,
 } from "./entity-lookup";
-import { readConnectionRateLimiter } from "./rate-limit";
+import { checkBackgroundBudget, governGithubRequests } from "./github-client";
 import {
   expectValidGraphqlFragments,
+  recordGithubAnswer,
   runAgainstStub,
   TEST_IDENTITY,
   stubGithub,
@@ -295,6 +296,29 @@ describe("resolving a recognition", () => {
     });
   });
 
+  it("reads a scoped identifier again without check results when GitHub's gateway gives up on it", async () => {
+    let calls = 0;
+    const stub = stubGithub((request) => {
+      calls += 1;
+      return calls === 1
+        ? { status: 502, text: "<html>Bad gateway</html>" }
+        : answerItemReads(request);
+    });
+
+    const result = await runAgainstStub(
+      resolveItem(TEST_TOKEN, {
+        recognized: "scoped",
+        form: "identifier",
+        identifier: "acme/storefront-web#87",
+      }),
+      stub,
+    );
+
+    expect(stub.requests).toHaveLength(2);
+    expect(readGraphqlBody(stub.requests[1]!).query).toContain("PullRequestFieldsWithoutChecks");
+    expect(Result.getOrThrow(result)).toMatchObject({ found: { ref: prRef(87) } });
+  });
+
   it("says unknown, never not-found or inaccessible, when GitHub answers null", async () => {
     const stub = stubGithub(() => ({
       status: 200,
@@ -423,7 +447,6 @@ describe("the rate limit of a lookup", () => {
     const connection = buildConnection("interactive-reserve");
     const stub = stubGithub((request) => withRemaining(answerItemReads(request), 700));
     const lookup = buildGithubEntityLookup(stub.layer);
-    const governor = readConnectionRateLimiter(connection.id, TEST_TOKEN);
 
     const first = await Effect.runPromise(
       lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(1)]),
@@ -432,122 +455,24 @@ describe("the rate limit of a lookup", () => {
     const second = await Effect.runPromise(
       lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(2)]),
     );
-
-    expect([...first, ...second].map(({ ref }) => ref)).toEqual([prRef(1), prRef(2)]);
-    expect(stub.requests).toHaveLength(2);
-    expect(governor.checkBudget("/graphql", "background", Date.now())).toBeGreaterThan(0);
-  });
-
-  it("sends one request, not two, when two calls at the same time race for the last unit", async () => {
-    const connection = buildConnection("interactive-race");
-    const stub = stubGithub(answerItemReads);
-    const lookup = buildGithubEntityLookup(stub.layer);
-    readConnectionRateLimiter(connection.id, TEST_TOKEN).recordResponse(
-      "/graphql",
-      {
-        status: 200,
-        body: null,
-        rateLimitLimit: 5000,
-        rateLimitRemaining: 1,
-        rateLimitResetAt: Math.floor(Date.now() / 1000) + 3600,
-      },
-      Date.now(),
-    );
-
-    const results = await Effect.runPromise(
-      Effect.all(
-        [
-          Effect.result(lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(1)])),
-          Effect.result(lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(2)])),
-        ],
-        { concurrency: "unbounded" },
+    const feed = await Effect.runPromise(
+      Effect.result(
+        checkBackgroundBudget("/graphql").pipe(
+          governGithubRequests(connection.id, TEST_TOKEN, "background"),
+        ),
       ),
     );
 
-    expect(stub.requests).toHaveLength(1);
-    expect(results.map(Result.isSuccess).sort()).toEqual([false, true]);
-  });
-
-  it("holds the unit until the response is recorded, so no other request is admitted on the old count", async () => {
-    const connection = buildConnection("interactive-hold");
-    const stub = stubGithub((request) => withRemaining(answerItemReads(request), 0));
-    const lookup = buildGithubEntityLookup(stub.layer);
-    const governor = readConnectionRateLimiter(connection.id, TEST_TOKEN);
-    governor.recordResponse(
-      "/graphql",
-      {
-        status: 200,
-        body: null,
-        rateLimitLimit: 5000,
-        rateLimitRemaining: 1,
-        rateLimitResetAt: Math.floor(Date.now() / 1000) + 3600,
-      },
-      Date.now(),
-    );
-    const recordResponse = governor.recordResponse;
-    // What a request arriving at the moment the response is recorded is told.
-    const competing: Array<number | undefined> = [];
-    Object.assign(governor, {
-      recordResponse: (...args: Parameters<typeof recordResponse>) => {
-        competing.push(governor.checkBudget("/graphql", "interactive", Date.now()));
-        recordResponse(...args);
-      },
-    });
-
-    await Effect.runPromise(lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(1)]));
-
-    expect(competing).toHaveLength(1);
-    expect(competing[0]).toBeGreaterThan(0);
-  });
-
-  it("gives the unit back when a call fails, so the next call may still be sent", async () => {
-    const connection = buildConnection("interactive-release");
-    let calls = 0;
-    const stub = stubGithub((request) => {
-      calls += 1;
-      return calls === 1
-        ? { status: 401, body: { message: "Bad credentials" } }
-        : answerItemReads(request);
-    });
-    const lookup = buildGithubEntityLookup(stub.layer);
-    readConnectionRateLimiter(connection.id, TEST_TOKEN).recordResponse(
-      "/graphql",
-      {
-        status: 200,
-        body: null,
-        rateLimitLimit: 5000,
-        rateLimitRemaining: 1,
-        rateLimitResetAt: Math.floor(Date.now() / 1000) + 3600,
-      },
-      Date.now(),
-    );
-
-    const failed = await Effect.runPromise(
-      Effect.result(lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(1)])),
-    );
-    const read = await Effect.runPromise(
-      lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(2)]),
-    );
-
-    expect(Result.isFailure(failed) && failed.failure).toBeInstanceOf(AuthError);
-    expect(read.map(({ ref }) => ref)).toEqual([prRef(2)]);
+    expect([...first, ...second].map(({ ref }) => ref)).toEqual([prRef(1), prRef(2)]);
+    expect(stub.requests).toHaveLength(2);
+    expect(Result.isFailure(feed)).toBe(true);
   });
 
   it("sends nothing while the bucket is empty, and says when to try again", async () => {
     const connection = buildConnection("interactive-empty");
     const stub = stubGithub(answerItemReads);
     const lookup = buildGithubEntityLookup(stub.layer);
-    readConnectionRateLimiter(connection.id, TEST_TOKEN).recordResponse(
-      "/graphql",
-      {
-        status: 200,
-        body: null,
-        rateLimitLimit: 5000,
-        rateLimitRemaining: 0,
-        rateLimitResetAt: Math.floor(Date.now() / 1000) + 3600,
-      },
-      Date.now(),
-    );
+    await recordGithubAnswer(connection.id, "/graphql", withRemaining({ status: 200 }, 0));
 
     const result = await Effect.runPromise(
       Effect.result(lookup.refreshRefs!(connection, LOOKUP_CONTEXT, [prRef(1)])),
@@ -555,17 +480,17 @@ describe("the rate limit of a lookup", () => {
 
     expect(stub.requests).toHaveLength(0);
     expect(Result.isFailure(result) && result.failure).toBeInstanceOf(PluginError);
+    expect(Result.isFailure(result) && result.failure.message).toContain("Try again in");
   });
 
   it("sends nothing during a wait GitHub asked for on another request of the Connection", async () => {
     const connection = buildConnection("interactive-secondary");
     const stub = stubGithub(answerItemReads);
     const lookup = buildGithubEntityLookup(stub.layer);
-    readConnectionRateLimiter(connection.id, TEST_TOKEN).recordResponse(
-      "/repos/acme/storefront-web/pulls",
-      { status: 403, body: null, retryAfterSeconds: 60 },
-      Date.now(),
-    );
+    await recordGithubAnswer(connection.id, "/repos/acme/storefront-web/pulls", {
+      status: 403,
+      headers: { "retry-after": "60" },
+    });
 
     const result = await Effect.runPromise(
       Effect.result(

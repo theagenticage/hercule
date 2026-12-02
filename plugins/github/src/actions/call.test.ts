@@ -9,7 +9,9 @@ import { Effect, Result } from "effect";
 import { TestClock } from "effect/testing";
 import * as HttpClientError from "effect/http/HttpClientError";
 import type { ActionError } from "@hercule/plugin-host";
+import { checkBackgroundBudget, governGithubRequests } from "../github-client";
 import {
+  recordGithubAnswer,
   runAgainstStub,
   stubAnswer,
   stubGithub,
@@ -256,5 +258,51 @@ describe("how a GitHub failure becomes the step's error", () => {
     );
 
     for (const error of errors) expect(error.message).not.toContain(TEST_TOKEN);
+  });
+});
+
+describe("the rate limit of the step's Connection", () => {
+  it("sends nothing while the Connection waits out a secondary rate limit, and says when to try again", async () => {
+    const context = buildActionContext();
+    const stub = stubAnswer(200, {});
+    await recordGithubAnswer(context.connection!.id, "/notifications", {
+      status: 403,
+      body: { message: "You have exceeded a secondary rate limit" },
+      headers: { "retry-after": "60" },
+    });
+
+    const error = await readFailure(stub, context);
+
+    expect(stub.requests).toEqual([]);
+    expect(error.code).toBe("rate_limited");
+    expect(error.message).toContain("Try again in 60 seconds.");
+  });
+
+  it("spends the share background feeds leave free, and records what is left for the feeds", async () => {
+    const context = buildActionContext();
+    // 700 of 5,000 is below the 15% background work leaves alone.
+    const stub = stubGithub(() => ({
+      status: 404,
+      body: { message: "Not Found" },
+      headers: {
+        "x-ratelimit-limit": "5000",
+        "x-ratelimit-remaining": "700",
+        "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+      },
+    }));
+
+    await readFailure(stub, context);
+    const second = await readFailure(stub, context);
+    const feed = await Effect.runPromise(
+      Effect.result(
+        checkBackgroundBudget("/repos/octocat/hello-world/issues/1347").pipe(
+          governGithubRequests(context.connection!.id, TEST_TOKEN, "background"),
+        ),
+      ),
+    );
+
+    expect(stub.requests).toHaveLength(2);
+    expect(second.code).toBe("not_found");
+    expect(Result.isFailure(feed)).toBe(true);
   });
 });

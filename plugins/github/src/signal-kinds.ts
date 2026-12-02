@@ -42,12 +42,8 @@ import {
 } from "./github-objects";
 import { fetchLatestCheckRuns } from "./ingest/checks";
 import { ListedComment } from "./ingest/feed-objects";
-import {
-  decodeGithubValue,
-  fetchFeedResponse,
-  fetchNewestItems,
-  type FeedError,
-} from "./ingest/requests";
+import { decodeGithubValue, fetchFeedResponse, type FeedError } from "./github-client";
+import { fetchNewestItems } from "./ingest/requests";
 import { buildItemPlace, parseItemRef, type GithubItem } from "./subject";
 import { countJsonBytes, cutText } from "./text";
 

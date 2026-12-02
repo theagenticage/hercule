@@ -12,15 +12,24 @@ import type { ActionContext, ActionError } from "@hercule/plugin-host";
 /** The token every test's Connection holds. */
 export const TEST_TOKEN = "ghp_a-real-looking-token";
 
+/** How many Connections the tests built, so each gets an id of its own. */
+let connectionsBuilt = 0;
+
 /**
  * Builds the context a step passes to an action that acts through a
  * Connection with these credentials. The credentials default to a pasted
- * token.
+ * token. Each context's Connection has an id of its own, and so a rate-limit
+ * governor of its own: what one test's GitHub answered never holds another
+ * test back.
  */
 export const buildActionContext = (
   credentials: Readonly<Record<string, string>> = { pat: TEST_TOKEN },
 ): ActionContext => ({
-  connection: { id: "conn_github", credentials: { ...credentials }, config: {} },
+  connection: {
+    id: `conn_github_${String((connectionsBuilt += 1))}`,
+    credentials: { ...credentials },
+    config: {},
+  },
   run: { runId: "run_1", stepId: "step_1" },
   signal: new AbortController().signal,
 });

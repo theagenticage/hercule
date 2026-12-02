@@ -26,7 +26,7 @@ import {
   pollFollowedItems,
   recordFollowedHints,
 } from "./followed";
-import { GithubRateLimited } from "./requests";
+import { GithubRateLimited } from "../github-client";
 
 const REPO = "acme/webshop";
 const SINCE = "2026-10-11T08:00:00Z";

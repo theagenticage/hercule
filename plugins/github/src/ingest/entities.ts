@@ -34,7 +34,7 @@
  *
  * `../entity-reads.ts` does the reading and builds the observations.
  */
-import { Clock, Effect, Option } from "effect";
+import { Clock, Effect } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import {
   MAX_ENTITY_OBSERVATIONS,
@@ -48,24 +48,24 @@ import { ISSUE_KIND, PULL_REQUEST_KIND, REPOSITORY_KIND } from "../entity-kinds"
 import {
   GITHUB_REMOTE_PREFIX,
   MAX_TARGET_BATCH,
-  buildFoundObservation,
   buildItemObservation,
   buildRepositoryObservation,
   buildRetainedItem,
-  parseRefTarget,
+  readEntitiesByRef,
   readInventoryPage,
+  readItemOwners,
   readPullRequestsByBranch,
   readTargetsInBatches,
   type EntityConcern,
   type IndexedItemNode,
   type InventoryPage,
   type ItemNode,
+  type ItemOwners,
   type ReadTarget,
   type RepositoryNode,
 } from "../entity-reads";
-import { GithubRateLimiter } from "../rate-limit";
 import { buildItemRef } from "../subject";
-import { checkRequestBudget, type GraphqlError } from "./requests";
+import { checkBackgroundBudget, isBucketTight, type FeedError } from "../github-client";
 
 /**
  * How many results one page of the inventory search lists. The search reads
@@ -104,11 +104,17 @@ const TRACKED_BRANCHES_PER_POLL = 10;
 // What the feed keeps between polls
 // ---------------------------------------------------------------------------
 
-/** The details of one pull request or issue that the host took last, and when they were read. */
+/**
+ * What the feed keeps of the details of one pull request or issue that the
+ * host took last: only what tells whether they are still up to date, and
+ * what a retained item needs (`buildRetainedItem`).
+ */
 interface CachedDetail {
-  readonly node: ItemNode;
-  /** In milliseconds since the epoch. */
+  /** The item's last update as the details read it. */
+  readonly updatedAt: string;
+  /** When the details were read, in milliseconds since the epoch. */
   readonly readAt: number;
+  readonly owners: ItemOwners;
 }
 
 /**
@@ -139,8 +145,8 @@ const keepDetails = (
 ): void => {
   for (const [ref, node] of reported) {
     const kept = cache.get(ref);
-    if (kept === undefined ? onlyKnown : isLater(kept.node.updatedAt, node.updatedAt)) continue;
-    cache.set(ref, { node, readAt: now });
+    if (kept === undefined ? onlyKnown : isLater(kept.updatedAt, node.updatedAt)) continue;
+    cache.set(ref, { updatedAt: node.updatedAt, readAt: now, owners: readItemOwners(node) });
   }
 };
 
@@ -188,7 +194,7 @@ interface SearchResult {
 const searchAllPages = (
   token: string,
   qualifier: string,
-): Effect.Effect<SearchResult, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<SearchResult, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const pages: Array<InventoryPage> = [];
     const cursors = new Set<string>();
@@ -251,7 +257,7 @@ interface Inventory {
  */
 const searchInventory = (
   token: string,
-): Effect.Effect<Inventory, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<Inventory, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const found = new Map<string, ListedItem>();
     let viewerLogin = "";
@@ -284,7 +290,7 @@ const searchInventory = (
 
 /** Checks whether the cache holds the details of a listed item as of its listed update time, or later. */
 const isUpToDate = (cached: CachedDetail | undefined, listed: ListedItem): boolean =>
-  cached !== undefined && !isLater(listed.node.updatedAt, cached.node.updatedAt);
+  cached !== undefined && !isLater(listed.node.updatedAt, cached.updatedAt);
 
 /**
  * Chooses the items whose details the poll reads, at most
@@ -341,7 +347,7 @@ interface DetailReads {
  *
  * Reads the changed items first. Then it reads the unchanged pull requests
  * only when the Connection's GraphQL budget is not tight
- * (`GithubRateLimiter.isTight`), checked after the changed items were read,
+ * (`isBucketTight`), checked after the changed items were read,
  * so what is left goes to new and changed items, wanted refs and tracked
  * branches.
  */
@@ -349,7 +355,7 @@ const readDetails = (
   token: string,
   inventory: Inventory,
   cache: EntityDetailCache,
-): Effect.Effect<DetailReads, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<DetailReads, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const { changed, reread } = chooseItemsToRead(
       inventory.items,
@@ -367,8 +373,7 @@ const readDetails = (
         })),
       );
     const changedAnswers = yield* readItems(changed);
-    const limiter = Option.getOrUndefined(yield* Effect.serviceOption(GithubRateLimiter));
-    const tight = limiter?.isTight("graphql", yield* Clock.currentTimeMillis) === true;
+    const tight = yield* isBucketTight("graphql");
     const chosen = tight ? changed : [...changed, ...reread];
     const answers = tight ? changedAnswers : [...changedAnswers, ...(yield* readItems(reread))];
     const fresh = new Map<string, ItemNode>();
@@ -435,7 +440,9 @@ const buildKindReport = (
       observations.push(buildItemObservation(fresh, inventory.viewerLogin, listed.concerns));
       reported.set(listed.ref, fresh);
     } else if (cached !== undefined && isUpToDate(cached, listed)) {
-      retained.push(buildRetainedItem(cached.node, inventory.viewerLogin, listed.concerns));
+      retained.push(
+        buildRetainedItem(listed.ref, cached.owners, inventory.viewerLogin, listed.concerns),
+      );
     } else {
       complete = false;
     }
@@ -464,7 +471,7 @@ const reconcileInventory = (
   token: string,
   entities: IngestEntities,
   cache: EntityDetailCache,
-): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<void, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const inventory = yield* searchInventory(token);
     const reads = yield* readDetails(token, inventory, cache);
@@ -536,39 +543,18 @@ const refreshWantedEntities = (
   token: string,
   entities: IngestEntities,
   cache: EntityDetailCache,
-): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<void, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     // Refs the host hands out count as tried, so none are taken that would not be read.
-    yield* checkRequestBudget("/graphql");
+    yield* checkBackgroundBudget("/graphql");
     const refs: Array<string> = [];
     for (const kind of [PULL_REQUEST_KIND, ISSUE_KIND, REPOSITORY_KIND]) {
       refs.push(...(yield* entities.listWanted(kind, WANTED_REFS_PER_KIND)));
     }
-    const missing: Array<string> = [];
-    const readable: Array<{ readonly ref: string; readonly target: ReadTarget }> = [];
-    for (const ref of refs) {
-      const target = parseRefTarget(ref);
-      if (target === undefined) missing.push(ref);
-      else readable.push({ ref, target });
-    }
-    const answers = yield* readTargetsInBatches(
-      token,
-      readable.map(({ target }) => target),
-    );
+    const { observations, items, missing } = yield* readEntitiesByRef(token, refs);
     const now = yield* Clock.currentTimeMillis;
-    const observations: Array<EntityObservation> = [];
-    const reported = new Map<string, ItemNode>();
-    for (const [index, { found, viewerLogin }] of answers.entries()) {
-      const { ref } = readable[index]!;
-      if (found === null) {
-        missing.push(ref);
-        continue;
-      }
-      if (found.kind === "item") reported.set(ref, found.item);
-      observations.push(buildFoundObservation(found, viewerLogin, []));
-    }
     if (observations.length > 0) yield* entities.refresh(observations);
-    keepDetails(cache, reported, now, true);
+    keepDetails(cache, items, now, true);
     for (const ref of missing) yield* entities.reportMissing(ref, "inaccessible");
   });
 
@@ -582,10 +568,10 @@ const refreshTrackedBranches = (
   token: string,
   entities: IngestEntities,
   cache: EntityDetailCache,
-): Effect.Effect<void, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<void, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     // Branches the host hands out count as tried, so none are taken that would not be read.
-    yield* checkRequestBudget("/graphql");
+    yield* checkBackgroundBudget("/graphql");
     const branches = yield* entities.listTrackedBranches(
       GITHUB_REMOTE_PREFIX,
       TRACKED_BRANCHES_PER_POLL,
@@ -621,7 +607,7 @@ export const pollEntities = (
   token: string,
   entities: IngestEntities,
   cache: EntityDetailCache,
-): Effect.Effect<PollResult, GraphqlError, HttpClient.HttpClient> =>
+): Effect.Effect<PollResult, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     yield* reconcileInventory(token, entities, cache);
     yield* refreshWantedEntities(token, entities, cache);
