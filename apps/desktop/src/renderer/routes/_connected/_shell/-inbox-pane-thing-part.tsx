@@ -165,6 +165,7 @@ export function InboxPaneThingPart({
   return (
     <div className="ib-pane-content" aria-busy={isStale ? "true" : undefined} inert={isStale}>
       <InboxPaneThing
+        externalRef={record.ref}
         title={record.title}
         identifier={record.identifier}
         meta={describePaneMeta(record, {

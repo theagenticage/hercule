@@ -20,7 +20,9 @@ import { closeHistory } from "@tiptap/pm/history";
 import { Fragment, Slice, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import type { SessionSkill } from "@hercule/contract";
-import { filterSessionSkills } from "@hercule/client-core";
+import { filterSessionSkills, type AppLinkKind } from "@hercule/client-core";
+import { isDesktopRoutableAppLink, useOpenAppLink } from "../app-link-navigation";
+import { AppLinkChipNode, buildAppLinkChipExtension } from "./app-link-chip-extension";
 import { isImeKey, isSendKey } from "./send-key";
 import {
   buildSkillChipExtension,
@@ -224,6 +226,19 @@ export function MessageField({
 }): JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
+  const openAppLink = useOpenAppLink();
+  const handleAppLinkClick = useEffectEvent((target: EventTarget | null): boolean => {
+    if (openAppLink === undefined || !(target instanceof Element)) return false;
+    const chip = target.closest<HTMLElement>("[data-app-link-kind][data-app-link-target]");
+    if (chip === null) return false;
+    const kind = chip.dataset.appLinkKind as AppLinkKind | undefined;
+    const linkTarget = chip.dataset.appLinkTarget;
+    if (kind === undefined || linkTarget === undefined || !isDesktopRoutableAppLink(kind)) {
+      return false;
+    }
+    openAppLink({ kind, target: linkTarget });
+    return true;
+  });
   const listId = useId();
   const takesSkills = skills !== undefined;
   const availableSkills = skills?.skills;
@@ -359,7 +374,9 @@ export function MessageField({
         UndoRedo,
         ShiftEnterNewLine,
         SkillChipNode,
+        AppLinkChipNode,
         buildSkillChipExtension(() => readSkillNames()),
+        buildAppLinkChipExtension(),
         // The placeholder shows on the empty document only, and also while
         // the field is read-only, as a textarea's does.
         Placeholder.configure({
@@ -408,6 +425,13 @@ export function MessageField({
         //   `insertText` command inserts the text, as a native edit that
         //   ProseMirror reads back from the page, as it does a typed one.
         handleDOMEvents: {
+          click: (_view, event) => {
+            if (handleAppLinkClick(event.target)) {
+              event.preventDefault();
+              return true;
+            }
+            return false;
+          },
           // These only report. Returning false leaves the events to the editor.
           blur: () => {
             reportBlur();

@@ -200,6 +200,7 @@ function RunPage({ runId }: { readonly runId: string }): JSX.Element {
   return (
     <div className="workflows-page">
       <RunTop
+        runId={runId}
         workflow={crumbWorkflow}
         mark={lead.mark}
         startedAt={startedAt ?? run.createdAt}

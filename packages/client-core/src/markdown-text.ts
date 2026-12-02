@@ -131,6 +131,8 @@ export const extractPlainText = (inlines: ReadonlyArray<MarkdownInline>, breakTe
           return extractPlainText(inline.children, breakText);
         case "break":
           return breakText;
+        case "appLink":
+          return inline.label ?? `hercule://${inline.kind}/${inline.target}`;
         case "skill":
           return `$${inline.name}`;
         case "checkbox":
@@ -147,6 +149,10 @@ export const removeNestedLinks = (inlines: ReadonlyArray<MarkdownInline>): Markd
     switch (inline.type) {
       case "link":
         return removeNestedLinks(inline.children);
+      case "appLink":
+        return [
+          { type: "text", text: inline.label ?? `hercule://${inline.kind}/${inline.target}` },
+        ];
       case "strong":
       case "emphasis":
       case "strikethrough":

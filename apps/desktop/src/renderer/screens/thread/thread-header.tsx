@@ -22,6 +22,7 @@ import { useSessionPresentation } from "../../app/session-presentation";
 import { CheckIcon } from "../../icons/check";
 import { SidebarIcon } from "../../icons/sidebar";
 import { UndoIcon } from "../../icons/undo";
+import { CopyLinkButton } from "../copy-link-button";
 import { useHasSidePane, useSidePaneLayout } from "../subagents/use-side-pane";
 import { ArchivedPill, ThreadMorePill } from "./archive-pills";
 import { MorePill, ProjectCrumb, ThreadTabsPill } from "./header-pills";
@@ -145,6 +146,9 @@ export const ThreadHeader = memo(function ThreadHeader({
         newThread={newThread}
         freeSpace={<TranscriptSyncMarker sessionId={session.id} />}
       />
+      <span className="pill">
+        <CopyLinkButton kind="session" target={session.id} label={row?.title ?? session.title} />
+      </span>
       <SidePaneToggle sessionId={session.id} />
       {archived === undefined ? (
         <>

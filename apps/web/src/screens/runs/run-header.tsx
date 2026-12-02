@@ -14,6 +14,7 @@ import type { Run, Runner } from "@hercule/contract";
 import { WORK_STATE_HUES, WorkStateMark, cn } from "@hercule/ui";
 import { ActorLink, INLINE_LINK } from "../actor-link";
 import { Connectivity } from "../connectivity";
+import { CopyLinkButton } from "../copy-link-button";
 import { FailureText } from "./step-parts";
 
 /** The quiet link style of the breadcrumb back to the run list. */
@@ -120,6 +121,7 @@ export function RunHeader({
           </h1>
         </div>
         <div className="flex min-w-0 items-center justify-end gap-1.5 [&_button]:h-8">
+          <CopyLinkButton kind="run" target={run.id} label={run.plan.name} />
           {children}
         </div>
       </div>

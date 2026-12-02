@@ -31,6 +31,7 @@ import {
 } from "@hercule/client-core";
 import type { SessionSkill } from "@hercule/contract";
 import { CodeBlock } from "./code-block";
+import { AppLinkChip } from "./app-link-chip";
 import { HoverableSkillChip } from "./skill-chip";
 
 /** What drawing a message needs besides the tree. */
@@ -112,6 +113,10 @@ function drawInline(
   switch (inline.type) {
     case "text":
       return inline.text;
+    case "appLink":
+      return (
+        <AppLinkChip key={key} kind={inline.kind} target={inline.target} label={inline.label} />
+      );
     case "skill":
       return (
         <HoverableSkillChip

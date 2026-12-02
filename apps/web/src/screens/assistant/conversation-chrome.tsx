@@ -1,6 +1,7 @@
 import type { JSX } from "react";
 import type { AssistantPresence } from "@hercule/client-core";
 import { cn } from "@hercule/ui";
+import { CopyLinkButton } from "../copy-link-button";
 import { HeaderRow } from "../header-row";
 import { PresenceDot } from "./presence-dot";
 
@@ -21,15 +22,22 @@ const WORD_CLASSES: Readonly<Record<AssistantPresence, string>> = {
  * The crumb is plain text: there is no list of assistants to go back to yet.
  */
 export function ConversationChrome({
+  assistantId,
   name,
   presence,
 }: {
+  readonly assistantId?: string | undefined;
   readonly name: string;
   readonly presence: AssistantPresence | null;
 }): JSX.Element {
   return (
     <HeaderRow
       crumb="Assistants"
+      actions={
+        assistantId === undefined ? undefined : (
+          <CopyLinkButton kind="assistant" target={assistantId} label={name} />
+        )
+      }
       title={
         <>
           <span title={name} className="min-w-0 truncate">

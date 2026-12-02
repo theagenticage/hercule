@@ -6,6 +6,19 @@
  * error classes below.
  */
 export { joinNamesWithOr } from "./join-names";
+export {
+  APP_LINK_KINDS,
+  APP_LINK_URI_PREFIX,
+  describeAppLinkFallback,
+  describeAppLinkKind,
+  findAppLinks,
+  formatAppLink,
+  formatAppLinkUri,
+  parseAppLinkUri,
+  type AppLink,
+  type AppLinkKind,
+  type AppLinkMatch,
+} from "./app-link";
 export { startAttentionReports } from "./entity-attention";
 export { describeActor, readActorSessionId, type ActorReading } from "./actor-display";
 export { decideConversationActivity, type ConversationActivity } from "./assistants/activity";

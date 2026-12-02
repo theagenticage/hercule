@@ -137,7 +137,11 @@ export function ConversationScreen({
 
   return (
     <div className="flex flex-1 flex-col">
-      <ConversationChrome name={assistant.name} presence={decideAssistantPresence(current)} />
+      <ConversationChrome
+        assistantId={assistantId}
+        name={assistant.name}
+        presence={decideAssistantPresence(current)}
+      />
       <ContentColumn className="gap-5">
         {/* The messages take the height the composer leaves, so the empty
             hint is centred in that space, not in the whole column. Their

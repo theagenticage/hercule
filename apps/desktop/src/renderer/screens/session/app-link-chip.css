@@ -1,0 +1,46 @@
+/* The internal link chip: in the composer's editor and in rendered Markdown
+   (sent messages, agent replies, assistant conversations, discussions, wiki).
+   Matches `.skill-chip`'s inline pill geometry so a line with a chip keeps
+   the same height as a line without one. */
+
+.app-link-chip {
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  color: var(--ink);
+  font: inherit;
+  font-weight: var(--w-medium);
+  white-space: nowrap;
+  overflow-wrap: normal;
+  user-select: none;
+}
+
+.app-link-chip > .ic {
+  width: 1em;
+  height: 1em;
+  margin-inline-end: var(--s-1);
+  color: var(--muted);
+  vertical-align: -0.17em;
+}
+
+.app-link-chip[data-placement="message"] {
+  background: var(--press);
+}
+
+.app-link-chip--interactive {
+  cursor: pointer;
+}
+
+.app-link-chip--interactive:hover {
+  background: color-mix(in oklab, var(--ink) 12%, transparent);
+}
+
+.app-link-chip--interactive:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+
+.app-link-chip.ProseMirror-selectednode {
+  outline: 2px solid var(--focus);
+}

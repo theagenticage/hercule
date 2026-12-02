@@ -20,6 +20,7 @@
  */
 
 import { Marked, type MarkedExtension, type MarkedToken, type Token, type Tokens } from "marked";
+import { parseAppLinkUri, splitBareAppLinks } from "./app-link";
 import { buildBlocksFromPieces, buildInlinesFromPieces, type HtmlPiece } from "./markdown-html";
 import {
   decodeCharacterReferences,
@@ -445,12 +446,17 @@ const mapInline = (token: Token, context: MappingContext): MarkdownInline[] => {
       return [{ type: "checkbox", checked: known.checked }];
     case "link": {
       // The address and text of an autolink or a bare URL are literal: no character references.
-      const href = normalizeAddress(
-        known.autolink ? known.href : decodeCharacterReferences(known.href),
-      );
+      const decodedHref = known.autolink ? known.href : decodeCharacterReferences(known.href);
       const children: MarkdownInline[] = known.autolink
         ? [{ type: "text", text: known.text }]
         : mapInlines(known.tokens, context);
+      const appLink = parseAppLinkUri(decodedHref);
+      if (appLink !== undefined) {
+        const plain = known.autolink ? "" : extractPlainText(children).trim();
+        const label = plain === "" || plain === decodedHref ? undefined : plain;
+        return [{ type: "appLink", kind: appLink.kind, target: appLink.target, label }];
+      }
+      const href = normalizeAddress(decodedHref);
       // A link holds no link: the one around an HTML link in the text wins.
       return isSafeAddress(href)
         ? [
@@ -667,6 +673,7 @@ const appendBackReference = (
 const mergeAdjacentTexts = (
   inlines: ReadonlyArray<MarkdownInline>,
   skillNames?: ReadonlySet<string>,
+  insideLink = false,
 ): MarkdownInline[] => {
   const merged: MarkdownInline[] = [];
   let run: string[] = [];
@@ -674,8 +681,15 @@ const mergeAdjacentTexts = (
   const endRun = () => {
     if (run.length > 0) {
       const text = run.join("");
-      if (names === undefined) merged.push({ type: "text", text });
-      else merged.push(...splitMarkedSkillReferences(text, names));
+      const pieces = insideLink ? [{ type: "text" as const, text }] : splitBareAppLinks(text);
+      if (names === undefined) {
+        merged.push(...pieces);
+      } else {
+        for (const piece of pieces) {
+          if (piece.type === "text") merged.push(...splitMarkedSkillReferences(piece.text, names));
+          else merged.push(piece);
+        }
+      }
     }
     run = [];
   };
@@ -688,11 +702,14 @@ const mergeAdjacentTexts = (
       case "emphasis":
       case "strikethrough":
         endRun();
-        merged.push({ ...inline, children: mergeAdjacentTexts(inline.children, skillNames) });
+        merged.push({
+          ...inline,
+          children: mergeAdjacentTexts(inline.children, skillNames, insideLink),
+        });
         break;
       case "link":
         endRun();
-        merged.push({ ...inline, children: mergeAdjacentTexts(inline.children) });
+        merged.push({ ...inline, children: mergeAdjacentTexts(inline.children, undefined, true) });
         break;
       default:
         endRun();

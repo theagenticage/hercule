@@ -31,6 +31,7 @@ import { useDurationText } from "../../app/age-clock";
 import { BoltIcon } from "../../icons/bolt";
 import { ClockIcon } from "../../icons/clock";
 import { Mark } from "../../marks";
+import { CopyLinkButton } from "../copy-link-button";
 import { useStartTime } from "./list-time";
 import { WorkflowCrumb, WorkflowsCrumb } from "./run-crumbs";
 import { ViewSwitch, type ViewChoice } from "../view-switch";
@@ -64,12 +65,14 @@ export interface RunAction {
  * no link. `actions` follow in a pill of their own at the far end.
  */
 export function RunTop({
+  runId,
   workflow,
   mark,
   startedAt,
   timezone,
   actions,
 }: {
+  readonly runId?: string | undefined;
   readonly workflow: RunCrumbWorkflow;
   readonly mark: RunMarkState;
   readonly startedAt: string;
@@ -88,6 +91,15 @@ export function RunTop({
         </span>
       </nav>
       <span className="spacer" />
+      {runId === undefined ? null : (
+        <span className="pill">
+          <CopyLinkButton
+            kind="run"
+            target={runId}
+            label={`${workflow.kind === "saved" ? workflow.name : "Run"} · ${startedText}`}
+          />
+        </span>
+      )}
       <span className="pill">
         {actions.map((action) => (
           <button key={action.label} type="button" className="pill-btn" onClick={action.onPress}>

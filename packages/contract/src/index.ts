@@ -15,6 +15,7 @@ export {
   canonicalizeRemote,
   ContextCompactionDetail,
   DISK_USAGE_CAPABILITY,
+  findMarkdownCodeRanges,
   findSkillReferences,
   ImageGenerationDetail,
   isSkillNameCharacter,
@@ -26,6 +27,7 @@ export {
   TodoStep,
   UnknownItemDetail,
   WaitDetail,
+  type MarkdownCodeRange,
   type SkillReference,
 } from "@hercule/protocol";
 
