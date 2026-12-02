@@ -11,7 +11,7 @@ import {
   fetchOwnOpenPullRequests,
   fetchOpenPullRequestsAskingForUserReview,
 } from "./pull-searches";
-import { GithubRateLimited } from "./requests";
+import { GithubRateLimited } from "../github-client";
 
 const SEARCHES = [
   { search: fetchOwnOpenPullRequests, qualifier: "author:@me" },

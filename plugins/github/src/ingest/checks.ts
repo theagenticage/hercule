@@ -62,14 +62,8 @@ import {
 import { computeDigest } from "./digest";
 import { ListedPull } from "./feed-objects";
 import { fetchOwnOpenPullRequests } from "./pull-searches";
-import {
-  convertHttpError,
-  decodeGithubValue,
-  fetchGraphql,
-  fetchListing,
-  truncateRaw,
-  type FeedError,
-} from "./requests";
+import { decodeGithubValue, fetchGraphql, type FeedError } from "../github-client";
+import { fetchListing, truncateRaw } from "./requests";
 import { pollWatchedRepos, readFeedState, type RepoPoll } from "./state";
 
 /** What the feed keeps of one open pull request, to reuse when the listing answers 304. */
@@ -283,8 +277,11 @@ const fetchCommitRollups = (
       const variables = Object.fromEntries(
         batch.map((sha, index) => [`s${String(index)}`, sha] as const),
       );
-      const data = yield* convertHttpError(
-        fetchGraphql(token, query, { owner, name, ...variables }, { tolerateMissing: true }),
+      const data = yield* fetchGraphql(
+        token,
+        query,
+        { owner, name, ...variables },
+        { tolerateMissing: true },
       );
       const answer = yield* decodeGithubValue(
         Schema.Struct({ repository: Schema.NullOr(Schema.Record(Schema.String, CommitNode)) }),
@@ -632,10 +629,15 @@ const fetchOwnPullRequestRollups = (
         ];
       }),
     );
-    const data = yield* convertHttpError(
-      fetchGraphql(token, `query (${declarations}) {\n${fields}\n}`, variables, {
+    const data = yield* fetchGraphql(
+      token,
+      `query (${declarations}) {
+${fields}
+}`,
+      variables,
+      {
         tolerateMissing: true,
-      }),
+      },
     );
     const answer = yield* decodeGithubValue(
       Schema.Record(Schema.String, OwnPullRequestNode),

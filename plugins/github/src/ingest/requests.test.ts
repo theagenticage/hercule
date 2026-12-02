@@ -1,107 +1,19 @@
 /**
- * Tests how a feed's call fails on an error status, `fetchNewestItems`,
- * which reads a listing GitHub sorts oldest first from its last page
- * backwards, and `truncateRaw`, which keeps an event's `raw` within what the
- * host accepts.
+ * Tests how the feeds read GitHub's listings: how a failed next page is
+ * named, `fetchNewestItems`, which reads a listing GitHub sorts oldest first
+ * from its last page backwards, and `truncateRaw`, which keeps an event's
+ * `raw` within what the host accepts.
  */
 import { describe, expect, it } from "vitest";
-import { Clock, Effect, Exit, Fiber, Result } from "effect";
-import type * as HttpClient from "effect/http/HttpClient";
+import { Result } from "effect";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { TEST_TOKEN } from "../actions/testing";
 import { readStubRequestTarget, runAgainstStub, stubGithub, type StubResponse } from "../testing";
-import { MAX_EMITTED_FIELD_BYTES, PluginError } from "@hercule/plugin-host";
-import { GithubRateLimiter, makeGithubRateLimiter } from "../rate-limit";
+import { MAX_EMITTED_FIELD_BYTES } from "@hercule/plugin-host";
 import { countJsonBytes } from "../text";
-import {
-  fetchFeedResponse,
-  fetchGraphql,
-  fetchListing,
-  fetchNewestItems,
-  GithubHttpError,
-  GithubRateLimited,
-  truncateRaw,
-} from "./requests";
+import { fetchListing, fetchNewestItems, truncateRaw } from "./requests";
 
-/** The page GitHub's gateway sends when a request took too long. Invented, but the same shape. */
-const GATEWAY_PAGE = "<html><body><h1>504 Gateway Time-out</h1></body></html>";
-
-describe("a call that GitHub answers with an error status", () => {
-  const gatewayTimeout: StubResponse = {
-    status: 504,
-    text: GATEWAY_PAGE,
-    headers: { "x-github-request-id": "0400:1A2B:3C4D" },
-  };
-
-  it("fails a GraphQL query with a GithubHttpError holding the status and request id", async () => {
-    const result = await runAgainstStub(
-      fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}),
-      stubGithub(() => gatewayTimeout),
-    );
-
-    if (!Result.isFailure(result)) throw new Error("the query was expected to fail");
-    expect(result.failure).toBeInstanceOf(GithubHttpError);
-    expect(result.failure).toMatchObject({
-      status: 504,
-      method: "POST",
-      path: "/graphql",
-      requestId: "0400:1A2B:3C4D",
-      message: "GitHub returned status 504 for POST /graphql (request id 0400:1A2B:3C4D)",
-    });
-  });
-
-  it.each([502, 503, 504])(
-    "fails with GithubRateLimited when a %s says how long to wait",
-    async (status) => {
-      const result = await runAgainstStub(
-        fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}),
-        stubGithub(() => ({ ...gatewayTimeout, status, headers: { "retry-after": "90" } })),
-      );
-
-      expect(result).toEqual(Result.fail(new GithubRateLimited({ retryAfterSeconds: 90 })));
-    },
-  );
-
-  it("pauses the Connection's other requests when a GraphQL 200 says RATE_LIMITED with requests left", async () => {
-    const limiter = makeGithubRateLimiter();
-    const stub = stubGithub(() => ({
-      status: 200,
-      body: { data: null, errors: [{ type: "RATE_LIMITED", message: "slow down" }] },
-      headers: {
-        "retry-after": "120",
-        "x-ratelimit-limit": "5000",
-        "x-ratelimit-remaining": "4000",
-        "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
-      },
-    }));
-    const governed = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
-      runAgainstStub(effect.pipe(Effect.provideService(GithubRateLimiter, limiter)), stub);
-
-    const query = await governed(fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}));
-    const notifications = await governed(
-      fetchFeedResponse({ method: "GET", path: "/notifications", token: TEST_TOKEN }),
-    );
-
-    expect(query).toEqual(Result.fail(new GithubRateLimited({ retryAfterSeconds: 120 })));
-    expect(Result.isFailure(notifications) && notifications.failure).toBeInstanceOf(
-      GithubRateLimited,
-    );
-    expect(stub.requests).toHaveLength(1);
-  });
-
-  it("fails a REST call with a PluginError holding the same message", async () => {
-    const result = await runAgainstStub(
-      fetchFeedResponse({ method: "GET", path: "/notifications", token: TEST_TOKEN }),
-      stubGithub(() => gatewayTimeout),
-    );
-
-    if (!Result.isFailure(result)) throw new Error("the call was expected to fail");
-    expect(result.failure).toBeInstanceOf(PluginError);
-    expect(result.failure.message).toBe(
-      "GitHub returned status 504 for GET /notifications (request id 0400:1A2B:3C4D)",
-    );
-  });
-
+describe("a listing whose next page fails", () => {
   it("names a next page by its path, without the cursor in its query", async () => {
     const result = await runAgainstStub(
       fetchListing({ method: "GET", path: "/notifications", token: TEST_TOKEN }, 2),
@@ -268,61 +180,5 @@ describe("truncateRaw", () => {
 
     expect(countJsonBytes(raw)).toBeLessThanOrEqual(MAX_EMITTED_FIELD_BYTES);
     expect(Object.keys(raw)).toEqual(["omitted"]);
-  });
-});
-
-describe("a request interrupted once its response has arrived", () => {
-  it("still records what the response said before it gives its slot back", async () => {
-    const resetAt = Math.floor(Date.now() / 1000) + 3600;
-    const stub = stubGithub(() => ({
-      status: 200,
-      body: { data: { viewer: { login: "octocat" } } },
-      headers: {
-        "x-ratelimit-limit": "5000",
-        "x-ratelimit-remaining": "0",
-        "x-ratelimit-reset": String(resetAt),
-      },
-    }));
-    /**
-     * Runs the query with a clock that counts its reads, and that interrupts
-     * the query on read `interruptAt`. Returns the exit, the number of reads
-     * and the governor.
-     */
-    const runQuery = async (interruptAt: number | undefined) => {
-      const limiter = makeGithubRateLimiter();
-      let reads = 0;
-      const countingRead = Effect.gen(function* () {
-        reads += 1;
-        if (reads === interruptAt) {
-          const self = yield* Effect.fiber;
-          yield* Effect.forkDetach(Fiber.interrupt(self));
-          yield* Effect.yieldNow;
-        }
-        return Date.now();
-      });
-      const exit = await Effect.runPromiseExit(
-        Clock.clockWith((real) =>
-          fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}).pipe(
-            Effect.provideService(Clock.Clock, {
-              currentTimeMillis: countingRead,
-              currentTimeMillisUnsafe: () => real.currentTimeMillisUnsafe(),
-              currentTimeNanos: real.currentTimeNanos,
-              currentTimeNanosUnsafe: () => real.currentTimeNanosUnsafe(),
-              monotonicTimeNanos: real.monotonicTimeNanos,
-              monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
-              sleep: (duration) => real.sleep(duration),
-            }),
-          ),
-        ).pipe(Effect.provideService(GithubRateLimiter, limiter), Effect.provide(stub.layer)),
-      );
-      return { exit, reads, limiter };
-    };
-
-    // The last read of the clock is the one that stamps the response, just before it is recorded.
-    const { reads } = await runQuery(undefined);
-    const { exit, limiter } = await runQuery(reads);
-
-    expect(Exit.hasInterrupts(exit)).toBe(true);
-    expect(limiter.checkBudget("/graphql", "interactive", Date.now())).toBeGreaterThan(0);
   });
 });

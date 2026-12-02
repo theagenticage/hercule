@@ -17,10 +17,12 @@ import {
   type PollResult,
   type TrackedBranch,
 } from "@hercule/plugin-host";
-import { readJsonBody, TEST_TOKEN } from "../actions/testing";
+import { readJsonBody } from "../actions/testing";
 import {
+  buildFixedClock,
   buildIngestHarness,
   expectValidGraphqlFragments,
+  recordGithubAnswer,
   runAgainstStub,
   stubGithub,
   TEST_IDENTITY,
@@ -389,18 +391,6 @@ const fakeEntities = (
 
 /** The time the first poll of a test runs at, in milliseconds since the epoch. */
 const START = Date.parse("2026-11-02T09:00:00Z");
-
-/** Returns a clock that always reads `millis`, so a test decides how much time passes between polls. */
-const buildFixedClock = (millis: number): Clock.Clock => ({
-  currentTimeMillisUnsafe: () => millis,
-  currentTimeMillis: Effect.succeed(millis),
-  currentTimeNanosUnsafe: () => BigInt(millis) * 1_000_000n,
-  currentTimeNanos: Effect.succeed(BigInt(millis) * 1_000_000n),
-  monotonicTimeNanosUnsafe: () => BigInt(millis) * 1_000_000n,
-  monotonicTimeNanos: Effect.succeed(BigInt(millis) * 1_000_000n),
-  // Time never passes, so a request never times out.
-  sleep: () => Effect.never,
-});
 
 /** How one test poll runs. */
 interface PollOptions {
@@ -1132,14 +1122,17 @@ describe("the entities feed's details between polls", () => {
     const memory = makeGithubIngestMemory();
     await pollEntitiesFeed(stub, { memory });
     // GitHub said 30% of the GraphQL points are left in this hour.
-    memory.readRateLimiter(TEST_TOKEN).recordResponse(
+    await recordGithubAnswer(
+      memory.connectionId,
       "/graphql",
       {
         status: 200,
         body: null,
-        rateLimitLimit: 5000,
-        rateLimitRemaining: 1500,
-        rateLimitResetAt: Math.floor(START / 1000) + 3600,
+        headers: {
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "1500",
+          "x-ratelimit-reset": String(Math.floor(START / 1000) + 3600),
+        },
       },
       START,
     );
@@ -1221,6 +1214,34 @@ describe("the entities feed's details between polls", () => {
         { ref: "github:issue:acme/storefront-web#4", concerns: ["assigned"], ownedByYou: true },
       ],
     });
+  });
+
+  it("retains an item by the ref its details were read under, when GitHub followed a repository's rename", async () => {
+    const repository = { createdAt: "2024-01-05T08:00:00Z" };
+    const listed = pullRequestNode(87, {
+      repository: { ...repository, nameWithOwner: "Acme/old-name" },
+    });
+    const renamed = pullRequestNode(87, {
+      repository: { ...repository, nameWithOwner: "Acme/new-name" },
+    });
+    // The detail read of the old name answers with the repository's new name.
+    const stub = stubGraphql(
+      { [OPENED]: searchPages([{ nodes: [listed] }]) },
+      {
+        answer: (request) =>
+          isTargetRead(request)
+            ? answerTargets(readGraphqlBody(request), new Map([[keyNode(listed), renamed]]))
+            : undefined,
+      },
+    );
+    const memory = makeGithubIngestMemory();
+    await pollEntitiesFeed(stub, { memory });
+
+    const { reported } = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
+
+    expect(reconciledKind(reported, "pull-request").retained?.map(({ ref }) => ref)).toEqual([
+      "github:pr:acme/new-name#87",
+    ]);
   });
 
   it("never reports details older than the search listed, and reads them again next poll", async () => {

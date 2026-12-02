@@ -6,12 +6,13 @@
 import { Clock, Effect, Schema } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import { ActionError, type DescribeLinePart } from "@hercule/plugin-host";
-import { readGithubExplanation, type GithubResponse } from "../api";
+import { computeRateLimitWaitSeconds, readGithubExplanation, type GithubResponse } from "../api";
 import {
   callGithub,
   convertGithubFailure,
   decodeGithubBody,
   defineGithubAction,
+  describeRateLimitWait,
   isSuccessful,
   readConnectionToken,
   sendGithubRequest,
@@ -274,25 +275,30 @@ const changeDraftState = (
 ): Effect.Effect<void, ActionError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const mutation = draft ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
-    const body = yield* callGithub(
-      {
-        method: "POST",
-        path: "/graphql",
-        token,
-        body: {
-          query: `mutation($id: ID!) { ${mutation}(input: { pullRequestId: $id }) { pullRequest { id } } }`,
-          variables: { id: pull.node_id },
-        },
+    const response = yield* sendGithubRequest({
+      method: "POST",
+      path: "/graphql",
+      token,
+      body: {
+        query: `mutation($id: ID!) { ${mutation}(input: { pullRequestId: $id }) { pullRequest { id } } }`,
+        variables: { id: pull.node_id },
       },
-      subject,
-    );
-    const errors = (yield* decodeGithubBody(GraphqlErrors, body)).errors ?? [];
-    const first = errors[0];
+    });
+    const nowMillis = yield* Clock.currentTimeMillis;
+    if (!isSuccessful(response)) return yield* convertGithubFailure(response, subject, nowMillis);
+    const errors = (yield* decodeGithubBody(GraphqlErrors, response.body)).errors ?? [];
+    // A rate limit wins over any other error: GraphQL answers it with a 200,
+    // so the wait is read here.
+    const first = errors.find((error) => error.type === "RATE_LIMITED") ?? errors[0];
     if (first === undefined) return;
+    const wait =
+      first.type === "RATE_LIMITED"
+        ? ` ${describeRateLimitWait(computeRateLimitWaitSeconds(response, nowMillis), nowMillis)}`
+        : "";
     return yield* Effect.fail(
       new ActionError({
         code: GRAPHQL_ERROR_CODES[first.type ?? ""] ?? "validation",
-        message: `GitHub refused to ${draft ? "turn the pull request into a draft" : "mark the pull request ready for review"}. GitHub said: ${errors.map((error) => error.message).join("; ")}`,
+        message: `GitHub refused to ${draft ? "turn the pull request into a draft" : "mark the pull request ready for review"}. GitHub said: ${errors.map((error) => error.message).join("; ")}${wait}`,
       }),
     );
   });
@@ -454,7 +460,8 @@ const isBranchAlreadyDeleted = (response: GithubResponse): boolean =>
  * is in, which for a pull request from a fork is the fork. Succeeds when the
  * branch is already gone, for example because the repository deletes merged
  * branches by itself. Fails with GitHub's error otherwise, with a message
- * that says the merge itself succeeded.
+ * that says the merge itself succeeded, and, when no answer arrived, that
+ * the deletion could not be confirmed.
  */
 const deleteMergedBranch = (
   headRepo: string,
@@ -463,21 +470,38 @@ const deleteMergedBranch = (
   token: string,
 ): Effect.Effect<void, ActionError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
+    const merged = `The pull request was merged as ${mergeSha}, but`;
+    const branch = `its branch ${headRef} of ${headRepo}`;
+    const reportNotDeleted = (error: ActionError) =>
+      new ActionError({
+        code: error.code,
+        message: `${merged} ${branch} was not deleted. ${error.message}`,
+      });
     const response = yield* sendGithubRequest({
       method: "DELETE",
       path: buildBranchRefPath(headRepo, headRef),
       token,
-    });
-    if (isSuccessful(response) || isBranchAlreadyDeleted(response)) return;
-    const error = convertGithubFailure(
-      response,
-      `The branch ${headRef} of ${headRepo}`,
-      yield* Clock.currentTimeMillis,
+    }).pipe(
+      // `unavailable` here means no answer arrived: GitHub may have deleted
+      // the branch all the same. Any other failure, such as a rate limit the
+      // Connection waits out, means the request was never sent.
+      Effect.mapError((error) =>
+        error.code === "unavailable"
+          ? new ActionError({
+              code: error.code,
+              message: `${merged} whether ${branch} was deleted could not be confirmed. ${error.message}`,
+            })
+          : reportNotDeleted(error),
+      ),
     );
-    return yield* new ActionError({
-      code: error.code,
-      message: `The pull request was merged as ${mergeSha}, but its branch ${headRef} of ${headRepo} was not deleted. ${error.message}`,
-    });
+    if (isSuccessful(response) || isBranchAlreadyDeleted(response)) return;
+    return yield* reportNotDeleted(
+      convertGithubFailure(
+        response,
+        `The branch ${headRef} of ${headRepo}`,
+        yield* Clock.currentTimeMillis,
+      ),
+    );
   });
 
 /**

@@ -95,15 +95,8 @@ import {
   fetchOwnOpenPullRequests,
   fetchOpenPullRequestsAskingForUserReview,
 } from "./pull-searches";
-import {
-  countRequests,
-  decodeGithubValue,
-  fetchFeedResponse,
-  fetchNewestItems,
-  readGithubObject,
-  truncateRaw,
-  type FeedError,
-} from "./requests";
+import { decodeGithubValue, fetchFeedResponse, type FeedError } from "../github-client";
+import { countRequests, fetchNewestItems, readGithubObject, truncateRaw } from "./requests";
 import { orderFromLastPolled, readFeedState } from "./state";
 
 /** The prefix of each followed item's state key, such as `followed/github:pr:acme/webshop#1293`. */
