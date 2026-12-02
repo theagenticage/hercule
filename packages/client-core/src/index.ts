@@ -238,11 +238,11 @@ export {
   describeTriggerOn,
   type TriggerReading,
 } from "./trigger-display";
+export { isPausedWithHeldEvents } from "./paused-trigger";
 export {
   buildDiscardHeldQuestion,
   buildSpawnBoundRows,
   describeBreakerPauses,
-  isPausedWithHeldEvents,
   parseSpawnBoundDraft,
   type SpawnBoundDraft,
   type SpawnBoundRow,
