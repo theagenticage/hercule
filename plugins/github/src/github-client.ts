@@ -28,7 +28,7 @@
  * request made outside `governGithubRequests` is not governed.
  */
 import { createHash } from "node:crypto";
-import { Clock, Context, Effect, Schema } from "effect";
+import { Clock, Context, Effect, Option, Schema } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import { AuthError, PluginError, type IngestContext } from "@hercule/plugin-host";
 import {
@@ -438,7 +438,10 @@ const sendGoverned = <A, E>(
         );
         const nowMs = yield* Clock.currentTimeMillis;
         if (current !== undefined) {
-          const wait = readRequestedWaitSeconds(response, nowMs);
+          const wait =
+            bucket === "graphql" && isGraphqlRateLimited(response)
+              ? computeRateLimitWaitSeconds(response, nowMs)
+              : readRequestedWaitSeconds(response, nowMs);
           recordResponse(current.governor, bucket, response, wait, nowMs);
         }
         return yield* inspect(response, nowMs);
@@ -562,6 +565,18 @@ const GraphqlAnswer = Schema.Struct({
 });
 
 /**
+ * Checks whether a response is GitHub's GraphQL API refusing a query for a
+ * rate limit, which it answers with a 200 and a `RATE_LIMITED` error rather
+ * than a rate-limit status. A workflow action's GraphQL mutation gets the
+ * same answer, so `sendGoverned` checks every response.
+ */
+const isGraphqlRateLimited = (response: GithubResponse): boolean =>
+  response.status === 200 &&
+  Option.exists(Schema.decodeUnknownOption(GraphqlAnswer)(response.body), (answer) =>
+    (answer.errors ?? []).some((error) => error.type === "RATE_LIMITED"),
+  );
+
+/**
  * The error types GitHub gives for one thing it could not read, with `null`
  * in its place in `data`: it does not exist, or the token may not see it.
  */
@@ -600,13 +615,10 @@ export const fetchGraphql = (
       yield* checkStatus(request, response, [], nowMs);
       const answer = yield* decodeGithubValue(GraphqlAnswer, response.body, "a GraphQL answer");
       const errors = answer.errors ?? [];
-      if (errors.some((error) => error.type === "RATE_LIMITED")) {
-        const wait = computeRateLimitWaitSeconds(response, nowMs);
-        // The status is 200, so the governor has not seen a rate limit yet.
-        const current = yield* CurrentGovernor;
-        if (current !== undefined)
-          recordResponse(current.governor, "graphql", response, wait, nowMs);
-        return yield* new GithubRateLimited({ retryAfterSeconds: wait });
+      if (isGraphqlRateLimited(response)) {
+        return yield* new GithubRateLimited({
+          retryAfterSeconds: computeRateLimitWaitSeconds(response, nowMs),
+        });
       }
       const tolerated =
         options.tolerateMissing === true &&

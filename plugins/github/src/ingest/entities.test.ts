@@ -1216,6 +1216,34 @@ describe("the entities feed's details between polls", () => {
     });
   });
 
+  it("retains an item by the ref its details were read under, when GitHub followed a repository's rename", async () => {
+    const repository = { createdAt: "2024-01-05T08:00:00Z" };
+    const listed = pullRequestNode(87, {
+      repository: { ...repository, nameWithOwner: "Acme/old-name" },
+    });
+    const renamed = pullRequestNode(87, {
+      repository: { ...repository, nameWithOwner: "Acme/new-name" },
+    });
+    // The detail read of the old name answers with the repository's new name.
+    const stub = stubGraphql(
+      { [OPENED]: searchPages([{ nodes: [listed] }]) },
+      {
+        answer: (request) =>
+          isTargetRead(request)
+            ? answerTargets(readGraphqlBody(request), new Map([[keyNode(listed), renamed]]))
+            : undefined,
+      },
+    );
+    const memory = makeGithubIngestMemory();
+    await pollEntitiesFeed(stub, { memory });
+
+    const { reported } = await pollEntitiesFeed(stub, { memory, at: START + MINUTE });
+
+    expect(reconciledKind(reported, "pull-request").retained?.map(({ ref }) => ref)).toEqual([
+      "github:pr:acme/new-name#87",
+    ]);
+  });
+
   it("never reports details older than the search listed, and reads them again next poll", async () => {
     const searches: Record<string, ReadonlyArray<unknown>> = {
       [ASSIGNED]: searchPages([{ nodes: [issueNode(1, { updatedAt: "2026-11-02T09:00:00Z" })] }]),

@@ -144,7 +144,7 @@ const appendExplanation = (sentence: string, explanation: string): string =>
  * as "Try again in 45 seconds." or "Try again in 12 minutes, at 14:05 UTC."
  * `nowMillis` is the current time, in milliseconds since the epoch.
  */
-const describeRateLimitWait = (seconds: number, nowMillis: number): string => {
+export const describeRateLimitWait = (seconds: number, nowMillis: number): string => {
   if (seconds < 120) return `Try again in ${String(seconds)} seconds.`;
   // Rounded up to the minute, so that the time given is never too early.
   const at = new Date(Math.ceil((nowMillis + seconds * 1000) / 60_000) * 60_000);

@@ -110,6 +110,11 @@ const TRACKED_BRANCHES_PER_POLL = 10;
  * what a retained item needs (`buildRetainedItem`).
  */
 interface CachedDetail {
+  /**
+   * The item's ref as the details read it, which differs from the ref the
+   * search listed when GitHub followed a repository's rename.
+   */
+  readonly ref: string;
   /** The item's last update as the details read it. */
   readonly updatedAt: string;
   /** When the details were read, in milliseconds since the epoch. */
@@ -146,7 +151,12 @@ const keepDetails = (
   for (const [ref, node] of reported) {
     const kept = cache.get(ref);
     if (kept === undefined ? onlyKnown : isLater(kept.updatedAt, node.updatedAt)) continue;
-    cache.set(ref, { updatedAt: node.updatedAt, readAt: now, owners: readItemOwners(node) });
+    cache.set(ref, {
+      ref: buildNodeRef(node),
+      updatedAt: node.updatedAt,
+      readAt: now,
+      owners: readItemOwners(node),
+    });
   }
 };
 
@@ -441,7 +451,7 @@ const buildKindReport = (
       reported.set(listed.ref, fresh);
     } else if (cached !== undefined && isUpToDate(cached, listed)) {
       retained.push(
-        buildRetainedItem(listed.ref, cached.owners, inventory.viewerLogin, listed.concerns),
+        buildRetainedItem(cached.ref, cached.owners, inventory.viewerLogin, listed.concerns),
       );
     } else {
       complete = false;

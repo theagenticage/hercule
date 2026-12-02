@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { Result, Schema } from "effect";
+import { fetchFeedResponse, governGithubRequests, GithubRateLimited } from "../github-client";
 import { runAgainstStub, stubAnswer, stubGithub, type StubResponse } from "../testing";
 import { prComment, prCreate, prMerge, prRead, prReview, prUpdate } from "./pr";
 import { buildActionContext, readJsonBody, readSuccess, TEST_TOKEN } from "./testing";
@@ -312,6 +313,38 @@ describe("pr.update", () => {
     expect(stub.requests[1]?.headers["authorization"]).toBe(`Bearer ${TEST_TOKEN}`);
   });
 
+  it("pauses the whole Connection when GraphQL answers RATE_LIMITED with a 200, and says when to try again", async () => {
+    const context = buildActionContext();
+    const stub = stubRoutes({
+      [`GET ${PULL_URL}`]: { status: 200, body: GITHUB_PULL_REQUEST },
+      [`POST ${API}/graphql`]: {
+        status: 200,
+        body: {
+          data: null,
+          errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }],
+        },
+        headers: { "retry-after": "90" },
+      },
+    });
+
+    const outcome = await runAgainstStub(
+      prUpdate.perform({ ...ADDRESS, draft: true }, context),
+      stub,
+    );
+    const feed = await runAgainstStub(
+      fetchFeedResponse({ method: "GET", path: "/notifications", token: TEST_TOKEN }).pipe(
+        governGithubRequests(context.connection!.id, TEST_TOKEN, "background"),
+      ),
+      stub,
+    );
+
+    if (!Result.isFailure(outcome)) throw new Error("the action was expected to fail");
+    expect(outcome.failure.code).toBe("rate_limited");
+    expect(outcome.failure.message).toContain("Try again in 90 seconds.");
+    expect(Result.isFailure(feed) && feed.failure).toBeInstanceOf(GithubRateLimited);
+    expect(listRequests(stub)).toEqual([`GET ${PULL_URL}`, `POST ${API}/graphql`]);
+  });
+
   it("sends no GraphQL request when the pull request is already in the asked draft state", async () => {
     const stub = stubAnswer(200, GITHUB_PULL_REQUEST);
 
@@ -545,6 +578,33 @@ describe("pr.merge", () => {
     expect(outcome.failure.message).toBe(
       `The pull request was merged as ${MERGED.sha}, but its branch new-topic of octocat/hello-world was not deleted. GitHub refused the request as invalid. GitHub said: Cannot delete the default branch`,
     );
+  });
+
+  it("says the merge is done when the Connection has nothing left to delete the branch with", async () => {
+    const stub = stubRoutes({
+      [`GET ${PULL_URL}`]: { status: 200, body: GITHUB_PULL_REQUEST },
+      [`PUT ${PULL_URL}/merge`]: {
+        status: 200,
+        body: MERGED,
+        headers: {
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+        },
+      },
+    });
+
+    const outcome = await runAgainstStub(
+      prMerge.perform({ ...ADDRESS, deleteBranch: true }, buildActionContext()),
+      stub,
+    );
+
+    if (!Result.isFailure(outcome)) throw new Error("the action was expected to fail");
+    expect(outcome.failure.code).toBe("rate_limited");
+    expect(outcome.failure.message).toContain(
+      `The pull request was merged as ${MERGED.sha}, but its branch new-topic of octocat/hello-world was not deleted.`,
+    );
+    expect(listRequests(stub)).toEqual([`GET ${PULL_URL}`, `PUT ${PULL_URL}/merge`]);
   });
 
   it("refuses before merging when the branch to delete is in a fork that is gone", async () => {
