@@ -30,8 +30,9 @@ const definition: ProviderDefinition = {
       description:
         "Uses your Google plan through Antigravity. You sign in to Antigravity once on each machine that runs it.",
       setup: [{ kind: "harness-login", method: "sign-in" }],
-      // No usage: Antigravity reports no quota over ACP, and Hercule never
-      // calls Google itself with a subscription login.
+      // Antigravity's probe reads the Gemini quota with `agy usage --json`.
+      // Hercule never calls Google itself with a subscription login.
+      usage: { readBy: "harness", harnessId: "antigravity/antigravity" },
       harnesses: ["antigravity/antigravity"],
     },
   ],

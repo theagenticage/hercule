@@ -31,7 +31,8 @@ export const ANTIGRAVITY_NAME = "Antigravity";
 /** The folder in the Harness Home where `agy` keeps its own data. */
 export const APP_DATA_DIR = "antigravity-acp";
 
-const TOKEN_FILE = "antigravity-oauth-token";
+/** The file in `APP_DATA_DIR` where `agy` keeps the account's login. */
+export const TOKEN_FILE = "antigravity-oauth-token";
 
 /** The most bytes of the token file that are read. A real one is well under 4 KiB. */
 const TOKEN_FILE_LIMIT = 64 * 1024;

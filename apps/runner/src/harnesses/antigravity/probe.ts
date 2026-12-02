@@ -1,7 +1,8 @@
 /**
  * Probes an Antigravity account: the version of `agy`, whether the account is
- * signed in, who it is, its plan and its models (spec 06 section 3.2). The
- * probe opens or resumes a conversation but sends no prompt, so no model runs.
+ * signed in, who it is, its plan and its models (spec 06 section 3.2), and on
+ * request its Gemini quota (`usage.ts`). The probe opens or resumes a
+ * conversation but sends no prompt, so no model runs.
  *
  * `agy models` cannot run in a Harness Home, so the models come from the reply
  * to `session/new` or `session/resume`. Both need a conversation, and `agy`
@@ -14,6 +15,7 @@
  */
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -23,8 +25,8 @@ import type { AcpConnection, AcpError, AcpHandlers, SessionSettings } from "@her
 import type { AdapterError, AdapterFailed, ProbeResult } from "@hercule/protocol";
 import { buildAdapterFailed } from "../adapter-error-builders";
 import { writeFileAtomically } from "../atomic-file";
-import type { HarnessRunnerContext } from "../index";
-import { PROBE_DEADLINE, buildFailedProbe } from "../probe";
+import type { HarnessRunnerContext, ProbeOptions } from "../index";
+import { PROBE_DEADLINE, buildFailedProbe, readUsageWithinProbeBudget } from "../probe";
 import { describeFileFailure, isMissingPath, isRealFolder, UUID_PATTERN } from "../session-files";
 import { truncateFact } from "../text";
 import {
@@ -39,6 +41,7 @@ import {
 } from "./agy";
 import { readLoginFile, readRegularFile } from "./harness-home";
 import { buildModelCatalog } from "./model-catalog";
+import { readAgyUsage } from "./usage";
 
 /** How long `session/close` may take. `agy` keeps the conversation either way, and the process ends next. */
 const CLOSE_DEADLINE = Duration.seconds(2);
@@ -321,16 +324,17 @@ const readAccount = (
   );
 
 /**
- * Returns the probe result for what the account check found. A missing login
- * (`HarnessLoginMissing`) means the account is signed out. Any other failure
- * is an `error`, so that being offline never reads as signed out.
+ * Returns the probe result for what the account check found, with `usage`
+ * for a signed-in account. A missing login (`HarnessLoginMissing`) means the
+ * account is signed out. Any other failure is an `error`, so that being
+ * offline never reads as signed out.
  */
 const buildProbeResult = (
   version: string | null,
   account: Result.Result<AccountFindings, AdapterError | AcpError>,
+  usage: ProbeResult["usage"],
 ): ProbeResult => {
-  if (Result.isSuccess(account))
-    return { harnessVersion: version, ...account.success, usage: null };
+  if (Result.isSuccess(account)) return { harnessVersion: version, ...account.success, usage };
   const error = account.failure;
   return error._tag === "HarnessLoginMissing"
     ? { harnessVersion: version, auth: { status: "unauthenticated" }, models: [], usage: null }
@@ -347,17 +351,30 @@ const buildProbeResult = (
  * the work ends or is interrupted, the process is stopped the normal way:
  * SIGTERM, and SIGKILL after `STOP_GRACE`. That comes on top of
  * `PROBE_DEADLINE`, and the controller waits for a probe long enough for both.
+ *
+ * With `options.readUsage`, a signed-in account's usage is read after that,
+ * with what is left of the probe's time (`readUsageWithinProbeBudget`). A
+ * usage read that fails or runs out of time leaves the account and the models
+ * as they are, with `usage: null`.
  */
 export const makeProbe =
   (seam: AgySeam) =>
-  (ctx: HarnessRunnerContext, binary: string): Effect.Effect<ProbeResult> =>
-    Effect.all(
-      [
-        readAgyVersion(seam.run, ctx, binary).pipe(
-          Effect.timeoutOption(PROBE_DEADLINE),
-          Effect.map(Option.getOrNull),
-        ),
-        Effect.result(readAccount(seam.spawn, ctx, binary)),
-      ],
-      { concurrency: "unbounded" },
-    ).pipe(Effect.map(([version, account]) => buildProbeResult(version, account)));
+  (ctx: HarnessRunnerContext, binary: string, options: ProbeOptions): Effect.Effect<ProbeResult> =>
+    Effect.gen(function* () {
+      const startedAt = yield* Clock.currentTimeMillis;
+      const [version, account] = yield* Effect.all(
+        [
+          readAgyVersion(seam.run, ctx, binary).pipe(
+            Effect.timeoutOption(PROBE_DEADLINE),
+            Effect.map(Option.getOrNull),
+          ),
+          Effect.result(readAccount(seam.spawn, ctx, binary)),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const usage =
+        options.readUsage && Result.isSuccess(account)
+          ? yield* readUsageWithinProbeBudget(startedAt, readAgyUsage(seam.run, ctx, binary))
+          : null;
+      return buildProbeResult(version, account, usage);
+    });

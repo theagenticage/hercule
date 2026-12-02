@@ -182,11 +182,17 @@ export interface SignedInAgy {
  * be the whole message, so that a line that only mentions them, such as one
  * that echoes a path, does not count.
  *
- * `FILE_STORAGE_MESSAGE` is what a worker writes when it keeps its login in
- * the file of the Harness Home. It shows that the process uses this account's
- * login and not the machine's keychain. It is the whole message.
+ * `FILE_STORAGE_MESSAGES` are what a worker writes when it keeps its login in
+ * the file of the Harness Home. Each shows that the process uses this
+ * account's login and not the machine's keychain, and each is the whole
+ * message. `agy` names the first reason it found: 1.5.22 names
+ * `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, which `buildAgyEnv` sets, and an `agy`
+ * that does not know that variable names `SSH_CONNECTION`.
  */
-const FILE_STORAGE_MESSAGE = "Using file-based token storage because SSH session detected";
+const FILE_STORAGE_MESSAGES: ReadonlySet<string> = new Set([
+  "Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set",
+  "Using file-based token storage because SSH session detected",
+]);
 
 /**
  * The start of the message a worker writes when `agy` could not reach Google
@@ -273,15 +279,20 @@ const STDERR_WAIT = Duration.seconds(1);
 /**
  * Returns the environment of an `agy` process of this account: the context's
  * environment without the variables `agy` reads settings and credentials from,
- * and with the two variables below.
+ * and with the three variables below.
  *
  * - The variables starting with `GEMINI_`, `GOOGLE_` and `AGY_` are removed,
  *   because `agy` can sign in with an API key or with the machine's
  *   application default credentials, and nothing of the runner's own may
  *   stand in for the account's login.
- * - `SSH_CONNECTION` makes `agy` keep its login in a file of the Harness
- *   Home, which is what separates accounts on one machine, and open no
- *   browser. Without it `agy` uses one keychain entry for the whole machine.
+ * - `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` makes `agy` keep its login in a file
+ *   of the Harness Home, which is what separates accounts on one machine.
+ *   Without it `agy` uses one keychain entry for the whole machine. From
+ *   1.5.16 `SSH_CONNECTION` alone no longer does this on macOS: `agy` then
+ *   uses an unlocked login keychain. `true` and `1` both work on 1.5.22.
+ * - `SSH_CONNECTION` makes `agy` open no browser at sign-in and print the
+ *   link instead. It also keeps the login in the file for an `agy` older
+ *   than the variable above.
  * - `AGY_CLI_DISABLE_AUTO_UPDATE` must be exactly `true`. The value `1` has no
  *   effect, and `agy` then replaces its own binary in the background.
  *
@@ -298,7 +309,7 @@ const STDERR_WAIT = Duration.seconds(1);
  * session too. `HOME` stays: `agy` writes nothing below it when it is given
  * `--gemini-dir` and `--log-file`.
  */
-const buildAgyEnv = (
+export const buildAgyEnv = (
   ctx: HarnessRunnerContext,
   sessionMarksDir?: string,
   hookRules?: HookRules,
@@ -307,6 +318,7 @@ const buildAgyEnv = (
   for (const [name, value] of Object.entries(ctx.env)) {
     if (!/^(GEMINI_|GOOGLE_|AGY_)/.test(name)) env[name] = value;
   }
+  env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "true";
   env["SSH_CONNECTION"] = "127.0.0.1 0 127.0.0.1 0";
   env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
   if (sessionMarksDir !== undefined) env[SESSION_MARKS_DIR_VARIABLE] = sessionMarksDir;
@@ -537,7 +549,10 @@ const readWorkerLogSignals = (folder: string): Effect.Effect<WorkerLogSignals, A
         const { text } = await readRegularFile(join(folder, name), LOG_LIMIT);
         const lines = text.split("\n");
         const messages = lines.map(readLogMessage);
-        if (!messages.some((message) => message === FILE_STORAGE_MESSAGE)) allUseOwnLogin = false;
+        if (
+          !messages.some((message) => message !== undefined && FILE_STORAGE_MESSAGES.has(message))
+        )
+          allUseOwnLogin = false;
         if (messages.some((message) => message?.startsWith(NETWORK_ERROR_MESSAGE_START))) {
           hasNetworkError = true;
         }

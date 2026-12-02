@@ -89,8 +89,8 @@ export const makeAntigravityAdapter = (seam: AgySeam): HarnessAdapter => {
     events: Stream.fromPubSub(published),
     usageReports: Stream.empty,
 
-    // The probe ignores `options.readUsage`: `agy` has no usage read.
-    probe: (ctx) => {
+    // The lease is held for the whole probe, its usage read included.
+    probe: (ctx, options) => {
       const binary = ctx.binary;
       if (binary === undefined) {
         return Effect.succeed(buildFailedProbe(null, `no ${ANTIGRAVITY_BINARY} on this machine`));
@@ -99,7 +99,7 @@ export const makeAntigravityAdapter = (seam: AgySeam): HarnessAdapter => {
         Effect.gen(function* () {
           const lease = yield* holdReadLease(ctx.home, "probe");
           if (!lease.acquired) return buildFailedProbe(null, lease.message);
-          return yield* probe(ctx, binary);
+          return yield* probe(ctx, binary, options);
         }),
       );
     },

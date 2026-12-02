@@ -32,6 +32,7 @@ import { makeAntigravityAdapter } from "./adapter";
 import { APP_DATA_DIR } from "./harness-home";
 import {
   AGY_VERSION,
+  BINARY,
   CONVERSATION,
   HELD_BY_GOOGLE_LINE,
   FILE_STORAGE_LINE,
@@ -605,5 +606,115 @@ describe("a probe that takes too long", () => {
     expect(result.harnessVersion).toBe(AGY_VERSION);
     expect(fake.spawns[0]!.hasExited).toBe(true);
     expect(existsSync(storedIdPath(home))).toBe(false);
+  });
+});
+
+describe("the usage read", () => {
+  /** An answer of `agy usage --json` with a Gemini five-hour window 25% used. */
+  const USAGE_ANSWER = {
+    code: 0,
+    stdout: JSON.stringify({
+      groups: [
+        {
+          name: "Gemini models",
+          buckets: [{ name: "Gemini", window: "5 hours", remaining_fraction: 0.75 }],
+        },
+      ],
+    }),
+    stderr: "",
+  };
+
+  const probeWithUsage = (home: string, fake: FakeAgy): Promise<ProbeResult> =>
+    Effect.runPromise(makeAntigravityAdapter(fake).probe(buildContext(home), { readUsage: true }));
+
+  /** Returns the commands `agy usage` was run with. */
+  const listUsageRuns = (fake: FakeAgy): ReadonlyArray<ReadonlyArray<string>> =>
+    fake.ran.filter((command) => command[1] === "usage");
+
+  it("reads the Gemini quota of a signed-in account, after the account was checked", async () => {
+    const { home, fake } = setUp({
+      usage: () => {
+        // The account's conversation is closed before the usage read starts.
+        expect(fake.spawns[0]!.hasExited).toBe(true);
+        return Effect.succeed(USAGE_ANSWER);
+      },
+    });
+
+    const result = await probeWithUsage(home, fake);
+
+    expect(result.auth.status).toBe("ok");
+    expect(result.models).toHaveLength(5);
+    expect(result.usage).toEqual([
+      expect.objectContaining({
+        kind: "window",
+        window: "five-hour",
+        usedPercent: 25,
+        hit: false,
+        scope: "gemini",
+      }),
+    ]);
+    expect(listUsageRuns(fake)).toEqual([[BINARY, "usage", "--json"]]);
+  });
+
+  it("is not made when the probe was not asked for usage", async () => {
+    const { home, fake } = setUp({ usage: () => Effect.succeed(USAGE_ANSWER) });
+
+    const result = await probeAccount(home, fake);
+
+    expect(result.usage).toBeNull();
+    expect(listUsageRuns(fake)).toEqual([]);
+  });
+
+  it("is not made for an account that is not signed in, or that the probe cannot use", async () => {
+    const signedOut = createScratchHome("agy-probe");
+    const signedOutFake = buildFakeAgy(signedOut, { usage: () => Effect.succeed(USAGE_ANSWER) });
+    const { home, fake } = setUp({
+      workerLogs: { authenticate: KEYRING_LINE },
+      usage: () => Effect.succeed(USAGE_ANSWER),
+    });
+
+    const results = [
+      await probeWithUsage(signedOut, signedOutFake),
+      await probeWithUsage(home, fake),
+    ];
+
+    expect(results.map((result) => [result.auth.status, result.usage])).toEqual([
+      ["unauthenticated", null],
+      ["error", null],
+    ]);
+    expect([...listUsageRuns(signedOutFake), ...listUsageRuns(fake)]).toEqual([]);
+  });
+
+  it("keeps the account and the models, with no usage, when agy usage fails", async () => {
+    const { home, fake } = setUp({
+      usage: () => Effect.succeed({ code: 1, stdout: "", stderr: "Error: no network" }),
+    });
+
+    const result = await probeWithUsage(home, fake);
+
+    expect(result.auth).toEqual({ status: "ok", identity: SIGNED_IN_EMAIL, planLabel: PLAN_LABEL });
+    expect(result.models).toHaveLength(5);
+    expect(result.usage).toBeNull();
+  });
+
+  it("keeps the account and the models, with no usage, when agy usage takes longer than 5 seconds", async () => {
+    const { home, fake } = setUp({ usage: () => Effect.never });
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const probing = yield* Effect.forkChild(
+          makeAntigravityAdapter(fake).probe(buildContext(home), { readUsage: true }),
+        );
+        yield* Effect.promise(() =>
+          waitUntil("agy usage ran", () => listUsageRuns(fake).length === 1),
+        );
+        yield* TestClock.adjust(Duration.seconds(5));
+        return yield* Fiber.join(probing);
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+
+    expect(result.auth.status).toBe("ok");
+    expect(result.models).toHaveLength(5);
+    expect(result.usage).toBeNull();
   });
 });

@@ -492,6 +492,7 @@ const SHIPPED_PROVIDERS = [
           description:
             "Uses your Google plan through Antigravity. You sign in to Antigravity once on each machine that runs it.",
           setup: [{ kind: "harness-login", method: "sign-in" }],
+          usage: { readBy: "harness", harnessId: "antigravity/antigravity" },
           harnesses: ["antigravity/antigravity"],
         },
       ],
