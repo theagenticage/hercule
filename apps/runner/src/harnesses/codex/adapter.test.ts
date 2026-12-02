@@ -535,6 +535,36 @@ describe("the home directories a session's app-server gets", () => {
     await started;
   });
 
+  it("compacts at the spec's token limit in Codex's default scope, which still caps it at 90% of the window", async () => {
+    const home = createCodexHome();
+    const { seam, spawns } = buildScriptedSeam();
+    const ctx = buildContext(home);
+
+    const started = Effect.runPromise(
+      makeCodexAdapter(seam).startSession(
+        SESSION,
+        { ...SPEC, autoCompaction: { tokenLimit: 250_000 } },
+        ctx,
+      ),
+    ).then(
+      () => undefined,
+      () => undefined,
+    );
+    await waitUntil("spawned an app-server", () => spawns.length === 1);
+
+    expect(spawns[0]?.command).toEqual([
+      ctx.binary,
+      "app-server",
+      "--strict-config",
+      "-c",
+      "check_for_update_on_startup=false",
+      ...SHELL_SNAPSHOT_OFF,
+      "-c",
+      "model_auto_compact_token_limit=250000",
+    ]);
+    await started;
+  });
+
   it("installs the gate's hook in a session with an edit watch, trusted by its hash alone, and tells it the marks directory", async () => {
     const home = createCodexHome();
     const { seam, spawns } = buildScriptedSeam();

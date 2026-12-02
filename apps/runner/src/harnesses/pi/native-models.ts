@@ -2,19 +2,26 @@
  * Finds the models pi ships for a provider, which the adapter must not declare
  * in `models.json`: a declaration with the id of a shipped model replaces pi's
  * own definition of it and loses its thinking levels, compatibility settings
- * and cost.
+ * and cost. Their context windows come with them, for the compaction settings
+ * of a session with a token limit (see `buildCompactionSettings`).
  */
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { fetchCatalog } from "./probe";
+import { fetchPiModels } from "./probe";
 import { STARTUP_DEADLINE, type PiSpawn } from "./rpc";
+
+/**
+ * The models pi ships for a provider: the context window of each by its id,
+ * undefined for a model pi lists without a usable one.
+ */
+export type NativeModels = ReadonlyMap<string, number | undefined>;
 
 /** How a listing ended, as the cache keeps it. */
 type Listing =
-  | { readonly _tag: "listed"; readonly ids: ReadonlySet<string> }
+  | { readonly _tag: "listed"; readonly models: NativeModels }
   | { readonly _tag: "failed"; readonly message: string };
 
 interface CacheEntry {
@@ -39,11 +46,11 @@ const hashModelStore = (store: Buffer | undefined): string =>
   store === undefined ? "absent" : createHash("sha256").update(store).digest("hex");
 
 /**
- * Builds the function that lists the ids of the models pi ships for a
- * provider, with the cache that goes with it. One lister belongs to one
+ * Builds the function that lists the models pi ships for a provider (see
+ * `NativeModels`), with the cache that goes with it. One lister belongs to one
  * adapter, so the cache lives as long as the runner process.
  *
- * The returned function lists them the way the probe does (`fetchCatalog`): a
+ * The returned function lists them the way the probe does (`fetchPiModels`): a
  * pi in a scratch agent directory that holds only `store`, the bytes of the
  * Harness Home's `models-store.json` (undefined when the home has none), given
  * the account's credential through `env`, so it lists the models of the
@@ -74,7 +81,7 @@ export const makeNativeModelLister = (spawn: PiSpawn) => {
     provider: string,
   ): Promise<Listing> =>
     Effect.runPromise(
-      fetchCatalog(spawn, binary, store, env, provider).pipe(
+      fetchPiModels(spawn, binary, store, env, provider).pipe(
         Effect.timeoutOption(STARTUP_DEADLINE),
         Effect.map(
           Option.match({
@@ -84,7 +91,16 @@ export const makeNativeModelLister = (spawn: PiSpawn) => {
             }),
             onSome: (models): Listing => ({
               _tag: "listed",
-              ids: new Set(models.map((model) => model.slug)),
+              models: new Map(
+                models.map(({ id, contextWindow }) => [
+                  id,
+                  typeof contextWindow === "number" &&
+                  Number.isSafeInteger(contextWindow) &&
+                  contextWindow > 0
+                    ? contextWindow
+                    : undefined,
+                ]),
+              ),
             }),
           }),
         ),
@@ -98,7 +114,7 @@ export const makeNativeModelLister = (spawn: PiSpawn) => {
     store: Buffer | undefined,
     env: Readonly<Record<string, string | undefined>>,
     provider: string,
-  ): Effect.Effect<ReadonlySet<string>, string> =>
+  ): Effect.Effect<NativeModels, string> =>
     Effect.suspend(() => {
       const key = `${home}\0${provider}`;
       const fingerprint = `${binary}:${describeBinary(binary)}|${hashModelStore(store)}`;
@@ -110,14 +126,14 @@ export const makeNativeModelLister = (spawn: PiSpawn) => {
         const started: CacheEntry = { fingerprint, listing: list(binary, store, env, provider) };
         cache.set(key, started);
         void started.listing.then((listing) => {
-          const kept = listing._tag === "listed" && listing.ids.size > 0;
+          const kept = listing._tag === "listed" && listing.models.size > 0;
           if (!kept && cache.get(key) === started) cache.delete(key);
         });
         entry = started;
       }
       return Effect.promise(() => entry.listing).pipe(
         Effect.flatMap((listing) =>
-          listing._tag === "listed" ? Effect.succeed(listing.ids) : Effect.fail(listing.message),
+          listing._tag === "listed" ? Effect.succeed(listing.models) : Effect.fail(listing.message),
         ),
       );
     });

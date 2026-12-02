@@ -13,7 +13,7 @@
  * `ctx.ui.confirm`. The reply goes back as an `extension_ui_response` with a
  * `value`, as `dist/modes/rpc/rpc-types.d.ts` declares for an input dialog.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { Duration, Effect } from "effect";
@@ -290,6 +290,18 @@ describe("how a subagent's pi is started", () => {
     expect(child.command[child.command.indexOf("--skill") + 1]).toBe(
       join(librarySkillsFolder, "skills"),
     );
+  });
+
+  it("caps a subagent's context at the session's token limit too", async () => {
+    const run = await startBusySession({}, { ...SPEC, autoCompaction: { tokenLimit: 250_000 } });
+
+    const { child } = await askForSubagent(run, run.child);
+
+    const settings = join(agentFolderOf(child), "settings.json");
+    expect(readFileSync(settings, "utf8")).toBe(
+      readFileSync(join(agentFolderOf(run.child), "settings.json"), "utf8"),
+    );
+    expect(statSync(settings).mode & 0o777).toBe(0o600);
   });
 
   it("leaves a subagent's own compaction on when the session's is off, because only the session is rotated", async () => {

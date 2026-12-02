@@ -3719,15 +3719,32 @@ describe("a session the controller started for an Agent", () => {
     expect(env["DISABLE_AUTO_COMPACT"]).toBe("1");
     // `DISABLE_COMPACT` would also turn off `/compact`, which the user can send.
     expect(Object.keys(env)).not.toContain("DISABLE_COMPACT");
+    expect(Object.keys(env)).not.toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
   });
 
-  it("leaves the CLI's automatic compaction on when the spec does not turn it off", async () => {
+  it("compacts at the spec's token limit, given to the CLI as the full number", async () => {
+    const run = createDriving();
+    await Effect.runPromise(
+      run.adapter.startSession(
+        SESSION,
+        { ...STRUCTURED, autoCompaction: { tokenLimit: 250_000 } },
+        WORKING,
+      ),
+    );
+
+    const env = run.options[0]?.env ?? {};
+    expect(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]).toBe("250000");
+    expect(Object.keys(env)).not.toContain("DISABLE_AUTO_COMPACT");
+  });
+
+  it("leaves the CLI's automatic compaction as it is when the spec says nothing of it", async () => {
     const run = createDriving();
     await Effect.runPromise(run.adapter.startSession(SESSION, STRUCTURED, WORKING));
 
     const keys = Object.keys(run.options[0]?.env ?? {});
     expect(keys).not.toContain("DISABLE_AUTO_COMPACT");
     expect(keys).not.toContain("DISABLE_COMPACT");
+    expect(keys).not.toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
   });
 
   it("disallows every Claude tool in each disallowed tool family", async () => {

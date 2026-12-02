@@ -1071,6 +1071,38 @@ describe("an input while pi compacts between turns", () => {
   });
 });
 
+describe("a session's token limit", () => {
+  it("caps the context of each model that could outgrow it, in a private settings.json of the agent folder", async () => {
+    const run = await startTestSession({}, { ...SPEC, autoCompaction: { tokenLimit: 250_000 } });
+
+    const path = join(agentFolderOf(run.child), "settings.json");
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    // The fake pi's GLM-4.7 (204,800) and GLM-5-Turbo (200,000) already
+    // compact below the limit with pi's default reserve, so they keep it.
+    const reserved = { reserveTokens: 750_000 };
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+      compaction: {
+        modelOverrides: {
+          "zai/glm-5.2": reserved,
+          "zai/glm-5.2-highspeed": reserved,
+          "zai/glm-5.3": reserved,
+          "zai/glm-5.3-flash": reserved,
+          "zai/glm-5.3-highspeed": reserved,
+        },
+      },
+    });
+    expect(run.child.env).not.toHaveProperty(NO_AUTO_COMPACTION_VARIABLE);
+  });
+
+  it("writes no settings.json for a session whose spec turns compaction off or leaves it alone", async () => {
+    for (const spec of [{ ...SPEC, autoCompaction: false as const }, SPEC]) {
+      const run = await startTestSession({}, spec);
+
+      expect(existsSync(join(agentFolderOf(run.child), "settings.json"))).toBe(false);
+    }
+  });
+});
+
 describe("the automatic compactions Hercule's extension cancels", () => {
   it("shows nothing for them in a session with auto-compaction off, and still shows a manual one", async () => {
     const run = await startBusySession({}, { ...SPEC, autoCompaction: false });
