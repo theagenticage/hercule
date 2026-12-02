@@ -195,6 +195,22 @@ describe("memory over HTTP", () => {
     });
   });
 
+  it("keeps compaction off for a conversation session, whatever token limit the controller sets", async () => {
+    await withAgentFleet(async (arranged) => {
+      const limit = await send("PATCH", arranged.harness.base, "/api/v1/settings", {
+        body: { controller: { "session.autoCompactTokenLimit": 200_000 } },
+        token: arranged.token,
+      });
+      expect(limit.status, await limit.clone().text()).toBe(200);
+      const { conversation } = await readDefaultConversation(arranged);
+
+      const session = await startConversationSession(arranged, conversation.id, "hi");
+
+      const [frame] = await waitForStartFrames(arranged, session.id, 1);
+      expect(frame!.spec.autoCompaction).toBe(false);
+    });
+  });
+
   it("starts a Thread with no memory, and refuses me from it", async () => {
     await withAgentFleet(async (arranged) => {
       const thread = await spawnThreadUnder(

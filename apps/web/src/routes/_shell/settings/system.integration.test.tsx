@@ -6,16 +6,18 @@
  * will hold are still an empty state. Spec 06 §8.4 and spec 13 §7 own the
  * policy.
  *
- * The one setting the screen does hold is the text generation model.
+ * The settings the screen does hold are the text generation model and the
+ * auto-compaction token cap of new sessions.
  *
  * The tests render the whole app with `renderApp` over a stubbed `fetch`,
  * rather than importing the screen's own modules.
  */
 import { describe, expect, it } from "vitest";
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ControllerInfo, ProviderAccount } from "@hercule/contract";
 import {
+  HARNESSES,
   OPENAI_IDENTITY,
   buildModelProfile,
   buildProfileEntry,
@@ -373,5 +375,66 @@ describe("Settings > System: text generation", () => {
 
       expect(readPageText()).not.toContain("Last failure");
     });
+  });
+});
+
+const findCapField = () => screen.findByLabelText<HTMLSelectElement>("Auto-compact token cap");
+
+describe("Settings > System: the auto-compaction token cap", () => {
+  it("offers the harness default and the presets, with the harness default selected while unset", async () => {
+    await openApp();
+
+    const field = await findCapField();
+
+    expect([...field.options].map((option) => option.textContent)).toEqual([
+      "Harness default",
+      "100k tokens",
+      "200k tokens",
+      "300k tokens",
+      "500k tokens",
+      "1M tokens",
+    ]);
+    expect(field.selectedOptions[0]?.textContent).toBe("Harness default");
+    expect(readPageText()).toContain(
+      "The context size at which a new session compacts its context.",
+    );
+    expect(readPageText()).not.toContain("ignores the cap");
+  });
+
+  it("writes the chosen cap, and null for the harness default", async () => {
+    const user = userEvent.setup();
+    const { api } = await openApp();
+
+    await user.selectOptions(await findCapField(), "200k tokens");
+    await screen.findByRole("status");
+    await user.selectOptions(await findCapField(), "Harness default");
+
+    await waitFor(() => {
+      expect(listWrites(api).map((call) => call.body)).toEqual([
+        { controller: { "session.autoCompactTokenLimit": 200_000 } },
+        { controller: { "session.autoCompactTokenLimit": null } },
+      ]);
+    });
+  });
+
+  it("names the harnesses that ignore the cap, from what each declares", async () => {
+    const api = stubApi({
+      ...buildController(),
+      "GET /api/v1/harnesses": {
+        body: HARNESSES.map((harness) =>
+          harness.id === "codex/codex"
+            ? {
+                ...harness,
+                declared: { ...harness.declared, autoCompactTokenLimit: "unsupported" },
+              }
+            : harness,
+        ),
+      },
+    });
+    await renderApp({ path: "/settings/system", api: api.fetch, token: "held" });
+
+    await findCapField();
+
+    expect(readPageText()).toContain("Codex ignores the cap and compacts at its own threshold.");
   });
 });

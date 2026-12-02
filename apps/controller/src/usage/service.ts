@@ -18,7 +18,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import type { AccountUsageReading } from "@hercule/contract";
 import type { UsageReading } from "@hercule/protocol";
 import { announce, withTransaction } from "../db";
-import { accountUsageRepository } from "./repository";
+import { accountUsageRepository, formatReadingKey, identifyReading } from "./repository";
 
 /**
  * How long an account is left alone after an active read started or a session
@@ -66,13 +66,13 @@ export type UsageOrigin =
   | { readonly source: "session"; readonly credentialSince: string | null }
   | { readonly source: "read"; readonly wholeAnswerAt?: string };
 
-/** Returns the newest reading of each window (and of the credit), in the order they first appear. */
+/** Returns the newest reading of each window and scope (and of the credit), in the order they first appear. */
 const keepNewestOfEach = (readings: ReadonlyArray<UsageReading>): ReadonlyArray<UsageReading> => {
   const newest = new Map<string, UsageReading>();
   for (const reading of readings) {
-    const identity = reading.kind === "credit" ? "credit" : reading.window;
-    const kept = newest.get(identity);
-    if (kept === undefined || reading.takenAt > kept.takenAt) newest.set(identity, reading);
+    const key = formatReadingKey(identifyReading(reading));
+    const kept = newest.get(key);
+    if (kept === undefined || reading.takenAt > kept.takenAt) newest.set(key, reading);
   }
   return [...newest.values()];
 };
@@ -89,10 +89,12 @@ const make = Effect.gen(function* () {
      * removed.
      *
      * - Readings are ordered by the time they were taken, not the time they
-     *   arrived: a reading of the same window (or credit) that was taken at
-     *   the same time or earlier than the stored one is ignored.
-     * - Of several readings of one window in one call, only the newest is
-     *   considered.
+     *   arrived: a reading of the same window and scope (or credit) that was
+     *   taken at the same time or earlier than the stored one is ignored. A
+     *   window of the whole account and a scoped window of the same name are
+     *   two readings, as are two scopes of one window.
+     * - Of several readings of one window and scope in one call, only the
+     *   newest is considered.
      * - A reading dated more than 5 minutes after the controller's now is a
      *   clock error of the reporter. It is dropped, and one warning names the
      *   account and how far ahead the newest such reading was. Its time is
@@ -103,8 +105,8 @@ const make = Effect.gen(function* () {
      *   from the stored one, or the account was last announced at least 5
      *   minutes ago by the controller's clock.
      * - An origin with `wholeAnswerAt` (an endpoint read) is the provider's
-     *   whole answer, so a stored reading of a window (or the credit) that the
-     *   answer does not give is removed, even when the answer gives no reading
+     *   whole answer, so a stored reading of a window and scope (or the
+     *   credit) that the answer does not give is removed, even when the answer gives no reading
      *   at all: a spending limit taken off a key leaves no credit, and a
      *   window the provider stopped reporting leaves no gauge. Only a reading
      *   that an earlier read stored (`source` `read`) and that was taken
@@ -211,7 +213,8 @@ const make = Effect.gen(function* () {
 
     /**
      * Returns every account's readings in one query, each list sorted
-     * five-hour, weekly, monthly, credit. An account with no readings has no
+     * five-hour, weekly, monthly, credit, each window's scoped readings after
+     * its whole-account one, by scope. An account with no readings has no
      * entry.
      */
     readAll: (): Effect.Effect<
@@ -220,8 +223,8 @@ const make = Effect.gen(function* () {
     > => repository.readAll(),
 
     /**
-     * Returns one account's readings, sorted five-hour, weekly, monthly,
-     * credit. Returns none for an account without readings or that does not
+     * Returns one account's readings, sorted as `readAll` sorts them. Returns
+     * none for an account without readings or that does not
      * exist.
      */
     read: (

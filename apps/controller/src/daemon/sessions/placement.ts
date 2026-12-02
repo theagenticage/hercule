@@ -81,6 +81,7 @@ import {
   runnerRepository,
 } from "../../runners";
 import {
+  buildAutoCompaction,
   buildContinuingSpec,
   buildConversationTimeouts,
   buildStepSessionTimeouts,
@@ -582,6 +583,8 @@ const make = Effect.gen(function* () {
       readonly runnerId: string;
       readonly accessMode: AccessMode;
       readonly modelSelection: ModelSelection;
+      /** How the harness takes a token limit to compact at, for `buildAutoCompaction`. */
+      readonly autoCompactTokenLimit: RegisteredHarness["declared"]["autoCompactTokenLimit"];
     },
     InvalidState | Validation | SqlError | Schema.SchemaError
   > =>
@@ -627,6 +630,7 @@ const make = Effect.gen(function* () {
         runnerId: hostingRunnerId,
         accessMode,
         modelSelection: { model, options: request.options },
+        autoCompactTokenLimit: definition.declared.autoCompactTokenLimit,
       };
     });
 
@@ -1310,7 +1314,10 @@ const make = Effect.gen(function* () {
      * gives the account, the harness, the permission profile, the system
      * prompt and the disallowed tools. The step's output schema goes on the spec, and so
      * does an idle unload of a few seconds, so the session frees its runner
-     * slot soon after each of its turns ends (`buildStepSessionTimeouts`).
+     * slot soon after each of its turns ends (`buildStepSessionTimeouts`),
+     * and so does the controller's compaction token limit when the harness
+     * takes one (`buildAutoCompaction`), as for any session but an
+     * assistant's.
      *
      * It checks no grant: the caller is the run's execution, and the user
      * gave the run this step by saving the workflow. The current actor must
@@ -1355,16 +1362,18 @@ const make = Effect.gen(function* () {
         // A model and its options are one selection, as for a spawn: the
         // Agent's options apply only when the Agent's model is used.
         const agentSelection = request.model === undefined ? agent.model : undefined;
-        const { harnessId, runnerId, accessMode, modelSelection } = yield* resolveStartSettings({
-          providerAccountId: agent.providerAccountId,
-          harnessId: agent.harnessId ?? undefined,
-          runnerId: request.runnerId,
-          requestedAccessMode,
-          model: request.model ?? agentSelection?.model,
-          options: request.options ?? agentSelection?.options ?? {},
-          outputSchema: request.outputSchema,
-        });
+        const { harnessId, runnerId, accessMode, modelSelection, autoCompactTokenLimit } =
+          yield* resolveStartSettings({
+            providerAccountId: agent.providerAccountId,
+            harnessId: agent.harnessId ?? undefined,
+            runnerId: request.runnerId,
+            requestedAccessMode,
+            model: request.model ?? agentSelection?.model,
+            options: request.options ?? agentSelection?.options ?? {},
+            outputSchema: request.outputSchema,
+          });
 
+        const controller = yield* settings.all();
         const spec = {
           providerAccountId: agent.providerAccountId,
           // The session joins the run's workspace: `writeSession` opens no
@@ -1373,9 +1382,10 @@ const make = Effect.gen(function* () {
           modelSelection,
           accessMode,
           systemPrompt: agent.systemPrompt,
+          ...buildAutoCompaction(controller, autoCompactTokenLimit),
           ...(agent.disallowedTools.length === 0 ? {} : { disallowedTools: agent.disallowedTools }),
           ...(request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema }),
-          timeouts: buildStepSessionTimeouts(yield* settings.all()),
+          timeouts: buildStepSessionTimeouts(controller),
         } satisfies SessionSpec;
 
         const sessionId = uuidToString(mintUuid());
@@ -1694,24 +1704,25 @@ const make = Effect.gen(function* () {
             decoded.model === undefined
               ? (agent?.model?.options ?? (threadDefaultsFit ? threadDefaults?.options : undefined))
               : undefined;
-          const { harnessId, runnerId, accessMode, modelSelection } = yield* resolveStartSettings({
-            providerAccountId,
-            harnessId: requestedHarnessId,
-            runnerId: pinnedTo ?? decoded.runnerId ?? caller?.runnerId,
-            requestedAccessMode,
-            model: decoded.model ?? agent?.model?.model ?? defaultModel,
-            options: decoded.options ?? defaultOptions ?? {},
-            outputSchema: decoded.outputSchema,
-          }).pipe(
-            Effect.mapError((error) =>
-              caller !== undefined &&
-              decoded.runnerId === undefined &&
-              decoded.workspace?.kind !== "existing" &&
-              error instanceof InvalidState
-                ? createInvalidStateError(`${error.error.message}; ${FOLLOWED_CALLER}`)
-                : error,
-            ),
-          );
+          const { harnessId, runnerId, accessMode, modelSelection, autoCompactTokenLimit } =
+            yield* resolveStartSettings({
+              providerAccountId,
+              harnessId: requestedHarnessId,
+              runnerId: pinnedTo ?? decoded.runnerId ?? caller?.runnerId,
+              requestedAccessMode,
+              model: decoded.model ?? agent?.model?.model ?? defaultModel,
+              options: decoded.options ?? defaultOptions ?? {},
+              outputSchema: decoded.outputSchema,
+            }).pipe(
+              Effect.mapError((error) =>
+                caller !== undefined &&
+                decoded.runnerId === undefined &&
+                decoded.workspace?.kind !== "existing" &&
+                error instanceof InvalidState
+                  ? createInvalidStateError(`${error.error.message}; ${FOLLOWED_CALLER}`)
+                  : error,
+              ),
+            );
 
           const profileId =
             decoded.permissionProfileId ??
@@ -1719,17 +1730,19 @@ const make = Effect.gen(function* () {
             threadDefaults?.permissionProfileId ??
             (yield* readThreadProfileId());
 
+          const controller = yield* settings.all();
           const spec = {
             providerAccountId,
             workspaceId: null,
             modelSelection,
             accessMode,
             ...(agent === undefined ? {} : { systemPrompt: agent.systemPrompt }),
+            ...buildAutoCompaction(controller, autoCompactTokenLimit),
             ...(agent === undefined || agent.disallowedTools.length === 0
               ? {}
               : { disallowedTools: agent.disallowedTools }),
             ...(decoded.outputSchema === undefined ? {} : { outputSchema: decoded.outputSchema }),
-            timeouts: buildTimeouts(yield* settings.all()),
+            timeouts: buildTimeouts(controller),
           } satisfies SessionSpec;
 
           // The Task is made last, after every refusal that writes nothing, and

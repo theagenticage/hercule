@@ -28,6 +28,12 @@ export type AccountUsageTone = "normal" | "attention" | "fail";
 /** One usage window, ready to draw as a bar. */
 export interface AccountUsageWindowLine {
   readonly kind: "window";
+  /** Tells the line apart from the account's other lines, such as `weekly` or `weekly/gemini`. */
+  readonly key: string;
+  /**
+   * The window's name, such as "Weekly", followed for a window that limits
+   * only part of the account by that part, such as "Weekly · gemini".
+   */
   readonly label: string;
   /** The number beside the bar, such as "85%", or "Hit" for a window whose limit is reached. */
   readonly valueText: string;
@@ -36,7 +42,10 @@ export interface AccountUsageWindowLine {
   readonly tone: AccountUsageTone;
   /** When the window resets, such as "resets Fri 14:00", or `null` when the reporter gave no time. */
   readonly resetsText: string | null;
-  /** What the line means, for its tooltip, such as "85% used, 5-hour window, resets Fri 14:00". */
+  /**
+   * What the line means, for its tooltip, such as "85% used, 5-hour window,
+   * resets Fri 14:00", or "85% used, Weekly window for gemini" for a scoped one.
+   */
   readonly tooltip: string;
 }
 
@@ -56,7 +65,11 @@ export type AccountUsageLine = AccountUsageWindowLine | AccountUsageCreditLine;
 
 /** What a gauge shows for an account that has usage readings. */
 export interface AccountUsageGauge {
-  /** One line for each reading, in the order the account lists them: five-hour, weekly, monthly, then the credit. */
+  /**
+   * One line for each reading, in the order the account lists them:
+   * five-hour, weekly, monthly, each with its scoped windows after it, then
+   * the credit.
+   */
   readonly lines: ReadonlyArray<AccountUsageLine>;
   /** When the newest reading was taken, such as "10:42", or `null` when it cannot be formatted. */
   readonly asOf: string | null;
@@ -136,19 +149,21 @@ export const describeAccountUsage = (
       reading.resetsAt === null
         ? undefined
         : formatShortMoment(new Date(reading.resetsAt), now, timezone);
-    const label = WINDOW_LABELS[reading.window];
+    const name = WINDOW_LABELS[reading.window];
+    const label = reading.scope === undefined ? name : `${name} · ${reading.scope}`;
+    const window =
+      reading.scope === undefined ? `${name} window` : `${name} window for ${reading.scope}`;
     const share = reading.hit ? "Limit reached" : `${String(percent)}% used`;
     return {
       kind: "window",
+      key: reading.scope === undefined ? reading.window : `${reading.window}/${reading.scope}`,
       label,
       valueText: reading.hit ? "Hit" : `${String(percent)}%`,
       fillPercent: reading.hit ? 100 : percent,
       tone: reading.hit ? "fail" : percent >= HOT_PERCENT ? "attention" : "normal",
       resetsText: resets === undefined ? null : `resets ${resets}`,
       tooltip:
-        resets === undefined
-          ? `${share}, ${label} window`
-          : `${share}, ${label} window, resets ${resets}`,
+        resets === undefined ? `${share}, ${window}` : `${share}, ${window}, resets ${resets}`,
     };
   });
   const newest = Math.max(...readings.map((reading) => Date.parse(reading.takenAt)));

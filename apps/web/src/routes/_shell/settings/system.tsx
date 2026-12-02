@@ -2,6 +2,7 @@ import type { JSX } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import {
+  buildAutoCompactionField,
   buildTextGenerationField,
   describeTextGenerationProblem,
   formatAccessMode,
@@ -33,8 +34,9 @@ export const Route = createFileRoute("/_shell/settings/system")({
 
 /**
  * Renders the System screen: the controller's operational settings, and one
- * policy that is not a setting. Only the text generation model is editable so
- * far; the other settings are still an empty state.
+ * policy that is not a setting. Only the text generation model and the
+ * context cap of new sessions are editable so far; the other settings are
+ * still an empty state.
  *
  * The access-mode fallback policy is a property of the system, not a setting:
  * a thread only ever falls back to a less permissive mode, so there is nothing
@@ -95,6 +97,7 @@ function System(): JSX.Element {
         )}
         <SaveStatus saved={saved} failure={failure} />
       </FormCard>
+      <AutoCompactionCard />
       <FormCard
         label="Access-mode fallback"
         fine="It is fixed: nothing on this screen or anywhere else changes it."
@@ -118,5 +121,49 @@ function System(): JSX.Element {
         lead="Retention windows, the daily backup and HTTPS will appear here."
       />
     </div>
+  );
+}
+
+/**
+ * Renders the card that picks the context size at which a new session
+ * compacts, which caps its context. Under the select, a quiet line names the
+ * harnesses that ignore the cap, and is left out when every harness takes it.
+ */
+function AutoCompactionCard(): JSX.Element {
+  const { client } = Route.useRouteContext();
+  const settings = useSuspenseQuery(settingsQuery(client)).data;
+  const harnesses = useSuspenseQuery(harnessesQuery(client)).data;
+  const { save, saved, failure } = useSaveSettings(client);
+  const { choices, selectedKey, unsupportedNote } = buildAutoCompactionField(
+    settings.controller["session.autoCompactTokenLimit"],
+    harnesses,
+  );
+
+  return (
+    <FormCard
+      label="Sessions"
+      fine="The context size at which a new session compacts its context. Running sessions keep the cap they started with."
+    >
+      <Row label="Auto-compact token cap" htmlFor="auto-compact-token-limit">
+        <Select
+          id="auto-compact-token-limit"
+          value={selectedKey}
+          onChange={(event) => {
+            const choice = choices.find((each) => each.key === event.target.value);
+            if (choice !== undefined) {
+              save({ controller: { "session.autoCompactTokenLimit": choice.limit } });
+            }
+          }}
+        >
+          {choices.map((choice) => (
+            <option key={choice.key} value={choice.key}>
+              {choice.label}
+            </option>
+          ))}
+        </Select>
+      </Row>
+      {unsupportedNote === null ? null : <p className="text-fine text-muted">{unsupportedNote}</p>}
+      <SaveStatus saved={saved} failure={failure} />
+    </FormCard>
   );
 }

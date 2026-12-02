@@ -20,7 +20,7 @@ export function UsageGauge({ usage }: { readonly usage: AccountUsageGauge }): JS
             <span className="pa-gauge-credit">{line.suffixText}</span>
           </span>
         ) : (
-          <span key={line.label} className={`pa-gauge-row is-${line.tone}`} title={line.tooltip}>
+          <span key={line.key} className={`pa-gauge-row is-${line.tone}`} title={line.tooltip}>
             <span className="pa-gauge-num">{line.valueText}</span>
             <span className="pa-bar" aria-hidden="true">
               <i style={{ width: `${String(line.fillPercent)}%` }} />

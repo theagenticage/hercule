@@ -1,12 +1,13 @@
 /**
  * Tests Settings > System: the controller's record, read each time the
- * section opens, the text generation model that saves when it is picked, and
- * the access-mode fallback chain.
+ * section opens, the text generation model and the auto-compaction token cap
+ * that save when they are picked, and the access-mode fallback chain.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ControllerInfo, SettingsPatch } from "@hercule/contract";
+import { HARNESSES } from "@hercule/client-core/testing";
 import { forgetLastSettingsSection } from "../../../../app/last-settings-section";
 import {
   buildSidebarHandlers,
@@ -327,5 +328,87 @@ describe("Settings > System, text generation", () => {
 
     expect(readSelect().selectedOptions[0]?.textContent).toBe("Off");
     expect(document.querySelector(".set-note")).toBeNull();
+  });
+});
+
+describe("Settings > System, the auto-compaction token cap", () => {
+  /**
+   * Opens System on a controller whose harnesses are `harnesses`, and that
+   * keeps what a save stores, so the read after a save finds it.
+   */
+  const openSystem = async (harnesses = HARNESSES): Promise<readonly Call[]> => {
+    let stored = { controller: {}, user: {} };
+    const calls = stubApi({
+      ...buildSidebarHandlers(SIDEBAR_FIXTURE),
+      "GET /api/v1/harnesses": { body: harnesses },
+      "GET /api/v1/settings": () => ({ body: stored }),
+      "PATCH /api/v1/settings": (call) => {
+        stored = { controller: (call.body as SettingsPatch).controller ?? {}, user: {} };
+        return { body: stored };
+      },
+      "GET /api/v1/controller": {
+        body: {
+          id: "01a06d02-7800-7000-8000-000000000001",
+          publicKey: "cHVibGljLWtleQ==",
+          version: "0.4.2",
+          defaultRunnerId: null,
+          localRunnerId: null,
+          textGeneration: NO_TEXT_GENERATION,
+        },
+      },
+    });
+    await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }), {
+      path: "/settings/system",
+    });
+    await screen.findByRole("heading", { level: 1, name: "System" });
+    return calls;
+  };
+
+  const readSelect = (): HTMLSelectElement =>
+    screen.getByRole<HTMLSelectElement>("combobox", { name: "Auto-compact token cap" });
+
+  it("offers the harness default and the presets, and saves the picked cap, then the default", async () => {
+    const calls = await openSystem();
+    expect([...readSelect().options].map((option) => option.textContent)).toEqual([
+      "Harness default",
+      "100k tokens",
+      "200k tokens",
+      "300k tokens",
+      "500k tokens",
+      "1M tokens",
+    ]);
+    expect(readSelect().selectedOptions[0]?.textContent).toBe("Harness default");
+    expect(document.body.textContent).not.toContain("ignores the cap");
+
+    await userEvent.selectOptions(readSelect(), "500k tokens");
+    await waitFor(() => {
+      expect(readSelect().selectedOptions[0]?.textContent).toBe("500k tokens");
+    });
+    await userEvent.selectOptions(readSelect(), "Harness default");
+
+    await waitFor(() => {
+      expect(
+        calls
+          .filter((call) => call.method === "PATCH" && call.path === "/api/v1/settings")
+          .map((call) => call.body),
+      ).toEqual([
+        { controller: { "session.autoCompactTokenLimit": 500_000 } },
+        { controller: { "session.autoCompactTokenLimit": null } },
+      ]);
+    });
+  });
+
+  it("names the harnesses that ignore the cap, from what each declares", async () => {
+    await openSystem(
+      HARNESSES.map((harness) =>
+        harness.id === "codex/codex"
+          ? { ...harness, declared: { ...harness.declared, autoCompactTokenLimit: "unsupported" } }
+          : harness,
+      ),
+    );
+
+    expect(document.querySelector(".set-note")?.textContent).toBe(
+      "Codex ignores the cap and compacts at its own threshold.",
+    );
   });
 });

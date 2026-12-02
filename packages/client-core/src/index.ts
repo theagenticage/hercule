@@ -7,6 +7,11 @@
  */
 export { joinNamesWithOr } from "./join-names";
 export {
+  buildAutoCompactionField,
+  type AutoCompactionChoice,
+  type AutoCompactionField,
+} from "./auto-compaction";
+export {
   APP_LINK_KINDS,
   APP_LINK_URI_PREFIX,
   describeAppLinkFallback,

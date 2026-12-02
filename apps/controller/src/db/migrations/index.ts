@@ -142,6 +142,7 @@ import mcpServerSignInGeneration from "./0133-mcp-server-sign-in-generation";
 import wikiPageArchive from "./0134-wiki-page-archive";
 import stageReports from "./0136-stage-reports";
 import runnerProblems from "./0137-runner-problems";
+import accountUsageScope from "./0138-account-usage-scope";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -278,6 +279,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [134, "wiki-page-archive", Effect.succeed(wikiPageArchive)],
   [136, "stage-reports", Effect.succeed(stageReports)],
   [137, "runner-problems", Effect.succeed(runnerProblems)],
+  [138, "account-usage-scope", Effect.succeed(accountUsageScope)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */
