@@ -5,10 +5,9 @@
  *   a Provider Account, and its credit reading. `reading` is the reading's
  *   identity: the window name (`five-hour`, `weekly`, `monthly`) or `credit`.
  *   `value` is the reading as JSON, decoded with the protocol's `UsageReading`
- *   schema, so a new field on a reading needs no migration; a new part of its
- *   identity does, as `scope` did (0138-account-usage-scope.ts). `taken_at`
- *   repeats the reading's time as a column, because the upsert compares it:
- *   an older reading never replaces a newer one. Timestamps are fixed-width UTC
+ *   schema, so a new kind of reading needs no migration. `taken_at` repeats
+ *   the reading's time as a column, because the upsert compares it: an older
+ *   reading never replaces a newer one. Timestamps are fixed-width UTC
  *   (`2026-10-31T10:00:00.000Z`), so comparing them as text compares them as
  *   instants.
  * - `account_usage_reads` holds, per account, what limits how often the
