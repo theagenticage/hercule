@@ -50,6 +50,11 @@ import { Settings, type SettingError } from "./settings";
  * a workflow's agent step can call the tools of the servers on its thread.
  * Neither gets `mcp.manage`.
  *
+ * The assistant profile gets `review.read` and `review.write`, so a
+ * reviewing session can write findings on the Thread it reviews and read the
+ * comments sent to it. The worker profile gets neither: it holds no
+ * `session.read`, which every Review Comment call by a session also needs.
+ *
  * The unrestricted profile holds every grant the user has except
  * `GRANTS_ONLY_THE_USER_GIVES`: `skill.write`, `skill.apply` and
  * `mcp.manage`. It is the default profile of every Thread, so with them any
@@ -87,6 +92,8 @@ export const SHIPPED_PROFILES: ReadonlyArray<{
       "skill.read",
       "skill.write",
       "mcp.read",
+      "review.read",
+      "review.write",
       "settings.read",
       "event.read",
       "event.emit",

@@ -13,7 +13,9 @@
  * `thread.start`, migration 78 gives the discussion grants, migration 80
  * gives the wiki grants and migration 85 gives the `skill` grants (to
  * `unrestricted` and `assistant` only), migration 126 gives the `mcp` grants
- * (to the shipped profiles only: a custom profile keeps its grants), and one
+ * (to the shipped profiles only: a custom profile keeps its grants),
+ * migration 141 gives the `review` grants (to `assistant` and `unrestricted`
+ * only, never `worker`), and one
  * open signal whose match values migration 73 sorts by name. The session holds two inputs, one with
  * an image, which migration 77 copies into a rebuilt `session_inputs`. The
  * session's turns hold tool calls from its own agent and from a subagent
@@ -312,6 +314,23 @@ const MCP_GRANTS_BY_PROFILE: Readonly<Record<string, ReadonlyArray<string>>> = {
   assistant: ["mcp.read"],
   unrestricted: ["mcp.read", "mcp.use"],
   worker: ["mcp.read", "mcp.use"],
+};
+
+/**
+ * The migration that adds the `review` grants of `REVIEW_GRANTS_BY_PROFILE` to
+ * the shipped profiles.
+ */
+const REVIEW_GRANTS_MIGRATION = 141;
+
+/**
+ * The `review` grants each shipped profile holds from migration 141 on.
+ * `worker` holds none: it holds no `session.read`, which every Review Comment
+ * call by a session also needs.
+ */
+const REVIEW_GRANTS_BY_PROFILE: Readonly<Record<string, ReadonlyArray<string>>> = {
+  assistant: ["review.read", "review.write"],
+  unrestricted: ["review.read", "review.write"],
+  worker: [],
 };
 
 /**
@@ -3122,6 +3141,20 @@ describe("upgrading from the previous edge release", () => {
         );
       }
 
+      // The same holds for the review grants, which no edge build before
+      // migration 141 knew.
+      if (readMigrationVersion(home) < REVIEW_GRANTS_MIGRATION) {
+        for (const name of Object.keys(REVIEW_GRANTS_BY_PROFILE)) {
+          const profile = profiles.find((one) => one.name === name);
+          expect(profile, `the edge database has no ${name} profile`).toBeDefined();
+          expect(profile?.grants.filter((grant) => grant.startsWith("review."))).toEqual([]);
+        }
+      } else {
+        console.log(
+          `The edge database already ran migration ${String(REVIEW_GRANTS_MIGRATION)}: checking that the review grants survive the upgrade.`,
+        );
+      }
+
       // The same holds for the mcp grants, which no edge build before
       // migration 126 knew.
       const mcpGrantsMigrated = readMigrationVersion(home) < MCP_GRANTS_MIGRATION;
@@ -3844,6 +3877,18 @@ describe("upgrading from the previous edge release", () => {
           listed?.grants.filter((grant) => grant.startsWith("mcp.")).sort(),
           `the mcp grants of ${name} after the upgrade`,
         ).toEqual([...grants].sort());
+      }
+
+      for (const [name, grants] of Object.entries(REVIEW_GRANTS_BY_PROFILE)) {
+        const listed = upgradedProfiles.find((profile) => profile.name === name);
+        expect(listed, `the ${name} profile after the upgrade`).toBeDefined();
+        expect(
+          listed?.grants.filter((grant) => grant.startsWith("review.")).sort(),
+          `the review grants of ${name} after the upgrade`,
+        ).toEqual([...grants].sort());
+        // Every grant the edge build seeded is still there beside the new ones.
+        const seeded = profiles.find((profile) => profile.name === name);
+        expect(listed?.grants).toEqual(expect.arrayContaining([...(seeded?.grants ?? [])]));
       }
       expect(
         upgradedProfiles.find((profile) => profile.id === customProfile.id)?.grants,

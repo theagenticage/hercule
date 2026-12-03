@@ -65,6 +65,10 @@ export const GRANT_FAMILY_TEXT: Readonly<
     label: "Permissions",
     hint: "These profiles, and deciding a permission request.",
   },
+  review: {
+    label: "Review comments",
+    hint: "Comments on lines of a thread's changes. A session also needs Sessions › Read.",
+  },
   project: { label: "Projects", hint: "Projects and what belongs to them." },
   resource: { label: "Resources", hint: "Repositories, folders and mailboxes." },
   secret: { label: "Secrets", hint: "Read sees their names, never their values." },
