@@ -11,7 +11,7 @@ import {
   providerAccountsQuery,
   providersQuery,
   runnersQuery,
-} from "../../app/queries";
+} from "../../app/screen-queries";
 import { CreateThreadLink } from "../../screens/create-thread-link";
 import { ProviderKeyEntry, ProviderLogin } from "../../screens/provider-login";
 

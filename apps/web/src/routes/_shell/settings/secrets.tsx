@@ -3,7 +3,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { EmptyState, Group, LaneLabel } from "@hercule/ui";
 import { resolveDisplayTimezone } from "@hercule/client-core";
-import { secretsQuery, settingsQuery } from "../../../app/queries";
+import { settingsQuery } from "../../../app/queries";
+import { secretsQuery } from "../../../app/screen-queries";
 import { SecretRow } from "./-secret-row";
 import { SetSecret } from "./-set-secret";
 

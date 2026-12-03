@@ -8,7 +8,7 @@ import {
   type HerculeClient,
 } from "@hercule/client-core";
 import type { Workflow } from "@hercule/contract";
-import { workflowQuery } from "../../../app/queries";
+import { workflowQuery } from "../../../app/screen-queries";
 import { recordSaveRefusal } from "./-validation";
 
 /**

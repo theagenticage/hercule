@@ -39,7 +39,7 @@ import {
   rememberOpenProfile,
   writeRecentModels,
 } from "../../app/recent-models";
-import { mcpServersQuery } from "../../app/queries";
+import { mcpServersQuery } from "../../app/screen-queries";
 import { useComposerDraft } from "../../app/thread-drafts";
 import { useStopAgent } from "../use-stop-agent";
 

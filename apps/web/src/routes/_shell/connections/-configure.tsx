@@ -23,7 +23,7 @@ import {
   readErrorMessage,
 } from "@hercule/client-core";
 import type { Connection } from "@hercule/contract";
-import { connectionChoicesQuery } from "../../../app/queries";
+import { connectionChoicesQuery } from "../../../app/screen-queries";
 import { ConfigFieldRow } from "../../../screens/plugins/config-form";
 import { SaveStatus } from "../../../screens/save-status";
 import { FeedIntervalFields } from "./-feed-intervals";

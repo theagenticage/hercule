@@ -27,14 +27,14 @@ import type { PluginDetail, Session } from "@hercule/contract";
 import { useRouteContext } from "@tanstack/react-router";
 import { useLiveInvalidation } from "../app/live-invalidation";
 import { readListedProject } from "../app/start-record";
+import { settingsQuery } from "../app/queries";
 import {
   connectionsQuery,
   mcpServersQuery,
   pluginsQuery,
   projectQuery,
   projectsQuery,
-  settingsQuery,
-} from "../app/queries";
+} from "../app/screen-queries";
 
 /** What an open thread shares with the components that draw its servers. */
 export interface ThreadServers {

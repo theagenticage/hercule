@@ -12,7 +12,7 @@ import {
 } from "@hercule/client-core";
 import { MEMORY_TOPIC_CAP, type MemoryEntry } from "@hercule/contract";
 import { Button, FormCard, Input, Row, Textarea } from "@hercule/ui";
-import { assistantsQuery, memoryDocumentQuery } from "../../../app/queries";
+import { assistantsQuery, memoryDocumentQuery } from "../../../app/screen-queries";
 import { SaveStatus } from "../../../screens/save-status";
 import { ASSISTANT_MUTATION_KEY } from "./-assistant-form";
 import { MemoryUsage } from "./-memory-usage";

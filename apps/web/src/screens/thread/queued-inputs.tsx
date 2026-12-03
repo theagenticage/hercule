@@ -11,7 +11,7 @@ import {
 } from "@hercule/client-core";
 import type { Input } from "@hercule/contract";
 import { Button, useBlobImageSource, type LightboxImage } from "@hercule/ui";
-import { inputsQuery, sessionQuery } from "../../app/queries";
+import { inputsQuery, sessionQuery } from "../../app/screen-queries";
 import { ActorLink } from "../actor-link";
 import { useAttachmentImages } from "../use-attachment-images";
 import { useSenderReading } from "./use-sender-reading";

@@ -13,7 +13,7 @@ import {
 } from "@hercule/client-core/mcp-servers";
 import { Button, FormCard, Row, Switch, useMinuteClock } from "@hercule/ui";
 import { useMcpServerSwitch } from "../../../../app/mcp-server-switch";
-import { mcpServerQuery, mcpServersQuery } from "../../../../app/queries";
+import { mcpServerQuery, mcpServersQuery } from "../../../../app/screen-queries";
 import { ProviderMark } from "../../../../screens/provider-mark";
 
 /**

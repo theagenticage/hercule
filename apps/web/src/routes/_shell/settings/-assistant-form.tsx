@@ -29,7 +29,7 @@ import {
   profilesQuery,
   providerAccountsQuery,
   providersQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { AccessModeControl } from "../../../screens/access-mode-control";
 import { InPlaceQuestion } from "../../../screens/in-place-question";
 import { SaveStatus } from "../../../screens/save-status";

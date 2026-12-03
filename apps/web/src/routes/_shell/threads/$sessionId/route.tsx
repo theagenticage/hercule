@@ -15,7 +15,7 @@ import {
   sessionsQuery,
   subagentsQuery,
   workspacesQuery,
-} from "../../../../app/queries";
+} from "../../../../app/screen-queries";
 import { SidePaneSlot } from "../../../../app/side-pane-slot";
 import { ThreadDraftsProvider } from "../../../../app/thread-drafts";
 import { SidePane } from "../../../../screens/subagents/side-pane";

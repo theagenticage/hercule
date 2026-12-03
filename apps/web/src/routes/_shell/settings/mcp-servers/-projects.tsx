@@ -9,13 +9,13 @@ import {
   type McpServerView,
 } from "@hercule/client-core/mcp-servers";
 import { FormCard } from "@hercule/ui";
+import { settingsQuery } from "../../../../app/queries";
 import {
   connectionsQuery,
   mcpServersQuery,
   pluginsQuery,
   projectsQuery,
-  settingsQuery,
-} from "../../../../app/queries";
+} from "../../../../app/screen-queries";
 import { CardHeading } from "./-card-heading";
 import { ProjectBoxRow } from "./-project-box";
 

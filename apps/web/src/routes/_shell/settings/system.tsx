@@ -9,6 +9,7 @@ import {
 } from "@hercule/client-core";
 import { ACCESS_MODE_CHAIN } from "@hercule/contract";
 import { EmptyState, FormCard, Row, Select } from "@hercule/ui";
+import { settingsQuery } from "../../../app/queries";
 import {
   controllerQuery,
   ensureProviderAccountReads,
@@ -16,8 +17,7 @@ import {
   modelProfilesQuery,
   providerAccountsQuery,
   providersQuery,
-  settingsQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { SaveStatus } from "../../../screens/save-status";
 import { useSaveSettings } from "./-form";
 

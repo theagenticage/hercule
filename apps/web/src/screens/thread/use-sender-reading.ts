@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { describeSender, type SenderReading } from "@hercule/client-core";
-import { assistantsQuery, senderSessionQuery } from "../../app/queries";
+import { assistantsQuery, senderSessionQuery } from "../../app/screen-queries";
 
 /**
  * Returns how to show the agent of session `senderSessionId` as the sender of

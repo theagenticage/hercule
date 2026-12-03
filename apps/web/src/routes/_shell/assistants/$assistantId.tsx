@@ -4,13 +4,13 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { findWebConversation, isNotFound, resolveDisplayTimezone } from "@hercule/client-core";
 import type { Conversation } from "@hercule/contract";
 import { EmptyState } from "@hercule/ui";
+import { settingsQuery } from "../../../app/queries";
 import {
   assistantQuery,
   conversationMessagesQuery,
   conversationsQuery,
   currentConversationSessionQuery,
-  settingsQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { ConversationScreen } from "../../../screens/assistant/conversation-screen";
 import { HomeLink, NOT_FOUND_HEADLINE } from "../../../screens/fallbacks";
 

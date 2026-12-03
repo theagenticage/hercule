@@ -6,13 +6,13 @@ import {
   resolveDisplayTimezone,
   waitForOptionalReads,
 } from "@hercule/client-core";
+import { settingsQuery } from "../../../../app/queries";
 import {
   assistantsQuery,
   inputsQuery,
   senderSessionQuery,
-  settingsQuery,
   transcriptQuery,
-} from "../../../../app/queries";
+} from "../../../../app/screen-queries";
 import { AgentPage } from "../../../../screens/thread/agent-page";
 
 /**

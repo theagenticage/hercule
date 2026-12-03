@@ -8,7 +8,7 @@ import {
   queryKeys,
   type HerculeClient,
 } from "@hercule/client-core";
-import { joinTokensQuery } from "../../../app/queries";
+import { joinTokensQuery } from "../../../app/screen-queries";
 
 /**
  * The card for adding a machine to the fleet: the command that uses a join

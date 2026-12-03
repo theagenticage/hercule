@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { type HerculeClient, readErrorMessage } from "@hercule/client-core";
 import { buildButtonClassName } from "@hercule/ui";
-import { answeredAssistantQuery } from "../../app/queries";
+import { answeredAssistantQuery } from "../../app/screen-queries";
 import { SESSION_STOP_TITLE, StopButton } from "../stop-button";
 import { useStopAgent } from "../use-stop-agent";
 

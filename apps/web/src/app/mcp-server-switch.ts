@@ -16,7 +16,7 @@ import {
   type ReplaceDialogView,
 } from "@hercule/client-core/mcp-servers";
 import { buildMcpServerQueries } from "./mcp-server-queries";
-import { pluginsQuery } from "./queries";
+import { pluginsQuery } from "./screen-queries";
 
 /** What a switch control gets from `useMcpServerSwitch`. */
 export interface McpServerSwitch {

@@ -15,7 +15,7 @@ import {
 } from "@hercule/client-core";
 import type { Session, Subagent } from "@hercule/contract";
 import { DoneMark, WorkingMark, cn, useElementWidth } from "@hercule/ui";
-import { projectsQuery, sessionsQuery, workspacesQuery } from "../../app/queries";
+import { projectsQuery, sessionsQuery, workspacesQuery } from "../../app/screen-queries";
 import { CopyLinkButton } from "../copy-link-button";
 import { HeaderRow } from "../header-row";
 import { SubagentMarkGlyph } from "../subagents/subagent-mark-glyph";
