@@ -43,8 +43,9 @@ interface UnkeptViewed {
   readonly paths: ReadonlySet<string>;
 }
 
-/** What the Refresh button started: the scope it reads, whether it still runs, and why it failed. */
+/** What the Refresh button started: which press, the scope it reads, whether it still runs, and why it failed. */
 interface RefreshState {
+  readonly id: number;
   readonly scopeKey: string;
   readonly running: boolean;
   readonly failure: string | undefined;
@@ -180,30 +181,46 @@ export function ChangesSurface({
   const refreshing = refreshState?.scopeKey === queryScopeKey && refreshState.running;
   const refreshError = refreshState?.scopeKey === queryScopeKey ? refreshState.failure : undefined;
 
+  // Counts the Refresh presses, so a press's answer writes its state only while it is the latest.
+  const refreshCount = useRef(0);
+
   /**
-   * Reads the list again; each file then reads its diff again if the list
-   * says it changed (`DiffFile`). `byUser` is true for the Refresh button: it
-   * alone shows why a read failed, and it reads the default scope's commits
-   * again too. Its state is kept under the scope it started with.
+   * Reads the list of the scope shown now again; each file then reads its
+   * diff again if the list says it changed (`DiffFile`). The read is of that
+   * scope's own query, so a scope picked meanwhile is neither read nor
+   * reported on. `byUser` is true for the Refresh button: it alone shows why
+   * a read failed, and it reads the default scope's commits again too. Its
+   * state is written only while it is the latest press.
    */
   const refresh = async (byUser: boolean): Promise<void> => {
     if (!readable) return;
-    const startedKey = queryScopeKey;
-    if (byUser) setRefreshState({ scopeKey: startedKey, running: true, failure: undefined });
-    const [result] = await Promise.all([
-      changes.refetch(),
-      byUser && scope !== undefined ? defaults.refetch() : undefined,
-    ]);
-    const failure =
-      result.status === "error"
-        ? `Could not refresh: ${readErrorMessage(result.error)}`
-        : undefined;
+    const scopeKey = queryScopeKey;
+    const id = byUser ? (refreshCount.current += 1) : undefined;
+    if (id !== undefined) setRefreshState({ id, scopeKey, running: true, failure: undefined });
+    const read = (options: ReturnType<typeof workspaceChangesQuery>) =>
+      queryClient.fetchQuery({ ...options, staleTime: 0 });
+    // The answer is the shown scope's failure, or undefined when its list was read.
+    const failure = await Promise.all([
+      read(workspaceChangesQuery(client, workspaceId, checkoutId, scope)),
+      // The default scope's commits are read again too, which only the scope menu uses: a
+      // failure keeps the menu's last commits and is not the shown scope's failure.
+      byUser && scope !== undefined
+        ? read(workspaceChangesQuery(client, workspaceId, checkoutId, undefined)).catch(
+            () => undefined,
+          )
+        : undefined,
+    ]).then(
+      () => undefined,
+      (error: unknown) => `Could not refresh: ${readErrorMessage(error)}`,
+    );
     setRefreshState((current) => {
-      // A background read clears a failure only once it reads the list itself.
-      if (!byUser) {
-        return current?.scopeKey === startedKey && failure === undefined ? undefined : current;
+      if (id !== undefined) {
+        return current?.id === id ? { id, scopeKey, running: false, failure } : current;
       }
-      return { scopeKey: startedKey, running: false, failure };
+      // A read in the background clears a failure of its own scope once it reads the list.
+      return failure === undefined && current?.scopeKey === scopeKey && !current.running
+        ? undefined
+        : current;
     });
   };
   useRefreshOnFileChange(sessionId, () => {

@@ -104,7 +104,7 @@ afterEach(() => {
  * live connection, and the pane.
  */
 const openChanges = async (
-  answerChanges: () => { readonly status?: number; readonly body: unknown },
+  answerChanges: Handler,
   diffs: () => readonly FileDiff[],
   runners = SIDEBAR_FIXTURE.runners,
   more: Readonly<Record<string, Handler>> = {},
@@ -141,6 +141,12 @@ const listReads = (
     .filter((call) => call.path === path)
     .map((call) => new URLSearchParams(call.search).get("path") ?? "list");
 
+/** Returns the scope of each list read in `calls`, in order: `default` when it named none. */
+const listScopes = (calls: readonly { readonly path: string; readonly search: string }[]) =>
+  calls
+    .filter((call) => call.path === CHANGES_PATH)
+    .map((call) => new URLSearchParams(call.search).get("scope") ?? "default");
+
 /** Returns the row a completed `file_change` item adds to the delegating thread's transcript. */
 const buildFileChangeRows = () =>
   buildNextRows(
@@ -175,6 +181,65 @@ describe("the Changes surface", () => {
         .getByRole("button", { name: "Modified pnpm-lock.yaml" })
         .getAttribute("aria-expanded"),
     ).toBe("false");
+  });
+
+  it("keeps each Refresh's state to its own scope when an earlier Refresh of another scope answers last", async () => {
+    // Each read of a scope's list waits until the test answers it, once holding is on.
+    const held = new Map<string, (answer: { status?: number; body: unknown }) => void>();
+    let holding = false;
+    const { calls } = await openChanges(
+      (call) => {
+        const scope = new URLSearchParams(call.search).get("scope") ?? "default";
+        const answer = {
+          body: {
+            ...buildChanges([RETRY]),
+            ...(scope === "uncommitted" ? { scope: { kind: "uncommitted" } } : {}),
+          },
+        };
+        return holding
+          ? new Promise((resolve) => {
+              held.set(scope, resolve);
+            })
+          : answer;
+      },
+      () => [RETRY],
+    );
+    await screen.findByTestId("patch");
+
+    holding = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(screen.getByRole("button", { name: "Refreshing…" })).toBeTruthy();
+
+    holding = false;
+    // jsdom shows no popover, so the scope menu's item is found while hidden.
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /^Uncommitted/, hidden: true }));
+    await waitFor(() => {
+      expect(listScopes(calls)).toEqual(["default", "default", "uncommitted"]);
+    });
+    await screen.findByRole("button", { name: "Refresh" });
+    holding = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(screen.getByRole("button", { name: "Refreshing…" })).toBeTruthy();
+
+    // The branch's Refresh fails after the uncommitted one began: the uncommitted one still runs.
+    await act(async () => {
+      held.get("default")!({
+        status: 409,
+        body: buildErrorBody("invalid_state", "A file changed while its changes were read."),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(screen.getByRole("button", { name: "Refreshing…" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await act(async () => {
+      held.get("uncommitted")!({
+        body: { ...buildChanges([RETRY]), scope: { kind: "uncommitted" } },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("keeps the diff on screen when a refresh after a file edit fails, and says why only on Refresh", async () => {

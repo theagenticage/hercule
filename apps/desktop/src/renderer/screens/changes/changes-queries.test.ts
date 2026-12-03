@@ -66,6 +66,24 @@ describe("createReadLimit", () => {
   });
 });
 
+describe("createReadLimit's turns", () => {
+  it("passes an ended turn straight to the waiting call, so a new call cannot take it", async () => {
+    const limit = createReadLimit(1);
+    const first = holdTask();
+    const running = limit(first.task, new AbortController().signal);
+    const waited = vi.fn(() => Promise.resolve("waited"));
+    const waiting = limit(waited, new AbortController().signal);
+    first.release();
+    await running;
+    // A call made now, before the waiting call has run, waits behind it.
+    const late = vi.fn(() => Promise.resolve("late"));
+    const lateResult = limit(late, new AbortController().signal);
+    expect(await waiting).toBe("waited");
+    expect(await lateResult).toBe("late");
+    expect(waited.mock.invocationCallOrder[0]!).toBeLessThan(late.mock.invocationCallOrder[0]!);
+  });
+});
+
 describe("isFileDiffBehind", () => {
   const diff = { revision: "r1", requestedAt: 100 } as ReadFileDiff;
 

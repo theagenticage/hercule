@@ -59,15 +59,26 @@ export const MAX_FILE_DIFF_READS = 4;
 /**
  * Returns a function that runs the tasks it is given, at most `limit` at a
  * time, in the order they were given. Each call resolves or rejects as its
- * task does. A call whose `signal` aborts while it waits for its turn leaves
- * the queue at once and rejects with the signal's reason, and its task never
- * starts; a task that has started stops itself on the same signal.
+ * task does. A call whose `signal` aborts before its task starts leaves the
+ * queue, or gives its turn on, and rejects with the signal's reason; its
+ * task never starts. A task that has started stops itself on the same
+ * signal. A turn that ends passes straight to the next call waiting, so no
+ * other call can take it in between.
  */
 export const createReadLimit = (limit: number) => {
   let running = 0;
   const waiting: (() => void)[] = [];
+  /** Passes a turn that ends to the next call waiting, or frees it. */
+  const release = (): void => {
+    const next = waiting.shift();
+    if (next === undefined) running -= 1;
+    else next();
+  };
   return async <Result>(task: () => Promise<Result>, signal: AbortSignal): Promise<Result> => {
-    if (running >= limit) {
+    if (running < limit) {
+      running += 1;
+    } else {
+      // The turn is counted in `running` already when `start` is called.
       await new Promise<void>((resolve, reject) => {
         if (signal.aborted) {
           reject(signal.reason as Error);
@@ -85,12 +96,14 @@ export const createReadLimit = (limit: number) => {
         waiting.push(start);
       });
     }
-    running += 1;
+    if (signal.aborted) {
+      release();
+      throw signal.reason as Error;
+    }
     try {
       return await task();
     } finally {
-      running -= 1;
-      waiting.shift()?.();
+      release();
     }
   };
 };
