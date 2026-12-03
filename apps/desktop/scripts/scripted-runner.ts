@@ -1603,8 +1603,10 @@ export async function enlistScriptedRunner(
       const held = workspaces.get(workspaceId);
       if (held === undefined)
         throw new Error(`runner ${runnerId} holds no workspace ${workspaceId}`);
+      // A report counts as an observation only with the time it was taken.
       const pushed: WorkspaceReport = {
         ...held,
+        observedAt: new Date().toISOString(),
         checkouts: (held.checkouts ?? []).map((checkout) => ({
           ...checkout,
           remoteBranches: [checkout.branch ?? "main"],

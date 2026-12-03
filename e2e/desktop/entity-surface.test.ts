@@ -337,15 +337,23 @@ async function readViolations(page: Page): Promise<readonly string[]> {
   });
 }
 
-/** Presses the Thread Card's row of `identifier`, which opens its tab in the side pane. */
+/**
+ * Presses the Thread Card's row of `identifier`, which opens its tab in the
+ * side pane. With the side pane open, the card floats from the dock pill's
+ * toggle; a thing the card does not promote is in its Linked fold.
+ */
 async function openFromCard(page: Page, identifier: string): Promise<void> {
-  const row = page.locator(".thread-card .thread-card-press", {
+  const card = page.locator(".thread-card");
+  const row = card.locator(".thread-card-press", {
     has: page.locator(".thread-card-dim", { hasText: identifier }),
   });
-  if (!(await row.isVisible())) {
-    // With the side pane open, the card floats from the dock pill's toggle.
+  const firstRow = card.locator(".thread-card-row").first();
+  if (!(await firstRow.isVisible())) {
     await page.locator('.header-end button[aria-label="Thread card"]').click();
+    await firstRow.waitFor();
   }
+  const linked = card.locator('.thread-card-press[aria-expanded="false"]', { hasText: "Linked" });
+  if (!(await row.isVisible()) && (await linked.isVisible())) await linked.click();
   await row.click();
 }
 
@@ -393,6 +401,13 @@ it("opens a pull request and an issue from the Thread Card, adds a review thread
   const workspace = await client.workspace.read({ params: { id: workspaceId! } });
   world.branch = workspace.checkouts[0]!.branch!;
   runner.pushBranches(workspaceId!);
+  await expect
+    .poll(
+      async () =>
+        (await client.workspace.read({ params: { id: workspaceId! } })).checkouts[0]!
+          .remoteBranches,
+    )
+    .toEqual([world.branch]);
   await client.task.linkEntity({ params: { id: taskId! }, payload: { ref: ISSUE_REF } });
   await expect
     .poll(
@@ -403,7 +418,13 @@ it("opens a pull request and an issue from the Thread Card, adds a review thread
         const { items } = await client.externalEntity.listForTask({ params: { taskId: taskId! } });
         return items.map((entity) => entity.ref).toSorted();
       },
-      { timeout: 30_000, interval: 1000 },
+      {
+        timeout: 30_000,
+        interval: 1000,
+        message: `GitHub was asked: ${JSON.stringify(
+          standIn.requests.map((request) => `${request.path} ${request.body.slice(0, 300)}`),
+        )}`,
+      },
     )
     .toEqual([ISSUE_REF, PULL_REQUEST_REF].toSorted());
 
