@@ -22,6 +22,8 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  /* The floating Thread Card is placed against it (thread-card.css). */
+  anchor-name: --thread-main;
 }
 
 /* While the side pane is closed, the page's header keeps room at its right

@@ -1,5 +1,6 @@
 /** The lines a change adds and removes, as the Changes surface draws them: "+20 −3". */
 import type { JSX } from "react";
+import "./change-counts.css";
 
 /**
  * Renders `additions` and `deletions` as "+20 −3", leaving out a side that

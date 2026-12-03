@@ -1656,6 +1656,30 @@ export const sessionQuery = (client: HerculeClient, id: string) =>
   });
 
 /**
+ * Reads one Task: its title and stage, which a thread's card draws. A plain
+ * `task` push that names it reads it again.
+ */
+export const taskQuery = (client: HerculeClient, taskId: string) =>
+  queryOptions({
+    queryKey: queryKeys.task(taskId),
+    queryFn: () => client.task.read({ params: { id: taskId } }),
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads the External Entities one Task links, in link order, for a thread's
+ * card (`queryKeys.taskLinkedEntities` says which pushes read it again).
+ */
+export const taskLinkedEntitiesQuery = (client: HerculeClient, taskId: string) =>
+  queryOptions({
+    queryKey: queryKeys.taskLinkedEntities(taskId),
+    queryFn: async () => (await client.externalEntity.listForTask({ params: { taskId } })).items,
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
  * Reads one signal for the Inbox's pane. Unlike the list of open signals,
  * `signal.read` carries the describe line of each action of an open signal. A push on the
  * `signal` topic that names the signal reads it again. Fails with a
