@@ -66,7 +66,9 @@ import {
   INPUT_SORT_FIELDS,
   EMPTY_PROMPT_MESSAGE,
   INPUT_UPDATE_FIELDS,
-  refuseEmptyInputUpdate,
+  composePrompt,
+  MAX_PROMPT_LENGTH,
+  replacePromptContextBoundary,
   InvalidState,
   NotFound,
   SESSION_SORT_FIELDS,
@@ -80,6 +82,7 @@ import {
   OWN_SESSION_ALIAS,
   PASSAGE_SORT_FIELDS,
   PassageFilter,
+  type ContextReference,
   type Input,
   type Passage,
   type Session,
@@ -160,6 +163,7 @@ import {
   type AttachmentTurn,
 } from "./attachment-refusal";
 import {
+  inputCancels,
   inputRepository,
   type EarlierReason,
   type LostWakeUp,
@@ -167,6 +171,8 @@ import {
   type StoredInput,
 } from "./inputs";
 import { SessionEditObserver } from "./edit-observer";
+import { SessionInputObserver } from "./input-observer";
+import { requireReviewContextGrants } from "./review-context";
 import { SessionObserver, type SessionEndReason } from "./observer";
 import { sessionRecordComposer } from "./records";
 import { isResumeHeld } from "./resume-hold";
@@ -245,9 +251,7 @@ const InputQueryInput = Schema.Struct({ id: Id, ...buildPageInputFields(INPUT_SO
 
 export type InputQueryInput = Schema.Schema.Type<typeof InputQueryInput>;
 
-const InputUpdate = Schema.Struct({ id: Id, inputId: Id, ...INPUT_UPDATE_FIELDS }).check(
-  refuseEmptyInputUpdate,
-);
+const InputUpdate = Schema.Struct({ id: Id, inputId: Id, ...INPUT_UPDATE_FIELDS });
 
 export type InputUpdate = Schema.Schema.Type<typeof InputUpdate>;
 
@@ -343,6 +347,11 @@ export interface CreateRequest {
   /** The spec sent to the runner. The row's stored fields are taken from it. */
   readonly spec: SessionSpec;
   readonly prompt: string;
+  /**
+   * The things a spawn told the agent about, as the caller named them, stored
+   * on the first input; absent for none. Their block is already in `prompt`.
+   */
+  readonly context?: ReadonlyArray<ContextReference>;
   /** The ids of the prompt's images, from `attachment.create`, in order. */
   readonly attachments: ReadonlyArray<string>;
   /**
@@ -504,6 +513,10 @@ export interface TakeInputRequest<E> {
    */
   readonly buildResumeSpec: ((session: StoredSession) => Effect.Effect<string, E>) | undefined;
   readonly text: string;
+  /** The Review Comments the input carries, as the caller named them; absent for none. */
+  readonly context?: ReadonlyArray<ContextReference>;
+  /** The review block written from `context`; present exactly when `context` is. */
+  readonly renderedContext?: string;
   /** The ids of the input's images, from `attachment.create`, in order. */
   readonly attachments: ReadonlyArray<string>;
   readonly at: string;
@@ -573,9 +586,31 @@ export type RecordedInputAnswer =
   | { readonly _tag: "unconfirmed"; readonly resultRequest: AgentStepResultRequest };
 
 /** Returns a stored input as the API shows it: each image without the digest only a runner checks. */
+/**
+ * The message of a refused `input.update` whose new words and the input's
+ * review block together are longer than a prompt may be.
+ */
+const TOO_LONG_WITH_REVIEW = `The words and the Review Comments the input carries together pass the ${MAX_PROMPT_LENGTH.toLocaleString("en-US")} characters a prompt may hold. Write shorter words.`;
+
+/**
+ * Converts a stored input to the contract's shape. The review block stays on
+ * the controller: a caller reads the words in `text` and the comments in
+ * `context`.
+ */
 const buildInputRecord = (row: StoredInput): Input => ({
-  ...row,
+  id: row.id,
+  sessionId: row.sessionId,
+  source: row.source,
+  actor: row.actor,
+  text: row.text,
+  ...(row.context === null ? {} : { context: row.context }),
   attachments: row.attachments.map(excludeDigest),
+  status: row.status,
+  delivery: row.delivery,
+  createdAt: row.createdAt,
+  deliveredAt: row.deliveredAt,
+  sentAt: row.sentAt,
+  reason: row.reason,
 });
 
 /** Converts a page to the contract's shape, where a missing cursor is an absent key, not `null`. */
@@ -952,6 +987,7 @@ const make = Effect.gen(function* () {
   const subscriptions = yield* subscriptionRepository;
   const recordComposer = yield* sessionRecordComposer;
   const inputs = yield* inputRepository;
+  const cancels = yield* inputCancels;
   const providerAccounts = yield* providerAccountRepository;
   const subagents = yield* subagentRepository;
   const readSession = readSessionOrFail(sessions);
@@ -1759,7 +1795,7 @@ const make = Effect.gen(function* () {
           (keepsInputsOnExit(after.value) || keepsStepPromptOnExit(after.value));
         const cancelled = keeps
           ? undefined
-          : yield* inputs.cancelQueued(session.id, cancelReason, earlierReason);
+          : yield* cancels.cancelQueued(session.id, cancelReason, earlierReason);
         // For an exit the harness reported, `applyReport` has already
         // withdrawn the notifications, so this call finds them resolved and
         // does nothing. For every other end, they are withdrawn here.
@@ -1962,7 +1998,7 @@ const make = Effect.gen(function* () {
     reason: string,
   ): Effect.Effect<void, SqlError> =>
     Effect.gen(function* () {
-      if (!(yield* inputs.cancelWithReason(row.id, row.sentAt, reason))) return;
+      if (!(yield* cancels.cancelWithReason(row.id, row.sentAt, reason))) return;
       yield* observer.inputsDropped({
         session,
         refusal: reason,
@@ -2026,12 +2062,12 @@ const make = Effect.gen(function* () {
           // delivered, so the next turn's end writes a new one with whatever
           // is still untold. Put back to waiting, this one could be sent later
           // with a text that is out of date.
-          yield* inputs.cancelWithReason(row.id, row.sentAt, reason);
+          yield* cancels.cancelWithReason(row.id, row.sentAt, reason);
         } else if (
           row.stepIteration !== null &&
           (yield* sessions.belongsToEndedRun(row.sessionId))
         ) {
-          yield* inputs.cancelWithReason(row.id, row.sentAt, STEP_RUN_ENDED);
+          yield* cancels.cancelWithReason(row.id, row.sentAt, STEP_RUN_ENDED);
         } else if (dropped) {
           yield* cancelUndeliveredInput(row, now.value, reason);
         } else {
@@ -2063,12 +2099,12 @@ const make = Effect.gen(function* () {
       sql,
       Effect.gen(function* () {
         if (row.source === "discussion") {
-          yield* inputs.cancelWithReason(row.id, row.sentAt, reason);
+          yield* cancels.cancelWithReason(row.id, row.sentAt, reason);
         } else if (
           row.stepIteration !== null &&
           (yield* sessions.belongsToEndedRun(row.sessionId))
         ) {
-          yield* inputs.cancelWithReason(row.id, row.sentAt, STEP_RUN_ENDED);
+          yield* cancels.cancelWithReason(row.id, row.sentAt, STEP_RUN_ENDED);
         } else {
           const session = Option.getOrThrow(yield* sessions.one(row.sessionId));
           yield* cancelUndeliveredInput(row, session, reason);
@@ -2495,7 +2531,7 @@ const make = Effect.gen(function* () {
                 session.openRequests,
                 WITHDRAW_REASON_SESSION_ARCHIVED,
               );
-              yield* inputs.cancelQueued(session.id, ARCHIVED_INPUT_REASON);
+              yield* cancels.cancelQueued(session.id, ARCHIVED_INPUT_REASON);
               yield* subscriptions.endHeldBy(
                 { kind: "session", id: session.id },
                 { at, reason: buildArchivedHolderReason(session.id), actor },
@@ -2799,6 +2835,7 @@ const make = Effect.gen(function* () {
           source: "user",
           actor,
           text: open.prompt,
+          ...(open.context === undefined ? {} : { context: open.context }),
           at: open.at,
           ...(open.step === undefined ? {} : { stepIteration: open.step.iteration }),
         });
@@ -3381,7 +3418,7 @@ const make = Effect.gen(function* () {
      */
     cancelStepPromptsOfEndedRun: (runId: string): Effect.Effect<void, SqlError> =>
       Effect.gen(function* () {
-        const touched = yield* inputs.cancelStepPromptsOfRun(runId, STEP_RUN_ENDED);
+        const touched = yield* cancels.cancelStepPromptsOfRun(runId, STEP_RUN_ENDED);
         for (const id of touched) {
           yield* announceSessionChangeById(id);
         }
@@ -3665,6 +3702,10 @@ const make = Effect.gen(function* () {
           source: "user",
           actor: yield* currentStamp,
           text: taking.text,
+          ...(taking.context === undefined ? {} : { context: taking.context }),
+          ...(taking.renderedContext === undefined
+            ? {}
+            : { renderedContext: taking.renderedContext }),
           at: taking.at,
           ...(claimed ? { sentAt: taking.at } : {}),
           ...(taking.stepIteration === undefined ? {} : { stepIteration: taking.stepIteration }),
@@ -3720,7 +3761,10 @@ const make = Effect.gen(function* () {
      */
     cancelMatchedInputs: (subscriptionId: string, reason: string): Effect.Effect<void, SqlError> =>
       Effect.gen(function* () {
-        for (const sessionId of yield* inputs.cancelQueuedForSubscription(subscriptionId, reason)) {
+        for (const sessionId of yield* cancels.cancelQueuedForSubscription(
+          subscriptionId,
+          reason,
+        )) {
           yield* announceSessionChangeById(sessionId);
         }
       }),
@@ -3755,7 +3799,7 @@ const make = Effect.gen(function* () {
           if (session.status !== "exited") return;
           if (session.conversationId === null && session.runId === null) return;
           const reason = `the session could not be resumed (${refusal})`;
-          const cancelled = yield* inputs.cancelQueued(sessionId, reason);
+          const cancelled = yield* cancels.cancelQueued(sessionId, reason);
           if (cancelled.count === 0) return;
           yield* announceSessionChange(session);
           yield* observer.inputsDropped({
@@ -3790,7 +3834,7 @@ const make = Effect.gen(function* () {
      */
     abandonConversation: (conversationId: string, reason: string): Effect.Effect<void, SqlError> =>
       Effect.gen(function* () {
-        for (const sessionId of yield* inputs.cancelForConversation(conversationId, reason)) {
+        for (const sessionId of yield* cancels.cancelForConversation(conversationId, reason)) {
           yield* announceSessionChange({ id: sessionId, conversationId });
         }
         const at = yield* nowIso;
@@ -4498,9 +4542,14 @@ const make = Effect.gen(function* () {
      * images when `attachments` is given, and returns the changed input.
      * Fails with `InvalidState` when the input was already sent, delivered or
      * cancelled, or when the session answers an assistant's conversation.
-     * Fails with `Validation` when an image is gone or was uploaded by
-     * someone else, or when the session's runner or model cannot take images
-     * (`refuseUnacceptedAttachments`).
+     * Fails with `Validation` when:
+     *
+     * - the input would be left with no text, no images and no Review
+     *   Comments, at `text`;
+     * - the new text and the input's review block together pass
+     *   `MAX_PROMPT_LENGTH`, at `text`;
+     * - an image is gone or was uploaded by someone else, or the session's
+     *   runner or model cannot take images (`refuseUnacceptedAttachments`).
      *
      * The input a `queued` session will start with can be changed: it is
      * still waiting, and dispatch sends whatever text it holds when it claims
@@ -4513,6 +4562,12 @@ const make = Effect.gen(function* () {
      * receives it is told the caller sent it. The images it already carries
      * stay, and a new image must have been uploaded by the caller
      * (`readClaimableAttachments`).
+     *
+     * The Review Comments an input carries stay as they were quoted when it
+     * was accepted: only the words change. A session that edits such an
+     * input also needs `review.read` and `session.read`. When the new words
+     * contain the review block's boundary token, the block gets a fresh one
+     * (`replacePromptContextBoundary`), so the words can never end it.
      */
     updateInput: (input: InputUpdate): Effect.Effect<Input, InputError> =>
       Effect.gen(function* () {
@@ -4526,22 +4581,33 @@ const make = Effect.gen(function* () {
           sql,
           Effect.gen(function* () {
             const row = yield* queuedInput(id, inputId);
+            if (row.renderedContext !== null) yield* requireReviewContextGrants;
+            const renderedContext =
+              row.renderedContext === null
+                ? null
+                : replacePromptContextBoundary(row.renderedContext, text);
+            if (composePrompt(text, renderedContext).length > MAX_PROMPT_LENGTH)
+              return yield* Effect.fail(
+                createValidationError([{ path: ["text"], message: TOO_LONG_WITH_REVIEW }]),
+              );
+            const references =
+              attachments === undefined
+                ? row.attachments
+                : yield* provideSql(readClaimableAttachments(attachments, row.attachments));
+            // The payload cannot see the stored input, so an update that
+            // leaves it with nothing to send is refused here.
+            if (text.length === 0 && references.length === 0 && renderedContext === null)
+              return yield* Effect.fail(
+                createValidationError([{ path: ["text"], message: EMPTY_PROMPT_MESSAGE }]),
+              );
             const actor = yield* currentStamp;
-            yield* inputs.rewrite(inputId, text, actor);
+            yield* inputs.rewrite(inputId, text, actor, renderedContext);
             yield* taint.passOn(id);
+            const changed = { ...row, source: "user" as const, actor, text, renderedContext };
             if (attachments === undefined) {
-              // The payload cannot see the stored images, so an empty text
-              // that leaves the input with nothing is refused here.
-              if (text.length === 0 && row.attachments.length === 0)
-                return yield* Effect.fail(
-                  createValidationError([{ path: ["text"], message: EMPTY_PROMPT_MESSAGE }]),
-                );
               yield* announceSessionChangeById(id);
-              return buildInputRecord({ ...row, source: "user", actor, text });
+              return buildInputRecord(changed);
             }
-            const references = yield* provideSql(
-              readClaimableAttachments(attachments, row.attachments),
-            );
             const session = yield* readSession(id);
             yield* provideAttachmentCheck(
               refuseUnacceptedAttachments({
@@ -4554,13 +4620,7 @@ const make = Effect.gen(function* () {
             );
             yield* provideSql(claimAttachments(inputId, references));
             yield* announceSessionChange(session);
-            return buildInputRecord({
-              ...row,
-              source: "user",
-              actor,
-              text,
-              attachments: references,
-            });
+            return buildInputRecord({ ...changed, attachments: references });
           }),
         );
       }),
@@ -4607,7 +4667,7 @@ const make = Effect.gen(function* () {
               return yield* Effect.fail(createInvalidStateError(FIRST_INPUT_NOT_CANCELLABLE));
             }
             const row = yield* queuedInput(sessionId, inputId);
-            yield* inputs.cancel(inputId);
+            yield* cancels.cancel(inputId);
             yield* announceSessionChange(session);
             return buildInputRecord({ ...row, status: "cancelled" });
           }),
@@ -4642,6 +4702,7 @@ export const SessionServiceLayer: Layer.Layer<
   | PluginHost
   | SessionObserver
   | SessionEditObserver
+  | SessionInputObserver
   | WorkspaceService
   | TaskService
   | Notifier
@@ -4665,12 +4726,21 @@ export const SessionServiceLayer: Layer.Layer<
 export const endStrandedInputs: Effect.Effect<
   ReadonlyArray<LostWakeUp>,
   SqlError,
-  SqlClient.SqlClient
+  SqlClient.SqlClient | SessionInputObserver
 > = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const inputs = yield* inputRepository;
-  yield* inputs.markStrandedStepPromptsSent();
-  return yield* inputs.cancelStranded(
-    "the controller restarted while this input was being sent to the runner; " +
-      "it is unknown whether the harness received it, so it was not sent again",
+  const cancels = yield* inputCancels;
+  // One transaction, so the Review Comments of a cancelled input are given
+  // back with the cancel or not at all.
+  return yield* withTransaction(
+    sql,
+    Effect.gen(function* () {
+      yield* inputs.markStrandedStepPromptsSent();
+      return yield* cancels.cancelStranded(
+        "the controller restarted while this input was being sent to the runner; " +
+          "it is unknown whether the harness received it, so it was not sent again",
+      );
+    }),
   );
 });

@@ -132,6 +132,7 @@ import { SubscriptionService, SubscriptionServiceLayer } from "../subscriptions"
 import { SettingsOperations, SettingsOperationsLayer } from "../settings";
 import { LastTextGenerationFailureLayer, TextGenerationModelsLayer } from "../text-generation";
 import { InitiativeService, InitiativeServiceLayer } from "../initiatives";
+import { ReviewCommentService, ReviewCommentServiceLayer } from "../review-comments";
 import { ProjectService, ProjectServiceLayer } from "../projects";
 import { ResourceService, ResourceServiceLayer } from "../resources";
 import { WorkspaceService } from "../workspaces";
@@ -920,6 +921,18 @@ const inputRoutes = HttpApiBuilder.group(api, "input", (handlers) =>
   }),
 );
 
+const reviewCommentRoutes = HttpApiBuilder.group(api, "reviewComment", (handlers) =>
+  Effect.gen(function* () {
+    const comments = yield* ReviewCommentService;
+    return handlers
+      .handle("create", ({ params, payload }) => withApiErrors(comments.create(params.id, payload)))
+      .handle("query", ({ params, query }) => withApiErrors(comments.query(params.id, query)))
+      .handle("read", ({ params }) => withApiErrors(comments.read(params.id)))
+      .handle("update", ({ params, payload }) => withApiErrors(comments.update(params.id, payload)))
+      .handle("delete", ({ params }) => withApiErrors(Effect.as(comments.delete(params.id), {})));
+  }),
+);
+
 /**
  * The images a user attaches to an input. The content is streamed from its
  * file (`buildAttachmentResponse`).
@@ -1046,7 +1059,10 @@ const RunDomainLayer = RunServiceLayer.pipe(
   Layer.provideMerge(
     WorkspaceStepsLayer.pipe(
       Layer.provide(
-        Layer.mergeAll(PlacementDomainLayer, LiveLayer).pipe(Layer.provide(DispatchWithTasksLayer)),
+        Layer.mergeAll(PlacementDomainLayer, LiveLayer).pipe(
+          Layer.provide(DispatchWithTasksLayer),
+          Layer.provide(ReviewCommentServiceLayer),
+        ),
       ),
     ),
   ),
@@ -1304,6 +1320,9 @@ const operationServices = Layer.mergeAll(
     Layer.provideMerge(LiveLayer),
     Layer.provideMerge(ConversationMessagesLayer),
     Layer.provideMerge(DispatchWithTasksLayer),
+    // `Live` checks and marks the Review Comments a message carries, and the
+    // routes serve the comments' own operations.
+    Layer.provideMerge(ReviewCommentServiceLayer),
   ),
   ProvisioningLayer,
   WorkspaceDiffsLayer,
@@ -1383,6 +1402,7 @@ export const handlerLayers = Layer.mergeAll(
   modelProfileRoutes,
   sessionRoutes,
   inputRoutes,
+  reviewCommentRoutes,
   transcriptRoutes,
   attachmentRoutes,
 );

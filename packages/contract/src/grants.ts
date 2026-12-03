@@ -51,6 +51,9 @@ export const GRANT_FAMILIES = {
   // API, so no operation requires it. `manage` is a grant only the user gives.
   mcp: ["read", "manage", "use"],
   permission: ["read", "write"],
+  // Review Comments on a session's diffs. A session caller also needs
+  // `session.read`, because the comments are part of the session they are for.
+  review: ["read", "write"],
   project: ["read", "write"],
   resource: ["read", "write"],
   secret: ["read", "write"],

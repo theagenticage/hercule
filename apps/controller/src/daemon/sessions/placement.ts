@@ -40,6 +40,7 @@ import {
   createDecodeValidationError,
   InvalidState,
   type Conflict,
+  type EntityContextReference,
   type Forbidden,
   type NotFound,
   type Session,
@@ -365,6 +366,8 @@ interface Placing {
   /** The spec the runner receives. Its workspace id is filled in while placing. */
   readonly spec: SessionSpec;
   readonly prompt: string;
+  /** The things a spawn told the agent about, stored on its first input; absent for none. */
+  readonly context?: ReadonlyArray<EntityContextReference>;
   /** The ids of the prompt's images, from `attachment.create`, in order. */
   readonly attachments: ReadonlyArray<string>;
   /** The session's title, or undefined to take it from the prompt. */
@@ -1040,6 +1043,7 @@ const make = Effect.gen(function* () {
             parentSessionId: open.parentSessionId,
             spec: { ...open.spec, workspaceId: opened.workspaceId },
             prompt: open.prompt,
+            ...(open.context === undefined ? {} : { context: open.context }),
             attachments: open.attachments,
             title: open.title,
             titleParts: open.titleParts,
@@ -1791,6 +1795,7 @@ const make = Effect.gen(function* () {
             parentSessionId: undefined,
             spec,
             prompt,
+            ...(decoded.context === undefined ? {} : { context: decoded.context }),
             attachments: decoded.attachments ?? [],
             title: undefined,
             titleParts:

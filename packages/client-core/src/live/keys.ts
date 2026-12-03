@@ -335,14 +335,21 @@ export const queryKeys = {
   /** Every page of one session's subagents, whatever the sort; without it, the prefix of all of them. */
   subagents: (sessionId?: string): LiveQueryKey =>
     sessionId === undefined ? ["subagents"] : ["subagents", sessionId],
-  /** A session's input history, including queued inputs. The composer's queued list reads it. */
   /**
    * Not a live topic: an uploaded image's bytes never change, so the cached
    * `Blob` is kept for as long as the page shows it.
    */
   attachmentContent: (id: string): LiveQueryKey => ["attachment-content", id],
+  /** A session's input history, including queued inputs. The composer's queued list reads it. */
   inputs: (sessionId?: string): LiveQueryKey =>
     sessionId === undefined ? ["inputs"] : ["inputs", sessionId],
+  /**
+   * Every page of one session's Review Comments (`reviewComment.query`),
+   * whatever the state filter; without the id, the prefix of every session's.
+   * Live topic: `reviewComment`, whose push names the sessions.
+   */
+  reviewComments: (sessionId?: string): LiveQueryKey =>
+    sessionId === undefined ? ["review-comments"] : ["review-comments", sessionId],
   joinTokens: (): LiveQueryKey => ["join-tokens"],
   plugins: (): LiveQueryKey => ["plugins"],
   /** Not a live topic: secret references change only through this browser's own writes. */
@@ -760,6 +767,14 @@ export const buildQueryKeys = (
     return ids.length === 0
       ? [queryKeys.subagents()]
       : ids.map((sessionId) => queryKeys.subagents(sessionId));
+  }
+  // A Review Comment is read through its session, so a push lists the ids of
+  // the sessions whose comments changed, and those sessions' lists are
+  // refetched.
+  if (topic === "reviewComment") {
+    return ids.length === 0
+      ? [queryKeys.reviewComments()]
+      : ids.map((sessionId) => queryKeys.reviewComments(sessionId));
   }
   // Notifications are read only as lists: the notification center's pages
   // and the sidebar's count. Any change refetches both, whatever their filter.

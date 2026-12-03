@@ -24,7 +24,8 @@ import { connectionRepository, GITHUB_CONNECTION_TYPE } from "../connections";
 import { CursorError, mintUuid, uuidFromString, uuidToString } from "../db";
 import { inTransaction, TestDatabase } from "../db/testing";
 import { mcpServerRepository } from "../mcp-servers";
-import { inputRepository } from "./inputs";
+import { inputCancels, inputRepository } from "./inputs";
+import { recordCancelledReviewInputs } from "./testing";
 import { sessionRepository, type TranscriptPageRequest } from "./repository";
 import { fold, startTracking } from "./stream";
 
@@ -1188,12 +1189,17 @@ describe("whether an input waits on a session", () => {
         const queued = yield* sessions.one(sessionId);
         yield* inputs.claim(sent.id, at);
         const onTheWire = yield* sessions.one(sessionId);
-        yield* inputs.cancelWithReason(sent.id, at, "the session exited");
+        yield* (yield* inputCancels).cancelWithReason(sent.id, at, "the session exited");
         const cancelled = yield* sessions.one(sessionId);
         return [empty, queued, onTheWire, cancelled].map((row) =>
           Option.map(row, (one) => one.inputWaiting),
         );
-      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+      }).pipe(
+        inTransaction,
+        Effect.provide(recordCancelledReviewInputs([])),
+        Effect.provide(TestDatabase),
+        Effect.orDie,
+      ),
     );
 
     expect(waiting).toEqual([

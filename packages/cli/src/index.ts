@@ -5,9 +5,17 @@
  * words to commands, runs them and reports results, but holds no list of
  * commands.
  *
- * `setup-url` is the only exception, and always will be: it reads
- * `<home>/setup-url` from the filesystem and needs no credential, because it
- * is what a user has before they have any credential.
+ * The exceptions are written by hand:
+ *
+ * - `setup-url` reads `<home>/setup-url` from the filesystem and needs no
+ *   credential, because it is what a user has before they have any
+ *   credential;
+ * - `login` makes two calls and writes the credential file;
+ * - `session context` reads what surrounds a session with several
+ *   operations, so it has no row of its own.
+ *
+ * Two commands of the table run code of their own too
+ * (`COMMANDS_RUN_BY_HAND`).
  *
  * Apart from its use of `@hercule/home`, and running the skill folder reader
  * in `commands/execute.ts`, this package writes no Effect code: the CLI calls
@@ -25,16 +33,24 @@ import {
 import { parseGlobalOptions, resolveHomePath, locateSetupUrlFile, type Env } from "@hercule/home";
 import { Result } from "effect";
 import { parseArguments, formatFieldName } from "./commands/args";
-import { formatIssue, type WorkflowIssues } from "@hercule/contract";
+import { formatIssue, type OperationId, type WorkflowIssues } from "@hercule/contract";
 import { execute, type Outcome } from "./commands/execute";
-import { buildCommandHelp, buildNounHelp, buildRootHelp, buildShellExample } from "./commands/help";
+import {
+  buildCommandHelp,
+  buildNounHelp,
+  buildRootHelp,
+  type HandWrittenHelp,
+} from "./commands/help";
 import { renderHuman } from "./commands/render";
 import { findCommandByWords, listWordsAfter, type Command } from "./commands/tree";
 import { CredentialError, resolveCredential, resolveUrl } from "./credentials";
 import { EXIT, UsageError } from "./exit";
 import { login, getLoginHelp } from "./login";
 import { SIGN_IN_HELP, signInMcpServer } from "./mcp-sign-in";
+import { ADD_REVIEW_COMMENT_HELP, addReviewComment } from "./review-comment-add";
+import { getSessionContextHelp, printSessionContext } from "./session-context";
 import { ignoreClosedOutput, processIo, type Io } from "./io";
+import { buildStdinReader } from "./stdin";
 
 /** Returns what `hercule setup-url` prints, or fails with the reason there is nothing to print. */
 export function readSetupUrl(argv: readonly string[], env: Env): Result.Result<string, string> {
@@ -85,44 +101,6 @@ const toUsageError = (error: RequestError, command: Command): UsageError => {
     return label === undefined ? issue.message : `${label}: ${issue.message}`;
   });
   return UsageError.ofProblems(refused, command.spelling);
-};
-
-/**
- * Returns the function that reads stdin. When stdin is a terminal, the
- * function throws a usage error instead.
- *
- * A command that reads a field from stdin must never sit waiting with a
- * blinking cursor, looking stuck. Instead it names the fields it wants and
- * shows the caller's command line with the missing pipe added. The error is
- * thrown only when stdin is read, so a command that would not read stdin is
- * unaffected.
- */
-const buildStdinReader = (
-  command: Command,
-  tokens: ReadonlyArray<string>,
-  io: Io,
-): (() => Promise<string>) => {
-  if (!io.isTty()) return io.stdin;
-  return () => {
-    const fields = command.payload.filter((field) => field.stdin);
-    const names = fields.map((field) => field.name);
-    const subject =
-      names.length === 1
-        ? `${names[0]} is read from stdin, and stdin is a terminal.`
-        : `${names.join(" and ")} are read from stdin, and stdin is a terminal.`;
-    const pronoun = names.length === 1 ? "it" : "them";
-    // A secret must not be typed on the command line, where the shell keeps it in its history.
-    const instruction = fields.some((field) => field.secret)
-      ? `Give ${pronoun} from a file, or pipe ${pronoun} in from a password manager, so no secret is typed on the command line:`
-      : `Pipe ${pronoun} in:`;
-    throw new UsageError(
-      [
-        `${subject} ${instruction}`,
-        ...buildShellExample(command, tokens, names.map((name) => `<${name}>`).join("\n")),
-      ].join("\n"),
-      command.spelling,
-    );
-  };
 };
 
 /**
@@ -262,6 +240,29 @@ const findLongestCommand = (
   return { prefix };
 };
 
+/**
+ * The commands whose table row gives only their spelling, help and fields,
+ * and which run code of their own: the extra help they print, and the
+ * function that runs them and returns the exit code.
+ */
+const COMMANDS_RUN_BY_HAND: Partial<
+  Record<
+    OperationId,
+    {
+      readonly help: HandWrittenHelp;
+      readonly run: (
+        command: Command,
+        tokens: ReadonlyArray<string>,
+        home: string,
+        io: Io,
+      ) => Promise<number>;
+    }
+  >
+> = {
+  "mcpServer.startSignIn": { help: SIGN_IN_HELP, run: signInMcpServer },
+  "reviewComment.create": { help: ADD_REVIEW_COMMENT_HELP, run: addReviewComment },
+};
+
 /** Parses the global options and runs the command. Returns the exit code. */
 const dispatch = async (argv: readonly string[], io: Io): Promise<number> => {
   const options = parseGlobalOptions(argv);
@@ -316,6 +317,18 @@ const dispatch = async (argv: readonly string[], io: Io): Promise<number> => {
     return EXIT.ok;
   }
 
+  // A command, not an operation: it reads what surrounds a session with
+  // several operations, so the table, which holds one row per operation, has
+  // no row for it.
+  if (head === "session" && after[0] === "context") {
+    const tokens = after.slice(1);
+    if (wantsHelp(tokens)) {
+      for (const line of getSessionContextHelp()) io.out(line);
+      return EXIT.ok;
+    }
+    return printSessionContext(tokens, home, io);
+  }
+
   // The command's words are the leading tokens before the first flag: neither
   // `--help` nor a flag's value is ever a word of the tree.
   const rest = options.success.rest;
@@ -330,18 +343,17 @@ const dispatch = async (argv: readonly string[], io: Io): Promise<number> => {
 
   if ("command" in found) {
     const tokens = rest.slice(found.taken);
-    // The one command the table-driven executor cannot run: it listens for the
-    // browser. The table still gives it its spelling and help.
-    const runsByHand = found.command.id === "mcpServer.startSignIn";
+    // The commands the table-driven executor cannot run: one listens for the
+    // browser, the other quotes lines of a diff before it creates a comment.
+    // The table still gives them their spelling and help.
+    const byHand = COMMANDS_RUN_BY_HAND[found.command.id];
     if (wantsHelp(tokens)) {
-      for (const line of buildCommandHelp(found.command, runsByHand ? SIGN_IN_HELP : undefined)) {
-        io.out(line);
-      }
+      for (const line of buildCommandHelp(found.command, byHand?.help)) io.out(line);
       return EXIT.ok;
     }
-    return runsByHand
-      ? signInMcpServer(found.command, tokens, home, io)
-      : runOperation(found.command, tokens, home, io);
+    return byHand === undefined
+      ? runOperation(found.command, tokens, home, io)
+      : byHand.run(found.command, tokens, home, io);
   }
 
   const valid = listWordsAfter(words.slice(0, found.prefix));

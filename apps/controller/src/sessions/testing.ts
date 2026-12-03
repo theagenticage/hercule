@@ -13,6 +13,7 @@
  */
 import { expect } from "vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -58,6 +59,7 @@ import type {
   SessionSpawnInput,
 } from "@hercule/contract";
 import { nowIso, withTransaction } from "../db";
+import { SessionInputObserver } from "./input-observer";
 import { findCredentialSecretName, PluginHost, WORKSPACE_ACTION_IDS } from "../plugins";
 import { providerAccountRepository } from "../provider-accounts";
 import { buildHarnessDefinition, buildPluginWithProviderPerHarness } from "../plugins/testing";
@@ -931,3 +933,17 @@ export const spawnThreadUnder = async (
   const session = await waitForSession(arranged, opened.id, (one) => one.status === "busy");
   return { session, token };
 };
+
+/**
+ * Returns a `SessionInputObserver` that records the ids of every cancelled
+ * input it is told carried Review Comments, in order, in `cancelled`. For
+ * tests of the sessions domain, which cannot see what the review comments
+ * domain does with them.
+ */
+export const recordCancelledReviewInputs = (cancelled: Array<string>) =>
+  Layer.succeed(
+    SessionInputObserver,
+    SessionInputObserver.of({
+      inputsCancelled: (inputIds) => Effect.sync(() => void cancelled.push(...inputIds)),
+    }),
+  );

@@ -79,6 +79,7 @@ import { providerAccountRepository } from "../provider-accounts";
 import { AccountUsage, AccountUsageLayer } from "../usage";
 import { sessionRepository } from "./repository";
 import { SessionEditObserver } from "./edit-observer";
+import { recordCancelledReviewInputs } from "./testing";
 import { SessionObserver } from "./observer";
 import {
   SessionService,
@@ -133,6 +134,9 @@ const observedEdits: Array<string> = [];
 /** The reasons `SessionObserver.inputsDropped` was told about, in order. */
 const droppedReasons: Array<string> = [];
 
+/** The inputs carrying Review Comments that `SessionInputObserver` was told were cancelled, in order. */
+const cancelledReviewInputs: Array<string> = [];
+
 /**
  * Ignores everything it is told: these tests do not look at what another
  * domain does with it. Only the edit observer notes which sessions it was
@@ -154,6 +158,7 @@ const ignoreSessions = Layer.mergeAll(
       becameUnfinishedAgain: () => Effect.void,
     }),
   ),
+  recordCancelledReviewInputs(cancelledReviewInputs),
 );
 
 /**
@@ -1737,6 +1742,8 @@ describe("SessionService.inputFrame", () => {
       source: "user",
       actor: "run:0199e0e7-0000-7000-8000-000000000001",
       text: "implement the change",
+      context: null,
+      renderedContext: null,
       attachments: [],
       status: "queued",
       delivery: null,

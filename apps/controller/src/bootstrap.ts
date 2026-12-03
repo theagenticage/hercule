@@ -128,10 +128,11 @@ import {
   ProviderAccountServiceLayer,
   ProviderKeyRequestsLayer,
 } from "./provider-accounts";
+import { SessionInputObserverLayer } from "./review-comments";
 import { seed } from "./seed";
 import { makeTelemetryLayer } from "./telemetry";
 import { readSetupComplete } from "./setup";
-import { SessionService, SessionServiceLayer } from "./sessions";
+import { SessionService, SessionServiceLayer, type SessionInputObserver } from "./sessions";
 import { GithubSkillSources, GithubSkillSourcesLayer } from "./skills";
 import { AccountUsage, AccountUsageLayer } from "./usage";
 import { Settings, SettingsLayer, type SettingError } from "./settings";
@@ -288,6 +289,7 @@ export type ControllerServices =
   | ProviderAccountProbing
   | ProviderAccountService
   | SessionService
+  | SessionInputObserver
   | WorkspaceService
   | WorkspaceStepActivity
   | RunServiceReference
@@ -376,6 +378,9 @@ export const bootWith = <A, E>(
           PromotionStateLayer.pipe(
             Layer.provide(Layer.mergeAll(controllerIdentityLayer, AuditLogLayer)),
           ),
+          // The sessions domain declares this port, and every cancel of an
+          // input reaches it, so it sits under everything that cancels one.
+          SessionInputObserverLayer,
         ).pipe(
           Layer.provideMerge(
             secretsLayer.pipe(

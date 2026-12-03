@@ -3,6 +3,7 @@
  * `sessionInput` or `sessionStart` frame carries, and the step key of an agent
  * step's prompt.
  */
+import { composePrompt } from "@hercule/contract";
 import type { TurnInput, WorkspaceStepKey } from "@hercule/protocol";
 import { parseSessionStamp } from "../actor";
 import type { StoredInput } from "./inputs";
@@ -32,7 +33,10 @@ export const buildStepKey = (
  * Builds what a frame carries to the runner for one stored input. A
  * `sessionInput` and a `sessionStart` carry the same shape:
  *
- * - its text, and its images when it has any;
+ * - its text: its words and, after a blank line, the review block it was
+ *   accepted with (`composePrompt`), so the first dispatch, a queued
+ *   dispatch, a resume and a steer all send the same prompt;
+ * - its images, when it has any;
  * - the session's current model selection;
  * - for an agent step's prompt, the step's key, so the runner knows the turn
  *   the prompt starts is the step's and reports its result;
@@ -55,7 +59,7 @@ export const buildTurnInput = (
 ): TurnInput => {
   const senderSessionId = row.source === "user" ? parseSessionStamp(row.actor) : undefined;
   return {
-    text: row.text,
+    text: composePrompt(row.text, row.renderedContext),
     ...(row.attachments.length === 0 ? {} : { attachments: row.attachments }),
     modelSelection: session.modelSelection,
     ...(row.stepIteration === null ? {} : { step: buildStepKey(session, row.stepIteration) }),

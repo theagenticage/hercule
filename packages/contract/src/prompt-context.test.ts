@@ -1,15 +1,22 @@
 /**
- * Tests that the block telling an agent about things reads back into the
- * words and the things it was written from, and that a text which only looks
- * like a block is left alone.
+ * Tests that the blocks the controller writes after a user's words (the
+ * entity block and the review block) read back into the words and what they
+ * were written from, that a text which only looks like a block is left
+ * alone, and that a review block's boundary token never appears in what the
+ * block quotes.
  */
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { EntityFieldValue } from "./groups/external-entity";
 import {
   appendPromptContext,
+  composePrompt,
+  formatReviewContext,
+  replacePromptContextBoundary,
   splitPromptContext,
   type PromptContextInput,
   type PromptContextThing,
+  type ReviewContextComment,
 } from "./prompt-context";
 
 const FIRST_ID = "0199e0e7-1111-7000-8000-000000000011";
@@ -377,5 +384,288 @@ describe("splitPromptContext", () => {
 
   it.each(nearMisses)("keeps the whole text as words for %s", (_name, text) => {
     expect(splitPromptContext(`Words.\n\n${text}`)).toEqual({ words: `Words.\n\n${text}` });
+  });
+});
+
+/** Returns a token source that hands out `tokens` in order, then fails the test if asked again. */
+const fixedTokens = (...tokens: ReadonlyArray<string>): (() => string) => {
+  let next = 0;
+  return () => {
+    const token = tokens[next++];
+    if (token === undefined) throw new Error("asked for more tokens than the test gave");
+    return token;
+  };
+};
+
+const finding: ReviewContextComment = {
+  id: FIRST_ID,
+  path: "src/cart.ts",
+  side: "new",
+  startLine: 42,
+  endLine: 44,
+  excerpt: "const total = items.reduce(add, 0);\nreturn total;\n}",
+  body: "This total skips the delivery cost.",
+  author: "session:0199e0e7-1111-7000-8000-0000000000aa",
+};
+
+const quoted: ReviewContextComment = {
+  id: SECOND_ID,
+  path: "docs/a · b.md",
+  side: "old",
+  startLine: 3,
+  endLine: 3,
+  excerpt: "Use ```ts fences``` here",
+  body: 'Mei said: "rename it".\nAnd keep the old name as an alias.',
+  author: "Mei “the reviewer” Chen",
+  url: "https://github.com/northwind/web/pull/6244#discussion_r1",
+};
+
+describe("formatReviewContext", () => {
+  it("writes the framed block, each comment's header, fenced excerpt and body", () => {
+    expect(
+      formatReviewContext("Please fix these.", [finding, quoted], fixedTokens("0a1b2c3d")),
+    ).toBe(
+      [
+        "~~~hercule-review-comments boundary=0a1b2c3d count=2",
+        "Review comments (2). Each is about the quoted lines of a file. Line numbers are those of the diff the reviewer saw.",
+        `--- 0a1b2c3d comment 1/2 · id=${FIRST_ID} · path="src/cart.ts" · lines=42-44 · side=new · author="session:0199e0e7-1111-7000-8000-0000000000aa"`,
+        "````ts",
+        "const total = items.reduce(add, 0);",
+        "return total;",
+        "}",
+        "````",
+        "This total skips the delivery cost.",
+        `--- 0a1b2c3d comment 2/2 · id=${SECOND_ID} · path="docs/a · b.md" · lines=3-3 · side=old · author="Mei “the reviewer” Chen" · url=https://github.com/northwind/web/pull/6244#discussion_r1`,
+        "````markdown",
+        "Use ```ts fences``` here",
+        "````",
+        'Mei said: "rename it".',
+        "And keep the old name as an alias.",
+        "--- 0a1b2c3d end",
+        "Read one again: hercule review-comment read <id>",
+        "~~~0a1b2c3d",
+      ].join("\n"),
+    );
+  });
+
+  it("makes the fence longer than any run of backticks in the excerpt", () => {
+    const block = formatReviewContext(
+      "",
+      [{ ...finding, path: "Makefile", excerpt: "a ````` b" }],
+      fixedTokens("0a1b2c3d"),
+    );
+    expect(block.split("\n").slice(3, 6)).toEqual(["``````", "a ````` b", "``````"]);
+  });
+
+  it.each([
+    ["the words", { words: "see 0a1b2c3d", comment: finding }],
+    ["an excerpt", { words: "", comment: { ...finding, excerpt: "x0a1b2c3dy" } }],
+    ["a body", { words: "", comment: { ...finding, body: "--- 0a1b2c3d end" } }],
+    ["a path", { words: "", comment: { ...finding, path: "0a1b2c3d.ts" } }],
+    ["an author", { words: "", comment: { ...finding, author: "0a1b2c3d" } }],
+    ["an id", { words: "", comment: { ...finding, id: "0a1b2c3d-1111-7000-8000-000000000011" } }],
+  ])("draws the token again when it appears in %s", (_name, { words, comment }) => {
+    const block = formatReviewContext(words, [comment], fixedTokens("0a1b2c3d", "ffff0000"));
+    expect(block.startsWith("~~~hercule-review-comments boundary=ffff0000 count=1")).toBe(true);
+  });
+});
+
+describe("composePrompt", () => {
+  it("joins the words and the block with one blank line", () => {
+    expect(composePrompt("Fix these.", "BLOCK")).toBe("Fix these.\n\nBLOCK");
+  });
+
+  it("is the block alone when the words are empty, and the words alone with no block", () => {
+    expect(composePrompt("", "BLOCK")).toBe("BLOCK");
+    expect(composePrompt("Just words.", null)).toBe("Just words.");
+  });
+});
+
+describe("splitPromptContext on a review block", () => {
+  const block = formatReviewContext("Fix these.", [finding, quoted], fixedTokens("0a1b2c3d"));
+
+  it("finds the words and every comment the block quotes", () => {
+    expect(splitPromptContext(composePrompt("Fix these.", block))).toEqual({
+      words: "Fix these.",
+      review: { text: block, comments: [finding, quoted] },
+    });
+  });
+
+  it("finds a block that is the whole message", () => {
+    expect(splitPromptContext(block)).toEqual({
+      words: "",
+      review: { text: block, comments: [finding, quoted] },
+    });
+  });
+
+  it("finds a block after words that hold blank lines and lookalike lines", () => {
+    const words = "First.\n\n--- deadbeef end\n~~~deadbeef\n\nLast.";
+    const own = formatReviewContext(words, [finding], fixedTokens("0a1b2c3d"));
+    expect(splitPromptContext(composePrompt(words, own))).toEqual({
+      words,
+      review: { text: own, comments: [finding] },
+    });
+  });
+
+  const nearMisses: ReadonlyArray<readonly [string, string]> = [
+    ["a missing closing line", block.slice(0, block.lastIndexOf("\n"))],
+    [
+      "a closing line with another token",
+      `${block.slice(0, block.lastIndexOf("\n"))}\n~~~ffff0000`,
+    ],
+    ["a wrong count", block.replace("count=2", "count=3")],
+    ["a missing end line", block.replace("--- 0a1b2c3d end\n", "")],
+    ["a changed introduction", block.replace("Review comments (2).", "Review comments.")],
+    ["a header with a bad id", block.replace(`id=${FIRST_ID}`, "id=not-an-id")],
+    ["a header with a bad path", block.replace('path="src/cart.ts"', "path=src/cart.ts")],
+    ["lines that run backwards", block.replace("lines=42-44", "lines=44-42")],
+    ["a header out of order", block.replace("comment 2/2", "comment 1/2")],
+    ["an unclosed excerpt", block.replace("}\n````\n", "}\n")],
+    ["trailing text", `${block}\nThanks.`],
+    ["a block glued to the words", `Fix these.\n${block}`],
+    ["a fence longer than the writer's", block.replace("````ts\n", "`````ts\n")],
+    [
+      "both fences of an excerpt longer than the writer's",
+      block.replace("````ts\n", "`````ts\n").replace("}\n````\n", "}\n`````\n"),
+    ],
+    ["a language the path does not name", block.replace("````ts\n", "````js\n")],
+    ["a path written as other JSON", block.replace('path="src/cart.ts"', 'path="src\\/cart.ts"')],
+    [
+      "the token inside a comment's body",
+      block.replace("This total skips the delivery cost.", "See 0a1b2c3d."),
+    ],
+  ];
+
+  it.each(nearMisses)("keeps the whole text as words for %s", (_name, text) => {
+    expect(splitPromptContext(`Words.\n\n${text}`)).toEqual({ words: `Words.\n\n${text}` });
+  });
+
+  it.each([
+    ["a body", { ...finding, body: "b".repeat(4097) }],
+    ["an excerpt", { ...finding, path: "notes.txt", excerpt: "e".repeat(4097) }],
+  ])("keeps the whole text as words when %s is longer than a comment holds", (_name, comment) => {
+    const text = composePrompt(
+      "Words.",
+      formatReviewContext("Words.", [comment], fixedTokens("0a1b2c3d")),
+    );
+    expect(splitPromptContext(text)).toEqual({ words: text });
+  });
+
+  it.each([
+    "javascript:alert(1)",
+    "ftp://example.com/thread",
+    `https://example.com/${"x".repeat(2048)}`,
+  ])("keeps the whole text as words for the origin address %s", (url) => {
+    const text = formatReviewContext("", [{ ...quoted, url }], fixedTokens("0a1b2c3d"));
+    expect(splitPromptContext(text)).toEqual({ words: text });
+  });
+
+  it("keeps the whole text as words when the words before the block hold its token", () => {
+    const text = composePrompt("About 0a1b2c3d.", block);
+    expect(splitPromptContext(text)).toEqual({ words: text });
+  });
+
+  it("finds an entity block at the end of the words before a review block", () => {
+    const entities = formatPromptContext({ origin: { kind: "one" }, things: [issue] });
+    const words = `Fix these.\n\n${entities}`;
+    const review = formatReviewContext(words, [finding], fixedTokens("0a1b2c3d"));
+    const split = splitPromptContext(composePrompt(words, review));
+    expect(split.words).toBe("Fix these.");
+    expect(split.context?.things.map((thing) => thing.entityId)).toEqual([FIRST_ID]);
+    expect(split.review?.comments).toEqual([finding]);
+  });
+
+  it.each(["src/foo.constructor", "src/foo.__proto__", "src/foo.toString"])(
+    "writes no language for %s, whose extension only an object's prototype has, and reads it back",
+    (path) => {
+      const comment = { ...finding, path };
+      const own = formatReviewContext("", [comment], fixedTokens("0a1b2c3d"));
+      expect(own.split("\n")[3]).toBe("````");
+      expect(splitPromptContext(own).review?.comments).toEqual([comment]);
+    },
+  );
+
+  it("keeps a review block typed by hand in the middle of a message as words", () => {
+    const text = `${composePrompt("Before.", block)}\n\nAfter.`;
+    expect(splitPromptContext(text)).toEqual({ words: text });
+  });
+});
+
+describe("replacePromptContextBoundary", () => {
+  const block = formatReviewContext("Fix these.", [finding, quoted], fixedTokens("0a1b2c3d"));
+
+  it("leaves the block as it is when the new words do not hold its token", () => {
+    expect(replacePromptContextBoundary(block, "Fix these, please.", fixedTokens())).toBe(block);
+  });
+
+  it("changes only the token when the new words hold it, so the same comments read back", () => {
+    const words = "Watch out for 0a1b2c3d.";
+    const replaced = replacePromptContextBoundary(block, words, fixedTokens("c0ffee00"));
+    expect(replaced).toBe(block.replaceAll("0a1b2c3d", "c0ffee00"));
+    expect(splitPromptContext(composePrompt(words, replaced)).review?.comments).toEqual([
+      finding,
+      quoted,
+    ]);
+  });
+
+  it("draws again when the new token appears in the words or the block", () => {
+    const words = "0a1b2c3d and c0ffee00";
+    const replaced = replacePromptContextBoundary(
+      block,
+      words,
+      fixedTokens("c0ffee00", FIRST_ID.slice(0, 8), "12345678"),
+    );
+    expect(replaced.startsWith("~~~hercule-review-comments boundary=12345678 count=2")).toBe(true);
+  });
+});
+
+describe("a review block, for any comments and words", () => {
+  const text = fc.string({ unit: "grapheme", minLength: 0, maxLength: 60 });
+  const line = fc.oneof(text, fc.constantFrom("--- ", "~~~", "````", "\n", "\n\n", "\r\n"));
+  const multiline = fc.array(line, { maxLength: 6 }).map((parts) => parts.join(""));
+  const comment = fc.record({
+    id: fc.uuid({ version: 7 }),
+    path: fc.stringMatching(/^[a-z0-9 ._·-]{1,20}(\/[a-z0-9._-]{1,10}){0,2}$/),
+    side: fc.constantFrom("old" as const, "new" as const),
+    startLine: fc.integer({ min: 1, max: 5000 }),
+    span: fc.integer({ min: 0, max: 50 }),
+    excerpt: multiline.filter((value) => value.length > 0),
+    body: multiline.filter((value) => value.length > 0),
+    author: text.filter((value) => value.length > 0),
+    url: fc.option(fc.webUrl(), { nil: undefined }),
+  });
+  const comments = fc
+    .uniqueArray(comment, { minLength: 1, maxLength: 5, selector: (each) => each.id })
+    .map((list) =>
+      list.map(({ span, url, ...rest }): ReviewContextComment => ({
+        ...rest,
+        endLine: rest.startLine + span,
+        ...(url === undefined ? {} : { url }),
+      })),
+    );
+
+  it("reads back into the same words and comments", () => {
+    fc.assert(
+      fc.property(multiline, comments, (words, list) => {
+        const block = formatReviewContext(words, list);
+        expect(splitPromptContext(composePrompt(words, block))).toEqual({
+          words,
+          review: { text: block, comments: list },
+        });
+      }),
+    );
+  });
+
+  it("reads back after the boundary is replaced for words that hold the old token", () => {
+    fc.assert(
+      fc.property(multiline, comments, (words, list) => {
+        const block = formatReviewContext("", list);
+        const token = block.slice("~~~hercule-review-comments boundary=".length).slice(0, 8);
+        const edited = `${words}${token}`;
+        const replaced = replacePromptContextBoundary(block, edited);
+        expect(replaced).not.toContain(token);
+        expect(splitPromptContext(composePrompt(edited, replaced)).review?.comments).toEqual(list);
+      }),
+    );
   });
 });

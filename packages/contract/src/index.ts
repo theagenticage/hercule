@@ -177,7 +177,14 @@ export {
   removeTerminalControls,
 } from "./agent-text";
 
-export { appendPromptContext, splitPromptContext } from "./prompt-context";
+export {
+  appendPromptContext,
+  composePrompt,
+  drawBoundaryToken,
+  formatReviewContext,
+  replacePromptContextBoundary,
+  splitPromptContext,
+} from "./prompt-context";
 
 export { describeLostAccess, describeRestrictedThing } from "./restricted-things";
 
@@ -193,6 +200,8 @@ export type {
   PromptContextInput,
   PromptContextOrigin,
   PromptContextThing,
+  ReviewContextBlock,
+  ReviewContextComment,
 } from "./prompt-context";
 
 export { LoginForm, SetupForm, TaskCreateForm } from "./forms";
@@ -414,8 +423,33 @@ export {
   MAX_INPUT_ANSWER_WAIT,
   MAX_THREAD_THINGS,
   ContextReference,
+  EntityContextReference,
+  MAX_REVIEW_COMMENTS_PER_INPUT,
+  ReviewCommentContextReference,
+  refuseEmptyInputPayload,
   refuseEmptyPrompt,
 } from "./groups/session";
+export {
+  EntityDiffAnchor,
+  MAX_EXTERNAL_THREAD_ID_LENGTH,
+  MAX_REVIEW_COMMENT_BODY_LENGTH,
+  MAX_REVIEW_COMMENT_EXCERPT_LENGTH,
+  MAX_REVIEW_THREAD_URL_LENGTH,
+  ONLY_AN_INPUT_SENDS_A_COMMENT,
+  REVIEW_COMMENT_CREATE_FIELDS,
+  REVIEW_COMMENT_STATES,
+  REVIEW_COMMENT_UPDATE_FIELDS,
+  ReviewComment,
+  ReviewCommentAnchor,
+  ReviewCommentCreateInput,
+  ReviewCommentOrigin,
+  ReviewCommentQuery,
+  ReviewCommentSide,
+  ReviewCommentState,
+  ReviewCommentStateFilter,
+  ReviewCommentUpdateInput,
+  WorkspaceDiffAnchor,
+} from "./groups/review-comment";
 export {
   Attachment,
   AttachmentId,
@@ -435,7 +469,6 @@ export {
   InputSource,
   InputStatus,
   InputUpdatePayload,
-  refuseEmptyInputUpdate,
 } from "./groups/input";
 export {
   PASSAGE_SORT_FIELDS,

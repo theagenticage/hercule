@@ -19,6 +19,8 @@ export {
   type SessionExit,
 } from "./observer";
 export { SessionEditObserver } from "./edit-observer";
+export { SessionInputObserver } from "./input-observer";
+export { requireReviewContextGrants } from "./review-context";
 export { dedupKeyRepository, type DedupOperation } from "./dedup-keys";
 export { findAttachmentRefusal } from "./attachment-refusal";
 export { inputRepository, type LostWakeUp, type StoredInput } from "./inputs";

@@ -4,13 +4,17 @@
  *
  * Nothing here decides whether an input is sent or held; the service does.
  * The queue is simply the rows whose status is still `queued`.
+ *
+ * The statements that cancel inputs are in `inputCancels`, and each goes
+ * through `cancelInputs`, which tells `SessionInputObserver` about the
+ * cancelled inputs that carried Review Comments, in the same transaction.
  */
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import type { AttachmentReference, Delivery } from "@hercule/protocol";
-import type { InputSource, InputStatus, SortDirection } from "@hercule/contract";
+import type { ContextReference, InputSource, InputStatus, SortDirection } from "@hercule/contract";
 import {
   decodeCursor,
   encodeCursor,
@@ -24,13 +28,27 @@ import {
   type Page,
 } from "../db";
 import { listInputAttachments } from "../attachments";
+import { SessionInputObserver } from "./input-observer";
 
 export interface StoredInput {
   readonly id: string;
   readonly sessionId: string;
   readonly source: InputSource;
   readonly actor: string;
+  /** The words of the input, never the review block (`renderedContext`). */
   readonly text: string;
+  /**
+   * The references the input was sent with, as the caller gave them, or null
+   * when it was sent with none: a spawn's things, or the Review Comments a
+   * `session.input` carried.
+   */
+  readonly context: ReadonlyArray<ContextReference> | null;
+  /**
+   * The review block written from the Review Comments the input carried, or
+   * null when it carried none. The agent gets `composePrompt(text,
+   * renderedContext)`.
+   */
+  readonly renderedContext: string | null;
   /** The images the input carries, in the order the user attached them. */
   readonly attachments: ReadonlyArray<AttachmentReference>;
   readonly status: InputStatus;
@@ -57,6 +75,10 @@ export interface NewInput {
   readonly source: InputSource;
   readonly actor: string;
   readonly text: string;
+  /** See `StoredInput.context`; absent for none. */
+  readonly context?: ReadonlyArray<ContextReference>;
+  /** See `StoredInput.renderedContext`; absent for none. */
+  readonly renderedContext?: string;
   readonly at: string;
   /**
    * Set to claim the row in the same insert, for an input sent to an idle
@@ -119,6 +141,8 @@ interface InputRow {
   readonly source: string;
   readonly actor: string;
   readonly text: string;
+  readonly context: string | null;
+  readonly rendered_context: string | null;
   readonly status: string;
   readonly delivery: string | null;
   readonly created_at: string;
@@ -129,8 +153,8 @@ interface InputRow {
 }
 
 const COLUMNS =
-  "id, session_id, source, actor, text, status, delivery, created_at, delivered_at, sent_at, reason, " +
-  "step_iteration";
+  "id, session_id, source, actor, text, context, rendered_context, status, delivery, created_at, " +
+  "delivered_at, sent_at, reason, step_iteration";
 
 const toInput = (row: InputRow, attachments: ReadonlyArray<AttachmentReference>): StoredInput => ({
   id: uuidToString(row.id),
@@ -138,6 +162,9 @@ const toInput = (row: InputRow, attachments: ReadonlyArray<AttachmentReference>)
   source: row.source as InputSource,
   actor: row.actor,
   text: row.text,
+  context:
+    row.context === null ? null : (JSON.parse(row.context) as ReadonlyArray<ContextReference>),
+  renderedContext: row.rendered_context,
   attachments,
   status: row.status as InputStatus,
   delivery: row.delivery as Delivery | null,
@@ -158,9 +185,20 @@ const buildCursorScope = (sessionId: string, direction: SortDirection): CursorSc
   sort: [{ field: `createdAt:${sessionId}`, direction }],
 });
 
+/**
+ * What every statement that cancels inputs returns about each row it
+ * cancelled: its id, and whether it carried Review Comments.
+ */
+interface CancelledRow {
+  readonly id: Uint8Array;
+  readonly carries_review: number;
+}
+
+/** The columns a cancelling statement returns for `cancelInputs`. */
+const CANCELLED_COLUMNS = "id, rendered_context IS NOT NULL AS carries_review";
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-
   /** Builds the inputs from their rows, reading the images of all of them in one query. */
   const buildInputs = (
     rows: ReadonlyArray<InputRow>,
@@ -186,11 +224,15 @@ const make = Effect.gen(function* () {
         const id = mintUuid();
         const sentAt = input.sentAt ?? null;
         const stepIteration = input.stepIteration ?? null;
+        const context = input.context ?? null;
+        const renderedContext = input.renderedContext ?? null;
         yield* sql`
           INSERT INTO session_inputs
-            (id, session_id, source, actor, text, status, created_at, sent_at, step_iteration)
+            (id, session_id, source, actor, text, context, rendered_context, status, created_at,
+             sent_at, step_iteration)
           VALUES (${id}, ${uuidFromString(input.sessionId)}, ${input.source}, ${input.actor},
-                  ${input.text}, 'queued', ${input.at}, ${sentAt}, ${stepIteration})
+                  ${input.text}, ${context === null ? null : JSON.stringify(context)},
+                  ${renderedContext}, 'queued', ${input.at}, ${sentAt}, ${stepIteration})
         `;
         return {
           id: uuidToString(id),
@@ -198,6 +240,8 @@ const make = Effect.gen(function* () {
           source: input.source,
           actor: input.actor,
           text: input.text,
+          context,
+          renderedContext,
           attachments: [],
           status: "queued",
           delivery: null,
@@ -239,6 +283,8 @@ const make = Effect.gen(function* () {
           source: "subscription",
           actor: input.actor,
           text: input.text,
+          context: null,
+          renderedContext: null,
           attachments: [],
           status: "queued",
           delivery: null,
@@ -249,26 +295,6 @@ const make = Effect.gen(function* () {
           stepIteration: null,
         });
       }),
-
-    /**
-     * Cancels every input from one subscription that is still waiting, with
-     * the reason the subscription ended. Returns the ids of the sessions whose
-     * inputs were cancelled. An input already sent is left alone, for the
-     * reason given on `cancelQueued`.
-     */
-    cancelQueuedForSubscription: (
-      subscriptionId: string,
-      reason: string,
-    ): Effect.Effect<ReadonlyArray<string>, SqlError> =>
-      Effect.map(
-        sql<{ readonly session_id: Uint8Array }>`
-          UPDATE session_inputs SET status = 'cancelled', reason = ${reason}
-          WHERE subscription_id = ${uuidFromString(subscriptionId)}
-            AND status = 'queued' AND sent_at IS NULL
-          RETURNING session_id
-        `,
-        (rows) => [...new Set(rows.map((row) => uuidToString(row.session_id)))],
-      ),
 
     /**
      * Returns the ids of the sessions that have a queued input not yet sent,
@@ -523,44 +549,25 @@ const make = Effect.gen(function* () {
      * text pass as another's, and keeping the `subscription` source would let
      * it pass as a subscription's notice, with no sender named.
      *
+     * `renderedContext` is the input's review block, which changes only when
+     * its boundary token was rotated for the new text; null for an input with
+     * none. The input's `context` is never changed.
+     *
      * The subscription and event an input came from are kept, so the event
      * still cannot create a second input, and the input is still cancelled
      * when its subscription ends.
      */
-    rewrite: (id: string, text: string, actor: string): Effect.Effect<void, SqlError> =>
-      Effect.asVoid(sql`
-        UPDATE session_inputs SET text = ${text}, actor = ${actor}, source = 'user'
-        WHERE id = ${uuidFromString(id)} AND status = 'queued' AND sent_at IS NULL
-      `),
-
-    cancel: (id: string): Effect.Effect<void, SqlError> =>
-      Effect.asVoid(sql`
-        UPDATE session_inputs SET status = 'cancelled'
-        WHERE id = ${uuidFromString(id)} AND status = 'queued' AND sent_at IS NULL
-      `),
-
-    /**
-     * Cancels an input whose session exited before the runner answered for it.
-     * Nothing waits on a harness that has exited. The reason is stored so a
-     * caller reading the input later can see why it was never delivered.
-     * `sentAt` works as for `requeue`: the row changes only while it still
-     * holds the failed send's claim. Returns whether the row changed, so a
-     * caller that tells anyone the input was dropped knows it was the one that
-     * cancelled it.
-     */
-    cancelWithReason: (
+    rewrite: (
       id: string,
-      sentAt: string | null,
-      reason: string,
-    ): Effect.Effect<boolean, SqlError> =>
-      Effect.map(
-        sql<{ readonly id: Uint8Array }>`
-          UPDATE session_inputs SET status = 'cancelled', sent_at = NULL, reason = ${reason}
-          WHERE id = ${uuidFromString(id)} AND status = 'queued' AND sent_at IS ${sentAt}
-          RETURNING id
-        `,
-        (rows) => rows.length > 0,
-      ),
+      text: string,
+      actor: string,
+      renderedContext: string | null,
+    ): Effect.Effect<void, SqlError> =>
+      Effect.asVoid(sql`
+        UPDATE session_inputs
+        SET text = ${text}, actor = ${actor}, source = 'user', rendered_context = ${renderedContext}
+        WHERE id = ${uuidFromString(id)} AND status = 'queued' AND sent_at IS NULL
+      `),
 
     /**
      * Marks an agent step's prompt the runner never answered as `sent`, and
@@ -577,112 +584,6 @@ const make = Effect.gen(function* () {
           RETURNING id
         `,
         (rows) => rows.length > 0,
-      ),
-
-    /**
-     * Cancels the agent step prompts not yet sent to any session of a run,
-     * exited sessions included, storing `reason` on them. Returns the ids of
-     * the sessions that had one.
-     */
-    cancelStepPromptsOfRun: (
-      runId: string,
-      reason: string,
-    ): Effect.Effect<ReadonlyArray<string>, SqlError> =>
-      Effect.map(
-        sql<{ readonly session_id: Uint8Array }>`
-          UPDATE session_inputs SET status = 'cancelled', reason = ${reason}
-          WHERE status = 'queued' AND sent_at IS NULL AND step_iteration IS NOT NULL
-            AND session_id IN (SELECT id FROM sessions WHERE run_id = ${uuidFromString(runId)})
-          RETURNING session_id
-        `,
-        (rows) => [...new Set(rows.map((row) => uuidToString(row.session_id)))],
-      ),
-
-    /**
-     * Cancels every input of a session that is still waiting, because nothing
-     * waits on a harness that has exited, and returns what it cancelled. An
-     * input already sent is left alone: the runner has its text, so
-     * recording it as cancelled would be wrong.
-     *
-     * `reason` is stored on each cancelled input. `earlierReason` decides
-     * what happens to a reason the input already has (see `EarlierReason`).
-     * With no `reason`, every input keeps the reason it has.
-     */
-    cancelQueued: (
-      sessionId: string,
-      reason?: string,
-      earlierReason: EarlierReason = "replace",
-    ): Effect.Effect<CancelledInputs, SqlError> =>
-      Effect.map(
-        sql<{ readonly step_iteration: number | null }>`
-          UPDATE session_inputs SET status = 'cancelled', reason = CASE
-            WHEN ${earlierReason === "keep" ? 1 : 0} = 1 THEN COALESCE(reason, ${reason ?? null})
-            ELSE COALESCE(${reason ?? null}, reason)
-          END
-          WHERE session_id = ${uuidFromString(sessionId)} AND status = 'queued' AND sent_at IS NULL
-          RETURNING step_iteration
-        `,
-        (rows) => ({
-          count: rows.length,
-          stepIterations: rows.flatMap((row) =>
-            row.step_iteration === null ? [] : [row.step_iteration],
-          ),
-        }),
-      ),
-
-    /**
-     * Cancels every queued input of every session that answers the
-     * conversation, sent or not, with `reason`. Returns the ids of the
-     * sessions whose inputs were cancelled.
-     *
-     * An input sent and unanswered is cancelled too. Its session has exited
-     * by the time this runs, so no harness holds the text any more, and an
-     * input left queued would bring the session back to run it.
-     */
-    cancelForConversation: (
-      conversationId: string,
-      reason: string,
-    ): Effect.Effect<ReadonlyArray<string>, SqlError> =>
-      Effect.map(
-        sql<{ readonly session_id: Uint8Array }>`
-          UPDATE session_inputs SET status = 'cancelled', sent_at = NULL, reason = ${reason}
-          WHERE status = 'queued'
-            AND session_id IN (
-              SELECT id FROM sessions WHERE conversation_id = ${uuidFromString(conversationId)}
-            )
-          RETURNING session_id
-        `,
-        (rows) => [...new Set(rows.map((row) => uuidToString(row.session_id)))],
-      ),
-
-    /**
-     * Cancels every input that was sent but unanswered when the controller
-     * restarted, except an agent step's prompt (`markStrandedStepPromptsSent`).
-     * Nobody knows whether the harness received the input before the
-     * connection dropped, so it is neither marked delivered nor sent again:
-     * sending it again could deliver the message twice.
-     *
-     * Returns the wake-ups lost with those inputs. An input created by a match
-     * stores the subscription and event it came from, and that pair can never
-     * be stored again, so the caller needs to know which subscription lost a
-     * wake-up.
-     */
-    cancelStranded: (reason: string): Effect.Effect<ReadonlyArray<LostWakeUp>, SqlError> =>
-      Effect.map(
-        sql<{
-          readonly subscription_id: Uint8Array | null;
-          readonly event_id: number | null;
-        }>`
-          UPDATE session_inputs SET status = 'cancelled', sent_at = NULL, reason = ${reason}
-          WHERE status = 'queued' AND sent_at IS NOT NULL AND step_iteration IS NULL
-          RETURNING subscription_id, event_id
-        `,
-        (rows) =>
-          rows.flatMap((row) =>
-            row.subscription_id === null || row.event_id === null
-              ? []
-              : [{ subscriptionId: uuidToString(row.subscription_id), eventId: row.event_id }],
-          ),
       ),
 
     /**
@@ -709,4 +610,198 @@ const make = Effect.gen(function* () {
   };
 });
 
+/**
+ * The statements that cancel inputs. They are apart from `inputRepository`
+ * because every cancel tells `SessionInputObserver` which cancelled inputs
+ * carried Review Comments, in the same transaction, so only the code that
+ * cancels inputs needs that port.
+ */
+const makeCancels = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const observer = yield* SessionInputObserver;
+
+  /**
+   * Runs one statement that cancels inputs, and returns the rows it
+   * returned. Each must return `CANCELLED_COLUMNS`. The inputs that carried
+   * Review Comments are passed to `SessionInputObserver` in the same
+   * transaction, oldest first, so their comments are given back with the
+   * cancel or not at all. Every statement below goes through here.
+   */
+  const cancelInputs = <Row extends CancelledRow>(
+    statement: Effect.Effect<ReadonlyArray<Row>, SqlError>,
+  ): Effect.Effect<ReadonlyArray<Row>, SqlError> =>
+    Effect.tap(statement, (rows) => {
+      // A UUIDv7 sorts in the order it was made, so the inputs are given in the order they were sent.
+      const carried = rows
+        .filter((row) => row.carries_review === 1)
+        .map((row) => uuidToString(row.id))
+        .sort();
+      return carried.length === 0 ? Effect.void : observer.inputsCancelled(carried);
+    });
+
+  return {
+    /**
+     * Cancels every input from one subscription that is still waiting, with
+     * the reason the subscription ended. Returns the ids of the sessions whose
+     * inputs were cancelled. An input already sent is left alone, for the
+     * reason given on `cancelQueued`.
+     */
+    cancelQueuedForSubscription: (
+      subscriptionId: string,
+      reason: string,
+    ): Effect.Effect<ReadonlyArray<string>, SqlError> =>
+      Effect.map(
+        cancelInputs(sql<CancelledRow & { readonly session_id: Uint8Array }>`
+          UPDATE session_inputs SET status = 'cancelled', reason = ${reason}
+          WHERE subscription_id = ${uuidFromString(subscriptionId)}
+            AND status = 'queued' AND sent_at IS NULL
+          RETURNING session_id, ${sql.literal(CANCELLED_COLUMNS)}
+        `),
+        (rows) => [...new Set(rows.map((row) => uuidToString(row.session_id)))],
+      ),
+
+    cancel: (id: string): Effect.Effect<void, SqlError> =>
+      Effect.asVoid(
+        cancelInputs(sql<CancelledRow>`
+          UPDATE session_inputs SET status = 'cancelled'
+          WHERE id = ${uuidFromString(id)} AND status = 'queued' AND sent_at IS NULL
+          RETURNING ${sql.literal(CANCELLED_COLUMNS)}
+        `),
+      ),
+
+    /**
+     * Cancels an input whose session exited before the runner answered for it.
+     * Nothing waits on a harness that has exited. The reason is stored so a
+     * caller reading the input later can see why it was never delivered.
+     * `sentAt` works as for `requeue`: the row changes only while it still
+     * holds the failed send's claim. Returns whether the row changed, so a
+     * caller that tells anyone the input was dropped knows it was the one that
+     * cancelled it.
+     */
+    cancelWithReason: (
+      id: string,
+      sentAt: string | null,
+      reason: string,
+    ): Effect.Effect<boolean, SqlError> =>
+      Effect.map(
+        cancelInputs(sql<CancelledRow>`
+          UPDATE session_inputs SET status = 'cancelled', sent_at = NULL, reason = ${reason}
+          WHERE id = ${uuidFromString(id)} AND status = 'queued' AND sent_at IS ${sentAt}
+          RETURNING ${sql.literal(CANCELLED_COLUMNS)}
+        `),
+        (rows) => rows.length > 0,
+      ),
+
+    /**
+     * Cancels the agent step prompts not yet sent to any session of a run,
+     * exited sessions included, storing `reason` on them. Returns the ids of
+     * the sessions that had one.
+     */
+    cancelStepPromptsOfRun: (
+      runId: string,
+      reason: string,
+    ): Effect.Effect<ReadonlyArray<string>, SqlError> =>
+      Effect.map(
+        cancelInputs(sql<CancelledRow & { readonly session_id: Uint8Array }>`
+          UPDATE session_inputs SET status = 'cancelled', reason = ${reason}
+          WHERE status = 'queued' AND sent_at IS NULL AND step_iteration IS NOT NULL
+            AND session_id IN (SELECT id FROM sessions WHERE run_id = ${uuidFromString(runId)})
+          RETURNING session_id, ${sql.literal(CANCELLED_COLUMNS)}
+        `),
+        (rows) => [...new Set(rows.map((row) => uuidToString(row.session_id)))],
+      ),
+
+    /**
+     * Cancels every input of a session that is still waiting, because nothing
+     * waits on a harness that has exited, and returns what it cancelled. An
+     * input already sent is left alone: the runner has its text, so
+     * recording it as cancelled would be wrong.
+     *
+     * `reason` is stored on each cancelled input. `earlierReason` decides
+     * what happens to a reason the input already has (see `EarlierReason`).
+     * With no `reason`, every input keeps the reason it has.
+     */
+    cancelQueued: (
+      sessionId: string,
+      reason?: string,
+      earlierReason: EarlierReason = "replace",
+    ): Effect.Effect<CancelledInputs, SqlError> =>
+      Effect.map(
+        cancelInputs(sql<CancelledRow & { readonly step_iteration: number | null }>`
+          UPDATE session_inputs SET status = 'cancelled', reason = CASE
+            WHEN ${earlierReason === "keep" ? 1 : 0} = 1 THEN COALESCE(reason, ${reason ?? null})
+            ELSE COALESCE(${reason ?? null}, reason)
+          END
+          WHERE session_id = ${uuidFromString(sessionId)} AND status = 'queued' AND sent_at IS NULL
+          RETURNING step_iteration, ${sql.literal(CANCELLED_COLUMNS)}
+        `),
+        (rows) => ({
+          count: rows.length,
+          stepIterations: rows.flatMap((row) =>
+            row.step_iteration === null ? [] : [row.step_iteration],
+          ),
+        }),
+      ),
+
+    /**
+     * Cancels every queued input of every session that answers the
+     * conversation, sent or not, with `reason`. Returns the ids of the
+     * sessions whose inputs were cancelled.
+     *
+     * An input sent and unanswered is cancelled too. Its session has exited
+     * by the time this runs, so no harness holds the text any more, and an
+     * input left queued would bring the session back to run it.
+     */
+    cancelForConversation: (
+      conversationId: string,
+      reason: string,
+    ): Effect.Effect<ReadonlyArray<string>, SqlError> =>
+      Effect.map(
+        cancelInputs(sql<CancelledRow & { readonly session_id: Uint8Array }>`
+          UPDATE session_inputs SET status = 'cancelled', sent_at = NULL, reason = ${reason}
+          WHERE status = 'queued'
+            AND session_id IN (
+              SELECT id FROM sessions WHERE conversation_id = ${uuidFromString(conversationId)}
+            )
+          RETURNING session_id, ${sql.literal(CANCELLED_COLUMNS)}
+        `),
+        (rows) => [...new Set(rows.map((row) => uuidToString(row.session_id)))],
+      ),
+
+    /**
+     * Cancels every input that was sent but unanswered when the controller
+     * restarted, except an agent step's prompt (`markStrandedStepPromptsSent`).
+     * Nobody knows whether the harness received the input before the
+     * connection dropped, so it is neither marked delivered nor sent again:
+     * sending it again could deliver the message twice.
+     *
+     * Returns the wake-ups lost with those inputs. An input created by a match
+     * stores the subscription and event it came from, and that pair can never
+     * be stored again, so the caller needs to know which subscription lost a
+     * wake-up.
+     */
+    cancelStranded: (reason: string): Effect.Effect<ReadonlyArray<LostWakeUp>, SqlError> =>
+      Effect.map(
+        cancelInputs(sql<
+          CancelledRow & {
+            readonly subscription_id: Uint8Array | null;
+            readonly event_id: number | null;
+          }
+        >`
+          UPDATE session_inputs SET status = 'cancelled', sent_at = NULL, reason = ${reason}
+          WHERE status = 'queued' AND sent_at IS NOT NULL AND step_iteration IS NULL
+          RETURNING subscription_id, event_id, ${sql.literal(CANCELLED_COLUMNS)}
+        `),
+        (rows) =>
+          rows.flatMap((row) =>
+            row.subscription_id === null || row.event_id === null
+              ? []
+              : [{ subscriptionId: uuidToString(row.subscription_id), eventId: row.event_id }],
+          ),
+      ),
+  };
+});
+
 export const inputRepository = make;
+
+export const inputCancels = makeCancels;

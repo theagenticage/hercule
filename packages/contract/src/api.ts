@@ -34,6 +34,7 @@ import { ignoreRule } from "./groups/ignore-rule";
 import { initiative } from "./groups/initiative";
 import { project } from "./groups/project";
 import { resource } from "./groups/resource";
+import { reviewComment } from "./groups/review-comment";
 import { run } from "./groups/run";
 import { runner } from "./groups/runner";
 import { runnerMetrics } from "./groups/runner-metrics";
@@ -104,6 +105,7 @@ export const api = HttpApi.make("hercule")
     conversation,
     session,
     input,
+    reviewComment,
     transcript,
     memory,
     wikiPage,

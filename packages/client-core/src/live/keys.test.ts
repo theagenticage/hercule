@@ -626,3 +626,15 @@ describe("the Runner Metrics history keys", () => {
     );
   });
 });
+
+describe("the Review Comments' keys", () => {
+  it("reads the comment lists of the sessions a reviewComment push names, and no other", () => {
+    const keys = buildQueryKeys("reviewComment", ["s1", "s2"]);
+    assert.deepStrictEqual(keys, [queryKeys.reviewComments("s1"), queryKeys.reviewComments("s2")]);
+    assert.isFalse(keys.some((key) => isPrefixOf(key, queryKeys.reviewComments("s3"))));
+  });
+
+  it("reads every session's comment list on a push naming no session", () => {
+    assert.deepStrictEqual(buildQueryKeys("reviewComment", []), [queryKeys.reviewComments()]);
+  });
+});

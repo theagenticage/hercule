@@ -1,4 +1,8 @@
-/** Tests which session `buildTurnInput` names as the sender of an input. */
+/**
+ * Tests which session `buildTurnInput` names as the sender of an input, and
+ * the text it sends: the words, and the review block an input was accepted
+ * with.
+ */
 import { describe, expect, it } from "vitest";
 import type { InputSource } from "@hercule/contract";
 import type { StoredInput } from "./inputs";
@@ -23,6 +27,8 @@ const buildRow = (source: InputSource, actor: string): StoredInput => ({
   source,
   actor,
   text: "The 3DS fix is merged, rebase on main",
+  context: null,
+  renderedContext: null,
   attachments: [],
   status: "queued",
   delivery: null,
@@ -48,5 +54,25 @@ describe("buildTurnInput's sender", () => {
     ["a reminder", "reminder", `session:${SENDER_ID}`],
   ])("names no sender for %s", (_, source, actor) => {
     expect(buildTurnInput(receiver, buildRow(source, actor))).not.toHaveProperty("senderSessionId");
+  });
+});
+
+describe("buildTurnInput's text", () => {
+  it("is the words alone for an input with no Review Comments", () => {
+    expect(buildTurnInput(receiver, buildRow("user", "user")).text).toBe(
+      "The 3DS fix is merged, rebase on main",
+    );
+  });
+
+  it("is the words, a blank line and the review block the input was accepted with", () => {
+    const row = { ...buildRow("user", "user"), renderedContext: "~~~review block" };
+    expect(buildTurnInput(receiver, row).text).toBe(
+      "The 3DS fix is merged, rebase on main\n\n~~~review block",
+    );
+  });
+
+  it("is the review block alone when the words are empty", () => {
+    const row = { ...buildRow("user", "user"), text: "", renderedContext: "~~~review block" };
+    expect(buildTurnInput(receiver, row).text).toBe("~~~review block");
   });
 });
