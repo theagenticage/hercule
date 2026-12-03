@@ -61,6 +61,7 @@ createInterface({ input: process.stdin })
             available_output_styles: ["default"],
             models: [{ value: "stub", displayName: "Stub", description: "A stand-in model" }],
             account: { email: "stub@example.test" },
+            mcp_servers_applied: true,
           },
         },
       });
