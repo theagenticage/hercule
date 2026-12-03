@@ -645,6 +645,45 @@ describe("the Changes surface's Review Comments", () => {
     ]);
   });
 
+  it("keeps a comment written while the list's first read is still on its way", async () => {
+    const user = userEvent.setup();
+    const store: ReviewComment[] = [];
+    const base = buildReviewCommentHandlers(THREAD.session.id, store);
+    const listKey = `GET ${COMMENTS_PATH}`;
+    // The first read answers only when the test says, with the list as it was before the write.
+    const firstRead = holdAnswer();
+    let reads = 0;
+    const { queryClient, client } = await renderSurface({
+      comments: [],
+      handlers: {
+        ...base,
+        [listKey]: (call) => {
+          reads += 1;
+          if (reads === 1) return firstRead.handler();
+          const handler = base[listKey]!;
+          return typeof handler === "function" ? handler(call) : handler;
+        },
+      },
+    });
+    const readList = () =>
+      queryClient.getQueryData(reviewCommentsQuery(client, THREAD.session.id).queryKey);
+    expect(readList()).toBeUndefined();
+
+    await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
+    await user.type(screen.getByRole("textbox", { name: "Comment" }), "Why two?");
+    await user.click(screen.getByRole("button", { name: "Add to message" }));
+
+    // A read after the write answers with it, whatever the first read says later.
+    await screen.findByText("Why two?");
+    expect(reads).toBe(2);
+    firstRead.answer({ body: { items: [] } });
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(readList()?.map((each) => each.body)).toEqual(["Why two?"]);
+    expect(screen.getByText("Why two?")).not.toBeNull();
+  });
+
   it("lists the comments of a file the list calls binary, which is never read, in its strip", async () => {
     const logo = { ...CHANGES.files[0]!, path: "public/logo.png", binary: true, revision: "r2" };
     const onLogo = buildComment("01a23c00-0000-7000-8000-0000000000f5", {

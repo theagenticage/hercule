@@ -71,8 +71,9 @@ export interface ReviewCommentActions {
  * When a write settles, its thread's list is read again, and the write ends
  * only once that read has answered, so the composer's Send, which waits for
  * every write of the thread, opens on the list as the controller has it. A
- * read already on its way when another write settles is sent again, so the
- * list never ends on a read older than the last write.
+ * read already on its way when a write settles, the list's first read
+ * included, is cancelled and sent again, so the list never ends on a read
+ * older than the last write.
  *
  * The user's comment is created `included`. When the controller answers with
  * a comment that is `open`, such as an active comment on the same outside
@@ -87,9 +88,16 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
       comments === undefined ? undefined : putReviewComment(comments, comment),
     );
   };
-  /** Reads the thread's list again; the write that settles waits for the read. */
-  const settle = (owner: string): Promise<void> =>
-    queryClient.invalidateQueries({ queryKey: listKey(owner) });
+  /**
+   * Reads the thread's list again; the write that settles waits for the read.
+   * A read on its way is cancelled first: Query sends a new read in its place
+   * only when the list holds data, so the first read of a list, sent before
+   * the write, would otherwise answer for it, without the write.
+   */
+  const settle = async (owner: string): Promise<void> => {
+    await queryClient.cancelQueries({ queryKey: listKey(owner) });
+    await queryClient.invalidateQueries({ queryKey: listKey(owner) });
+  };
   const create = useMutation({
     mutationKey: reviewCommentMutationKey(sessionId),
     mutationFn: async ({
