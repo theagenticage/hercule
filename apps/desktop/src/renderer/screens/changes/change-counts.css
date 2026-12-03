@@ -1,0 +1,16 @@
+/* The lines a change adds and removes, "+20 −3" (change-counts.tsx), as the
+   Changes surface and the Thread Card draw them. */
+.changes-counts {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  font-size: var(--t-12);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--w-medium);
+}
+.changes-counts-add {
+  color: var(--ok);
+}
+.changes-counts-del {
+  color: var(--fail-ink);
+}

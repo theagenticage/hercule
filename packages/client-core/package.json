@@ -35,6 +35,7 @@
     "./side-pane-surfaces": "./src/threads/side-pane-surfaces.ts",
     "./skill-folder": "./src/skill-folder.ts",
     "./software": "./src/fleet/software.ts",
+    "./thread-card": "./src/threads/thread-card.ts",
     "./timeline-limit": "./src/timeline-limit.ts",
     "./workspace-threads": "./src/threads/workspace-threads.ts",
     "./workflow-detail-rows": "./src/workflow-detail-rows.ts",

@@ -7,16 +7,22 @@ import {
   Suspense,
   lazy,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
+  useState,
   type JSX,
   type ReactNode,
 } from "react";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useMatch, useRouteContext } from "@tanstack/react-router";
 import { resolveWorkKey, toggleChangesTab, toggleSidePaneMaximized } from "@hercule/client-core";
+import { decideThreadCardPlacement, hasThreadCardRoom } from "@hercule/client-core/thread-card";
 import { sessionQuery, workspacesQuery } from "../../app/queries";
-import { HeaderEnd } from "../thread/header-end";
+import { HeaderEnd, type ThreadCardToggle } from "../thread/header-end";
+import { ThreadCard } from "../thread/thread-card";
+import { useThreadCardShown } from "../thread/thread-card-state";
+import { useThreadCard } from "../thread/use-thread-card";
 import { SidePaneHostContext, changeSidePaneLayout, useSidePaneLayout } from "./use-side-pane";
 import "./thread-split.css";
 
@@ -60,9 +66,18 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
  * Toggle Changes (⌘⇧D) shows or hides the Changes of the thread's workspace
  * (`toggleChangesTab`), and does nothing for a thread with no workspace.
  *
+ * The Thread Card sits at the main pane's top right while the main pane has
+ * room for it and the side pane is closed (`decideThreadCardPlacement`);
+ * the split then carries `has-inline-card`, by which the transcript and the
+ * composer keep clear of it (thread-card.css). Otherwise the dock pill's
+ * Thread Card toggle floats it over the chat. A subagent's page draws
+ * neither the card nor its toggle.
+ *
  * The session is in the cache before the split renders: the thread's loader
  * reads it. Only its work key is selected, so the session's frequent
- * updates do not render the split again.
+ * updates do not render the split again. The split's width is kept only as
+ * whether it has room for the card, so a resize renders it again only when
+ * that changes.
  */
 export function ThreadSplit({
   sessionId,
@@ -79,6 +94,30 @@ export function ThreadSplit({
   }).data;
   const { layout } = useSidePaneLayout(workKey);
   const maximized = layout.open && layout.maximized;
+  const splitRef = useRef<HTMLDivElement>(null);
+  const [hasCardRoom, setHasCardRoom] = useState(false);
+  const [hasInlineCard, setHasInlineCard] = useState(false);
+  useLayoutEffect(() => {
+    const split = splitRef.current!;
+    // With the side pane closed, the main pane is as wide as the split.
+    const measure = (): void => {
+      setHasCardRoom(hasThreadCardRoom(split.offsetWidth));
+    };
+    measure();
+    // Moving the card inside the observer's callback would resize what other
+    // observers watch, such as the transcript, in the same pass, which the
+    // browser reports as a loop. So the change waits for the next frame.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    observer.observe(split);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, []);
   // The subagent whose page is open, so the side pane can mark its row.
   const subagentId = useMatch({
     from: "/_connected/_shell/threads/$sessionId/subagents/$subagentId",
@@ -121,12 +160,15 @@ export function ThreadSplit({
   return (
     <SidePaneHostContext value>
       <div
+        ref={splitRef}
         className={
           maximized
             ? "thread-split is-pane-open is-maximized"
             : layout.open
               ? "thread-split is-pane-open"
-              : "thread-split"
+              : hasInlineCard
+                ? "thread-split has-inline-card"
+                : "thread-split"
         }
       >
         <div key={sessionId} className="thread-split-main" inert={maximized}>
@@ -138,9 +180,122 @@ export function ThreadSplit({
             <SidePane workKey={workKey} sessionId={sessionId} openSubagentId={subagentId} />
           </Suspense>
         ) : null}
-        <SplitHeaderEnd sessionId={sessionId} />
+        <SplitCorner
+          sessionId={sessionId}
+          workKey={workKey}
+          placement={decideThreadCardPlacement(hasCardRoom, layout.open)}
+          paneSurface={layout.open ? JSON.stringify(layout.shown ?? null) : null}
+          showsCard={subagentId === undefined}
+          onInlineChange={setHasInlineCard}
+        />
       </div>
     </SidePaneHostContext>
+  );
+}
+
+/**
+ * Renders the thread's card and the header's right end with its dock pill,
+ * whose Thread Card toggle shows and hides the card:
+ *
+ * - `inline`, the card sits at the main pane's top right while the user
+ *   shows it, a choice kept on this machine (`useThreadCardShown`), and
+ *   `onInlineChange` says whether it does;
+ * - `floating`, it is the browser's popover over the chat, with the toggle
+ *   as its invoker. The browser closes it on Esc and on a press outside it,
+ *   before Esc can leave a maximized pane (`leavesMaximize`), and a row that
+ *   opens a surface, a thread or a page closes it, and so does the side pane
+ *   opening or showing another tab from the menu or a key, which no press
+ *   outside it closed. Its rows are drawn only while it is open.
+ *
+ * Without `showsCard`, on a subagent's page, neither the card nor its toggle
+ * is drawn. A card with no row is not drawn either, and its toggle is
+ * disabled. The card is built from selected fields only (`useThreadCard`),
+ * so the session's once-a-second push draws none of it.
+ */
+function SplitCorner({
+  sessionId,
+  workKey,
+  placement,
+  paneSurface,
+  showsCard,
+  onInlineChange,
+}: {
+  readonly sessionId: string;
+  readonly workKey: string;
+  readonly placement: "inline" | "floating";
+  /** What the side pane shows, as text: null while it is closed. */
+  readonly paneSurface: string | null;
+  readonly showsCard: boolean;
+  readonly onInlineChange: (inline: boolean) => void;
+}): JSX.Element {
+  const card = useThreadCard(sessionId, showsCard);
+  const [shown, setShown] = useThreadCardShown();
+  const popoverId = useId();
+  const popoverRef = useRef<HTMLElement>(null);
+  const [floatingOpen, setFloatingOpen] = useState(false);
+  const drawn = showsCard && !card.isEmpty;
+  const inline = drawn && placement === "inline" && shown;
+  const floating = drawn && placement === "floating";
+  // A floating card that leaves the page closes with it, so it is closed
+  // when it comes back.
+  const [wasFloating, setWasFloating] = useState(floating);
+  if (wasFloating !== floating) {
+    setWasFloating(floating);
+    setFloatingOpen(false);
+  }
+  useLayoutEffect(() => {
+    onInlineChange(inline);
+  }, [inline, onInlineChange]);
+  useEffect(() => {
+    popoverRef.current?.hidePopover();
+  }, [paneSurface]);
+  const toggle: ThreadCardToggle | undefined = showsCard
+    ? {
+        disabled: card.isEmpty,
+        pressed: placement === "inline" ? shown : floatingOpen,
+        popoverTarget: floating ? popoverId : undefined,
+        onPress: () => {
+          setShown(!shown);
+        },
+      }
+    : undefined;
+  return (
+    <>
+      {inline ? (
+        <aside className="thread-card" aria-label="Thread card">
+          <ThreadCard
+            card={card}
+            sessionId={sessionId}
+            workKey={workKey}
+            onOpened={() => undefined}
+          />
+        </aside>
+      ) : null}
+      {floating ? (
+        <aside
+          ref={popoverRef}
+          id={popoverId}
+          popover="auto"
+          className="thread-card thread-card--floating"
+          aria-label="Thread card"
+          onToggle={(event) => {
+            setFloatingOpen(event.newState === "open");
+          }}
+        >
+          {floatingOpen ? (
+            <ThreadCard
+              card={card}
+              sessionId={sessionId}
+              workKey={workKey}
+              onOpened={() => {
+                popoverRef.current?.hidePopover();
+              }}
+            />
+          ) : null}
+        </aside>
+      ) : null}
+      <SplitHeaderEnd sessionId={sessionId} card={toggle} />
+    </>
   );
 }
 
@@ -153,7 +308,13 @@ export function ThreadSplit({
  * such as when the thread is archived, and never otherwise, because the
  * write restyles the whole split.
  */
-function SplitHeaderEnd({ sessionId }: { readonly sessionId: string }): JSX.Element {
+function SplitHeaderEnd({
+  sessionId,
+  card,
+}: {
+  readonly sessionId: string;
+  readonly card: ThreadCardToggle | undefined;
+}): JSX.Element {
   const { controller } = useRouteContext({ from: "/_connected" });
   const session = useSuspenseQuery(sessionQuery(controller.client, sessionId)).data;
   const endRef = useRef<HTMLDivElement>(null);
@@ -175,5 +336,5 @@ function SplitHeaderEnd({ sessionId }: { readonly sessionId: string }): JSX.Elem
       observer.disconnect();
     };
   }, []);
-  return <HeaderEnd ref={endRef} session={session} docked />;
+  return <HeaderEnd ref={endRef} session={session} docked card={card} />;
 }

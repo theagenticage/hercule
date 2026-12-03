@@ -417,7 +417,7 @@ describe("the thread header", () => {
       inThreadSplit: true,
     });
 
-    expect(readEndButtons()).toEqual(["Copy link", "Side pane", "More"]);
+    expect(readEndButtons()).toEqual(["Copy link", "Thread card", "Side pane", "More"]);
     // The split draws the end over the header, outside it, so it never moves when the pane opens.
     expect(within(screen.getByRole("banner")).queryByRole("button", { name: "More" })).toBeNull();
   });
@@ -997,7 +997,7 @@ describe("Archiving from the thread header", () => {
 
       expect(await screen.findByText("Archived 2 Nov")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "More" })).toBeNull();
-      expect(readEndButtons()).toEqual(["Copy link", "Side pane"]);
+      expect(readEndButtons()).toEqual(["Copy link", "Thread card", "Side pane"]);
       expect(readLinkNames()).toEqual(["Bump the Bun pin, done", "New thread in this project"]);
     });
 

@@ -106,6 +106,13 @@ export const queryKeys = {
   externalEntity: (id?: string): LiveQueryKey =>
     id === undefined ? ["external-entity"] : ["external-entity", id],
   /**
+   * The External Entities one Task links (`externalEntity.listForTask`), which
+   * a thread's card draws. It sits under `externalEntity()`, so every push
+   * that reads that prefix reads it again: an `externalEntity` push (a linked
+   * thing's status), and a plain `task` push (a link made or removed).
+   */
+  taskLinkedEntities: (taskId: string): LiveQueryKey => ["external-entity", "task", taskId],
+  /**
    * The light cards of the things a message carried as context
    * (`externalEntity.readCards`), one read per message, keyed by its ids in the
    * order asked. Its own prefix, not under `externalEntity()`: a `task` or
