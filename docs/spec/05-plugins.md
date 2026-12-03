@@ -329,6 +329,8 @@ interface EntityKindDeclaration {
   lasting?: number                             // 0 to 3, a whole number: how long a thing of this kind lasts. A linked group is labelled with its most lasting thing's title (read by #1124)
   fields?: EntityFieldDeclaration[]            // at most 16, unique keys; the order is the display order. A key keeps its type, currency and meaning: the core stores only a value, so a plugin that changes any of them must use a new key
   face?: CardFaceDeclaration                   // only on a kind with a card; left out means the generic card
+  // added 2026-12-03 (#1390), optional:
+  changeReview?: true                          // things of this kind are a change to review: lookup.changeReview reads their files and review threads
 }
 
 type EntityFieldDeclaration = {                // added 2026-11-12 (#1121)
@@ -395,6 +397,35 @@ interface EntityLookup {
                refs: string[]): Effect<EntityObservation[], AuthError | PluginError>
   refreshBranches?(connection: IngestConnection, ctx: EntityLookupContext,
                    branches: TrackedBranch[]): Effect<EntityObservation[], AuthError | PluginError>
+  changeReview?: EntityChangeReviewLookup      // added 2026-12-03 (#1390); required when a kind declares changeReview
+}
+interface EntityChangeReviewLookup {           // added 2026-12-03 (#1390)
+  readFiles(connection: IngestConnection, ctx: EntityLookupContext,
+            ref: string, cursor: string | null): Effect<EntityChangesDraft, AuthError | PluginError>
+  readReviewThreads(connection: IngestConnection, ctx: EntityLookupContext,
+                    ref: string): Effect<EntityReviewThreadsDraft, AuthError | PluginError>
+}
+interface EntityChangesDraft {                 // one page of the change's files
+  base: string; head: string                   // commit SHAs the change compares
+  additions: number; deletions: number         // over the whole change, not this page
+  files: FileDiffDraft[]                       // at most 100 per page
+  nextCursor?: string                          // opaque; absent on the last page
+  truncated: boolean                           // on the last page: true when the source stopped listing before the change's end (GitHub lists 3,000 files)
+}
+interface FileDiffDraft {
+  path: string; previousPath: string | null
+  change: "added" | "modified" | "removed" | "renamed"
+  additions: number; deletions: number; binary: boolean
+  patch: string | null; patchOmitted?: "binary" | "tooLarge"   // patch is null exactly when patchOmitted is set; "tooLarge" also when the source sent no patch
+}
+interface EntityReviewThreadsDraft {
+  threads: {                                   // at most 100: open ones first, then resolved ones
+    id: string; path: string; side: "old" | "new"
+    startLine: number | null; line: number | null; originalLine: number | null   // line is null on an outdated thread
+    resolved: boolean; outdated: boolean; diffHunk: string
+    comments: { author: { name: string }; body: string; createdAt: string; url: string }[]   // at most 20
+  }[]
+  truncated: boolean                           // true when the source held more than were returned
 }
 type EntityRecognition =
   | { recognized: "ref"; form: "url" | "identifier"; ref: string; kind: string }
@@ -439,6 +470,12 @@ interface EntityLookupContext { credentials(): Effect<Record<string, string>, Co
   The decoded type is a union, so TypeScript refuses an object that sets both, and so does the host.
 - *(Added 2026-11-10, [#1105](https://github.com/theagenticage/hercule/issues/1105).)* **A status may carry the plugin's own icon,** `icon: { paths }`, checked as a mark is: SVG path data on a 16x16 grid, at most 16 paths and 4 KB. It is filled, like a mark, in the status's plugin colour. The apps draw it in place of the status's `shape`. `shape` and `tone` stay required: they are what the status means to Hercule, and the apps draw them for a status with no icon. The GitHub plugin draws GitHub's Octicons in GitHub's colours, and the Linear plugin draws icons after Linear's in Linear's colours.
 - *(Added 2026-12-01, [#1380](https://github.com/theagenticage/hercule/issues/1380).)* **Refreshing what the user looks at.** The `entityLookup` may have `refreshRefs(connection, context, refs)`, which reads the things `refs` name now and returns what it read, and `refreshBranches(connection, context, branches)`, which reads the pull requests whose head is each branch, as `listTrackedBranches` asks a poll to. Both are optional and additive, so `hostApi` stays 8. The core calls them for a screen the user is looking at ([./20-external-entities.md](./20-external-entities.md#56-attention)) and stores what they return as `IngestEntities.refresh` does, by the Connection that read it. A ref the source does not answer is left out of the list, never reported missing. Each call has 15 seconds, because it reads a batch. They fail with `AuthError` when the credentials were rejected and with `PluginError` for anything else.
+- *(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390); [ADR 0060](../adr/0060-changes-are-read-on-demand-and-review-comments-travel-with-input.md).)* **Change review.** A kind that declares `changeReview: true` is a change someone reviews, such as GitHub's `pull-request`; a kind without it, such as GitHub's `issue`, is not.
+  - **The catalog stores the flag** with the kind, so the core knows a kind's `changeReview` whatever the plugin's status. A client is told it as `hasChangeReview`, which holds only while the plugin is active ([./20-external-entities.md](./20-external-entities.md#97-change-review-reads)).
+  - **`changeReview` on the `entityLookup` reads the change.** `readFiles(connection, context, ref, cursor)` returns one page of the change's files with their patches, the first page for `cursor: null`. `readReviewThreads(connection, context, ref)` returns the change's review threads, open and resolved: the open ones first, then the resolved ones, at most 100 with `truncated` when the source holds more. The core maps the drafts to `EntityChanges` and `EntityReviewThreads` ([./11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md#externalentity)) and stores none of it.
+  - **What a source leaves out stays visible.** A file whose patch the source does not send (too large, or binary) has `patch: null` and its `patchOmitted`. A source that stops listing a change's files (GitHub lists at most 3,000) ends paging, and the last page says `truncated: true`, so a client shows the list as partial.
+  - **They run as `readBlocks` runs:** outside any transaction, each call with the lookup's timeout of 8 seconds, through the plugin's eligible Connections in `readBlocks`'s order, at most 3, stopping at the first that answers. They fail with `AuthError` when the credentials were rejected and with `PluginError` for anything else. The core checks every draft against the contract's bounds (100 files a page, 100 threads, 20 comments a thread, `patch` null exactly when `patchOmitted` is set), and a draft that breaks one is a plugin error. It also bounds each reply: a patch over 1 MiB of UTF-8 becomes `patchOmitted: "tooLarge"`, and a reply whose encoded JSON passes 4 MiB loses patches from its last file backwards (`tooLarge`), or threads from its end, resolved ones first and then open ones (`truncated: true`), until it fits. Its metadata is bounded too: a path at most 4,096 bytes of UTF-8 and a cursor at most 512 (a draft over either is a plugin error), a thread's `diffHunk` and each comment's `body` at most 64 KiB of UTF-8 each, cut at a character boundary. When a reply with every patch, or every thread, dropped still passes 4 MiB, the read fails `invalid_state` with `details.reason` `source-unreadable` and a bounded message, rather than send more than 4 MiB.
+  - **The host validates it at load** and refuses the source, naming the kind, when a kind declares `changeReview: true` and the plugin's `entityLookup` has no `changeReview`.
 - *(Added 2026-11-07, [#1032](https://github.com/theagenticage/hercule/issues/1032).)* **A plugin declares at most one `entityLookup`.** The host reaches a plugin's lookup by plugin id, through the Connections of that source's type. A second source of the same plugin that declares a lookup is refused at load, naming both sources. A plugin with several sources puts the lookup on one of them.
 
 ### 4.4 Workflow action
@@ -779,6 +816,7 @@ Core events (`run.failed`, `cron.tick`) have no plugin and no Connection, so in 
   - A plugin built against 9 is refused at load, so every plugin's manifest moves to 10 with the change.
 - *(Amended 2026-11-26, [#1312](https://github.com/theagenticage/hercule/issues/1312).)* **`hostApi` is 11.** ~~`hostApi` is 10.~~ `HarnessDefinition`'s `declared` gains a required `textGeneration: "supported" | "unsupported"` ([./06-providers.md](./06-providers.md) section 2). A plugin built against 10 is refused at load, so every plugin's manifest moves to 11 with the change.
 - *(Added 2026-11-07, [#1032](https://github.com/theagenticage/hercule/issues/1032).)* **External Entities add to the host contract and leave `hostApi` at 8.** A new capability name, `entities`, and the optional `entityKinds` and `entityLookup` on an event source, `IngestContext.entities`, and `hue` and `solid` on the manifest's `mark` are all new optional facets, so by the rules above a plugin built against 8 loads and runs unchanged. *(Amended 2026-11-07, [#1033](https://github.com/theagenticage/hercule/issues/1033).)* `relations.linkedUrls` and `texts` on an observation are optional too, and so stay at 8. A plugin that requests `entities` has it granted, and one that does not gets no `entities` member on its context. *(Added 2026-11-12, [#1121](https://github.com/theagenticage/hercule/issues/1121).)* `plural`, `lasting`, `fields` and `face` on a kind, and a boolean in an observation's `fields`, are additive too, so `hostApi` stays 8. *(Added 2026-11-12, [#1122](https://github.com/theagenticage/hercule/issues/1122).)* `savedQueries` on an event source is optional and stays at 8. A signal kind's `noun` and `asks` are required with no fallback, but `hostApi` stays 8 as in #1121: every plugin is built in this repository, and a plugin that declares a signal kind without them is refused at load with a message that names the kind.
+- *(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* **Change review leaves `hostApi` at 11.** `changeReview` on a kind and on the `entityLookup` are both optional, so by the rules above a plugin built against 11 loads and runs unchanged.
 
 ## 10. Connections and plugin-defined connection types
 

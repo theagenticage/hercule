@@ -283,6 +283,7 @@ Fields (pinned across [#6](https://github.com/theagenticage/hercule/issues/6), [
 | `usageReport` | optional; `{ status: "complete" \| "incomplete", counts: Usage }`. The counts cover the session's whole life. `incomplete` means a known accounting interval could not be recovered; the counts are the known subtotal, never an exact total. Incompleteness survives process exits and resumes. |
 | `usage` | optional; present only when `usageReport` is complete, for compatibility; the session's Token Usage, the protocol's `Usage` shape (`inputTokens`, `outputTokens`, `cacheReadTokens?`, `cacheWriteTokens?`, `costUsd?`): every token its own agent and all its subagents have used over its whole life, summed across its processes. Absent until the first report ([06-providers.md](./06-providers.md) section 6.6). *(Added 2026-10-05, [#355](https://github.com/theagenticage/hercule/issues/355); [#377](https://github.com/theagenticage/hercule/issues/377).)* |
 | `toolCalls` | how many tool calls the session made over its whole life: every `item.started` of a tool-call kind on its stream, its own agent's and every subagent's, calls that start a subagent included. Counted as each event is stored, as `Subagent.toolCalls` is. *(Added 2026-10-11, [#549](https://github.com/theagenticage/hercule/issues/549).)* |
+| `subagentCounts` | *(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* `{ total, running }`: how many Subagents the session has, and how many of them are `running`. Read from the Subagent rows, never stored. It changes when a subagent starts or settles, and is announced on the `session` topic then, so a client that shows the count needs no `subagent` subscription |
 | `done` | optional; on a Thread only, `{ at, by }`: when the user, or a session holding `session.steer`, marked the Thread Done, and the actor who did. Absent on a Thread that is not Done and on every session spawned from an Agent. Being Done changes nothing about the session itself: it is a mark for the client's lists, taken off by `session.reopen` or by any new `session.input`. Not a status, and not the client's derived reading that a session is settled (exited and not resumable). *(Added 2026-10-13, [#626](https://github.com/theagenticage/hercule/issues/626).)* |
 | `reopenedAt` | optional; the last time the Thread was reopened, by `session.reopen` or by input while it was Done. It stays after the Thread is marked Done again. A client sorts Threads on `max(createdAt, reopenedAt)`, so a reopened Thread comes back at the top. *(Added 2026-10-13, [#626](https://github.com/theagenticage/hercule/issues/626).)* |
 | `archived` | *(Added 2026-11-02, [#972](https://github.com/theagenticage/hercule/issues/972).)* optional; `{ at, by }`: when the user archived the session, and the actor, which is always `user`. Set on a Thread by `session.archive`; and once every Thread of a workspace is archived, on every Agent session of that workspace too, in the same transaction, so a sidebar row is archived whole. Final: nothing clears it. An archived session is never resumed, sent input or reopened, and its transcript stays readable. Archiving a Thread marks it Done first, so an archived Thread always has `done`. Absent on every other session. See [ADR 0050](../adr/0050-archived-threads-and-their-workspaces.md) and [11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md) section 2, `session.archive` |
@@ -357,6 +358,19 @@ Fields: `sessionId`, `content` (text; for subscription deliveries also the struc
 
 *(Amended 2026-09-08, [#152](https://github.com/theagenticage/hercule/issues/152).)* The row carries no model: the model is Session state, not an input's payload (see [06-providers.md](./06-providers.md) section 4). The row is `{ id, sessionId, source, actor, text, status, delivery, createdAt, deliveredAt, sentAt, reason }`, with `delivery` and `deliveredAt` null until delivered, and two fields replacing the old in-memory bookkeeping: `sentAt`, set while the row is out on the wire and unanswered, null otherwise; and `reason`, why a delivery did not go through, on a row still `queued` or ended by one, null otherwise. A row refused by the runner or left unanswered goes back to `queued` with `sentAt` null and `reason` set, rather than being cancelled; only the user, the session's exit, or a controller restart ends a row for good, and see [06-providers.md](./06-providers.md) section 5 for exactly which rows each of those three reaches. *(Amended 2026-10-05, [#83](https://github.com/theagenticage/hercule/issues/83).)* An agent step's prompt left unanswered is the exception: it moves to the status `sent` rather than back to `queued`, so it is never sent twice, and it keeps `sentAt` as the record that it left the controller. `sent` means the prompt left the controller and the runner never confirmed it, so the runner may have run it. It is final, except that a confirmation that arrives later still moves it to `delivered`. A refusal that arrives later leaves it `sent`. Either way, the controller asks the runner for the step's result as soon as the prompt goes unanswered, and the runner's answer settles the step ([06-providers.md](./06-providers.md) section 5). The status axis becomes `queued` -> `sent` | `delivered` | `cancelled`, and `sent` -> `delivered`. A run's end is a fourth thing that ends a row for good: it cancels the step prompts still waiting on the run's sessions, and a step prompt of an ended run that the runner refuses, or that never left the controller, is cancelled rather than put back to `queued` ([07-workflows.md](./07-workflows.md) section 4.2).
 
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* **Review context is stored apart from the words.** The row gains `context` and `renderedContext` (`session_inputs.context`, `session_inputs.rendered_context`). `context` is null when the input was sent with none; `renderedContext` is null unless `session.input` named Review Comments.
+
+| Field | Notes |
+|---|---|
+| `context` | the `ContextReference[]` the input was sent with, as the caller gave them: a `session.spawn`'s first input holds its `{ kind: "entity", entityId }` references; a `session.input` holds its `{ kind: "reviewComment", commentId }` references, at most 50 |
+| `renderedContext` | the framed review block the controller wrote from those comments when it accepted the input ([11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md) section 2, `session.input`) |
+
+- `text` stays the words the caller wrote, except for a spawn: its entity block stays in `text`, as before, and its `renderedContext` is null ([11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md) section 2, `session.spawn`).
+- Rows stored before this change keep `context` null. Nothing is backfilled.
+- **The prompt is frozen.** What the harness receives is `composePrompt(text, renderedContext)`: the words, one blank line, and the block. It is at most `MAX_PROMPT_LENGTH` (65,536 UTF-16 code units, `prompt.length`). The same composed prompt is sent on the first dispatch, a queued dispatch, a resume and a steer; nothing renders the block again.
+- `input.update` rewrites `text` only, checks the composed length again, and stamps the caller as the row's actor (the #511 rule, [11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md) section 2). It never changes `context` or the review snapshot: the comments as `renderedContext` quotes them are frozen when the input is accepted. The one change it may make there is to rotate the block's boundary token, in the same transaction, when the edited words happen to contain the stored token. The edit box never shows the review block.
+- Every transition of a row to `cancelled`, by any path, gives back the Review Comments it carried in the same transaction (Review Comment, below).
+
 #### Session Binding
 
 Purpose: the explicit join between a Hercule session and the harness-native object that backs it.
@@ -388,6 +402,74 @@ Rules for every write of a list:
 Vocabulary: user-facing copy says "thread" ("Create new thread"). The bare word always means this concept; the harness-native "Codex thread" ([06-providers.md](./06-providers.md)) and the container level "Slack thread" ([12-assistants.md](./12-assistants.md)) are always qualified. "Chat", a non-agentic conversation surface, is a different, post-v1 concept.
 
 Status axis: the Session's.
+
+#### Review Comment
+
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* [ADR 0060](../adr/0060-changes-are-read-on-demand-and-review-comments-travel-with-input.md).
+
+Purpose: a comment on lines of a diff, held for one session and sent to it with a later input. The user writes one, or a session writes one; a Review Comment a session wrote is a **finding**. It may quote a thread from an outside review, such as a pull request's ([GLOSSARY.md](../../GLOSSARY.md) Review Thread).
+
+Fields:
+
+| Field | Notes |
+|---|---|
+| `id` | UUIDv7 |
+| `sessionId` | the session the comment is for: it travels with that session's input and shows on its Thread. Not a foreign key: the session is history. A session caller of any `reviewComment.*` operation needs `session.read` as well as its `review` grant ([13-security.md](./13-security.md) section 6.1) |
+| `anchor` | where the comment points, one of two kinds (below) |
+| `body` | the comment, 1 to 4,096 characters |
+| `origin` | optional; the outside review thread it quotes (below) |
+| `state` | `open`, `included`, `sent` or `dismissed` (below) |
+| `sentInputId`, `sentBy` | set exactly when `state` is `sent`: the Queued Input that carried it, and the Actor whose `session.input` sent it. `sentBy` stays the original sender when a later `input.update` makes another caller the row's actor |
+| `createdAt`, `createdBy`, `updatedAt` | `createdBy` is the Actor (`user` or `session:<id>`); the author |
+
+`anchor` is one of:
+
+| `kind` | Fields | Points at |
+|---|---|---|
+| `workspaceDiff` | `checkoutId`, `path`, `side`, `startLine`, `endLine`, `excerpt` | lines of a Checkout's diff ([03-controller-and-runners.md](./03-controller-and-runners.md) section 6.10). `checkoutId` must be a checkout of the session's workspace, else `validation` at `["anchor", "checkoutId"]`; a session with no workspace takes no `workspaceDiff` comment |
+| `entityDiff` | `entityId`, `path`, `side`, `startLine`, `endLine`, `excerpt` | lines of an External Entity's diff, such as a pull request's ([20-external-entities.md](./20-external-entities.md)) |
+
+- `path` is relative and POSIX, 1 to 4,096 characters, with no leading `/` and no `..` segment. `side` is `old` or `new`. `startLine` is at least 1 and `endLine` at least `startLine`, numbered as in the diff the author saw.
+- `excerpt` is the quoted lines, 1 to 4,096 characters, cut in the middle when longer. It is what places the comment again after the file changed, and what the agent reads.
+
+`origin` is `{ entityId, entityRef, externalThreadId?, author, url }`: the External Entity and its External Ref, the source's id of the review thread, its author as an `EntityPerson` (`{ name }`), and its address. **A comment with `origin` has an `entityDiff` anchor, and `origin.entityId` equals `anchor.entityId`.** The contract refuses any other comment with `origin`.
+
+- **Only the user creates a comment with `origin`.** A session that sends one is refused `forbidden`, so no session can pass its text off as an outside reviewer's.
+- `origin.entityId` must name a stored External Entity (`not_found`), and `origin.entityRef` must equal that entity's ref (`validation`).
+
+All lengths are in characters (`string.length`, as `MAX_PROMPT_LENGTH` counts).
+
+States and who moves them:
+
+| From | To | Who | How |
+|---|---|---|---|
+| (new) | `included` | the user | `reviewComment.create` by the user |
+| (new) | `open` | a session | `reviewComment.create` by a session: a finding |
+| `open` | `included` | the user only | `reviewComment.update` ("Add to message") |
+| `included` | `open` | the user | `reviewComment.update` (the user removes the chip of a comment a session wrote) |
+| `open` | `dismissed` | the user or the author | `reviewComment.update` |
+| `dismissed` | `open` | the user or the author | `reviewComment.update` |
+| `open`, `included` | `sent` | the caller of `session.input` | `session.input` with `context` naming it; never `reviewComment.update` |
+| `sent` | `included` | the controller | the user's input that carried it is cancelled (below) |
+| `sent` | `open` | the controller | a session's input that carried it is cancelled (below) |
+| `sent` | `dismissed` | the controller | its input is cancelled while the session already has an active comment for the same outside thread (below) |
+
+- Only the user moves a comment to `included`, so a session can never put a chip in the user's composer. A cancelled input returns its comments to `included` only when its actor is the user.
+- The body is edited by its author only. A session may edit, dismiss or delete its own comments. The user may delete any comment that is not `sent`. A `sent` comment is not edited, moved or deleted: it belongs to the message that carried it.
+- When the user removes the chip of a comment the user wrote, the comment is deleted.
+- **One active comment per outside thread.** At most one comment of a session in `open` or `included` has a given `(origin.entityId, origin.externalThreadId)`. A create that names a pair already active returns that comment unchanged. Moving a comment from `dismissed` to `open` fails `conflict` when another active comment of the session has its pair.
+- **Cancelling an input gives its comments back.** Every transition of a Queued Input row to `cancelled` reaches its comments in the same transaction, whatever the path: an explicit cancel, the Thread's exit, a permanent refusal by the runner, the boot sweep of stranded rows (`cancelStranded`), an archive, and the drop of rows a session can no longer resume (`dropUnresumableInputs`). The sessions domain declares the port `SessionInputObserver.inputsCancelled(inputIds)`, called with the cancelled rows' ids; the review comments domain answers it. Where a comment returns depends on its `sentBy`, the original sender, never on the row's current actor:
+
+  | The comment's `sentBy` | It goes to |
+  |---|---|
+  | `user` | `included` |
+  | `session:<id>` | `open` |
+
+  Each comment loses `sentInputId` and `sentBy`. Comments are handled one by one, in order. When the session already has an active comment for the same `(origin.entityId, origin.externalThreadId)`, the returning comment goes to `dismissed` instead, so a cancel never breaks the rule above and the comment and the input's `context` stay readable.
+
+Retention: a Review Comment lives as long as its session, and an archived session keeps its comments. When an External Entity is pruned, `anchor.entityId` and `origin.entityId` keep the id with no record behind it; `path`, `excerpt`, `body` and `origin.url` stay readable. No diff, patch or outside review thread is stored with a comment.
+
+Events: none on the domain event log. A write announces on the live topic `reviewComment`, keyed by `sessionId`, after it commits.
 
 ## Actors
 
@@ -474,7 +556,7 @@ Values: `user`, `session:<sessionId>`, `run:<runId>` (a built-in action step ins
 
 **Permission Profile**: `id`, `name`, `grants[]`. Attached to every Agent and copied onto every Session at spawn (a Thread takes the `thread.profileId` setting, or the calling session's profile when a session starts it); the session token carries the session's profile. Three shipped profiles (`assistant`, `worker`, `unrestricted`); their contents are the table in [13-security.md](./13-security.md).
 
-**Grant**: one operation-family permission `{family, verbs}`, written `<family>.<verb>` (`task.delete`, `session.spawn`, `infra.write`). Families: `task`, `workflow`, `run`, `session`, `thread`, `subscription`, `notification`, `signal`, `discussion`, `wiki` *(added 2026-10-14, [#665](https://github.com/theagenticage/hercule/issues/665))*, `settings`, `event`, `connection`, `infra`, `workspace`, `agent`, `memory`, `permission`, `project`, `resource`, `secret`, `credential`; the table with verbs is in [13-security.md](./13-security.md) section 6.1. Grant families are coarser than operation families (`infra` covers runners, plugins, providers and the controller); the contract's operation-to-grant table joins them. Grants are unscoped in v1 (`memory` excepted); finer grants can be added inside a family later without breaking profiles. A grant is the unit a 403 names and an escalation asks for. A grant approved "this session only" attaches to the Session, not the profile; "add to profile" appends it to the profile. *(Amended 2026-10-10, [#86](https://github.com/theagenticage/hercule/issues/86): "this session only" is read from the decided request, as under Session; "add to profile" appends it to the asking session's current profile through the profile update, so `profile.updated` is audited.)*
+**Grant**: one operation-family permission `{family, verbs}`, written `<family>.<verb>` (`task.delete`, `session.spawn`, `infra.write`). Families: `task`, `workflow`, `run`, `session`, `thread`, `subscription`, `notification`, `signal`, `discussion`, `wiki` *(added 2026-10-14, [#665](https://github.com/theagenticage/hercule/issues/665))*, `review` *(added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390))*, `settings`, `event`, `connection`, `infra`, `workspace`, `agent`, `memory`, `permission`, `project`, `resource`, `secret`, `credential`; the table with verbs is in [13-security.md](./13-security.md) section 6.1. Grant families are coarser than operation families (`infra` covers runners, plugins, providers and the controller); the contract's operation-to-grant table joins them. Grants are unscoped in v1 (`memory` excepted); finer grants can be added inside a family later without breaking profiles. A grant is the unit a 403 names and an escalation asks for. A grant approved "this session only" attaches to the Session, not the profile; "add to profile" appends it to the profile. *(Amended 2026-10-10, [#86](https://github.com/theagenticage/hercule/issues/86): "this session only" is read from the decided request, as under Session; "add to profile" appends it to the asking session's current profile through the profile update, so `profile.updated` is audited.)*
 
 **Permission Request**: an agent's ask for a grant (`permission.request { grant, reason, operation? }`), persisted as a Notification with bound actions (`session` / `profile` / `deny` outcomes of `permission.decide`); the request registers a subscription for the asking session, through which it learns the outcome. No blocking waits. *(Amended 2026-10-10, [#86](https://github.com/theagenticage/hercule/issues/86): only a session may ask; the user, a run and a plugin already hold every grant ([13-security.md](./13-security.md) section 6.4).)*
 
@@ -557,6 +639,10 @@ Purpose: one working copy of a single resource inside a workspace.
 Fields: `id`, `workspaceId`, `resourceId`, `branch`, `form: clone | worktree` (a primary's checkout is a standalone clone; an ephemeral's is a worktree off the bare cache), subdirectory name within the workspace (multi-repo workspaces). Git identity per checkout (credential helper identity, `user.name`/`user.email`) derives from the resource's Connection at use time ([ADR 0016](../adr/0016-git-credentials-derive-from-connections.md), [13-security.md](./13-security.md)); nothing credential-shaped is stored on the checkout.
 
 Git's one-branch-one-worktree guard applies across all ephemeral checkouts of one resource on one runner; primaries are standalone and never collide with it.
+
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* **`changeTotals`** (`ChangeTotals | null`) is how much the checkout has changed: `{ files, additions, deletions, unpushed }`, the changed files and the lines added and removed under the checkout's default Diff Scope, and `unpushed`, the commits on its branch its upstream does not have (`null` when the branch has no upstream). The default Diff Scope is `branch` when the checkout has a base ([03-controller-and-runners.md](./03-controller-and-runners.md) section 6.10), else `uncommitted`. The runner reports it with the workspace's observation, so its time is the workspace's `observedAt`. `null` means no totals are known: none was reported yet, or the latest calculation failed. It holds no path and no content.
+
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* **Diffs are read, never stored.** A Checkout's diff is read from its runner when a client asks ([11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md) section 2, `workspace.readChanges` and `workspace.readFileDiff`): a list of Changed Files under one Diff Scope, and one File Diff at a time. An External Entity's diff, such as a pull request's, is read from its source the same way. The controller keeps none of them; only `changeTotals` is stored. The words are in [GLOSSARY.md](../../GLOSSARY.md) (Change Totals, Changed File, Diff Scope, File Diff) and the shapes in [11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md).
 
 ### Skill
 
@@ -981,6 +1067,8 @@ Resolved 2026-09-01, [Domain model residue](https://github.com/theagenticage/her
 
 *(Added 2026-10-14, [#665](https://github.com/theagenticage/hercule/issues/665).)* Discussions, Posts, Wiki Pages and their revisions are never deleted, not even with their Resource: they keep its `resourceId` and `repository` and stay readable ([19-agent-coordination.md](./19-agent-coordination.md) section 3.2). *(Amended 2026-11-20, [#1223](https://github.com/theagenticage/hercule/issues/1223).)* An archived Wiki Page is not deleted either: archiving only takes it out of the listing ([19-agent-coordination.md](./19-agent-coordination.md) section 2.3).
 
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* **Review Comment** hard-deletes by `reviewComment.delete`, by its author or the user, except a `sent` one, which is refused with `invalid_state`. It is not deleted with its session's archive, nor with an External Entity it points at (Review Comment, above).
+
 *(Added 2026-10-18, [#312](https://github.com/theagenticage/hercule/issues/312).)* The Skill Library:
 
 - **Skill**: hard-deleted with all its Skill Revisions by `skill.delete`, and nothing refuses it. No row references a Skill, and a running session keeps the copies its runner made at start ([06-providers.md](./06-providers.md) section 9.4). A Skill whose `currentRevisionHash` is `null` is also deleted when `skill.reject` rejects its last proposed revision, because nothing is left of it. The files leave the Data Root after the transaction commits ([04-state-store.md](./04-state-store.md)).
@@ -998,6 +1086,7 @@ Resolved 2026-09-01, [Domain model residue](https://github.com/theagenticage/her
 | Session | `queued`, `starting`, `idle`, `busy`, `exited` (+ derived `resumable`) | ~~`exited`~~ `exited` only where `resumable` is false *(amended 2026-09-12, [#162](https://github.com/theagenticage/hercule/issues/162))* | 06 |
 | Turn | `completed`, `failed`, `interrupted` | all | 06 |
 | Queued Input | ~~`queued`, `delivered`, `cancelled`~~ `queued`, `sent`, `delivered`, `cancelled` *(amended 2026-10-05, [#83](https://github.com/theagenticage/hercule/issues/83))* | `delivered`, `cancelled`, and `sent` except for a late confirmation, which moves it to `delivered` | this document |
+| Review Comment *(added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390))* | `open`, `included`, `sent`, `dismissed` | none: `sent` returns to `included` (a user's input) or `open` (a session's), or to `dismissed` on a collision, when its input is cancelled | this document |
 | Subscription | `live`, `ended` | `ended` | this document |
 | Reminder | `pending`, `fired`, `cancelled` | `fired`, `cancelled` | this document |
 | Trigger (start) | `active`, `paused` | none | 07 |
@@ -1044,7 +1133,7 @@ Resolved 2026-09-01, [Domain model residue](https://github.com/theagenticage/her
 | Permission Request *(added 2026-10-10, [#86](https://github.com/theagenticage/hercule/issues/86))* | `permission.decided` | `{requestId, sessionId, grant, outcome, operation?}`; a platform event, not an audit entry only, so the asking session's `request` subscription receives it ([13-security.md](./13-security.md) section 11) |
 | Security (audit kinds) | login success/failure, token minted/revoked, permission request raised~~/decided~~ *(amended 2026-10-10, [#86](https://github.com/theagenticage/hercule/issues/86): decided is the platform event above)*, secret created/rotated | [13-security.md](./13-security.md) |
 
-No other entity emits platform events in v1; the set grows additively. *(Added 2026-11-07, [#1032](https://github.com/theagenticage/hercule/issues/1032).)* External Entities emit none: `reconcile` writes records and announces on the live topic only. *(Added 2026-11-20, [#1207](https://github.com/theagenticage/hercule/issues/1207).)* MCP Servers emit none either: a write announces on the live topic `mcpServer` ([11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md)). Sessions emit into their own normalized stream, not the domain event log. Inbound chat messages are not pipeline events in v1 (Open in [12-assistants.md](./12-assistants.md)).
+No other entity emits platform events in v1; the set grows additively. *(Added 2026-11-07, [#1032](https://github.com/theagenticage/hercule/issues/1032).)* External Entities emit none: `reconcile` writes records and announces on the live topic only. *(Added 2026-11-20, [#1207](https://github.com/theagenticage/hercule/issues/1207).)* MCP Servers emit none either: a write announces on the live topic `mcpServer` ([11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md)). *(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* Review Comments emit none: a write announces on the live topic `reviewComment`, and leaves an audit entry ([13-security.md](./13-security.md) section 11). Sessions emit into their own normalized stream, not the domain event log. Inbound chat messages are not pipeline events in v1 (Open in [12-assistants.md](./12-assistants.md)).
 
 ## Post-v1
 

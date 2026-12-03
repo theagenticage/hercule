@@ -98,7 +98,7 @@ _Avoid_: execution, chat, conversation (reserved for an assistant's exchange in 
 
 **Thread**:
 A session with no Agent behind it, driven by hand. The user starts it, or a session holding the `thread.start` grant starts it for the user. A Thread the user starts takes the user's thread defaults; one a session starts copies the calling session. One exception, for both: a Thread started in a Project whose Model Profile has a default entry starts on that entry when the call names no model ([spec 06 section 17.9](./docs/spec/06-providers.md#179-a-projects-profile-and-how-a-new-thread-starts)). *(Amended 2026-11-20, [#1207](https://github.com/theagenticage/hercule/issues/1207).)* Its list of MCP Servers starts the same way: one the user starts takes the list chosen on its Draft Thread, else its Project's, else the default list in Settings; one a session starts copies the calling session's list ([spec 21](./docs/spec/21-mcp.md)). Nothing outlives it, nothing about it is named or reusable. A Thread always belongs to a Task. The bare word always means this; a Codex thread or a Slack thread is always qualified.
-_Avoid_: interactive session, chat-first session, chat (reserved for a possible non-agentic conversation surface)
+_Avoid_: interactive session, chat-first session, chat (reserved for a possible non-agentic conversation surface); thread for a pull request's discussion of lines (that is a Review Thread)
 
 **Role**:
 A session's one- or two-word name for what it does, such as review, tests or migration. Not a permission. It is given at spawn, or generated with a Thread's title; clients show it in place of the title.
@@ -199,6 +199,14 @@ _Avoid_: send, payload, message (bare)
 **Attachment**:
 An image the controller stores and a transcript references by id. It has one of two owners: an input, when the user attaches the image to a prompt, or a tool result, when an agent's tool returned the image (a `Read` of a screenshot). Its bytes are a file in the Data Root and its metadata a row; an input, a fork, a frame and the stream carry only its id and metadata, never its bytes. An upload no input references is swept after 24 hours; one an input references, and every tool result's image, lives as long as the session. PNG, JPEG, GIF or WebP, at most 10 MiB, at most 10 per input.
 _Avoid_: file, upload (the act, not the thing), blob, tool image or screenshot as a separate concept (it is an Attachment owned by a tool result), image chip (there is no chip; images sit on the composer's shelf); attachment for a checkout registered with `workspace.attach` (that is an adopted checkout)
+
+**Review Comment**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* A comment on lines of a diff, kept by the controller for one session and sent to it with an input. It is anchored to a checkout's diff or to an External Entity's diff, and keeps an excerpt of the lines it is about, so it can be placed again after the lines move. The user or a session writes it; a Review Comment a session wrote is a **Finding**. It may quote an outside Review Thread, which it then names as its origin. It is `open`, `included` (in the user's next message), `sent` (carried by an input) or `dismissed`; only the user includes one.
+_Avoid_: annotation, note (an assistant's memory has notes), PR comment (that is a comment in a Review Thread), comment (bare, when a Post or a Review Thread's comment could be meant)
+
+**Review Thread**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* A discussion of lines in an outside change review, such as the comments on one place of a GitHub pull request, read from the source when asked and never stored. Adding it to a message makes a Review Comment that quotes it.
+_Avoid_: thread (bare: a Thread is a session), conversation, PR thread
 
 ### Actors
 
@@ -320,6 +328,22 @@ _Avoid_: claim (a Subscription is a claim), pin (a run is pinned to a runner), r
 
 **Checkout**:
 One working copy of a single resource inside a workspace. In v1 only git repos are checkout-able.
+
+**Change Totals**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* How much one checkout has changed, as its runner last reported: the number of changed files, lines added, lines removed, and commits not yet pushed (none when the branch has no upstream). Counted over the checkout's default Diff Scope. It holds no path and no content, and is the only part of a diff the controller keeps.
+_Avoid_: diff stats, diffstat, change summary
+
+**Changed File**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* One file in a diff: its path, its earlier path when it was renamed, how it changed (added, modified, removed or renamed), the lines added and removed, and whether it is binary. Read when asked, never stored.
+_Avoid_: diff entry, file change (the `file_change` item a harness reports is another thing)
+
+**Diff Scope**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* Which two states of a checkout a diff compares: `branch` (the branch's base against the working tree), `uncommitted` (the last commit against the working tree) or `commit` (one commit against its parent). A checkout's default is `branch` when a base can be found, else `uncommitted`.
+_Avoid_: range, mode, base (the base is one side of a `branch` diff)
+
+**File Diff**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* One Changed File with its unified patch, or with the reason the patch is left out: it is binary or too large. Read when asked, never stored.
+_Avoid_: patch (bare: the patch is one part of it), hunk
 
 **`.workspaceinclude`**:
 A file in a repo listing untracked paths, one relative path per line with `#` comments, that a fresh checkout takes from the resource's primary workspace on the same machine. An existing vendor convention Hercule reads, never Hercule configuration stored in a repo; whether it is read at all is a flag on the resource.

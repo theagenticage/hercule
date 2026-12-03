@@ -542,6 +542,9 @@ The group is `externalEntity` in `packages/contract`; the CLI spells it `hercule
 | `externalEntity.addToWork` | `POST /external-entities/add-to-work` | `task.update`, user only | [Section 9.1](#91-take-on-and-add-to-work) |
 | `externalEntity.link` | `POST /external-entities/links` | `task.update`, user only | [Section 9.5](#95-link-and-unlink) |
 | `externalEntity.unlink` | `POST /external-entities/links/remove` | `task.update`, user only | [Section 9.5](#95-link-and-unlink) |
+| `externalEntity.listForTask` *(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* | `GET /tasks/:taskId/external-entities` | `task.read` | The full work records a Task links, for a Thread's card ([section 9.7](#97-change-review-reads)). `NotFound` for an unknown Task |
+| `externalEntity.readChanges` *(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* | `GET /external-entities/:id/changes` | `task.read` and `signal.query` | One page of a change's files, read from the source ([section 9.7](#97-change-review-reads)) |
+| `externalEntity.readReviewThreads` *(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* | `GET /external-entities/:id/review-threads` | `task.read` and `signal.query` | A change's review threads, read from the source ([section 9.7](#97-change-review-reads)) |
 
 `read` returns the common fields of a card plus `kindAvailable`, `places`, `edges`, `links` (the pairs a source or a person joined, each once, under its firmest claim, which names only its plugin or actor and never a Connection), `hints` (the pairs only text holds together), `conflicts` (the claims the graph refused, with why), and, from slice 5, `signals`, `openCount`, `signalCount`, `timeline` and `peers` ([sections 8.5 to 8.7](#85-signals-inside-a-card)). It needs `signal.query` besides `task.read`, because it shows signal text. *(Amended 2026-11-08, [#1034](https://github.com/theagenticage/hercule/issues/1034).)* It also returns `offers` and `actingConnections`, and needs `workflow.query` and `connection.query` for them, because offers name workflows and accounts. The service checks all four before it reads. The static paths (`inbox`, `search`, `suggestions`, `add-to-work`) sit beside `/external-entities/:id`, and the router prefers them.
 
@@ -627,6 +630,22 @@ Task `projectId` must be a real Project, so a Linear project or a GitHub reposit
 ~~Intake's Hand to an agent works as before~~ *(Amended 2026-11-21, [#1243](https://github.com/theagenticage/hercule/issues/1243): the Intake screen is deleted. `signal.handOff` stays for the CLI and for answers stored on a signal.)* A signal's Hand to an agent (`signal.handOff`) shares two rules with this: both continue the oldest live link's Task, and both refuse a second live run of the same workflow on it ([spec 10 §9.4](./10-triage-intake-and-notifications.md#94-actions-done-and-hand-to-an-agent)).
 
 **`externalEntity.undoHandOff { runId }`** takes a handoff back as far as is safe. Cancelling a run is not a rollback, so the handoff keeps its `entity_handoffs` row and the Undo reads that, not the client. In one transaction: it returns the first answer when the Undo was done before; answers `too-late` and changes nothing when the run has ended; decides what may be taken back, before cancelling, because cancelling changes how the run looks; cancels the run and its unfinished sub-runs, as `run.cancel` does (the runner hears after the commit, so this is a stop requested and not a stop done); and reverses the Task if the rules allow. The rules for the Task, the three outcomes (`undone`, `stopped`, `too-late`) and the failure that comes back are in [./09-tasks.md](./09-tasks.md#a-handoff-from-a-card). In practice a full Undo works in the moment before the run's first step starts. After that, Undo means Stop, and the line says so. Signals the handoff ended stay ended; the card stays, because its concern stays, and its place and wait return. A second handoff's run is never touched.
+
+### 9.7 Change review reads
+
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390); [ADR 0060](../adr/0060-changes-are-read-on-demand-and-review-comments-travel-with-input.md).)* A Thread shows the things its Task links beside the chat. A thing whose kind is a change to review, such as a pull request, is drawn in Review mode, with its files and review threads; any other thing, such as an issue, in Reference mode, with its blocks ([./17-desktop-app.md](./17-desktop-app.md)).
+
+- **`listForTask { taskId }`** returns `{ items: TaskLinkedEntity[] }`: the things the Task links that are full work records, the ones `readBlocks` can open. Linked places, partial records and restricted things are left out, so the list differs from `task.readDetail`'s `entities`, which shows every link. Items are in link order, `(linked_at, ref)`, at most `MAX_CARD_CONTEXTS` (64). It reads stored rows only, never a source.
+  - `TaskLinkedEntity` is defined once, in [./11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md#externalentity).
+  - It is a Task-scoped projection of the stored records beside `queryInbox`'s list projection, one more explicit read in the operation vocabulary ([ADR 0021](../adr/0021-one-operation-vocabulary-coarse-grants-explicit-routes.md)), not a filter on `queryInbox`.
+  - `hasChangeReview` is true exactly when the kind declares `changeReview: true` ([./05-plugins.md](./05-plugins.md#43-event-source)) and its plugin is active. So a GitHub pull request opens in Review mode and a GitHub issue in Reference mode, and a client never branches on a plugin or kind name.
+- **`readChanges { id, cursor? }`** returns `EntityChanges`, one page of the change's files with their patches: `{ base, head, additions, deletions, files: FileDiff[], nextCursor?, truncated }`. It pages with an opaque `cursor` and `nextCursor` ([./11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md#16-pagination-and-sorting)), at most 100 files a page. A file whose patch the source did not send has `patch: null` and its `patchOmitted`. When the source stops listing files before the change's end (GitHub lists at most 3,000), paging ends and the last page says `truncated: true`, so a client shows the list as partial.
+- **`readReviewThreads { id }`** returns `EntityReviewThreads`, `{ threads, truncated }`: open and resolved threads, the open ones first, then the resolved ones, at most 100, each with at most 20 comments; `truncated` is true when the source holds more. A thread's `line` is null when the source marks it outdated, and `originalLine` keeps the line it was written on.
+- **Both read as `readBlocks` reads** ([section 8.5](#85-signals-inside-a-card)): from the source, through the plugin's `entityLookup.changeReview`, on demand, outside any transaction, with the lookup's 8 seconds a call, and never stored. Each reply's encoded JSON is at most 4 MiB ([./05-plugins.md](./05-plugins.md#43-event-source)). A client does not retry them by itself. They fail:
+  - `not_found` for an unknown id, a partial record or a place, as `read` does;
+  - `invalid_state` with `details.reason` `no-change-review` when the thing's `hasChangeReview` is false;
+  - `invalid_state` with `details.reason` `source-unreadable` when no Connection could read the source or the plugin's reply does not fit the contract, with the same safe sentence for every cause and the cause in the controller's log.
+- **Grants.** `listForTask` needs `task.read` only, as `readCards` does: it shows record data, never signals. `readChanges` and `readReviewThreads` need `task.read` and `signal.query`, the pair `readBlocks` needs. A session may call all three.
 
 ## 10. Search, recognition and resolution
 
@@ -720,8 +739,10 @@ A poll that changes nothing announces nothing, so a quiet Inbox costs no read. N
 Source lives in `apps/controller/src/external-entities/`. It owns entity lifecycle, relation claims, rendering slots, and the Inbox reads. Reading the source stays in the plugin, and polling stays in the host.
 
 ```
-external-entities -> actor db events tasks resources connections plugins signals
+external-entities -> actor db tasks resources connections plugins signals
                      runs workflows *(added 2026-11-08, #1034)*
+                     sessions settings text absorbing *(added 2026-12-03, #1390)*
+                     *(amended 2026-12-03, #1390: `events` was listed after `db`; the domain does not import it)*
 
 plugins    declares port EntityObservations  -> answered in daemon/ingest/
            declares EntityRecognizer         -> filled by the plugin host at start
