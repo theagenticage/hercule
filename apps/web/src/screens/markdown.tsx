@@ -214,7 +214,7 @@ const drawInline = (inline: MarkdownInline, idPrefix: string): string | JSX.Elem
 
 /**
  * Draws blocks one after another, with no wrapper element. `colorsCode` says
- * whether their code blocks are coloured (see `Markdown`).
+ * whether their code blocks are coloured (see `unfinished` on `Markdown`).
  */
 const drawBlocks = (
   blocks: ReadonlyArray<MarkdownBlock>,
@@ -372,12 +372,12 @@ function MarkdownTree({
   text,
   breaks,
   embeddedHtml,
-  colorsCode,
+  unfinished,
 }: {
   text: string;
   breaks: boolean;
   embeddedHtml: boolean;
-  colorsCode: boolean;
+  unfinished: boolean;
 }): JSX.Element {
   // React's ids contain characters such as ":" that are awkward in a URL
   // fragment. The prefix keeps the footnote ids of two messages on one screen apart.
@@ -386,7 +386,15 @@ function MarkdownTree({
   const footnoteLabelId = `${idPrefix}footnote-label`;
   return (
     <>
-      {drawBlocks(blocks, idPrefix, colorsCode)}
+      {
+        // Text only grows at its end, and a fence not yet closed runs to the
+        // end of the text, so every block before the last one is finished.
+        blocks.map((block, index) => (
+          <Fragment key={index}>
+            {drawBlock(block, idPrefix, !unfinished || index < blocks.length - 1)}
+          </Fragment>
+        ))
+      }
       {footnotes.length > 0 && (
         <section aria-labelledby={footnoteLabelId}>
           <h2 id={footnoteLabelId} className="sr-only">
@@ -395,7 +403,7 @@ function MarkdownTree({
           <ol className={NUMBERED_LIST}>
             {footnotes.map(({ number, children }) => (
               <li key={number} id={`${idPrefix}fn-${number}`} className={LIST_ITEM}>
-                {drawBlocks(children, idPrefix, colorsCode)}
+                {drawBlocks(children, idPrefix, !unfinished)}
               </li>
             ))}
           </ol>
@@ -417,7 +425,7 @@ export const Markdown = memo(function Markdown({
   text,
   breaks = false,
   embeddedHtml = true,
-  colorsCode = true,
+  unfinished = false,
 }: {
   readonly text: string;
   /**
@@ -433,11 +441,13 @@ export const Markdown = memo(function Markdown({
    */
   readonly embeddedHtml?: boolean;
   /**
-   * Colours the code blocks. Pass `false` while the text is still being
-   * written, so a code block is never coloured before it is finished: a
-   * running turn's prose, until its message has finished.
+   * Says the text is still being written, such as a running turn's message,
+   * so its last block may still grow. That block's code stays plain, so a
+   * code block is never coloured before it is finished; so does a footnote's,
+   * which can be written last whatever its place. Every other block is
+   * finished and coloured.
    */
-  readonly colorsCode?: boolean;
+  readonly unfinished?: boolean;
 }): JSX.Element {
   // The blocks are returned without a wrapper, so the caller's element is
   // their direct parent. The thread's live tail must sit beside them as a
@@ -448,7 +458,7 @@ export const Markdown = memo(function Markdown({
         text={text}
         breaks={breaks}
         embeddedHtml={embeddedHtml}
-        colorsCode={colorsCode}
+        unfinished={unfinished}
       />
     </PlainTextOnError>
   );

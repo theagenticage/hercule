@@ -1,7 +1,7 @@
 /**
- * Tests when a turn colours the code blocks of the agent's prose: never while
- * the turn's last message is still being written, so a code block is never
- * coloured before it is finished.
+ * Tests when a turn colours the code blocks of the agent's prose: the last
+ * block stays plain while the turn's last message is still being written, so
+ * a code block is never coloured before it is finished.
  */
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
@@ -39,11 +39,30 @@ const renderCode = (shown: ThreadTurn, live: boolean): HTMLElement => {
 };
 
 describe("the code blocks of the agent's prose", () => {
-  it("stay plain while the running turn's message is still being written", () => {
+  it("stay plain in the last block while the running turn's message is still being written", () => {
     const code = renderCode(turn, true);
 
     expect(code.textContent).toBe("const a = 1;");
     expect(code.querySelector("span")).toBeNull();
+  });
+
+  it("keep their colours in a finished message while the next message is written", () => {
+    const { container } = render(
+      <Turn
+        turn={{
+          ...turn,
+          assistantText: `${turn.assistantText}\n\nAnd again:\n\n\`\`\`ts\nconst b = 2;\n`,
+        }}
+        spawnLines={null}
+        live
+        stamp={undefined}
+      />,
+    );
+
+    const [first, last] = [...container.querySelectorAll("pre code")];
+    expect(first!.querySelector("span[style]")).not.toBeNull();
+    expect(last!.textContent).toBe("const b = 2;");
+    expect(last!.querySelector("span")).toBeNull();
   });
 
   it("are coloured once the message has finished, though the turn still runs", () => {

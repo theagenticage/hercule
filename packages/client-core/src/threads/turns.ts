@@ -220,9 +220,9 @@ export interface ThreadTurn {
   readonly assistantText: string;
   /**
    * Whether `assistantText` ends in an assistant message still being
-   * written: its text has arrived and its `item.completed` has not. A screen
-   * colours the prose's code blocks only once it is false, so a code block is
-   * never coloured while it is still being written.
+   * written: its text has arrived and its `item.completed` has not. While it
+   * is true, a screen leaves the code of the prose's last block plain, so a
+   * code block is never coloured while it is still being written.
    */
   readonly hasOpenMessage: boolean;
   readonly startedAt: string;
