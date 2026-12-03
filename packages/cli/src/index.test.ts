@@ -177,7 +177,7 @@ describe("hercule session input --help", () => {
       /--image <path>\s+optional; repeatable/,
     );
     expect(readBetweenSections(out, "stdin:", "returns:").replace(/\s+/g, " ")).toContain(
-      "With --image it may be empty, and when stdin is a terminal it is not read and the text is empty.",
+      "With --image or --review-comment it may be empty, and when stdin is a terminal it is not read and the text is empty.",
     );
   });
 

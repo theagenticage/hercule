@@ -629,12 +629,31 @@ export type EntityContextReference = Schema.Schema.Type<typeof EntityContextRefe
 export const MAX_REVIEW_COMMENTS_PER_INPUT = 50;
 
 /**
- * One piece of context sent with a prompt. Context only tells the agent about
- * something. It never takes anything on: to make a Task of things, use
- * `newTask`. There is one kind today, `entity`; the union is where other kinds
- * are added.
+ * A reference to a Review Comment of the session that a message carries to
+ * the agent. The controller writes the comment into a framed review block
+ * beside the message's words, and marks the comment `sent`.
  */
-export const ContextReference = Schema.Union([EntityContextReference]);
+export const ReviewCommentContextReference = closedStruct({
+  kind: Schema.Literal("reviewComment"),
+  commentId: Id,
+});
+
+export type ReviewCommentContextReference = Schema.Schema.Type<
+  typeof ReviewCommentContextReference
+>;
+
+/**
+ * One piece of context an input was sent with, as `Input.context` reads it.
+ * Context only tells the agent about something. It never takes anything on:
+ * to make a Task of things, use `newTask`.
+ *
+ * Each prompt call takes one kind only: `session.spawn` takes `entity`
+ * references, and `session.input` takes `reviewComment` references.
+ */
+export const ContextReference = Schema.Union([
+  EntityContextReference,
+  ReviewCommentContextReference,
+]);
 
 export type ContextReference = Schema.Schema.Type<typeof ContextReference>;
 
@@ -692,7 +711,7 @@ export const SessionSpawnInput = closedStruct({
    * written when it fails.
    */
   context: Schema.optionalKey(
-    atMost(ContextReference, MAX_CONTEXT_REFERENCES).check(
+    atMost(EntityContextReference, MAX_CONTEXT_REFERENCES).check(
       Schema.isMinLength(1),
       Schema.isUnique({
         message: "Each thing can be listed once in context; remove the repeated entity id.",
@@ -826,10 +845,13 @@ export type SessionUpdateInput = Schema.Schema.Type<typeof SessionUpdateInput>;
 
 /**
  * The fields of `session.input`'s body: one turn's input, whether to steer it,
- * and the key that makes a retry safe. Declared separately from the payload so
- * a service can spread them next to the session id, as with
- * `SESSION_INPUT_FIELDS`. A struct built from these fields needs
- * `refuseEmptyPrompt` too.
+ * the key that makes a retry safe, and the Review Comments it carries.
+ * Declared separately from the payload so a service can spread them next to
+ * the session id, as with `SESSION_INPUT_FIELDS`. A struct built from these
+ * fields needs `refuseEmptyInputPayload` too.
+ *
+ * `context` is here and not in `SESSION_INPUT_FIELDS`, so a bound answer
+ * (`SessionInputCall`) can never carry Review Comments.
  */
 export const SESSION_INPUT_PAYLOAD_FIELDS = {
   ...SESSION_INPUT_FIELDS,
@@ -839,10 +861,47 @@ export const SESSION_INPUT_PAYLOAD_FIELDS = {
    * Makes the call safe to retry. A repeat of this call by the same actor with
    * the same key sends nothing and returns the first call's input: its id and
    * what has happened to it so far. The rest of the repeated call, such as
-   * `steer`, is not compared. Keys are separate per actor and per operation.
+   * `steer`, or the comments in `context`, is not compared. Keys are separate
+   * per actor and per operation.
    */
   dedupKey: Schema.optionalKey(DedupKey),
+  /**
+   * The Review Comments this message carries to the agent, in the order the
+   * agent reads them: 1 to `MAX_REVIEW_COMMENTS_PER_INPUT`, each once. Each
+   * must be a comment of this session that is `open` or `included`; the
+   * controller writes them into a review block after the words and marks
+   * them `sent`. With `context`, `text` may be blank. A session caller also
+   * needs `review.read` and `session.read`.
+   */
+  context: Schema.optionalKey(
+    atMost(ReviewCommentContextReference, MAX_REVIEW_COMMENTS_PER_INPUT).check(
+      Schema.isMinLength(1),
+      Schema.isUnique({
+        message: "Each Review Comment can be listed once in context; remove the repeated id.",
+      }),
+    ),
+  ),
 } as const;
+
+/** The message of the issue for a `session.input` with no text, no images and no Review Comments. */
+const EMPTY_INPUT_PAYLOAD_MESSAGE = "A prompt needs text, an image, or Review Comments.";
+
+/**
+ * Refuses a `session.input` payload with no text, no images and no Review
+ * Comments. The issue points at `text`.
+ */
+export const refuseEmptyInputPayload = Schema.makeFilter(
+  (payload: {
+    readonly text: string;
+    readonly attachments?: ReadonlyArray<string>;
+    readonly context?: ReadonlyArray<unknown>;
+  }) =>
+    payload.text.length > 0 ||
+    (payload.attachments?.length ?? 0) > 0 ||
+    (payload.context?.length ?? 0) > 0
+      ? undefined
+      : { path: ["text"], issue: EMPTY_INPUT_PAYLOAD_MESSAGE },
+);
 
 /**
  * The body of `session.input`: one turn's input, and whether to steer it.
@@ -863,7 +922,7 @@ export const SESSION_INPUT_PAYLOAD_FIELDS = {
  * `steer: false` always queues.
  */
 export const SessionInputPayload = closedStruct(SESSION_INPUT_PAYLOAD_FIELDS).check(
-  refuseEmptyPrompt,
+  refuseEmptyInputPayload,
 );
 
 export type SessionInputPayload = Schema.Schema.Type<typeof SessionInputPayload>;

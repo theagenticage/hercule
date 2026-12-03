@@ -358,6 +358,12 @@ const COMMANDS: Record<string, string> = {
   "input.cancel": "input cancel",
   "input.steer": "input steer",
 
+  "reviewComment.create": "review-comment add",
+  "reviewComment.query": "review-comment list",
+  "reviewComment.read": "review-comment read",
+  "reviewComment.update": "review-comment update",
+  "reviewComment.delete": "review-comment delete",
+
   "transcript.read": "transcript read",
   "transcript.query": "transcript list",
 
@@ -395,6 +401,8 @@ const STDIN_FIELDS = [
   "session.continue prompt",
   "session.input text",
   "input.update text",
+  "reviewComment.create body",
+  "reviewComment.update body",
   "mcpServer.create source.token",
   "mcpServer.setToken token",
   "plugin.configure config",
@@ -625,6 +633,10 @@ const RESOLVES: Record<string, string> = {
   "input.update id": "session.query",
   "input.cancel id": "session.query",
   "input.steer id": "session.query",
+  "session.input context": "reviewComment.query",
+
+  "reviewComment.create id": "session.query",
+  "reviewComment.query id": "session.query",
 
   "transcript.read id": "session.query",
   "transcript.query sessionId": "session.query",
@@ -742,6 +754,9 @@ describe("the resolvers", () => {
       "subscription.cancel id",
       "plugin.configure id",
       "input.update inputId",
+      "reviewComment.read id",
+      "reviewComment.update id",
+      "reviewComment.delete id",
       "discussion.query resourceId",
       "discussion.query sessionId",
       "discussion.read fromPostId",

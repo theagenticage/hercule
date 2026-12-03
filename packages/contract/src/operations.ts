@@ -1095,6 +1095,35 @@ const TABLE = {
     path: "/api/v1/sessions/:id/inputs/:inputId/steer",
   },
 
+  // A session caller also needs `session.read`, and some changes are the
+  // user's or the author's only; the service checks both (spec 13 section
+  // 6.1, `review`).
+  "reviewComment.create": {
+    requires: "review.write",
+    method: "POST",
+    path: "/api/v1/sessions/:id/review-comments",
+  },
+  "reviewComment.query": {
+    requires: "review.read",
+    method: "GET",
+    path: "/api/v1/sessions/:id/review-comments",
+  },
+  "reviewComment.read": {
+    requires: "review.read",
+    method: "GET",
+    path: "/api/v1/review-comments/:id",
+  },
+  "reviewComment.update": {
+    requires: "review.write",
+    method: "PATCH",
+    path: "/api/v1/review-comments/:id",
+  },
+  "reviewComment.delete": {
+    requires: "review.write",
+    method: "DELETE",
+    path: "/api/v1/review-comments/:id",
+  },
+
   // An owned sub-resource: the id in the path is the session's, and the grant
   // is the session's own read, because a transcript is what that session said.
   "transcript.read": {

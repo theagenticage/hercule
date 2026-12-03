@@ -1,5 +1,6 @@
 import { CLI, NOUNS } from "@hercule/contract";
 import { describe, expect, it } from "vitest";
+import { separateAnchorFlags } from "../review-comment-add";
 import { formatPositionalShape, parseArguments } from "./args";
 import { COMMANDS, findCommandByWords, findMentions } from "./tree";
 
@@ -166,9 +167,9 @@ describe("a command's fields against the schema", () => {
   it("gives every paged command a non-empty sort field list, except a list with one fixed order", () => {
     // `signal list` reads each view in the one order the view is defined by,
     // `runner metrics` reads points by runner and then oldest first, and
-    // `initiative list` reads in creation order, so they page with --limit
-    // and --cursor but take no --sort.
-    const FIXED_ORDER = ["signal list", "runner metrics", "initiative list"];
+    // `initiative list` and `review-comment list` read in creation order, so
+    // they page with --limit and --cursor but take no --sort.
+    const FIXED_ORDER = ["signal list", "runner metrics", "initiative list", "review-comment list"];
     const paged = COMMANDS.filter((command) => command.paged);
     expect(paged.length).toBeGreaterThan(0);
     for (const command of paged) {
@@ -451,6 +452,8 @@ describe("the placeholders a usage line shows", () => {
     "skill diff": "<name> <revision-hash>",
     "skill apply": "<name> <revision-hash>",
     "task unblock": "<task-id> <blocker-id>",
+    "review-comment add": "<session-id>",
+    "review-comment list": "<session-id>",
   };
 
   it("names whose id a positional holds when the field name alone would not", () => {
@@ -468,6 +471,14 @@ describe("the placeholders a usage line shows", () => {
   });
 });
 
+/**
+ * Returns an example's arguments without the flags a command run by hand
+ * reads itself, which the table's parser does not know. `review-comment add`
+ * reads the flags that say which lines its comment is about.
+ */
+const readTableArguments = (id: string, args: ReadonlyArray<string>): ReadonlyArray<string> =>
+  id === "reviewComment.create" ? separateAnchorFlags(args, "review-comment add").rest : args;
+
 // The contract's own test checks the examples' shape; this checks that the parser accepts them.
 describe("every example in the table", () => {
   it("is accepted by the argument parser", async () => {
@@ -475,7 +486,9 @@ describe("every example in the table", () => {
       const command = findCommandByWords((row.command ?? "").split(" "))!;
       for (const [index, example] of (row.examples ?? []).entries()) {
         await expect(
-          parseArguments(command, example.args, () => Promise.resolve(example.stdin ?? "")),
+          parseArguments(command, readTableArguments(id, example.args), () =>
+            Promise.resolve(example.stdin ?? ""),
+          ),
           `${id} example ${index}: hercule ${row.command} ${example.args.join(" ")}`,
         ).resolves.toBeDefined();
       }
@@ -491,7 +504,7 @@ describe("every example in the table", () => {
       for (const [index, example] of (row.examples ?? []).entries()) {
         if (example.stdin === undefined) continue;
         let read = false;
-        await parseArguments(command, example.args, () => {
+        await parseArguments(command, readTableArguments(id, example.args), () => {
           read = true;
           return Promise.resolve(example.stdin ?? "");
         });

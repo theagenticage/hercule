@@ -27,7 +27,7 @@ import { page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
 import { atMost } from "../strings";
 import { Attachment, AttachmentId, MAX_ATTACHMENTS_PER_INPUT } from "./attachment";
-import { EMPTY_PROMPT_MESSAGE, PromptText, SessionInputOutcome } from "./session";
+import { ContextReference, PromptText, SessionInputOutcome } from "./session";
 
 /**
  * Where an input came from:
@@ -85,7 +85,14 @@ export const Input = Schema.Struct({
    * last changed it with `input.update`. A changed input's source is `user`.
    */
   actor: Schema.String,
+  /** The words of the input. Review Comments it carries are in `context`, never in `text`. */
   text: Schema.String,
+  /**
+   * The references the input was sent with, as the caller gave them: the
+   * things a `session.spawn` told its first input about, or the Review
+   * Comments a `session.input` carried. Absent when it was sent with none.
+   */
+  context: Schema.optionalKey(Schema.Array(ContextReference)),
   /** The images sent with the text, in the order the user attached them. */
   attachments: Schema.Array(Attachment),
   status: InputStatus,
@@ -107,30 +114,18 @@ export type Input = Schema.Schema.Type<typeof Input>;
 /**
  * Declared separately from the payload, so a service can spread these fields
  * next to the two ids. `attachments`, when given, replaces the input's images;
- * when left out, the input keeps them. Whether an empty text leaves the input
- * with no images depends on the stored input, so the service checks that
- * case; the payload refuses only the case it can see (`refuseEmptyInputUpdate`).
+ * when left out, the input keeps them.
+ *
+ * `text` may be empty. Whether an empty text leaves the input with nothing to
+ * send depends on the stored input (its images and its Review Comments), so
+ * the service refuses that case, not the payload.
  */
 export const INPUT_UPDATE_FIELDS = {
   text: PromptText,
   attachments: Schema.optionalKey(atMost(AttachmentId, MAX_ATTACHMENTS_PER_INPUT)),
 } as const;
 
-/**
- * Refuses an input update that would leave the input with no text and no
- * images: empty text with an empty `attachments`. Empty text without
- * `attachments` passes, because the input keeps the images it has; the
- * service refuses it when the input has none. The issue is at `text`, with
- * the same message as `refuseEmptyPrompt`.
- */
-export const refuseEmptyInputUpdate = Schema.makeFilter(
-  (update: { readonly text: string; readonly attachments?: ReadonlyArray<string> }) =>
-    update.text.length > 0 || update.attachments === undefined || update.attachments.length > 0
-      ? undefined
-      : { path: ["text"], issue: EMPTY_PROMPT_MESSAGE },
-);
-
-export const InputUpdatePayload = closedStruct(INPUT_UPDATE_FIELDS).check(refuseEmptyInputUpdate);
+export const InputUpdatePayload = closedStruct(INPUT_UPDATE_FIELDS);
 
 export type InputUpdatePayload = Schema.Schema.Type<typeof InputUpdatePayload>;
 

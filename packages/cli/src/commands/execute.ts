@@ -289,6 +289,8 @@ export const resolveTails = async (
 /**
  * Returns the values with each list field that has an `itemKey` rewritten from
  * its words to objects: `["a", "b"]` becomes `[{ workspaceId: "a" }, { workspaceId: "b" }]`.
+ * Each object also gets the keys the field sends with a fixed value
+ * (`itemFixed`), so `--review-comment a` sends `{ kind: "reviewComment", commentId: "a" }`.
  * It runs after the words are resolved, so each holds a full id.
  */
 const wrapListItems = (
@@ -300,7 +302,10 @@ const wrapListItems = (
     const words = wrapped[field.name];
     const key = field.itemKey;
     if (key === undefined || !Array.isArray(words)) continue;
-    wrapped[field.name] = (words as ReadonlyArray<unknown>).map((word) => ({ [key]: word }));
+    wrapped[field.name] = (words as ReadonlyArray<unknown>).map((word) => ({
+      ...field.itemFixed,
+      [key]: word,
+    }));
   }
   return wrapped;
 };

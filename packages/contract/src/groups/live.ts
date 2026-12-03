@@ -91,6 +91,9 @@ export const MUTABLE_LIVE_TOPICS = [
   // An MCP Server changes when the user writes it and when a check ends, a
   // Connection needs sign-in again, or the daily list of its tools runs.
   "mcpServer",
+  // A Review Comment is read through its session, so this topic's
+  // invalidations carry the ids of the sessions whose comments changed.
+  "reviewComment",
 ] as const;
 
 /**

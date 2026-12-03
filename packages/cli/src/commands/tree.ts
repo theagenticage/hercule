@@ -140,6 +140,12 @@ export interface Field {
    */
   readonly itemKey: string | undefined;
   /**
+   * The keys sent with a fixed value in each object of an `itemKey` list:
+   * the object's keys that hold one string literal, such as `kind`. Empty
+   * for every other field.
+   */
+  readonly itemFixed: Readonly<Record<string, string>>;
+  /**
    * The name of the object field of the request that this flag fills one key
    * of, when it does; `undefined` for every other field. Set by the row's
    * `oneOf` form. A flag that several entries of the row declare is one field.
@@ -435,6 +441,7 @@ const buildField = (
     resolves: "resolves" in row ? row.resolves : undefined,
     resolvesQuery: "resolvesQuery" in row ? (row.resolvesQuery ?? {}) : {},
     itemKey,
+    itemFixed: itemKey === undefined || element === undefined ? {} : readLiteralKeys(element),
     within: undefined,
     help: row.help,
   };

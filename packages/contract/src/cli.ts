@@ -109,6 +109,13 @@ export type FieldRow =
        * empty pipe sends empty text. Without it, a terminal is refused.
        */
       readonly standsInForStdin?: true;
+      /**
+       * Makes each value of a repeated flag one object of the list, as on a
+       * list positional: `{ <itemKey>: <value> }`, with every other key of
+       * the object that holds a single literal, such as a `kind` tag, sent
+       * with that literal.
+       */
+      readonly itemKey?: string;
     }
   | {
       readonly stdin: true;
@@ -5419,6 +5426,7 @@ export const CLI = {
       { args: ["1f3a9c2e"], stdin: "Carry on, and run the tests when you are done." },
       { args: ["7c82ebeb", "--steer", "true"], stdin: "The 3DS fix is merged, rebase on main" },
       { args: ["1f3a9c2e", "--model", "claude-opus-4"], stdin: "Try that again with more care." },
+      { args: ["1f3a9c2e", "--review-comment", "5b2e9d41", "--review-comment", "8c03f7aa"] },
       {
         args: ["1f3a9c2e", "--image", "before.png", "--image", "after.png"],
         stdin: "The second screenshot shows the regression. Fix it.",
@@ -5458,10 +5466,17 @@ export const CLI = {
         flag: "dedup-key",
         help: "Your idempotency key: a second input with the same key from the same actor (you, whichever credential you use, or the same session) returns the first input's id and what has happened to it so far, instead of sending the text again. Use it when you may retry after a timeout. The rest of the second call is not compared, and a key is not shared with another session or with another command.",
       },
+      context: {
+        flag: "review-comment",
+        itemKey: "commentId",
+        standsInForStdin: true,
+        help: "A Review Comment of this session to send with the text, by its id or a tail of eight or more characters, as `hercule review-comment list` prints it; repeat it for up to 50, in the order the agent should read them. Each must be `open` or `included`, and becomes `sent`. The text may then be empty. A session also needs review.read and session.read.",
+        resolves: "reviewComment.query",
+      },
     },
     errors: {
       invalid_state:
-        "the session cannot take it: it left no harness-native session to resume, or its runner is retired, draining or no longer connected, or an earlier input with this --dedup-key was cancelled",
+        "the session cannot take it: it left no harness-native session to resume, or its runner is retired, draining or no longer connected, or an earlier input with this --dedup-key was cancelled, or a --review-comment is another session's, or already sent or dismissed",
     },
   },
   "session.interrupt": {
@@ -5694,7 +5709,7 @@ export const CLI = {
   },
   "input.update": {
     command: "input update",
-    help: "Rewrites a Queued Input before the controller delivers it. An input already sent or delivered cannot be rewritten; if the command fails, check its status with `hercule input list`.",
+    help: "Rewrites a Queued Input before the controller delivers it. An input already sent or delivered cannot be rewritten; if the command fails, check its status with `hercule input list`. The Review Comments an input carries stay as they were sent: only its words change.",
     examples: [
       {
         args: ["1f3a9c2e", "0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0"],
@@ -5762,6 +5777,143 @@ export const CLI = {
     errors: {
       invalid_state:
         "the session is not busy, its runner is not connected or refused the input, or the input is no longer waiting",
+    },
+  },
+
+  // `review-comment add` is run by hand: it reads the lines of the diff to
+  // quote them, which one call cannot do. The row gives its spelling, its
+  // help and its `<session-id>` positional.
+  "reviewComment.create": {
+    command: "review-comment add",
+    help: "Writes a Review Comment on lines of a checkout's diff, for a session. A session's comment is a finding: the user reads it in the thread's margin and can add it to their next message. The body is read from stdin. The CLI quotes the lines from the diff (`hercule workspace diff`, the checkout's default scope) and creates nothing when the path is not in the diff, its patch is left out, or the lines are not in a hunk on that side. A comment a session writes starts `open`; the user's starts `included`. Returns the comment; `hercule review-comment list` shows a session's comments.",
+    examples: [
+      {
+        args: ["1f3a9c2e", "--checkout", "7d4c1b9e", "--path", "src/cart.ts", "--lines", "42-45"],
+        stdin: "This total skips the delivery cost when the cart holds a gift card.",
+      },
+      {
+        args: [
+          "1f3a9c2e",
+          "--checkout",
+          "7d4c1b9e",
+          "--path",
+          "src/cart.ts",
+          "--lines",
+          "18",
+          "--side",
+          "old",
+        ],
+        stdin: "The removed check guarded against an empty cart.",
+      },
+    ],
+    fields: {
+      id: {
+        positional: true,
+        placeholder: "session-id",
+        help: "The session the comment is for, by its id or a tail of eight or more characters.",
+        resolves: "session.query",
+      },
+      // The command's own handler builds the anchor from --checkout, --path,
+      // --lines and --side, and quotes the lines it reads from the diff.
+      anchor: { hidden: true },
+      body: { stdin: true, flag: "body", help: "The comment, at most 4,096 characters." },
+      // Only the user creates a comment that quotes an outside review thread,
+      // from the apps, so the command line never sends one.
+      origin: { hidden: true },
+    },
+    errors: {
+      forbidden:
+        "you lack review.write or session.read; ask with `hercule permission request <grant>`",
+      not_found: "no such session",
+      validation:
+        "--checkout is not a checkout of the session's workspace, or the body is empty or too long",
+    },
+  },
+  "reviewComment.query": {
+    command: "review-comment list",
+    help: "Lists a session's Review Comments, oldest first, with the lines each is about. They are what the user wrote on its diffs and the findings sessions wrote. A comment is `open` (waiting; only the user includes it), `included` (goes with the user's next message), `sent` (a message carried it) or `dismissed`.",
+    examples: [
+      { args: ["1f3a9c2e"] },
+      { args: ["1f3a9c2e", "--state", "open", "--state", "included"] },
+    ],
+    fields: {
+      id: {
+        positional: true,
+        placeholder: "session-id",
+        help: "The session's id, or a tail of eight or more characters.",
+        resolves: "session.query",
+      },
+      state: {
+        flag: "state",
+        help: "Only the comments in this state; repeat it for several. Leave it off for every state.",
+      },
+    },
+    errors: {
+      forbidden:
+        "you lack review.read or session.read; ask with `hercule permission request <grant>`",
+    },
+  },
+  "reviewComment.read": {
+    command: "review-comment read",
+    help: "Reads one Review Comment in full. That is the lines it is about with their excerpt, its body, who wrote it, its state and, once sent, the input that carried it.",
+    examples: [{ args: ["0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0"] }],
+    fields: {
+      id: {
+        positional: true,
+        help: "The comment's full id, as `hercule review-comment list` prints it; no tail is resolved here.",
+      },
+    },
+    errors: {
+      forbidden:
+        "you lack review.read or session.read; ask with `hercule permission request <grant>`",
+    },
+  },
+  "reviewComment.update": {
+    command: "review-comment update",
+    help: "Changes a Review Comment's state, or its body, read from stdin with --body-stdin. A session edits, dismisses and opens again only the comments it wrote, and only the user includes a comment in their next message. A sent comment belongs to the message that carried it and cannot be changed.",
+    examples: [
+      { args: ["0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0", "--state", "dismissed"] },
+      {
+        args: ["0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0", "--body-stdin"],
+        stdin: "This total also skips the delivery cost of a split shipment.",
+      },
+    ],
+    fields: {
+      id: {
+        positional: true,
+        help: "The comment's full id, as `hercule review-comment list` prints it; no tail is resolved here.",
+      },
+      body: {
+        stdin: true,
+        flag: "body",
+        help: "The new comment, at most 4,096 characters. Only the comment's author changes it.",
+      },
+      state: {
+        flag: "state",
+        help: "`open`, `included` (the user only) or `dismissed`. `sent` is refused: `hercule session input --review-comment` sends a comment.",
+      },
+    },
+    errors: {
+      forbidden:
+        "you lack review.write or session.read, or the comment is not yours, or only the user may include a comment",
+      conflict:
+        "another active comment of the session quotes the same outside review thread; dismiss that one first",
+      invalid_state: "the comment was sent, or cannot move to that state from the one it is in",
+    },
+  },
+  "reviewComment.delete": {
+    command: "review-comment delete",
+    help: "Deletes a Review Comment that was not sent. A session deletes only the comments it wrote.",
+    examples: [{ args: ["0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0"] }],
+    fields: {
+      id: {
+        positional: true,
+        help: "The comment's full id, as `hercule review-comment list` prints it; no tail is resolved here.",
+      },
+    },
+    errors: {
+      forbidden: "you lack review.write or session.read, or the comment is not yours",
+      invalid_state: "the comment was sent: it belongs to the message that carried it",
     },
   },
 
@@ -6033,6 +6185,11 @@ export const NOUNS = {
   input: {
     summary: "The inputs a session was given, and the queued ones that can still be changed.",
     flow: "hercule input list to see them, then hercule input update, hercule input cancel or hercule input steer while a row is still queued.",
+  },
+  "review-comment": {
+    summary:
+      "Review Comments: comments on lines of a session's diffs, sent to its agent with a message.",
+    flow: "hercule review-comment add writes a finding on a checkout's diff, hercule review-comment list shows a session's comments, hercule session input --review-comment sends some with a message, hercule review-comment update dismisses one.",
   },
   transcript: {
     summary:

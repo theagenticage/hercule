@@ -1,0 +1,83 @@
+/**
+ * Tests that the lines a Review Comment quotes are read from either side of a
+ * unified patch as the diff numbers them, that a line outside every hunk
+ * quotes nothing, and that a long excerpt is cut in the middle.
+ */
+import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH } from "@hercule/contract";
+import { describe, expect, it } from "vitest";
+import { cutExcerpt, extractPatchLines } from "./patch-lines";
+
+const PATCH = [
+  "diff --git a/src/cart.ts b/src/cart.ts",
+  "--- a/src/cart.ts",
+  "+++ b/src/cart.ts",
+  "@@ -10,4 +10,5 @@ export const total = (items) => {",
+  "   const sum = items.reduce(add, 0);",
+  "-  return sum;",
+  "+  const delivery = deliveryCost(items);",
+  "+  return sum + delivery;",
+  " }",
+  " ",
+  "@@ -40,2 +41,2 @@",
+  "-old tail",
+  "+new tail",
+  " last",
+  "\\ No newline at end of file",
+].join("\n");
+
+describe("extractPatchLines", () => {
+  it("reads added and context lines on the new side", () => {
+    expect(extractPatchLines(PATCH, "new", 10, 12)).toBe(
+      [
+        "  const sum = items.reduce(add, 0);",
+        "  const delivery = deliveryCost(items);",
+        "  return sum + delivery;",
+      ].join("\n"),
+    );
+  });
+
+  it("reads removed and context lines on the old side", () => {
+    expect(extractPatchLines(PATCH, "old", 11, 12)).toBe(["  return sum;", "}"].join("\n"));
+  });
+
+  it("reads one line, an empty context line, and a later hunk", () => {
+    expect(extractPatchLines(PATCH, "new", 14, 14)).toBe("");
+    expect(extractPatchLines(PATCH, "new", 41, 42)).toBe("new tail\nlast");
+    expect(extractPatchLines(PATCH, "old", 40, 41)).toBe("old tail\nlast");
+  });
+
+  it("quotes nothing when a line is outside every hunk on that side", () => {
+    expect(extractPatchLines(PATCH, "new", 9, 10)).toBeUndefined();
+    expect(extractPatchLines(PATCH, "new", 14, 41)).toBeUndefined();
+    expect(extractPatchLines(PATCH, "old", 14, 14)).toBeUndefined();
+    expect(extractPatchLines("", "new", 1, 1)).toBeUndefined();
+  });
+
+  it("does not take the file headers for lines", () => {
+    expect(extractPatchLines("--- a/x\n+++ b/x\n", "new", 1, 1)).toBeUndefined();
+  });
+});
+
+describe("cutExcerpt", () => {
+  it("returns an excerpt within the limit unchanged", () => {
+    const excerpt = "x".repeat(MAX_REVIEW_COMMENT_EXCERPT_LENGTH);
+    expect(cutExcerpt(excerpt)).toBe(excerpt);
+  });
+
+  it("keeps the start and the end of a longer excerpt, with a mark for the middle", () => {
+    const excerpt = `${"a".repeat(3000)}${"b".repeat(3000)}`;
+    const cut = cutExcerpt(excerpt);
+    expect(cut).toHaveLength(MAX_REVIEW_COMMENT_EXCERPT_LENGTH);
+    expect(cut.startsWith("a".repeat(2000))).toBe(true);
+    expect(cut.endsWith("b".repeat(2000))).toBe(true);
+    expect(cut).toContain("\n…\n");
+  });
+
+  it("never splits a character made of two code units", () => {
+    const cut = cutExcerpt("😀".repeat(MAX_REVIEW_COMMENT_EXCERPT_LENGTH));
+    expect(cut.length).toBeLessThanOrEqual(MAX_REVIEW_COMMENT_EXCERPT_LENGTH);
+    expect(cut).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    );
+  });
+});

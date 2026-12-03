@@ -154,6 +154,7 @@ import { McpServerCalls, McpServerCheckDeadline } from "../mcp-servers";
 import { PromotionState, PromotionStateLayer, PromotionTokensLayer } from "../promotion";
 import { resumeUnfinishedRuns } from "../runs";
 import { PasswordCost, TEST_PASSWORD_PARAMS, UsersLayer } from "../users";
+import { SessionInputObserverLayer } from "../review-comments";
 import { seed } from "../seed";
 import { ListenerDrain } from "./drain";
 import { operationLayers } from "./routes";
@@ -274,6 +275,8 @@ const buildServices = (
         ProviderKeyRequestsLayer.pipe(
           Layer.provide(Layer.succeed(HttpClient.HttpClient, providerKeyHttpClient)),
         ),
+        // As in the real boot: every cancel of an input reaches this port.
+        SessionInputObserverLayer,
       ),
     ),
     Layer.provideMerge(

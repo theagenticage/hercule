@@ -18,8 +18,17 @@ import { Effect, Option } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { mintUuid, uuidToString } from "../db";
 import { inTransaction, TestDatabase } from "../db/testing";
-import { inputRepository, type StoredInput } from "./inputs";
+import { inputCancels, inputRepository, type StoredInput } from "./inputs";
 import { sessionRepository } from "./repository";
+import { recordCancelledReviewInputs } from "./testing";
+
+/** The input repository and the statements that cancel inputs, as one object. */
+type InputStatements = Effect.Success<typeof inputRepository> & Effect.Success<typeof inputCancels>;
+
+/** Reads the input repository and the cancelling statements as one object. */
+const readInputStatements = Effect.gen(function* () {
+  return { ...(yield* inputRepository), ...(yield* inputCancels) };
+});
 
 const at = "2026-09-07T10:00:00.000Z";
 
@@ -90,20 +99,22 @@ const arrangeInputSentTwice = Effect.gen(function* () {
  * row, and the row as it is afterwards.
  */
 const answerFirstSend = (
-  answer: (
-    inputs: Effect.Success<typeof inputRepository>,
-    inputId: string,
-  ) => Effect.Effect<boolean, unknown>,
+  answer: (inputs: InputStatements, inputId: string) => Effect.Effect<boolean, unknown>,
 ): Promise<{ readonly changed: boolean; readonly row: StoredInput }> =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const inputs = yield* inputRepository;
+      const inputs = yield* readInputStatements;
       const { sessionId, inputId } = yield* arrangeInputSentTwice;
       const changed = yield* answer(inputs, inputId);
       const row = yield* inputs.one(sessionId, inputId);
       if (Option.isNone(row)) return yield* Effect.die("the input was just written");
       return { changed, row: row.value };
-    }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+    }).pipe(
+      inTransaction,
+      Effect.provide(recordCancelledReviewInputs([])),
+      Effect.provide(TestDatabase),
+      Effect.orDie,
+    ),
   );
 
 /** The row as the second send left it, which a late answer to the first send must not change. */
@@ -256,14 +267,11 @@ describe("an agent step's prompt the runner never answered", () => {
    * `sent` and the row as it is afterwards.
    */
   const answerSentPrompt = (
-    answer: (
-      inputs: Effect.Success<typeof inputRepository>,
-      inputId: string,
-    ) => Effect.Effect<unknown, unknown>,
+    answer: (inputs: InputStatements, inputId: string) => Effect.Effect<unknown, unknown>,
   ): Promise<{ readonly marked: boolean; readonly row: StoredInput }> =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const inputs = yield* inputRepository;
+        const inputs = yield* readInputStatements;
         const { sessionId } = yield* insertSessionWithInput;
         const prompt = yield* inputs.insert({
           sessionId,
@@ -279,7 +287,12 @@ describe("an agent step's prompt the runner never answered", () => {
         const row = yield* inputs.one(sessionId, prompt.id);
         if (Option.isNone(row)) return yield* Effect.die("the input was just written");
         return { marked, row: row.value };
-      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+      }).pipe(
+        inTransaction,
+        Effect.provide(recordCancelledReviewInputs([])),
+        Effect.provide(TestDatabase),
+        Effect.orDie,
+      ),
     );
 
   it("is marked sent, and keeps when it was sent", async () => {
@@ -310,5 +323,88 @@ describe("an agent step's prompt the runner never answered", () => {
     );
 
     expect(row).toMatchObject({ status: "sent", sentAt: FIRST_SEND, reason: null });
+  });
+});
+
+describe("cancelling inputs that carry Review Comments", () => {
+  const REVIEW_BLOCK = "~~~hercule-review-comments boundary=0a1b2c3d count=1\n...";
+
+  /**
+   * Writes a session with three waiting inputs, the first and the last with
+   * a review block, cancels them all with `cancel`, and returns what the
+   * observer was told and the inputs' ids in the order they were written.
+   */
+  const cancelAll = (
+    cancel: (
+      inputs: InputStatements,
+      sessionId: string,
+      ids: ReadonlyArray<string>,
+    ) => Effect.Effect<unknown, unknown>,
+  ) => {
+    const told: Array<string> = [];
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        const inputs = yield* readInputStatements;
+        const { sessionId, inputId: plain } = yield* insertSessionWithInput;
+        const write = (renderedContext: string) =>
+          inputs.insert({
+            sessionId,
+            source: "user",
+            actor: "user",
+            text: "",
+            context: [{ kind: "reviewComment", commentId: mintId() }],
+            renderedContext,
+            at,
+          });
+        const first = yield* write(REVIEW_BLOCK);
+        const last = yield* write(REVIEW_BLOCK);
+        yield* cancel(inputs, sessionId, [first.id, plain, last.id]);
+        return { told, carried: [first.id, last.id] };
+      }).pipe(
+        inTransaction,
+        Effect.provide(recordCancelledReviewInputs(told)),
+        Effect.provide(TestDatabase),
+        Effect.orDie,
+      ),
+    );
+  };
+
+  it("tells the observer which cancelled inputs carried comments, oldest first", async () => {
+    const { told, carried } = await cancelAll((inputs, sessionId) =>
+      inputs.cancelQueued(sessionId, "the session exited"),
+    );
+    expect(told).toEqual(carried);
+  });
+
+  it("tells it about a single cancel, and nothing about an input with no comments", async () => {
+    const { told, carried } = await cancelAll((inputs, _sessionId, ids) =>
+      Effect.forEach(ids, (id) => inputs.cancel(id)),
+    );
+    expect(told).toEqual(carried);
+  });
+
+  it("keeps the input's words, references and block apart on the row", async () => {
+    const row = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inputs = yield* inputRepository;
+        const { sessionId } = yield* insertSessionWithInput;
+        const commentId = mintId();
+        const written = yield* inputs.insert({
+          sessionId,
+          source: "user",
+          actor: "user",
+          text: "Fix these.",
+          context: [{ kind: "reviewComment", commentId }],
+          renderedContext: REVIEW_BLOCK,
+          at,
+        });
+        return { read: yield* inputs.read(written.id), commentId };
+      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+    );
+    expect(Option.getOrThrow(row.read)).toMatchObject({
+      text: "Fix these.",
+      context: [{ kind: "reviewComment", commentId: row.commentId }],
+      renderedContext: REVIEW_BLOCK,
+    });
   });
 });
