@@ -12,9 +12,9 @@
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { buildErrorBody } from "@hercule/client-core/testing";
+import { buildErrorBody, type Handler } from "@hercule/client-core/testing";
 import type { FileDiff, WorkspaceChanges } from "@hercule/contract";
 import {
   buildNextRows,
@@ -107,10 +107,12 @@ const openChanges = async (
   answerChanges: () => { readonly status?: number; readonly body: unknown },
   diffs: () => readonly FileDiff[],
   runners = SIDEBAR_FIXTURE.runners,
+  more: Readonly<Record<string, Handler>> = {},
 ) => {
   const calls = stubApi({
     ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, runners, accounts: [FIXTURE_ACCOUNT] }),
     ...buildThreadHandlers(THREAD),
+    ...more,
     [`GET ${CHANGES_PATH}`]: answerChanges,
     [`GET ${FILE_DIFF_PATH}`]: (call) => {
       const path = new URLSearchParams(call.search).get("path");
@@ -127,7 +129,7 @@ const openChanges = async (
     fake.sendMenuCommand("toggleChanges");
   });
   const pane = await screen.findByRole("complementary", { name: "Side pane" });
-  return { calls, live, pane };
+  return { calls, live, pane, fake };
 };
 
 /** Returns the paths of the reads `calls` holds of `path`, in order. */
@@ -259,5 +261,138 @@ describe("the Changes surface", () => {
       screen.getByText(/is offline\. Its changes show again once it reconnects\.$/),
     ).toBeTruthy();
     expect(listReads(calls, CHANGES_PATH)).toEqual([]);
+  });
+  it("reads the list again when the tab opens again, and shows the edit made while it was closed", async () => {
+    let diffs = [RETRY];
+    const { calls, fake } = await openChanges(
+      () => ({ body: buildChanges(diffs) }),
+      () => diffs,
+    );
+    await screen.findByTestId("patch");
+
+    act(() => {
+      fake.sendMenuCommand("toggleChanges");
+    });
+    expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
+    diffs = [buildDiff("src/retry.ts", "retry-2")];
+    act(() => {
+      fake.sendMenuCommand("toggleChanges");
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("patch").textContent).toContain("+retry-2");
+    });
+    expect(listReads(calls, CHANGES_PATH)).toEqual(["list", "list"]);
+  });
+
+  it("reads the list again once per observation that saw other changes than the list holds", async () => {
+    let diffs = [RETRY];
+    let workspace = WORKSPACE;
+    const { calls, live } = await openChanges(
+      () => ({ body: buildChanges(diffs) }),
+      () => diffs,
+      SIDEBAR_FIXTURE.runners,
+      {
+        "GET /api/v1/workspaces": () => ({
+          body: {
+            items: SIDEBAR_FIXTURE.workspaces.map((each) =>
+              each.id === WORKSPACE.id ? workspace : each,
+            ),
+          },
+        }),
+      },
+    );
+    await screen.findByTestId("patch");
+
+    // A formatter rewrote a file at the turn's end: the runner's totals differ from the list.
+    diffs = [buildDiff("src/retry.ts", "retry-2")];
+    const observe = (at: string, files: number) => {
+      workspace = {
+        ...WORKSPACE,
+        observedAt: at,
+        checkouts: WORKSPACE.checkouts.map((checkout) => ({
+          ...checkout,
+          changeTotals: { files, additions: 9, deletions: 9, unpushed: null },
+        })),
+      };
+      act(() => {
+        live.pushInvalidation("workspace", [WORKSPACE.id]);
+      });
+    };
+    observe(new Date(Date.now() + 60_000).toISOString(), 1);
+    await waitFor(() => {
+      expect(screen.getByTestId("patch").textContent).toContain("+retry-2");
+    });
+    expect(listReads(calls, CHANGES_PATH)).toEqual(["list", "list"]);
+
+    // The same observation, pushed again, reads nothing more.
+    observe(workspace.observedAt!, 1);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(listReads(calls, CHANGES_PATH)).toEqual(["list", "list"]);
+  });
+});
+
+describe("the Changes surface's focus in a long list", () => {
+  const MANY = Array.from({ length: 60 }, (_, index) =>
+    buildDiff(`src/file-${String(index).padStart(2, "0")}.ts`, `r-${String(index)}`),
+  );
+
+  beforeEach(() => {
+    // jsdom has no `scrollTo`: here a scroll moves `scrollTop` and tells the list.
+    Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+      configurable: true,
+      value(this: HTMLElement, options?: ScrollToOptions | number) {
+        this.scrollTop = typeof options === "number" ? options : (options?.top ?? 0);
+        fireEvent.scroll(this);
+      },
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
+  });
+
+  /** Returns the fold button of the file at `path`, or null when the list does not draw it. */
+  const findFold = (path: string): HTMLElement | null =>
+    document.querySelector<HTMLElement>(`[data-file-path="${path}"] .changes-file-fold`);
+
+  it("moves the focus to a far file picked from the file list, once the list draws it", async () => {
+    await openChanges(
+      () => ({ body: buildChanges(MANY) }),
+      () => MANY,
+    );
+    await screen.findAllByTestId("patch");
+    const last = "src/file-59.ts";
+    expect(findFold(last)).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: /^60 files/ }));
+    await userEvent.click(screen.getByRole("button", { name: /file-59\.ts/ }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(findFold(last));
+    });
+  });
+
+  it("keeps the focused file drawn, and focused, when the list scrolls far away from it", async () => {
+    await openChanges(
+      () => ({ body: buildChanges(MANY) }),
+      () => MANY,
+    );
+    await screen.findAllByTestId("patch");
+    const first = findFold("src/file-00.ts")!;
+    act(() => {
+      first.focus();
+    });
+
+    const scroller = screen.getByLabelText("Changed files' diffs");
+    act(() => {
+      scroller.scrollTop = 40_000;
+      fireEvent.scroll(scroller);
+    });
+    await waitFor(() => {
+      // The scroll passed the end of the list, which now draws its last files only.
+      expect(findFold("src/file-59.ts")).not.toBeNull();
+      expect(findFold("src/file-20.ts")).toBeNull();
+    });
+    expect(findFold("src/file-00.ts")).toBe(first);
+    expect(document.activeElement).toBe(first);
   });
 });

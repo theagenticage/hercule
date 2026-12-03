@@ -46,3 +46,30 @@ describe("buildDiffOptions", () => {
     expect(css).toContain("[data-code] { scrollbar-gutter: auto; }");
   });
 });
+
+describe("the hanging indent", () => {
+  it("is set after each render only on a diff that wraps", () => {
+    expect(buildDiffOptions({ layout: "stacked", wrap: true }).onPostRender).toBeTypeOf("function");
+    expect(buildDiffOptions({ layout: "stacked", wrap: false }).onPostRender).toBeUndefined();
+  });
+
+  it("gives each line the width of its own leading spaces and tabs", () => {
+    const host = document.createElement("div");
+    const root = host.attachShadow({ mode: "open" });
+    for (const text of ["const a = 1;", "    return b;", "\t\tc();", "  "]) {
+      const line = root.appendChild(document.createElement("div"));
+      line.dataset.line = "";
+      line.textContent = text;
+    }
+    buildDiffOptions({ layout: "stacked", wrap: true }).onPostRender!(
+      host,
+      undefined as never,
+      "mount",
+    );
+    expect(
+      [...root.querySelectorAll<HTMLElement>("[data-line]")].map((line) =>
+        line.style.getPropertyValue("--diff-indent"),
+      ),
+    ).toEqual(["", "4ch", "4ch", "2ch"]);
+  });
+});

@@ -163,7 +163,6 @@ import {
   workflowsQuery,
   workspacesQuery,
 } from "../app/queries";
-import { workspaceChangesQuery, workspaceFileDiffQuery } from "../screens/changes/changes-queries";
 import {
   buildDraftKey,
   createPendingSubmissions,
@@ -307,8 +306,9 @@ export interface ThreadScreenRecords {
 }
 
 /**
- * What a Changes tab reads of one checkout: its default scope's file list
- * and each file's diff, and the diff layout saved in the user's settings.
+ * What a Changes tab reads of one checkout, which the specimen's fake
+ * controller answers: its default scope's file list and each file's diff.
+ * The diff layout is saved in the user's settings.
  */
 export interface ThreadChangesRecords {
   readonly workspaceId: string;
@@ -946,25 +946,12 @@ const seedQueryCache = (
     for (const sender of opened.senders ?? []) {
       queryClient.setQueryData(senderSessionQuery(client, sender.id).queryKey, sender.session);
     }
-    const changes = thread?.changes;
-    if (changes !== undefined) {
-      const { workspaceId, checkoutId } = changes;
-      queryClient.setQueryData(
-        workspaceChangesQuery(client, workspaceId, checkoutId, undefined).queryKey,
-        changes.changes,
-      );
-      for (const diff of changes.diffs) {
-        queryClient.setQueryData(
-          workspaceFileDiffQuery(client, workspaceId, checkoutId, undefined, diff.path).queryKey,
-          diff,
-        );
-      }
-      if (changes.layout !== undefined) {
-        queryClient.setQueryData(settingsQuery(client).queryKey, {
-          controller: {},
-          user: { "ui.diff.layout": changes.layout },
-        });
-      }
+    const layout = thread?.changes?.layout;
+    if (layout !== undefined) {
+      queryClient.setQueryData(settingsQuery(client).queryKey, {
+        controller: {},
+        user: { "ui.diff.layout": layout },
+      });
     }
   }
 };
@@ -1580,12 +1567,29 @@ async function mountShellSpecimen(
             ? answerJson(detail)
             : fetchRecords(url, init);
         };
+  // A Changes tab reads its checkout's list each time it opens, and each file's diff, from the
+  // fake controller.
+  const changes = screens.thread?.changes;
+  const fetchWithChanges: FetchLike =
+    changes === undefined
+      ? fetchWithInbox
+      : (url, init) => {
+          const address = new URL(url);
+          const base = `/api/v1/workspaces/${changes.workspaceId}`;
+          if (address.pathname === `${base}/changes`) return answerJson(changes.changes);
+          if (address.pathname === `${base}/file-diff`) {
+            const path = address.searchParams.get("path");
+            const diff = changes.diffs.find((each) => each.path === path);
+            if (diff !== undefined) return answerJson(diff);
+          }
+          return fetchWithInbox(url, init);
+        };
   const cleanupAnswers = screens.fleet?.cleanupAnswers;
   const cleanupSession =
     cleanupAnswers === undefined ? undefined : createCleanupSession(cleanupAnswers);
   const client = createClient({
     baseUrl: CONTROLLER_URL,
-    fetch: (url, init) => cleanupSession?.answer(url, init) ?? fetchWithInbox(url, init),
+    fetch: (url, init) => cleanupSession?.answer(url, init) ?? fetchWithChanges(url, init),
   });
   const queryClient = createQueryClient();
   seedQueryCache(queryClient, client, records, screens);

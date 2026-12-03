@@ -60,14 +60,19 @@ const PUSH_REQUEST: OpenRequest = {
   detail: { command: "git push -u origin fix/3ds-eu-cards" },
 };
 
-/** The workspace Fix and Read work in: its own branch of webshop, on studio-mac. */
-const FIX_WORKSPACE: Workspace = buildWorkspace({
-  id: "w-fix",
+/**
+ * The workspace Fix and Read work in: its own branch of webshop, on
+ * studio-mac. Its ids are UUIDs, as the client sends them: its Changes tab
+ * reads the workspace's changes through the fake controller.
+ */
+export const FIX_WORKSPACE: Workspace = buildWorkspace({
+  id: "01a0ec64-7a00-7000-8000-000000000001",
   runnerId: STUDIO_MAC.id,
   kind: "ephemeral",
   checkouts: [
     {
       ...buildCheckout("r-webshop", "fix/3ds-eu-cards", ["main", "fix/3ds-eu-cards"]),
+      checkoutId: "01a0ec64-7a00-7000-8000-000000000002",
       form: "worktree",
       startingRevision: { kind: "remote", branch: "main" },
     },

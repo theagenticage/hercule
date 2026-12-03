@@ -27,6 +27,9 @@ const DIFF_THEME = "bureau";
 
 registerCustomCSSVariableTheme(DIFF_THEME, {});
 
+/** The columns a tab takes, as `--diffs-tab-size` draws it. */
+const TAB_COLUMNS = 2;
+
 /**
  * What only the shadow root can style. The library's rules sit in cascade
  * layers, and this sheet goes in the last of them, so it wins.
@@ -39,7 +42,9 @@ registerCustomCSSVariableTheme(DIFF_THEME, {});
  *   custom properties says it is dark, so without this a light theme would
  *   draw dark scrollbars and pick the dark side of every `light-dark()`.
  * - The code area keeps no room for an upright scrollbar it never has.
- * - A wrapped line hangs 2ch in from where its line starts.
+ * - A wrapped line hangs 2ch past its own indentation: `--diff-indent` is
+ *   the width of the line's leading whitespace, which `markLineIndents`
+ *   sets on each line.
  */
 const DIFF_CSS = `
 :host {
@@ -47,7 +52,7 @@ const DIFF_CSS = `
   --diffs-header-font-family: var(--font-ui);
   --diffs-font-size: var(--t-12);
   --diffs-line-height: 20px;
-  --diffs-tab-size: 2;
+  --diffs-tab-size: ${String(TAB_COLUMNS)};
   --diffs-font-features: normal;
   font-variant-ligatures: none;
   color-scheme: inherit;
@@ -100,10 +105,31 @@ const DIFF_CSS = `
   background-color: transparent;
 }
 [data-overflow="wrap"] [data-line] {
-  padding-inline-start: 3ch;
-  text-indent: -2ch;
+  padding-inline-start: calc(1ch + var(--diff-indent, 0ch) + 2ch);
+  text-indent: calc(0ch - var(--diff-indent, 0ch) - 2ch);
 }
 `;
+
+/**
+ * Sets `--diff-indent` on each line of the diff drawn in `host`, the width
+ * of the line's leading spaces and tabs in `ch`, so a wrapped line hangs
+ * under its own text (`DIFF_CSS`). A line with none has the property
+ * removed. The library calls it after every render, which may draw lines
+ * anew; only a diff that wraps asks for it.
+ */
+const markLineIndents = (host: HTMLElement): void => {
+  for (const line of host.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]") ?? []) {
+    const text = line.textContent;
+    let columns = 0;
+    for (const character of text) {
+      if (character === " ") columns += 1;
+      else if (character === "\t") columns += TAB_COLUMNS;
+      else break;
+    }
+    if (columns === 0) line.style.removeProperty("--diff-indent");
+    else line.style.setProperty("--diff-indent", `${String(columns)}ch`);
+  }
+};
 
 /** How a diff is drawn: its layout, and whether long lines wrap. */
 export interface DiffLook {
@@ -134,6 +160,7 @@ export const buildDiffOptions = (look: DiffLook): FileDiffOptions<undefined, und
   enableGutterUtility: false,
   enableLineSelection: false,
   unsafeCSS: DIFF_CSS,
+  ...(look.wrap ? { onPostRender: markLineIndents } : {}),
 });
 
 /**

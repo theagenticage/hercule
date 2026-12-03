@@ -11,6 +11,7 @@
  */
 import type { ChangedFile, FileDiff, WorkspaceChanges } from "@hercule/contract";
 import type { ThreadChangesRecords } from "./shell-page";
+import { FIX_WORKSPACE } from "./thread-fixture";
 
 /** One hunk: where it starts on each side, and its lines, each starting with " ", "+" or "-". */
 interface FixtureHunk {
@@ -262,8 +263,8 @@ const BADGE: FileDiff = {
 };
 
 /** The Fix thread's workspace and its one checkout, from thread-fixture.ts. */
-const FIX_WORKSPACE_ID = "w-fix";
-const FIX_CHECKOUT_ID = "co-r-webshop-fix/3ds-eu-cards";
+const FIX_WORKSPACE_ID = FIX_WORKSPACE.id;
+const FIX_CHECKOUT_ID = FIX_WORKSPACE.checkouts[0]!.checkoutId;
 
 const FIX_DIFFS = [PAYMENT, THREE_DS, PAYMENT_TEST, CARD_ERRORS, CHECKOUT_CSS, LOCKFILE, BADGE];
 

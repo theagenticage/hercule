@@ -4,7 +4,7 @@
  * first time a Changes tab opens, together with the diff's highlighter, so
  * none of it is in the first screen's chunk.
  */
-import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type JSX, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
@@ -24,7 +24,7 @@ import type { ChangedFile, DiffLayout, DiffScope } from "@hercule/contract";
 import { runnersQuery, settingsQuery, workspacesQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
 import { ChangesToolbar } from "./changes-toolbar";
-import { invalidateChangedFileDiffs, workspaceChangesQuery } from "./changes-queries";
+import { keyQueryScope, workspaceChangesQuery } from "./changes-queries";
 import { DiffFile, estimateDiffRows } from "./diff-file";
 import { readDiffKey, type DiffKeyAction } from "./diff-keys";
 import { FileRows } from "./file-rows";
@@ -41,6 +41,13 @@ interface UnkeptViewed {
   /** When the list they were marked in was read, as `dataUpdatedAt`. */
   readonly readAt: number;
   readonly paths: ReadonlySet<string>;
+}
+
+/** What the Refresh button started: the scope it reads, whether it still runs, and why it failed. */
+interface RefreshState {
+  readonly scopeKey: string;
+  readonly running: boolean;
+  readonly failure: string | undefined;
 }
 
 /** One file of the virtual list: its Changed File, and whether it is unfolded. */
@@ -166,76 +173,106 @@ export function ChangesSurface({
   const viewedMarks = useViewedFiles();
   const [unkeptViewed, setUnkeptViewed] = useState<UnkeptViewed>({ readAt: 0, paths: new Set() });
 
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshError, setRefreshError] = useState<string | undefined>(undefined);
+  // What the Refresh button started, kept with the scope it read, so a scope picked
+  // meanwhile never shows another scope's "Refreshing…" or failure.
+  const [refreshState, setRefreshState] = useState<RefreshState | undefined>(undefined);
+  const queryScopeKey = keyQueryScope(scope);
+  const refreshing = refreshState?.scopeKey === queryScopeKey && refreshState.running;
+  const refreshError = refreshState?.scopeKey === queryScopeKey ? refreshState.failure : undefined;
 
   /**
-   * Reads the list again, then marks for a new read the diffs whose file
-   * changed. `byUser` is true for the Refresh button: it alone shows why a
-   * read failed, and it reads the default scope's commits again too.
+   * Reads the list again; each file then reads its diff again if the list
+   * says it changed (`DiffFile`). `byUser` is true for the Refresh button: it
+   * alone shows why a read failed, and it reads the default scope's commits
+   * again too. Its state is kept under the scope it started with.
    */
   const refresh = async (byUser: boolean): Promise<void> => {
     if (!readable) return;
-    if (byUser) setRefreshing(true);
+    const startedKey = queryScopeKey;
+    if (byUser) setRefreshState({ scopeKey: startedKey, running: true, failure: undefined });
     const [result] = await Promise.all([
       changes.refetch(),
       byUser && scope !== undefined ? defaults.refetch() : undefined,
     ]);
-    if (result.status === "success") {
-      invalidateChangedFileDiffs(queryClient, workspaceId, checkoutId, scope, result.data.files);
-    }
-    if (byUser) {
-      setRefreshing(false);
-      setRefreshError(
-        result.status === "error"
-          ? `Could not refresh: ${readErrorMessage(result.error)}`
-          : undefined,
-      );
-    } else if (result.status === "success") {
-      setRefreshError(undefined);
-    }
+    const failure =
+      result.status === "error"
+        ? `Could not refresh: ${readErrorMessage(result.error)}`
+        : undefined;
+    setRefreshState((current) => {
+      // A background read clears a failure only once it reads the list itself.
+      if (!byUser) {
+        return current?.scopeKey === startedKey && failure === undefined ? undefined : current;
+      }
+      return { scopeKey: startedKey, running: false, failure };
+    });
   };
   useRefreshOnFileChange(sessionId, () => {
     void refresh(false);
   });
 
-  const isViewed = (file: ChangedFile): boolean => {
+  // The runner observed the workspace after the read and saw other changes, such as files a
+  // formatter wrote at the turn's end: the list is read again, once per observation, so a
+  // read that fails is not sent again until the next one.
+  const observedBehind =
+    read !== undefined &&
+    workspace !== undefined &&
+    isChangesReadBehind(read, changes.dataUpdatedAt, workspace, scope === undefined);
+  const observedAt = workspace?.observedAt ?? null;
+  const refreshedForObservation = useRef<string | null>(null);
+  const refreshForObservation = useEffectEvent(() => {
+    void refresh(false);
+  });
+  useEffect(() => {
+    if (!observedBehind || observedAt === refreshedForObservation.current) return;
+    refreshedForObservation.current = observedAt;
+    refreshForObservation();
+  }, [observedBehind, observedAt]);
+
+  /**
+   * Checks whether the file at `path` is marked Viewed at `revision`. A
+   * file with no revision is viewed only until the list is read again.
+   */
+  const isViewedAt = (path: string, revision: ChangedFile["revision"]): boolean => {
     if (scopeKey === undefined) return false;
-    const key = keyViewedFile(
-      { workspaceId, checkoutId, scopeKey, path: file.path },
-      file.revision,
-    );
+    const key = keyViewedFile({ workspaceId, checkoutId, scopeKey, path }, revision);
     return key === undefined
-      ? unkeptViewed.readAt === changes.dataUpdatedAt && unkeptViewed.paths.has(file.path)
+      ? unkeptViewed.readAt === changes.dataUpdatedAt && unkeptViewed.paths.has(path)
       : viewedMarks.has(key);
   };
   const isOpen = (file: ChangedFile): boolean =>
-    folds.get(file.path) ?? !(isViewed(file) || startsFolded(file));
+    folds.get(file.path) ?? !(isViewedAt(file.path, file.revision) || startsFolded(file));
 
-  /** Marks `file` Viewed, which folds it, or takes the mark off, which unfolds it. */
-  const toggleViewed = (file: ChangedFile): void => {
+  /**
+   * Marks the file at `path` Viewed at `revision`, the revision of the diff
+   * it shows, which folds it, or takes the mark off, which unfolds it.
+   */
+  const setViewed = (path: string, revision: ChangedFile["revision"], viewed: boolean): void => {
     if (scopeKey === undefined) return;
-    const viewed = !isViewed(file);
-    const key = keyViewedFile(
-      { workspaceId, checkoutId, scopeKey, path: file.path },
-      file.revision,
-    );
+    const key = keyViewedFile({ workspaceId, checkoutId, scopeKey, path }, revision);
     if (key === undefined) {
       const paths = new Set(
         unkeptViewed.readAt === changes.dataUpdatedAt ? unkeptViewed.paths : [],
       );
-      if (viewed) paths.add(file.path);
-      else paths.delete(file.path);
+      if (viewed) paths.add(path);
+      else paths.delete(path);
       setUnkeptViewed({ readAt: changes.dataUpdatedAt, paths });
     } else {
       markViewed(key, viewed);
     }
     // The fold follows the mark again, whatever the user chose before.
-    setFolds((current) => new Map([...current].filter(([path]) => path !== file.path)));
+    setFolds((current) => new Map([...current].filter(([each]) => each !== path)));
   };
 
   const setOpen = (path: string, open: boolean): void => {
     setFolds((current) => new Map(current).set(path, open));
+  };
+
+  // The file whose header holds the focus, which the virtual list keeps drawn however far
+  // the list scrolls, and the file a jump moves the focus to once it is drawn.
+  const [focusedPath, setFocusedPath] = useState<string | undefined>(undefined);
+  const [focusTarget, setFocusTarget] = useState<string | undefined>(undefined);
+  const clearFocusTarget = (): void => {
+    setFocusTarget(undefined);
   };
 
   const lines = files.map((file) => ({ key: file.path, file, open: isOpen(file) }));
@@ -243,19 +280,13 @@ export function ChangesSurface({
     items: lines,
     scrollRef: scrollerRef,
     estimateSize: estimateFileHeight,
+    focusedKey: focusTarget ?? focusedPath ?? null,
   });
 
-  /**
-   * Scrolls the list so the file at `path` starts at its top, and moves the
-   * focus to its header once the list has drawn it there.
-   */
+  /** Scrolls the list so the file at `path` starts at its top, and moves the focus to its header once drawn. */
   const showFile = (path: string): void => {
+    setFocusTarget(path);
     virtual.scrollToKey(path);
-    requestAnimationFrame(() => {
-      scrollerRef.current
-        ?.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(path)}"] .changes-file-fold`)
-        ?.focus({ preventScroll: true });
-    });
   };
 
   const actOnKey = (action: DiffKeyAction): void => {
@@ -265,8 +296,8 @@ export function ChangesSurface({
     const current = findCurrentFile(sections, scroller);
     if (current === -1) return;
     if (action === "toggleViewed") {
-      const file = files.find((each) => each.path === sections[current]!.dataset.filePath);
-      if (file !== undefined) toggleViewed(file);
+      // The checkbox knows the revision of the diff the file shows.
+      sections[current]!.querySelector<HTMLInputElement>(".changes-viewed input")?.click();
       return;
     }
     const index = files.findIndex((file) => file.path === sections[current]!.dataset.filePath);
@@ -286,11 +317,7 @@ export function ChangesSurface({
         ? undefined
         : keyDiffScope(defaults.data.scope)
       : keyDiffScope(scope);
-  const behind =
-    read !== undefined &&
-    workspace !== undefined &&
-    (changes.isRefetchError ||
-      isChangesReadBehind(read, changes.dataUpdatedAt, workspace, scope === undefined));
+  const behind = read !== undefined && (changes.isRefetchError || observedBehind);
 
   let body: ReactNode;
   if (unreadable !== undefined) {
@@ -325,15 +352,14 @@ export function ChangesSurface({
                 checkoutId={checkoutId}
                 scope={scope}
                 file={line.item.file}
-                open={line.item.open}
-                viewed={isViewed(line.item.file)}
+                listReadAt={changes.dataUpdatedAt}
+                foldOverride={folds.get(line.item.key)}
                 look={look}
-                onToggleOpen={() => {
-                  setOpen(line.item.file.path, !line.item.open);
-                }}
-                onToggleViewed={() => {
-                  toggleViewed(line.item.file);
-                }}
+                takeFocus={focusTarget === line.item.key}
+                isViewedAt={isViewedAt}
+                onSetOpen={setOpen}
+                onToggleViewed={setViewed}
+                onFocusTaken={clearFocusTarget}
               />
             </div>
           ),
@@ -408,6 +434,15 @@ export function ChangesSurface({
         className="changes-scroll"
         tabIndex={0}
         aria-label="Changed files' diffs"
+        onFocus={(event) => {
+          setFocusedPath(
+            (event.target as HTMLElement).closest<HTMLElement>("[data-file-path]")?.dataset
+              .filePath,
+          );
+        }}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocusedPath(undefined);
+        }}
         {...{ [CHANGES_SCROLLER_ATTRIBUTE]: "" }}
       >
         {body}

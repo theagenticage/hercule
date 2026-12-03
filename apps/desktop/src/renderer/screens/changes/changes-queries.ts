@@ -6,14 +6,16 @@
  * the first screen's chunk should not carry them.
  *
  * Neither read sits under the `workspace` key, so a workspace push never
- * reads them again: the surface reads them again after the thread edits a
- * file, and on Refresh. Neither retries on its own, because each failure
- * already waited up to 10 seconds on the runner and says why in words.
+ * reads them again on its own: the surface reads the list again when it
+ * opens, after the thread edits a file, when the runner observes changes the
+ * list does not hold, and on Refresh. Neither retries on its own, because
+ * each failure already waited up to 10 seconds on the runner and says why in
+ * words.
  */
-import { queryOptions, type QueryClient } from "@tanstack/react-query";
+import { queryOptions } from "@tanstack/react-query";
 import { queryKeys, type HerculeClient } from "@hercule/client-core";
 import { buildChangesQuery, keyDiffScope } from "@hercule/client-core/changes";
-import type { ChangedFile, DiffScope, FileDiff } from "@hercule/contract";
+import type { DiffScope, FileDiff } from "@hercule/contract";
 
 /** The options both reads share: kept until the surface reads them again. */
 const CHANGES_READ_OPTIONS = {
@@ -23,14 +25,16 @@ const CHANGES_READ_OPTIONS = {
   retry: false,
 } as const;
 
-/** The cache key of a scope: its own key, or `default` for the checkout's default scope. */
-const keyScope = (scope: DiffScope | undefined): string =>
+/** Returns the cache key of a scope: its own key, or `default` for the checkout's default scope. */
+export const keyQueryScope = (scope: DiffScope | undefined): string =>
   scope === undefined ? "default" : keyDiffScope(scope);
 
 /**
  * Returns the query that reads the Changed Files of the checkout
  * `checkoutId` of the workspace `workspaceId` under `scope`, or under the
- * checkout's default scope when `scope` is undefined.
+ * checkout's default scope when `scope` is undefined. It is read again each
+ * time a Changes tab mounts, so a tab opened again shows what changed while
+ * it was closed; the list held from before stays on screen while it reads.
  */
 export const workspaceChangesQuery = (
   client: HerculeClient,
@@ -39,13 +43,14 @@ export const workspaceChangesQuery = (
   scope: DiffScope | undefined,
 ) =>
   queryOptions({
-    queryKey: queryKeys.workspaceChanges(workspaceId, checkoutId, keyScope(scope)),
-    queryFn: () =>
-      client.workspace.readChanges({
-        params: { id: workspaceId },
-        query: buildChangesQuery(checkoutId, scope),
-      }),
+    queryKey: queryKeys.workspaceChanges(workspaceId, checkoutId, keyQueryScope(scope)),
+    queryFn: ({ signal }) =>
+      client.workspace.readChanges(
+        { params: { id: workspaceId }, query: buildChangesQuery(checkoutId, scope) },
+        { signal },
+      ),
     ...CHANGES_READ_OPTIONS,
+    refetchOnMount: "always",
   });
 
 /** The most file diffs read at once, so a long list does not queue up the runner. */
@@ -54,15 +59,30 @@ export const MAX_FILE_DIFF_READS = 4;
 /**
  * Returns a function that runs the tasks it is given, at most `limit` at a
  * time, in the order they were given. Each call resolves or rejects as its
- * task does.
+ * task does. A call whose `signal` aborts while it waits for its turn leaves
+ * the queue at once and rejects with the signal's reason, and its task never
+ * starts; a task that has started stops itself on the same signal.
  */
 export const createReadLimit = (limit: number) => {
   let running = 0;
   const waiting: (() => void)[] = [];
-  return async <Result>(task: () => Promise<Result>): Promise<Result> => {
+  return async <Result>(task: () => Promise<Result>, signal: AbortSignal): Promise<Result> => {
     if (running >= limit) {
-      await new Promise<void>((resolve) => {
-        waiting.push(resolve);
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(signal.reason as Error);
+          return;
+        }
+        const start = (): void => {
+          signal.removeEventListener("abort", leave);
+          resolve();
+        };
+        const leave = (): void => {
+          waiting.splice(waiting.indexOf(start), 1);
+          reject(signal.reason as Error);
+        };
+        signal.addEventListener("abort", leave, { once: true });
+        waiting.push(start);
       });
     }
     running += 1;
@@ -78,12 +98,20 @@ export const createReadLimit = (limit: number) => {
 /** The one limit every file diff read of the app shares. */
 const limitFileDiffRead = createReadLimit(MAX_FILE_DIFF_READS);
 
+/** A File Diff as the surface holds it: what the runner answered, and when it was asked. */
+export type ReadFileDiff = FileDiff & {
+  /** When the read was sent, in milliseconds since the epoch. */
+  readonly requestedAt: number;
+};
+
 /**
  * Returns the query that reads the File Diff of `path` in the checkout
- * `checkoutId` under `scope`, at most `MAX_FILE_DIFF_READS` at a time. Its
- * key holds the path, not the file's revision: when a new list says the
- * file changed, the surface reads it again under the same key, so a read
- * that fails leaves the last diff in place.
+ * `checkoutId` under `scope`, at most `MAX_FILE_DIFF_READS` at a time. A
+ * read the cache gives up on, because the file left the screen or the tab
+ * closed, leaves the queue without being sent. Its key holds the path, not
+ * the file's revision: when a newer list says the file changed, the file
+ * reads it again under the same key (`isFileDiffBehind`), so a read that
+ * fails leaves the last diff in place.
  */
 export const workspaceFileDiffQuery = (
   client: HerculeClient,
@@ -93,43 +121,36 @@ export const workspaceFileDiffQuery = (
   path: string,
 ) =>
   queryOptions({
-    queryKey: queryKeys.workspaceFileDiff(workspaceId, checkoutId, keyScope(scope), path),
-    queryFn: () =>
-      limitFileDiffRead(() =>
-        client.workspace.readFileDiff({
-          params: { id: workspaceId },
-          query: { ...buildChangesQuery(checkoutId, scope), path },
-        }),
-      ),
+    queryKey: queryKeys.workspaceFileDiff(workspaceId, checkoutId, keyQueryScope(scope), path),
+    queryFn: ({ signal }): Promise<ReadFileDiff> =>
+      limitFileDiffRead(async () => {
+        const requestedAt = Date.now();
+        const diff = await client.workspace.readFileDiff(
+          {
+            params: { id: workspaceId },
+            query: { ...buildChangesQuery(checkoutId, scope), path },
+          },
+          { signal },
+        );
+        return { ...diff, requestedAt };
+      }, signal),
     ...CHANGES_READ_OPTIONS,
   });
 
 /**
- * Marks for a new read every cached File Diff of the checkout `checkoutId`
- * under `scope` whose file `files` lists with another revision, or with
- * none, which cannot tell whether it changed. A diff on screen is read again
- * at once and one off screen when it next shows; its last diff stays on
- * screen until the new one arrives, and if the new read fails.
+ * Checks whether `diff` may be older than the list that lists its file as
+ * `file`, read at `listReadAt` (milliseconds since the epoch): it was asked
+ * for before that list arrived, and its revision differs from the list's,
+ * or the file has no revision, which cannot tell whether it changed. A diff
+ * asked for later is newer than the list, so it is kept whatever its
+ * revision, and checking it cannot read the same file again and again.
  */
-export const invalidateChangedFileDiffs = (
-  queryClient: QueryClient,
-  workspaceId: string,
-  checkoutId: string,
-  scope: DiffScope | undefined,
-  files: readonly ChangedFile[],
-): void => {
-  for (const file of files) {
-    const queryKey = queryKeys.workspaceFileDiff(
-      workspaceId,
-      checkoutId,
-      keyScope(scope),
-      file.path,
-    );
-    const held = queryClient.getQueryData<FileDiff>(queryKey);
-    if (held === undefined) continue;
-    const revision = file.revision ?? null;
-    if (revision === null || held.revision !== revision) {
-      void queryClient.invalidateQueries({ queryKey, exact: true });
-    }
-  }
+export const isFileDiffBehind = (
+  diff: ReadFileDiff,
+  file: Pick<FileDiff, "revision">,
+  listReadAt: number,
+): boolean => {
+  if (diff.requestedAt >= listReadAt) return false;
+  const revision = file.revision ?? null;
+  return revision === null || (diff.revision ?? null) !== revision;
 };
