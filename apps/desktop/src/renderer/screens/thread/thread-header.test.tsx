@@ -9,7 +9,7 @@
  */
 import type { JSX } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import userEvent from "@testing-library/user-event";
@@ -34,7 +34,7 @@ import {
   type Call,
   type Handler,
 } from "../../app/testing";
-import { sessionQuery } from "../../app/queries";
+import { sessionQuery, threadAndAgentSessionsQuery } from "../../app/queries";
 import { forgetSidePaneLayouts } from "../side-pane/use-side-pane";
 import { renderThreadPart } from "./testing";
 import { ThreadHeader } from "./thread-header";
@@ -929,6 +929,33 @@ describe("Archiving from the thread header", () => {
     );
 
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(readArchiveRequests(calls)).toEqual([{ sessionIds: [flaky, runbook] }]);
+  });
+
+  it("archives the row as it was when the confirmation opened, even when the row changes meanwhile", async () => {
+    const { flaky, runbook } = FIXTURE_THREAD_IDS;
+    const { calls, queryClient, client } = await renderThreadPart(HeaderOfThread, {
+      thread: THREAD_FIXTURES.waiting,
+      handlers: {
+        ...buildWorktreeHandlers((session) => ({ ...session, status: "idle" })),
+        [`POST ${ARCHIVE_PATH}`]: { body: [] },
+      },
+    });
+    await userEvent.click(await findArchiveEntry());
+    const dialog = await screen.findByRole("dialog");
+
+    // A live update moves the lead to another workspace, so the open thread's row loses it.
+    act(() => {
+      queryClient.setQueryData(threadAndAgentSessionsQuery(client).queryKey, (sessions) =>
+        sessions?.map((session) =>
+          session.id === flaky
+            ? { ...session, workspaceId: "01a06d02-7200-7000-8000-0000000000c1" }
+            : session,
+        ),
+      );
+    });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
+
     expect(readArchiveRequests(calls)).toEqual([{ sessionIds: [flaky, runbook] }]);
   });
 

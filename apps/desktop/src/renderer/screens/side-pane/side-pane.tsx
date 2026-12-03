@@ -6,6 +6,7 @@
  * the first screen's chunk.
  */
 import { useId, useRef, type JSX } from "react";
+import { flushSync } from "react-dom";
 import {
   MIN_MAIN_PANE_WIDTH,
   MIN_SIDE_PANE_WIDTH,
@@ -23,7 +24,7 @@ import { MaximizeIcon } from "../../icons/maximize";
 import { PlusIcon } from "../../icons/plus";
 import { useResizablePane } from "../desk/use-resizable-pane";
 import { SubagentsSurface } from "../subagents/subagents-surface";
-import { SurfaceChooser } from "./surface-chooser";
+import { SurfaceChooser, findSurfaceForKey } from "./surface-chooser";
 import { SURFACE_ICONS } from "./surface-icons";
 import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
 import "../thread/menus.css";
@@ -35,6 +36,11 @@ declare module "react" {
     "--side-pane-width"?: string;
   }
 }
+
+/** Moves the focus to the tab `pane` shows. */
+const focusShownTab = (pane: HTMLElement): void => {
+  pane.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+};
 
 /** Returns a key that tells `tab` from every other tab of a pane, for React's list. */
 const keyTab = (tab: SidePaneTab): string => {
@@ -92,6 +98,36 @@ export function SidePane({
   const openTab = (tab: SidePaneTab): void => {
     changeLayout((current) => openSidePaneTab(current, tab));
   };
+  /**
+   * Opens `tab` from "Open a surface", whose button goes with it, and moves
+   * the focus to the tab, unless the user's focus is somewhere else on the
+   * screen, as after a key pressed in the transcript.
+   */
+  const openTabFromChooser = (tab: SidePaneTab): void => {
+    const focused = document.activeElement;
+    const ownsFocus = focused === document.body || paneRef.current!.contains(focused);
+    flushSync(() => {
+      openTab(tab);
+    });
+    if (ownsFocus) focusShownTab(paneRef.current!);
+  };
+  /**
+   * Closes `tab`, whose close button goes with it, and moves the focus to the
+   * tab shown next, or, when it was the last and the pane closes, to the dock
+   * pill's Side Pane toggle, which the split draws beside the pane.
+   */
+  const closeTab = (tab: SidePaneTab): void => {
+    const split = paneRef.current!.parentElement!;
+    flushSync(() => {
+      changeLayout((current) => closeSidePaneTab(current, tab));
+    });
+    const pane = paneRef.current;
+    if (pane === null) {
+      split.querySelector<HTMLElement>('.header-end button[aria-label="Side pane"]')?.focus();
+    } else {
+      focusShownTab(pane);
+    }
+  };
 
   const separator = useResizablePane({
     paneRef,
@@ -141,7 +177,7 @@ export function SidePane({
                   openTab(tab);
                 }}
                 onClose={() => {
-                  changeLayout((current) => closeSidePaneTab(current, tab));
+                  closeTab(tab);
                 }}
               />
             ))}
@@ -164,7 +200,7 @@ export function SidePane({
       </header>
       {shown === undefined ? (
         <div className="side-pane-panel">
-          <SurfaceChooser onPick={openTab} />
+          <SurfaceChooser onPick={openTabFromChooser} />
         </div>
       ) : (
         <div
@@ -227,7 +263,7 @@ function SurfaceTab({
 /**
  * Renders the "+" button and the menu it opens, which lists the surfaces
  * "Open a surface" lists. While the menu is open, a surface's key opens it
- * too.
+ * too, as `findSurfaceForKey` reads it: never with ⌘, ⌃ or ⌥ held.
  *
  * The menu is the browser's own popover, as the composer's menus are: the
  * browser closes it on Esc and on a click outside it, and places it under
@@ -259,10 +295,10 @@ function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void
         aria-label="Open a surface"
         className="pop side-pane-picker"
         onKeyDown={(event) => {
-          const chosen = SIDE_PANE_SURFACES.find((each) => each.key === event.key.toUpperCase());
-          if (chosen === undefined) return;
+          const tab = findSurfaceForKey(event.nativeEvent);
+          if (tab === undefined) return;
           event.preventDefault();
-          pick(chosen.tab);
+          pick(tab);
         }}
       >
         <h4>Open a surface</h4>

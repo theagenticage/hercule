@@ -212,15 +212,41 @@ describe("the thread's side pane", () => {
     await userEvent.type(field, "s");
     expect(within(pane).queryAllByRole("tab")).toEqual([]);
 
+    // A key held with a modifier is the system's or the menu's, not the chooser's.
     (document.activeElement as HTMLElement).blur();
+    await userEvent.keyboard("{Control>}s{/Control}{Meta>}s{/Meta}{Alt>}s{/Alt}");
+    expect(within(pane).queryAllByRole("tab")).toEqual([]);
+
     await userEvent.keyboard("s");
+    const tab = within(pane).getByRole("tab", { name: "Subagents" });
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(within(pane).queryByRole("region", { name: "Open a surface" })).toBeNull();
+    // The chooser's row went with the chooser, so the focus moves to the tab it opened.
+    expect(document.activeElement).toBe(tab);
+
+    // Closing the last tab closes the pane, and the focus moves to the dock pill's toggle.
+    await userEvent.click(within(pane).getByRole("button", { name: "Close Subagents" }));
+    expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Side pane" }));
+  });
+
+  it("opens Subagents from the + menu's key, but not with a modifier held", async () => {
+    await openApp(`/threads/${SESSION_ID}`);
+    await screen.findByRole("textbox");
+    await userEvent.click(screen.getByRole("button", { name: "Side pane" }));
+    const pane = await findPane();
+    // The "+" menu is a closed popover, which the keys reach once the user opens it.
+    const menu = pane.querySelector<HTMLElement>('[role="menu"][aria-label="Open a surface"]')!;
+
+    fireEvent.keyDown(menu, { key: "s", ctrlKey: true });
+    fireEvent.keyDown(menu, { key: "s", metaKey: true });
+    fireEvent.keyDown(menu, { key: "s", altKey: true });
+    expect(within(pane).queryAllByRole("tab")).toEqual([]);
+
+    fireEvent.keyDown(menu, { key: "s" });
     expect(within(pane).getByRole("tab", { name: "Subagents" }).getAttribute("aria-selected")).toBe(
       "true",
     );
-    expect(within(pane).queryByRole("region", { name: "Open a surface" })).toBeNull();
-
-    await userEvent.click(within(pane).getByRole("button", { name: "Close Subagents" }));
-    expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
   });
 
   it("stays mounted, as it was, when the user moves to a sibling thread of the same work", async () => {

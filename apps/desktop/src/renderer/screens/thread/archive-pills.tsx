@@ -9,6 +9,7 @@ import {
   findArchiveBlockReason,
   formatDay,
   resolveBrowserTimezone,
+  type ArchivePlan,
   type GroupRow,
 } from "@hercule/client-core";
 import { useDoneMoves } from "../../app/done-moves";
@@ -32,12 +33,14 @@ import "./thread-header.css";
  *   shell's toast, with Undo, as the sidebar row's Done does.
  * - "Archive…" opens the confirmation. While a session of the row works, the
  *   entry is disabled and its tooltip says why. Confirming archives every
- *   Thread of the row and shows the shell's toast.
+ *   Thread of the row as it was when the user chose "Archive…", even when the
+ *   row changes while the confirmation is open, and shows the shell's toast.
  */
 export function ThreadMorePill({ row }: { readonly row: GroupRow }): JSX.Element {
   const { triggerProps, menuProps, buildItemProps, close } = usePopoverMenu();
   const { markDone, reopen } = useDoneMoves();
-  const [confirming, setConfirming] = useState(false);
+  // The plan the open confirmation asks about, fixed when it opens.
+  const [confirmPlan, setConfirmPlan] = useState<ArchivePlan | null>(null);
   const blockReason = findArchiveBlockReason(row);
   const marksDone = row.doneIds.length > 0;
   return (
@@ -71,7 +74,7 @@ export function ThreadMorePill({ row }: { readonly row: GroupRow }): JSX.Element
           onClick={() => {
             if (blockReason !== null) return;
             close();
-            setConfirming(true);
+            setConfirmPlan({ rows: [row], skippedWorking: 0, leftOver: 0 });
           }}
         >
           <ArchiveIcon size={14} />
@@ -80,11 +83,11 @@ export function ThreadMorePill({ row }: { readonly row: GroupRow }): JSX.Element
       </div>
       {/* Inside the pill, which takes pointer events: the header's other children do not,
           and the dialog would inherit that. */}
-      {confirming && (
+      {confirmPlan === null ? null : (
         <ArchiveDialog
-          plan={{ rows: [row], skippedWorking: 0, leftOver: 0 }}
+          plan={confirmPlan}
           onClose={() => {
-            setConfirming(false);
+            setConfirmPlan(null);
           }}
         />
       )}

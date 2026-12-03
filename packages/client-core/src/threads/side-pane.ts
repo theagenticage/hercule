@@ -190,7 +190,8 @@ const readStoredTab = (value: unknown): SidePaneTab | undefined =>
  * for anything that is not a layout, so a bad value closes the pane instead
  * of breaking the thread, and for a layout with no tab it knows. It reads a
  * layout an older version stored too, whose tabs were surface names under
- * `surfaces`, and drops each tab it does not know.
+ * `surfaces`, drops each tab it does not know, and keeps a tab stored twice
+ * once.
  */
 export const parseSidePaneLayout = (raw: string | null): SidePaneLayout => {
   if (raw === null) return CLOSED_SIDE_PANE;
@@ -204,7 +205,10 @@ export const parseSidePaneLayout = (raw: string | null): SidePaneLayout => {
   const { open, tabs, surfaces, shown, maximized } = value as Record<string, unknown>;
   const stored = tabs ?? surfaces;
   if (typeof open !== "boolean" || !Array.isArray(stored)) return CLOSED_SIDE_PANE;
-  const known = stored.flatMap((each) => readStoredTab(each) ?? []);
+  // A tab the stored list holds twice is kept once, where it first appears.
+  const known = stored
+    .flatMap((each) => readStoredTab(each) ?? [])
+    .filter((tab, index, all) => all.findIndex((each) => isSameSidePaneTab(each, tab)) === index);
   if (known.length === 0) return CLOSED_SIDE_PANE;
   const shownTab = readStoredTab(shown);
   const kept =

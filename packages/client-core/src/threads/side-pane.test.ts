@@ -164,6 +164,15 @@ describe("parseSidePaneLayout", () => {
     ).toEqual(OPEN_ON_SUBAGENTS);
   });
 
+  it("keeps a tab stored twice once, where it first appears", () => {
+    const raw = JSON.stringify({
+      open: true,
+      tabs: [PULL_REQUEST_TAB, SUBAGENTS_TAB, { ...PULL_REQUEST_TAB }, "subagents"],
+      shown: SUBAGENTS_TAB,
+    });
+    expect(parseSidePaneLayout(raw).tabs).toEqual([PULL_REQUEST_TAB, SUBAGENTS_TAB]);
+  });
+
   it("never reads a closed pane as maximized", () => {
     expect(
       parseSidePaneLayout('{"open":false,"tabs":[{"kind":"subagents"}],"maximized":true}')

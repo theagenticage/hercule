@@ -75,7 +75,10 @@ export const changeSidePaneLayout = (
   workKey: string,
   change: (layout: SidePaneLayout) => SidePaneLayout,
 ): void => {
-  layouts.set(workKey, change(readLayout(workKey)));
+  const next = change(readLayout(workKey));
+  // A layout back to the start holds nothing to remember, so its key is not kept.
+  if (next === CLOSED_SIDE_PANE) layouts.delete(workKey);
+  else layouts.set(workKey, next);
   layoutListeners.notify();
 };
 
