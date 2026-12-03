@@ -16,10 +16,26 @@ import type {
   ReviewThread,
   TaskLinkedEntity,
 } from "@hercule/contract";
-import { MAX_EXTERNAL_THREAD_ID_LENGTH, isReviewThreadUrl } from "@hercule/contract";
-import { cutExcerpt } from "./patch-lines";
+import {
+  MAX_EXTERNAL_THREAD_ID_LENGTH,
+  MAX_REVIEW_COMMENT_BODY_LENGTH,
+  isReviewThreadUrl,
+} from "@hercule/contract";
+import { cutExcerpt, cutInMiddle } from "./patch-lines";
 import { placeFileQuotes, type PatchQuote, type PlacedQuotes } from "./review-placement";
-import { formatReviewThreadBody } from "./review-comments";
+
+/**
+ * Returns the body of a Review Comment that quotes the outside review thread
+ * `thread`: its comments in the order they were written, each as
+ * `<name>: <text>`, with a blank line between two, cut in the middle when
+ * longer than a comment's body may be (spec 02, Review Comment). The
+ * comment's `origin.author` is the thread's first comment's author.
+ */
+export const formatReviewThreadBody = (thread: Pick<ReviewThread, "comments">): string =>
+  cutInMiddle(
+    thread.comments.map((comment) => `${comment.author.name}: ${comment.body}`).join("\n\n"),
+    MAX_REVIEW_COMMENT_BODY_LENGTH,
+  );
 
 /**
  * Returns the lines `thread` is about, numbered on its side as its source

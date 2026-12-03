@@ -573,3 +573,17 @@ button.changes-scope:hover {
 .changes-thread-comment > b {
   font-size: var(--t-12);
 }
+
+/* A file's open outside review threads (diff-file-card.tsx), counted from
+   the thread list alone: the bubble's shape, quiet, since they wait on
+   nobody until the user adds one to a message. */
+.changes-thread-count {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  color: var(--muted);
+  font-size: var(--t-12);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--w-medium);
+}

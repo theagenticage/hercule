@@ -3,31 +3,16 @@
  * Comments): the comments of a checkout and of a file, their lines in words,
  * the composer's chips and what taking one off a message does, the context a
  * message sends them with, and the order the keys step through. Where a
- * comment sits on a diff is review-placement.ts's, which only the Changes
- * surface needs, so the composer's chips do not carry it.
+ * comment sits on a diff is review-placement.ts's, and what an outside
+ * review thread quotes is review-threads.ts's, which only the diffs need,
+ * so the composer's chips do not carry them: this module reads no patch.
  */
 import {
-  MAX_REVIEW_COMMENT_BODY_LENGTH,
   MAX_REVIEW_COMMENTS_PER_INPUT,
   type Input,
   type ReviewComment,
   type ReviewCommentContextReference,
-  type ReviewThread,
 } from "@hercule/contract";
-import { cutInMiddle } from "./patch-lines";
-
-/**
- * Returns the body of a Review Comment that quotes the outside review thread
- * `thread`: its comments in the order they were written, each as
- * `<name>: <text>`, with a blank line between two, cut in the middle when
- * longer than a comment's body may be (spec 02, Review Comment). The
- * comment's `origin.author` is the thread's first comment's author.
- */
-export const formatReviewThreadBody = (thread: Pick<ReviewThread, "comments">): string =>
-  cutInMiddle(
-    thread.comments.map((comment) => `${comment.author.name}: ${comment.body}`).join("\n\n"),
-    MAX_REVIEW_COMMENT_BODY_LENGTH,
-  );
 
 /**
  * Returns the comments of `comments` that the Changes surface of the

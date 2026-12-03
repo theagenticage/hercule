@@ -43,7 +43,6 @@ import { CommentBubble } from "../changes/comment-bubble";
 import { PlusIcon } from "../../icons/plus";
 import { useResizablePane } from "../desk/use-resizable-pane";
 import { SubagentsSurface } from "../subagents/subagents-surface";
-import { useThreadCard } from "../thread/use-thread-card";
 import { SurfaceChooser, findSurfaceForKey } from "./surface-chooser";
 import { renderTabIcon } from "./surface-icons";
 import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
@@ -96,8 +95,9 @@ const focusShownTab = (pane: HTMLElement): void => {
  * the entities its Thread Card promotes. An Entity tab reads as its entity's
  * status icon and identifier. The dock pill of the header's right end,
  * which the split draws over the tab bar's right end, closes the pane.
- * `sessionId` is the open thread, whose subagents the Subagents surface
- * lists, and `openSubagentId` is the subagent whose page is open in the main
+ * `promoted` are the entities the thread's card promotes, which "Open a
+ * surface" and the "+" offer. `sessionId` is the open thread, whose subagents
+ * the Subagents surface lists, and `openSubagentId` is the subagent whose page is open in the main
  * pane, whose row the Subagents surface marks.
  *
  * The user resizes the pane by dragging its left edge, or with the arrow
@@ -119,10 +119,12 @@ export function SidePane({
   workKey,
   sessionId,
   openSubagentId,
+  promoted,
 }: {
   readonly workKey: string;
   readonly sessionId: string;
   readonly openSubagentId: string | undefined;
+  readonly promoted: readonly TaskLinkedEntity[];
 }): JSX.Element {
   const { controller } = useRouteContext({ from: "/_connected" });
   const { workspaceId, taskId } = useSuspenseQuery({
@@ -134,8 +136,7 @@ export function SidePane({
   const resources = useSuspenseQuery(resourcesQuery(controller.client)).data;
   const workspace =
     workspaceId === null ? undefined : workspaces.find((each) => each.id === workspaceId);
-  // The entities the card promotes are offered as surfaces; every linked one can show in a tab.
-  const { promoted } = useThreadCard(sessionId, true);
+  // Every entity the Task links can show in a tab; the promoted ones are offered as surfaces.
   const linked =
     useQuery({
       ...taskLinkedEntitiesQuery(controller.client, taskId ?? ""),
