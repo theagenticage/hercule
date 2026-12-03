@@ -156,11 +156,8 @@ const PLAIN_COLOR = "var(--syn-foreground)";
 /** The most lines a block may have and still be coloured. */
 const MAX_LINES = 2_000;
 
-/**
- * The most UTF-8 bytes a block may have and still be coloured. The hook reads
- * it too, to keep a longer block out of its cache.
- */
-export const MAX_HIGHLIGHTED_BYTES = 200 * 1024;
+/** The most UTF-8 bytes a block may have and still be coloured. */
+const MAX_HIGHLIGHTED_BYTES = 200 * 1024;
 
 /**
  * The most runs a block may turn into and still be coloured, so a block of
@@ -171,6 +168,20 @@ const MAX_RUNS = 20_000;
 
 /** Counts UTF-8 bytes; one encoder serves every block. */
 const encoder = new TextEncoder();
+
+/**
+ * Checks whether `text` has more UTF-8 bytes than a coloured block may have.
+ * The hook calls it too, to keep such a block out of its cache. A UTF-16 code
+ * unit takes 1 to 3 UTF-8 bytes, so the bytes are counted only when the
+ * length alone cannot tell.
+ */
+export function exceedsHighlightBytes(text: string): boolean {
+  if (text.length > MAX_HIGHLIGHTED_BYTES) return true;
+  return (
+    text.length * 3 > MAX_HIGHLIGHTED_BYTES &&
+    encoder.encode(text).byteLength > MAX_HIGHLIGHTED_BYTES
+  );
+}
 
 /**
  * A line at least this long becomes one plain token, so a minified line
@@ -203,12 +214,7 @@ export function tokenizeCode(
 ): ReadonlyArray<SyntaxRun> | null {
   if (language === undefined || language.toLowerCase() === "ansi") return null;
   if (!isSupportedLanguage(language)) return null;
-  // A UTF-16 code unit takes 1 to 3 UTF-8 bytes, so the bytes are counted only when the length
-  // alone cannot tell.
-  if (text.length > MAX_HIGHLIGHTED_BYTES) return null;
-  if (text.length * 3 > MAX_HIGHLIGHTED_BYTES) {
-    if (encoder.encode(text).byteLength > MAX_HIGHLIGHTED_BYTES) return null;
-  }
+  if (exceedsHighlightBytes(text)) return null;
   if (text.split("\n", MAX_LINES + 1).length > MAX_LINES) return null;
 
   let tokens: ThemedToken[][];

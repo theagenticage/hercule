@@ -15,6 +15,8 @@ type HighlighterModule = typeof import("./highlighter");
 /** The loaded highlighter, or undefined until `import()` resolves. */
 let highlighter: HighlighterModule | undefined;
 let loading: Promise<void> | undefined;
+/** Whether loading the highlighter failed, which leaves every block plain for good. */
+let failed = false;
 const listeners = new Set<() => void>();
 
 /**
@@ -34,18 +36,22 @@ export function preloadHighlighter(): Promise<void> {
       for (const listener of listeners) listener();
       listeners.clear();
     },
-    () => undefined,
+    () => {
+      failed = true;
+      listeners.clear();
+    },
   );
   return loading;
 }
 
 /**
  * Subscribes a block with a language, and starts loading the highlighter.
- * Once the highlighter has loaded, the block's value can no longer change,
- * so a block that mounts after that subscribes to nothing.
+ * Once the highlighter has loaded, or has failed to load, the block's value
+ * can no longer change, so a block that mounts after that subscribes to
+ * nothing.
  */
 const subscribeToLoad = (listener: () => void): (() => void) => {
-  if (highlighter !== undefined) return () => undefined;
+  if (highlighter !== undefined || failed) return () => undefined;
   listeners.add(listener);
   void preloadHighlighter();
   return () => listeners.delete(listener);
@@ -60,11 +66,19 @@ const readHighlighter = (): HighlighterModule | undefined => highlighter;
 const CACHE_SIZE = 200;
 
 /**
+ * The most runs kept over all cached blocks, so 200 blocks of up to 20,000
+ * runs each cannot fill memory. Each block stays under it on its own.
+ */
+const MAX_CACHED_RUNS = 100_000;
+
+/**
  * The runs of the blocks tokenized last, keyed by the block's language and
  * text, least recently used first. A block the highlighter left plain is
  * kept too, as null, so it is not tokenized again.
  */
 const cache = new Map<string, ReadonlyArray<SyntaxRun> | null>();
+/** The runs the cache holds, over all its blocks. */
+let cachedRunCount = 0;
 
 /**
  * Returns the runs of a block, from the cache or by tokenizing it, and marks
@@ -76,14 +90,19 @@ const readRuns = (
   text: string,
   language: string,
 ): ReadonlyArray<SyntaxRun> | null => {
-  if (text.length > loaded.MAX_HIGHLIGHTED_BYTES) return null;
+  if (loaded.exceedsHighlightBytes(text)) return null;
   const key = `${language}\0${text}`;
   // An entry is never undefined, so undefined means the block is not cached.
   const cached = cache.get(key);
   const runs = cached === undefined ? loaded.tokenizeCode(text, language) : cached;
+  if (cached === undefined) cachedRunCount += runs?.length ?? 0;
   cache.delete(key);
   cache.set(key, runs);
-  if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
+  while (cache.size > CACHE_SIZE || cachedRunCount > MAX_CACHED_RUNS) {
+    const [oldestKey, oldestRuns] = cache.entries().next().value!;
+    cache.delete(oldestKey);
+    cachedRunCount -= oldestRuns?.length ?? 0;
+  }
   return runs;
 };
 

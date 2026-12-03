@@ -90,6 +90,35 @@ describe("useSyntaxRuns", () => {
     expect(tokenize).not.toHaveBeenCalled();
   });
 
+  it("never tokenizes a block of more than 200 KiB in UTF-8, though shorter in characters", async () => {
+    const { useSyntaxRuns, preloadHighlighter } = await importHook();
+    await preloadHighlighter();
+
+    // 150,000 characters of two bytes each.
+    const text = `const a = "${"é".repeat(150_000)}";`;
+    const { result } = renderHook(() => useSyntaxRuns(text, "ts"));
+
+    expect(result.current).toBeNull();
+    expect(tokenize).not.toHaveBeenCalled();
+  });
+
+  it("keeps at most 100,000 runs over all cached blocks, dropping the least recently used first", async () => {
+    const { useSyntaxRuns, preloadHighlighter } = await importHook();
+    await preloadHighlighter();
+    // Each block is 600 lines of 30 runs, 18,000 runs, so the sixth pushes out the first.
+    const blocks = Array.from(
+      { length: 6 },
+      (_, index) => `${index}${`${"1,".repeat(15)}\n`.repeat(600)}`,
+    );
+    for (const block of blocks) renderHook(() => useSyntaxRuns(block, "json")).unmount();
+    expect(tokenize).toHaveBeenCalledTimes(6);
+
+    renderHook(() => useSyntaxRuns(blocks[5]!, "json")).unmount();
+    expect(tokenize).toHaveBeenCalledTimes(6);
+    renderHook(() => useSyntaxRuns(blocks[0]!, "json")).unmount();
+    expect(tokenize).toHaveBeenCalledTimes(7);
+  });
+
   it("keeps every block plain when the highlighter fails to load, and does not load it again", async () => {
     vi.doMock("./highlighter", () => {
       loads += 1;
