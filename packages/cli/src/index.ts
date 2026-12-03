@@ -10,7 +10,9 @@
  * - `setup-url` reads `<home>/setup-url` from the filesystem and needs no
  *   credential, because it is what a user has before they have any
  *   credential;
- * - `login` makes two calls and writes the credential file.
+ * - `login` makes two calls and writes the credential file;
+ * - `session context` reads what surrounds a session with several
+ *   operations, so it has no row of its own.
  *
  * Two commands of the table run code of their own too
  * (`COMMANDS_RUN_BY_HAND`).
@@ -46,6 +48,7 @@ import { EXIT, UsageError } from "./exit";
 import { login, getLoginHelp } from "./login";
 import { SIGN_IN_HELP, signInMcpServer } from "./mcp-sign-in";
 import { ADD_REVIEW_COMMENT_HELP, addReviewComment } from "./review-comment-add";
+import { getSessionContextHelp, printSessionContext } from "./session-context";
 import { ignoreClosedOutput, processIo, type Io } from "./io";
 import { buildStdinReader } from "./stdin";
 
@@ -312,6 +315,18 @@ const dispatch = async (argv: readonly string[], io: Io): Promise<number> => {
       io.out(`Wrote the API key "${result.name}" for ${result.url} to ${result.path}.`);
     }
     return EXIT.ok;
+  }
+
+  // A command, not an operation: it reads what surrounds a session with
+  // several operations, so the table, which holds one row per operation, has
+  // no row for it.
+  if (head === "session" && after[0] === "context") {
+    const tokens = after.slice(1);
+    if (wantsHelp(tokens)) {
+      for (const line of getSessionContextHelp()) io.out(line);
+      return EXIT.ok;
+    }
+    return printSessionContext(tokens, home, io);
   }
 
   // The command's words are the leading tokens before the first flag: neither
