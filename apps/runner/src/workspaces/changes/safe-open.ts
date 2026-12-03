@@ -9,12 +9,18 @@
  * file at the expected path inside the checkout. Only then are its bytes read,
  * from that descriptor. A path that fails any check is not read.
  *
- * On Linux the kernel names the descriptor's file, which anchors the check.
- * Elsewhere, and for a link's target text, Node offers no `openat` and no
- * `F_GETPATH`, so real paths and the device and inode are compared instead:
- * that narrows the window for a swapped path, it does not close it. Nor is a
- * read atomic: a file that grows while it is read is reported as `changed`,
- * but a write in place that keeps or shortens its length is not seen.
+ * Node offers no `openat` and no `F_GETPATH`. So:
+ *
+ * - On Linux the kernel names the descriptor's file, which anchors the check.
+ * - Elsewhere, as on macOS, the path's real path and its device and inode are
+ *   compared with the descriptor once, after the open and before the read:
+ *   that narrows the window for a swapped path, it does not close it.
+ * - A link is never opened: its target text is read only while its parent
+ *   folder's real path is the folder itself, before and after `readlink`.
+ *
+ * Nor is a read atomic: a file that grows while it is read is reported as
+ * `changed`, but a write in place that keeps or shortens its length is not
+ * seen.
  */
 import { constants } from "node:fs";
 import { lstat, open, readlink, realpath, stat } from "node:fs/promises";
