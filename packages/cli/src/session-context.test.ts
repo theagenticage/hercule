@@ -143,6 +143,40 @@ describe("hercule session context", () => {
     expect((printed["reviewComments"] as { items: unknown[] }).items).toHaveLength(2);
   });
 
+  it("prints the comments and says what it could not read when the session itself is refused", async () => {
+    // A response's body is read once, so each CLI gets its own refusal.
+    const refuseSession = () => ({
+      ...ANSWERS,
+      [`/api/v1/sessions/${SESSION_ID}`]: buildErrorEnvelope(
+        "forbidden",
+        403,
+        "missing grant session.read",
+        { grant: "session.read" },
+      ),
+    });
+    const human = createCli(refuseSession());
+    const json = createCli(refuseSession());
+
+    expect(await human.run("session", "context", SESSION_ID)).toBe(1);
+    expect(await json.run("session", "context", SESSION_ID, "--json")).toBe(1);
+
+    const out = human.io.stdout.join("\n");
+    expect(out).toContain("Session: could not be read: missing grant session.read");
+    expect(out).toContain("Workspace: Not read, because the session could not be read.");
+    expect(out).toContain("Comment 1");
+    expect(human.fetch.calls.map((call) => call.path)).toEqual([
+      `/api/v1/sessions/${SESSION_ID}`,
+      `/api/v1/sessions/${SESSION_ID}/review-comments`,
+    ]);
+    const printed = JSON.parse(json.io.stdout.join("\n")) as Record<string, unknown>;
+    expect(printed).toMatchObject({
+      session: { error: { code: "forbidden" } },
+      workspace: null,
+      linkedEntities: null,
+      reviewComments: { items: [{ body: "Comment 1" }, { body: "Comment 2" }] },
+    });
+  });
+
   it("has help of its own", async () => {
     const { run, io } = createCli(ANSWERS);
     expect(await run("session", "context", "--help")).toBe(0);

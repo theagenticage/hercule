@@ -5,8 +5,8 @@
  */
 import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH, type ReviewCommentSide } from "@hercule/contract";
 
-/** A hunk header: `@@ -<old start>[,<old count>] +<new start>[,<new count>] @@`. */
-const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+/** A hunk header: `@@ -<old start>[,<old count>] +<new start>[,<new count>] @@`. A count left out is 1. */
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 /**
  * Returns lines `startLine` to `endLine` of one side of a unified patch,
@@ -15,8 +15,12 @@ const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
  * file before the change (context and removed lines), `new` the file after
  * it (context and added lines).
  *
- * The text before the first hunk header (`diff --git`, `---`, `+++`) is
- * skipped, and so is git's `\ No newline at end of file` marker.
+ * Each hunk is read for exactly the lines its header counts, so nothing
+ * after it is taken for a line of the file: not the text before the first
+ * hunk header (`diff --git`, `---`, `+++`), and not the headers of a second
+ * section, which a patch has when a file changes type, such as from a
+ * regular file to a symbolic link. Git's `\ No newline at end of file` marker
+ * is skipped.
  */
 export const extractPatchLines = (
   patch: string,
@@ -25,28 +29,35 @@ export const extractPatchLines = (
   endLine: number,
 ): string | undefined => {
   const found = new Map<number, string>();
-  let oldLine: number | undefined;
-  let newLine: number | undefined;
+  let oldLine = 0;
+  let newLine = 0;
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const line of patch.split("\n")) {
-    const header = HUNK_HEADER.exec(line);
-    if (header !== null) {
-      oldLine = Number(header[1]);
-      newLine = Number(header[2]);
-      continue;
-    }
-    if (oldLine === undefined || newLine === undefined) continue;
     const marker = line[0];
     const text = line.slice(1);
-    if (marker === " ") {
+    if (marker === " " && oldLeft > 0 && newLeft > 0) {
       found.set(side === "old" ? oldLine : newLine, text);
       oldLine++;
       newLine++;
-    } else if (marker === "-") {
+      oldLeft--;
+      newLeft--;
+    } else if (marker === "-" && oldLeft > 0) {
       if (side === "old") found.set(oldLine, text);
       oldLine++;
-    } else if (marker === "+") {
+      oldLeft--;
+    } else if (marker === "+" && newLeft > 0) {
       if (side === "new") found.set(newLine, text);
       newLine++;
+      newLeft--;
+    } else if (marker !== "\\") {
+      // Any other line is outside every hunk, and may start the next one. A
+      // hunk cut short ends here too.
+      const header = HUNK_HEADER.exec(line);
+      oldLine = Number(header?.[1] ?? 0);
+      oldLeft = header === null ? 0 : Number(header[2] ?? 1);
+      newLine = Number(header?.[3] ?? 0);
+      newLeft = header === null ? 0 : Number(header[4] ?? 1);
     }
   }
   const lines: string[] = [];

@@ -213,6 +213,38 @@ describe("hercule review-comment add", () => {
     expect(io.stderr.join("\n")).toContain(message);
   });
 
+  it("shows the whole command line, its own flags too, when the body would be read from a terminal", async () => {
+    const fetch = stubFetch(() => ({}));
+    const io = stubIo({
+      env: { HERCULE_TOKEN: "test-token", HERCULE_API_URL: "http://controller.test" },
+      fetch,
+      tty: true,
+    });
+
+    const code = await main(
+      [
+        "--home",
+        home,
+        "review-comment",
+        "add",
+        SESSION_ID,
+        "--checkout",
+        "c4ec0a17",
+        "--path",
+        "src/cart.ts",
+        "--lines",
+        "11",
+      ],
+      io,
+    );
+
+    expect(code).toBe(2);
+    expect(fetch.calls).toEqual([]);
+    expect(io.stderr.join("\n")).toContain(
+      `hercule review-comment add ${SESSION_ID} --checkout c4ec0a17 --path src/cart.ts --lines 11`,
+    );
+  });
+
   it("lists its own flags in its help", async () => {
     const { run, io } = createCli();
 

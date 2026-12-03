@@ -53,6 +53,38 @@ describe("extractPatchLines", () => {
     expect(extractPatchLines("", "new", 1, 1)).toBeUndefined();
   });
 
+  it("reads each section of a file that changed type, and no header of the second for a line", () => {
+    // A regular file replaced by a symbolic link: git writes two sections.
+    const typeChange = [
+      "diff --git a/link b/link",
+      "deleted file mode 100644",
+      "index 3b18e51..0000000",
+      "--- a/link",
+      "+++ /dev/null",
+      "@@ -1,2 +0,0 @@",
+      "-line one",
+      "-line two",
+      "diff --git a/link b/link",
+      "new file mode 120000",
+      "index 0000000..1de5659",
+      "--- /dev/null",
+      "+++ b/link",
+      "@@ -0,0 +1 @@",
+      "+target",
+      "\\ No newline at end of file",
+    ].join("\n");
+    expect(extractPatchLines(typeChange, "old", 1, 2)).toBe("line one\nline two");
+    expect(extractPatchLines(typeChange, "old", 3, 3)).toBeUndefined();
+    expect(extractPatchLines(typeChange, "new", 1, 1)).toBe("target");
+    expect(extractPatchLines(typeChange, "new", 2, 2)).toBeUndefined();
+  });
+
+  it("reads a hunk that follows one cut short", () => {
+    const cut = ["@@ -1,3 +1,3 @@", " one", "@@ -9,1 +9,1 @@", "-nine", "+NINE"].join("\n");
+    expect(extractPatchLines(cut, "new", 9, 9)).toBe("NINE");
+    expect(extractPatchLines(cut, "new", 2, 2)).toBeUndefined();
+  });
+
   it("does not take the file headers for lines", () => {
     expect(extractPatchLines("--- a/x\n+++ b/x\n", "new", 1, 1)).toBeUndefined();
   });

@@ -99,10 +99,12 @@ const readActiveComments = (client: HerculeClient, sessionId: string) =>
   });
 
 /**
- * Runs `hercule session context` with the tokens after its words. Returns
- * the exit code: 0 once the session was read, whatever the other reads did.
- * Fails with a `UsageError` for a bad command line, and with the client's
- * error when the session itself cannot be read.
+ * Runs `hercule session context` with the tokens after its words, and
+ * prints what it read. Returns the exit code: 0 once the session was read,
+ * whatever the other reads did, and the API error's code when the session
+ * itself could not be read. The comments read beside it are printed either
+ * way, and the reads that need the session say they were not made. Fails
+ * with a `UsageError` for a bad command line.
  */
 export const printSessionContext = async (
   tokens: ReadonlyArray<string>,
@@ -129,23 +131,19 @@ export const printSessionContext = async (
   )[idField.name] as string;
 
   const [session, comments] = await Promise.all([
-    client.session.read({ params: { id: sessionId } }),
+    settle(() => client.session.read({ params: { id: sessionId } })),
     settle(() => readActiveComments(client, sessionId)),
   ]);
   const [workspace, linked] = await Promise.all([
-    session.workspaceId === null
-      ? ({ kind: "none", reason: "The session has no workspace." } as const)
-      : settle(() => client.workspace.read({ params: { id: session.workspaceId! } })),
-    session.taskId === undefined
-      ? ({ kind: "none", reason: "The session is on no Task." } as const)
-      : settle(() => client.externalEntity.listForTask({ params: { taskId: session.taskId! } })),
+    readWorkspace(client, session),
+    readLinkedThings(client, session),
   ]);
 
   if (json) {
     io.out(
       JSON.stringify(
         {
-          session,
+          session: toJson(session),
           workspace: toJson(workspace),
           linkedEntities: toJson(linked),
           reviewComments: toJson(comments),
@@ -154,12 +152,37 @@ export const printSessionContext = async (
         2,
       ),
     );
-    return EXIT.ok;
+  } else {
+    const parts = { sessionId, session, workspace, linked, comments };
+    for (const line of buildHumanLines(parts, credential.url)) {
+      io.out(line);
+    }
   }
-  for (const line of buildHumanLines(session, workspace, linked, comments, credential.url)) {
-    io.out(line);
-  }
-  return EXIT.ok;
+  return session.kind === "read" ? EXIT.ok : EXIT.api;
+};
+
+/** Why the reads that need the session were not made. */
+const NO_SESSION = "Not read, because the session could not be read.";
+
+/** Reads the session's workspace, when the session was read and has one. */
+const readWorkspace = (client: HerculeClient, session: Read<Session>): Promise<Read<unknown>> => {
+  if (session.kind !== "read") return Promise.resolve({ kind: "none", reason: NO_SESSION });
+  const { workspaceId } = session.value;
+  return workspaceId === null
+    ? Promise.resolve({ kind: "none", reason: "The session has no workspace." })
+    : settle(() => client.workspace.read({ params: { id: workspaceId } }));
+};
+
+/** Reads the things the session's Task links, when the session was read and is on a Task. */
+const readLinkedThings = (
+  client: HerculeClient,
+  session: Read<Session>,
+): Promise<Read<{ readonly items: ReadonlyArray<unknown> }>> => {
+  if (session.kind !== "read") return Promise.resolve({ kind: "none", reason: NO_SESSION });
+  const { taskId } = session.value;
+  return taskId === undefined
+    ? Promise.resolve({ kind: "none", reason: "The session is on no Task." })
+    : settle(() => client.externalEntity.listForTask({ params: { taskId } }));
 };
 
 /** Returns the lines of one read under its heading, as its own command prints it. */
@@ -187,19 +210,28 @@ const renderSection = <T>(
 
 /** Builds the human output: the session, then its workspace, its Task's things and its comments. */
 const buildHumanLines = (
-  session: Session,
-  workspace: Read<unknown>,
-  linked: Read<{ readonly items: ReadonlyArray<unknown> }>,
-  comments: Read<{
-    readonly items: ReadonlyArray<ReviewComment>;
-    readonly nextCursor?: string;
-  }>,
+  {
+    sessionId,
+    session,
+    workspace,
+    linked,
+    comments,
+  }: {
+    readonly sessionId: string;
+    readonly session: Read<Session>;
+    readonly workspace: Read<unknown>;
+    readonly linked: Read<{ readonly items: ReadonlyArray<unknown> }>;
+    readonly comments: Read<{
+      readonly items: ReadonlyArray<ReviewComment>;
+      readonly nextCursor?: string;
+    }>;
+  },
   url: string,
 ): ReadonlyArray<string> => {
   const lines = [
     ...renderSection(
       "Session",
-      { kind: "read", value: session },
+      session,
       "session read",
       (value) => ({ kind: "value", value }),
       url,
@@ -231,7 +263,7 @@ const buildHumanLines = (
   ];
   if (comments.kind === "read" && comments.value.nextCursor !== undefined) {
     lines.push(
-      `  More comments exist. Read them with \`hercule review-comment list ${session.id} --state open --state included --cursor ${comments.value.nextCursor}\`.`,
+      `  More comments exist. Read them with \`hercule review-comment list ${sessionId} --state open --state included --cursor ${comments.value.nextCursor}\`.`,
     );
   }
   return lines;

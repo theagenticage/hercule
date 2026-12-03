@@ -645,6 +645,54 @@ describe("a cancelled input's comments", () => {
     );
     expect(result.map((row) => row?.state)).toEqual(["included", "dismissed"]);
   });
+
+  it("handles more inputs than one statement names, in the order given", async () => {
+    // 1,201 inputs carry one comment each. The two that quote the same
+    // outside thread sit in different statements, and the one whose input
+    // comes first in the given order is the one that stays active.
+    const { result } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const inputs = Array.from({ length: 1201 }, () => uuidToString(mintUuid()));
+        const comments = inputs.map(() => uuidToString(mintUuid()));
+        const quotes = new Set([3, 1100]);
+        yield* withTransaction(
+          sql,
+          Effect.forEach(
+            inputs,
+            (inputId, index) => sql`
+              INSERT INTO review_comments
+                (id, session_id, anchor_kind, entity_id, path, side, start_line, end_line,
+                 excerpt, body, origin, external_thread_id, state, sent_input_id, sent_by,
+                 created_at, created_by, updated_at)
+              VALUES (${uuidFromString(comments[index]!)}, ${uuidFromString(arranged.sessionId)},
+                      'entityDiff', ${uuidFromString(arranged.entityId)}, 'src/a.ts', 'new', 1, 1,
+                      'x', 'body',
+                      ${quotes.has(index) ? JSON.stringify(quoting(arranged.entityId).origin) : null},
+                      ${quotes.has(index) ? "thread-1" : null}, 'sent',
+                      ${uuidFromString(inputId)}, 'user', ${NOW}, 'user', ${NOW})`,
+            { discard: true },
+          ),
+        );
+        // The later input first.
+        const order = [inputs[1100]!, ...inputs.filter((_, index) => index !== 1100)];
+        yield* cancel(order);
+        const states = yield* sql<{ readonly state: string; readonly n: number }>`
+          SELECT state, COUNT(*) AS n FROM review_comments GROUP BY state ORDER BY state`;
+        return {
+          states,
+          early: yield* readState(comments[3]!),
+          late: yield* readState(comments[1100]!),
+        };
+      }),
+    );
+    expect(result.states).toEqual([
+      { state: "dismissed", n: 1 },
+      { state: "included", n: 1200 },
+    ]);
+    expect(result.late?.state).toBe("included");
+    expect(result.early?.state).toBe("dismissed");
+  });
 });
 
 describe("reviewComment.query", () => {

@@ -125,6 +125,7 @@ describe("the review comments migration", () => {
     ["an entityDiff row with a checkout", { ...QUOTING_COMMENT, checkout_id: "checkout" }],
     ["an outside thread on a workspaceDiff row", { ...WORKSPACE_COMMENT, external_thread_id: "t" }],
     ["an outside thread with no origin", { ...QUOTING_COMMENT, origin: null }],
+    ["an origin that is not JSON", { ...QUOTING_COMMENT, origin: "{entityId" }],
     ["a sent row with no input", { ...WORKSPACE_COMMENT, state: "sent", sent_by: "user" }],
     ["a sent row with no sender", { ...WORKSPACE_COMMENT, state: "sent", sent_input_id: "i1" }],
     ["an open row with an input", { ...WORKSPACE_COMMENT, sent_input_id: "i1", sent_by: "user" }],
@@ -153,5 +154,23 @@ describe("the review comments migration", () => {
       ]),
     );
     expect(results).toEqual(["accepted", "refused", "accepted", "accepted", "accepted"]);
+  });
+
+  it("keeps an input's context JSON", async () => {
+    const results = await runAfterMigration(
+      Effect.flatMap(SqlClient.SqlClient, (sql) => {
+        const tryContext = (id: string, context: string) =>
+          sql`INSERT INTO session_inputs (id, session_id, source, actor, text, status, created_at, context)
+              VALUES (${id}, 's1', 'user', 'user', '', 'queued', 'now', ${context})`.pipe(
+            Effect.as("accepted"),
+            Effect.catch(() => Effect.succeed("refused")),
+          );
+        return Effect.all([
+          tryContext("i1", '[{"kind":"reviewComment","commentId":"c1"}]'),
+          tryContext("i2", "[{kind"),
+        ]);
+      }),
+    );
+    expect(results).toEqual(["accepted", "refused"]);
   });
 });

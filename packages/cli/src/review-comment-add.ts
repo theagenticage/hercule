@@ -202,7 +202,14 @@ export const addReviewComment = async (
     throw new UsageError(`--side takes old or new, not ${side}`, help);
   }
   const { startLine, endLine } = parseLines(anchor.lines!, help);
-  const args = await parseArguments(command, rest, buildStdinReader(command, rest, io), io.isTty());
+  // The hint for a terminal shows the whole command line, the flags this
+  // command reads itself included, so it can be run as shown.
+  const args = await parseArguments(
+    command,
+    rest,
+    buildStdinReader(command, tokens, io),
+    io.isTty(),
+  );
 
   const credential = resolveCredential(home, io.env);
   const client = createClient({

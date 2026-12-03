@@ -523,11 +523,43 @@ describe("splitPromptContext on a review block", () => {
     ["an unclosed excerpt", block.replace("}\n````\n", "}\n")],
     ["trailing text", `${block}\nThanks.`],
     ["a block glued to the words", `Fix these.\n${block}`],
+    ["a fence longer than the writer's", block.replace("````ts\n", "`````ts\n")],
+    ["a language the path does not name", block.replace("````ts\n", "````js\n")],
+    ["a path written as other JSON", block.replace('path="src/cart.ts"', 'path="src\\/cart.ts"')],
+    [
+      "the token inside a comment's body",
+      block.replace("This total skips the delivery cost.", "See 0a1b2c3d."),
+    ],
   ];
 
   it.each(nearMisses)("keeps the whole text as words for %s", (_name, text) => {
     expect(splitPromptContext(`Words.\n\n${text}`)).toEqual({ words: `Words.\n\n${text}` });
   });
+
+  it("keeps the whole text as words when the words before the block hold its token", () => {
+    const text = composePrompt("About 0a1b2c3d.", block);
+    expect(splitPromptContext(text)).toEqual({ words: text });
+  });
+
+  it("finds an entity block at the end of the words before a review block", () => {
+    const entities = formatPromptContext({ origin: { kind: "one" }, things: [issue] });
+    const words = `Fix these.\n\n${entities}`;
+    const review = formatReviewContext(words, [finding], fixedTokens("0a1b2c3d"));
+    const split = splitPromptContext(composePrompt(words, review));
+    expect(split.words).toBe("Fix these.");
+    expect(split.context?.things.map((thing) => thing.entityId)).toEqual([FIRST_ID]);
+    expect(split.review?.comments).toEqual([finding]);
+  });
+
+  it.each(["src/foo.constructor", "src/foo.__proto__", "src/foo.toString"])(
+    "writes no language for %s, whose extension only an object's prototype has, and reads it back",
+    (path) => {
+      const comment = { ...finding, path };
+      const own = formatReviewContext("", [comment], fixedTokens("0a1b2c3d"));
+      expect(own.split("\n")[3]).toBe("````");
+      expect(splitPromptContext(own).review?.comments).toEqual([comment]);
+    },
+  );
 
   it("keeps a review block typed by hand in the middle of a message as words", () => {
     const text = `${composePrompt("Before.", block)}\n\nAfter.`;

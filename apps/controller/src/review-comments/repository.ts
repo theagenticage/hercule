@@ -83,6 +83,9 @@ const toComment = (row: ReviewCommentRow): ReviewComment => ({
   updatedAt: row.updated_at,
 });
 
+/** The most input ids one statement of `listSentWith` names. */
+const MAX_INPUTS_PER_STATEMENT = 500;
+
 /** The paging input of one session's comment list, oldest first. */
 export interface ReviewCommentPageRequest {
   readonly sessionId: string;
@@ -225,24 +228,32 @@ const make = Effect.gen(function* () {
 
     /**
      * Returns the `sent` comments these inputs carried: input by input in the
-     * given order, and each input's comments oldest first.
+     * given order, and each input's comments oldest first. A boot can cancel
+     * any number of inputs at once, so they are read
+     * `MAX_INPUTS_PER_STATEMENT` at a time, which keeps each statement's
+     * parameters under SQLite's limit.
      */
     listSentWith: (
       inputIds: ReadonlyArray<string>,
     ): Effect.Effect<ReadonlyArray<ReviewComment>, SqlError> =>
-      Effect.map(
-        sql<ReviewCommentRow>`
-          SELECT ${sql.literal(COLUMNS)} FROM review_comments
-          WHERE sent_input_id IN ${sql.in(inputIds.map(uuidFromString))} AND state = 'sent'
-          ORDER BY created_at, id
-        `,
-        (rows) => {
-          const comments = rows.map(toComment);
-          return inputIds.flatMap((inputId) =>
-            comments.filter((comment) => comment.sentInputId === inputId),
-          );
-        },
-      ),
+      Effect.gen(function* () {
+        const byInput = new Map<string, ReviewComment[]>();
+        for (let start = 0; start < inputIds.length; start += MAX_INPUTS_PER_STATEMENT) {
+          const chunk = inputIds.slice(start, start + MAX_INPUTS_PER_STATEMENT);
+          const rows = yield* sql<ReviewCommentRow>`
+            SELECT ${sql.literal(COLUMNS)} FROM review_comments
+            WHERE sent_input_id IN ${sql.in(chunk.map(uuidFromString))} AND state = 'sent'
+            ORDER BY created_at, id
+          `;
+          for (const comment of rows.map(toComment)) {
+            // A `sent` row always has its input (the table's checks).
+            const carried = byInput.get(comment.sentInputId!) ?? [];
+            carried.push(comment);
+            byInput.set(comment.sentInputId!, carried);
+          }
+        }
+        return inputIds.flatMap((inputId) => byInput.get(inputId) ?? []);
+      }),
 
     /** Moves a `sent` comment back to `state`, clearing the input that carried it. */
     returnFromInput: (

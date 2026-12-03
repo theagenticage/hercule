@@ -378,7 +378,9 @@ const readEntityBlock = (
  *
  * - `review` is a review block (see `formatReviewContext`), found at the end
  *   of any message whose last line closes one. It must be exactly what
- *   `formatReviewContext` writes, after a blank line or as the whole text.
+ *   `formatReviewContext` writes, after a blank line or as the whole text,
+ *   and its token must appear nowhere in the words or the comments. When
+ *   there is one, `context` is looked for at the end of the words before it.
  * - `context` is an entity block, found only as the whole last paragraph (the
  *   text after the last blank line), or as the whole text when the text is
  *   only a block. It must be exactly what `appendPromptContext` writes:
@@ -405,7 +407,13 @@ export const splitPromptContext = (
   readonly words: string;
   readonly context?: PromptContextBlock;
   readonly review?: ReviewContextBlock;
-} => readReviewBlock(text) ?? readEntityBlock(text) ?? { words: text };
+} => {
+  const review = readReviewBlock(text);
+  if (review === undefined) return readEntityBlock(text) ?? { words: text };
+  // A review block ends the message; the words before it may end with an
+  // entity block of their own, which is found the same way.
+  return { ...(readEntityBlock(review.words) ?? { words: review.words }), review: review.review };
+};
 
 /** One Review Comment as the review block quotes it. */
 export interface ReviewContextComment {
@@ -458,53 +466,54 @@ const writeReviewIntroLine = (count: number): string =>
 
 /**
  * The language each file extension names, for the excerpt's fence. An
- * extension not listed names none, and the fence then has no language.
+ * extension not listed names none, and the fence then has no language. A map,
+ * not an object, so an extension such as `constructor` names nothing.
  */
-const LANGUAGE_OF_EXTENSION: Readonly<Record<string, string>> = {
-  c: "c",
-  cc: "cpp",
-  cjs: "js",
-  cpp: "cpp",
-  cs: "csharp",
-  css: "css",
-  go: "go",
-  h: "c",
-  hpp: "cpp",
-  html: "html",
-  java: "java",
-  js: "js",
-  json: "json",
-  jsx: "jsx",
-  kt: "kotlin",
-  kts: "kotlin",
-  md: "markdown",
-  mjs: "js",
-  mts: "ts",
-  cts: "ts",
-  php: "php",
-  py: "python",
-  rb: "ruby",
-  rs: "rust",
-  scss: "scss",
-  sh: "sh",
-  sql: "sql",
-  svelte: "svelte",
-  swift: "swift",
-  toml: "toml",
-  ts: "ts",
-  tsx: "tsx",
-  vue: "vue",
-  xml: "xml",
-  yaml: "yaml",
-  yml: "yaml",
-  zsh: "sh",
-};
+const LANGUAGE_OF_EXTENSION: ReadonlyMap<string, string> = new Map([
+  ["c", "c"],
+  ["cc", "cpp"],
+  ["cjs", "js"],
+  ["cpp", "cpp"],
+  ["cs", "csharp"],
+  ["css", "css"],
+  ["go", "go"],
+  ["h", "c"],
+  ["hpp", "cpp"],
+  ["html", "html"],
+  ["java", "java"],
+  ["js", "js"],
+  ["json", "json"],
+  ["jsx", "jsx"],
+  ["kt", "kotlin"],
+  ["kts", "kotlin"],
+  ["md", "markdown"],
+  ["mjs", "js"],
+  ["mts", "ts"],
+  ["cts", "ts"],
+  ["php", "php"],
+  ["py", "python"],
+  ["rb", "ruby"],
+  ["rs", "rust"],
+  ["scss", "scss"],
+  ["sh", "sh"],
+  ["sql", "sql"],
+  ["svelte", "svelte"],
+  ["swift", "swift"],
+  ["toml", "toml"],
+  ["ts", "ts"],
+  ["tsx", "tsx"],
+  ["vue", "vue"],
+  ["xml", "xml"],
+  ["yaml", "yaml"],
+  ["yml", "yaml"],
+  ["zsh", "sh"],
+]);
 
 /** Returns the language the extension of `path`'s file name names, or `""` when it names none. */
 const findLanguage = (path: string): string => {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
-  return dot <= 0 ? "" : (LANGUAGE_OF_EXTENSION[name.slice(dot + 1).toLowerCase()] ?? "");
+  return dot <= 0 ? "" : (LANGUAGE_OF_EXTENSION.get(name.slice(dot + 1).toLowerCase()) ?? "");
 };
 
 /** Returns a run of backticks longer than any run in `excerpt`, and at least 4. */
@@ -779,8 +788,11 @@ const readReviewBlock = (
     return undefined;
   if (new Set(comments.map((comment) => comment.id)).size !== comments.length) return undefined;
 
-  return {
-    words: openingAt === 0 ? "" : text.slice(0, openingAt - BLOCK_SEPARATOR.length),
-    review: { text: block, comments },
-  };
+  // Only a block exactly as `formatReviewContext` writes it is recognised:
+  // the same fences and languages, the same JSON, and a token that appears
+  // nowhere in the words or the comments.
+  const words = openingAt === 0 ? "" : text.slice(0, openingAt - BLOCK_SEPARATOR.length);
+  if (writeReviewBlock(token, comments) !== block || !isUniqueBoundary(block, words, token, count))
+    return undefined;
+  return { words, review: { text: block, comments } };
 };

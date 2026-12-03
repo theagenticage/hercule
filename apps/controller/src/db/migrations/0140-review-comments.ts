@@ -14,6 +14,7 @@
  *   `anchor_kind`;
  * - `external_thread_id` is set only on an `entityDiff` row with an origin;
  * - `sent_input_id` and `sent_by` are set exactly when `state` is `sent`;
+ * - `origin` is JSON when it is set;
  * - the side, the state and the line numbers hold only what the API allows.
  *
  * `review_comments_active_external` keeps one active (`open` or `included`)
@@ -23,7 +24,7 @@
  * the comments an input carried when it is cancelled.
  *
  * `session_inputs` gains `context`, the JSON list of references an input was
- * sent with, and `rendered_context`, the review block the controller wrote
+ * sent with (checked to be JSON), and `rendered_context`, the review block the controller wrote
  * from them. Existing rows keep both `NULL`: nothing is backfilled. The
  * migration only adds a table, columns and indexes, so it needs no
  * upgrade-test fixture.
@@ -47,7 +48,7 @@ export default Effect.gen(function* () {
       end_line INTEGER NOT NULL CHECK (end_line >= start_line),
       excerpt TEXT NOT NULL,
       body TEXT NOT NULL,
-      origin TEXT,
+      origin TEXT CHECK (origin IS NULL OR json_valid(origin)),
       external_thread_id TEXT,
       state TEXT NOT NULL CHECK (state IN ('open', 'included', 'sent', 'dismissed')),
       sent_input_id BLOB,
@@ -75,6 +76,9 @@ export default Effect.gen(function* () {
     WHERE sent_input_id IS NOT NULL
   `;
 
-  yield* sql`ALTER TABLE session_inputs ADD COLUMN context TEXT`;
+  yield* sql`
+    ALTER TABLE session_inputs ADD COLUMN context TEXT
+    CHECK (context IS NULL OR json_valid(context))
+  `;
   yield* sql`ALTER TABLE session_inputs ADD COLUMN rendered_context TEXT`;
 });
