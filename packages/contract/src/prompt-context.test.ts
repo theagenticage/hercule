@@ -524,6 +524,10 @@ describe("splitPromptContext on a review block", () => {
     ["trailing text", `${block}\nThanks.`],
     ["a block glued to the words", `Fix these.\n${block}`],
     ["a fence longer than the writer's", block.replace("````ts\n", "`````ts\n")],
+    [
+      "both fences of an excerpt longer than the writer's",
+      block.replace("````ts\n", "`````ts\n").replace("}\n````\n", "}\n`````\n"),
+    ],
     ["a language the path does not name", block.replace("````ts\n", "````js\n")],
     ["a path written as other JSON", block.replace('path="src/cart.ts"', 'path="src\\/cart.ts"')],
     [
@@ -534,6 +538,26 @@ describe("splitPromptContext on a review block", () => {
 
   it.each(nearMisses)("keeps the whole text as words for %s", (_name, text) => {
     expect(splitPromptContext(`Words.\n\n${text}`)).toEqual({ words: `Words.\n\n${text}` });
+  });
+
+  it.each([
+    ["a body", { ...finding, body: "b".repeat(4097) }],
+    ["an excerpt", { ...finding, path: "notes.txt", excerpt: "e".repeat(4097) }],
+  ])("keeps the whole text as words when %s is longer than a comment holds", (_name, comment) => {
+    const text = composePrompt(
+      "Words.",
+      formatReviewContext("Words.", [comment], fixedTokens("0a1b2c3d")),
+    );
+    expect(splitPromptContext(text)).toEqual({ words: text });
+  });
+
+  it.each([
+    "javascript:alert(1)",
+    "ftp://example.com/thread",
+    `https://example.com/${"x".repeat(2048)}`,
+  ])("keeps the whole text as words for the origin address %s", (url) => {
+    const text = formatReviewContext("", [{ ...quoted, url }], fixedTokens("0a1b2c3d"));
+    expect(splitPromptContext(text)).toEqual({ words: text });
   });
 
   it("keeps the whole text as words when the words before the block hold its token", () => {

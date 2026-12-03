@@ -122,6 +122,9 @@ const ReviewThreadUrl = bounded(1, MAX_REVIEW_THREAD_URL_LENGTH).check(
   }),
 );
 
+/** Checks whether a text is an address an outside review thread may have (`ReviewThreadUrl`). */
+export const isReviewThreadUrl = Schema.is(ReviewThreadUrl);
+
 /**
  * The outside review thread a comment quotes: the External Entity and its
  * External Ref, the source's id of the thread, its author and its address.

@@ -177,6 +177,26 @@ describe("hercule session context", () => {
     });
   });
 
+  it("exits with the connection code when the controller cannot be reached for the session, and prints the rest", async () => {
+    const fetch = stubFetch((request: StubRequest) => {
+      if (request.path === `/api/v1/sessions/${SESSION_ID}`) {
+        throw new TypeError("connect ECONNREFUSED");
+      }
+      return ANSWERS[request.path] ?? {};
+    });
+    const io = stubIo({
+      env: { HERCULE_TOKEN: "test-token", HERCULE_API_URL: "http://controller.test" },
+      fetch,
+    });
+
+    expect(await main(["--home", home, "session", "context", SESSION_ID], io)).toBe(3);
+
+    const out = io.stdout.join("\n");
+    expect(out).toContain("Session: could not be read:");
+    expect(out).toContain("Workspace: Not read, because the session could not be read.");
+    expect(out).toContain("Comment 2");
+  });
+
   it("has help of its own", async () => {
     const { run, io } = createCli(ANSWERS);
     expect(await run("session", "context", "--help")).toBe(0);

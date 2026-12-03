@@ -36,6 +36,11 @@
  */
 import { flattenToOneLine } from "./agent-text";
 import type { EntityFieldValue } from "./groups/external-entity";
+import {
+  isReviewThreadUrl,
+  MAX_REVIEW_COMMENT_BODY_LENGTH,
+  MAX_REVIEW_COMMENT_EXCERPT_LENGTH,
+} from "./groups/review-comment";
 import { MAX_CONTEXT_REFERENCES, MAX_REVIEW_COMMENTS_PER_INPUT } from "./groups/session";
 import { isExternalRef, isId } from "./ids";
 
@@ -735,6 +740,19 @@ const readCommentHeader = (
 };
 
 /**
+ * Checks that a comment read from a block holds only what a Review Comment
+ * may hold: a body and an excerpt of 1 to 4,096 UTF-16 code units, and an
+ * http or https address with no whitespace when it has one. A block quoting
+ * anything else was not written by `formatReviewContext`.
+ */
+const isWithinReviewCommentBounds = (comment: ReviewContextComment): boolean =>
+  comment.body.length >= 1 &&
+  comment.body.length <= MAX_REVIEW_COMMENT_BODY_LENGTH &&
+  comment.excerpt.length >= 1 &&
+  comment.excerpt.length <= MAX_REVIEW_COMMENT_EXCERPT_LENGTH &&
+  (comment.url === undefined || isReviewThreadUrl(comment.url));
+
+/**
  * Reads the review block at the end of `text`, or returns `undefined` when
  * the text does not end with exactly what `formatReviewContext` writes,
  * after a blank line or as the whole text (see `splitPromptContext`).
@@ -792,7 +810,11 @@ const readReviewBlock = (
   // the same fences and languages, the same JSON, and a token that appears
   // nowhere in the words or the comments.
   const words = openingAt === 0 ? "" : text.slice(0, openingAt - BLOCK_SEPARATOR.length);
-  if (writeReviewBlock(token, comments) !== block || !isUniqueBoundary(block, words, token, count))
+  if (
+    !comments.every(isWithinReviewCommentBounds) ||
+    writeReviewBlock(token, comments) !== block ||
+    !isUniqueBoundary(block, words, token, count)
+  )
     return undefined;
   return { words, review: { text: block, comments } };
 };

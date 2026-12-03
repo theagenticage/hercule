@@ -14,7 +14,13 @@
  * A read that is refused, or that does not apply (no workspace, no Task),
  * prints one line saying so, and the rest still prints.
  */
-import { ApiError, createClient, readErrorMessage, type HerculeClient } from "@hercule/client-core";
+import {
+  ApiError,
+  ConnectionError,
+  createClient,
+  readErrorMessage,
+  type HerculeClient,
+} from "@hercule/client-core";
 import { MAX_PAGE_LIMIT, type ReviewComment, type Session } from "@hercule/contract";
 import { coerceFieldValue } from "./commands/args";
 import { resolveTails, type Outcome } from "./commands/execute";
@@ -101,8 +107,9 @@ const readActiveComments = (client: HerculeClient, sessionId: string) =>
 /**
  * Runs `hercule session context` with the tokens after its words, and
  * prints what it read. Returns the exit code: 0 once the session was read,
- * whatever the other reads did, and the API error's code when the session
- * itself could not be read. The comments read beside it are printed either
+ * whatever the other reads did. When the session itself could not be read,
+ * it is the connection code for a controller that could not be reached, and
+ * the API error's code for any other failure. The comments read beside it are printed either
  * way, and the reads that need the session say they were not made. Fails
  * with a `UsageError` for a bad command line.
  */
@@ -158,7 +165,12 @@ export const printSessionContext = async (
       io.out(line);
     }
   }
-  return session.kind === "read" ? EXIT.ok : EXIT.api;
+  if (session.kind === "read") return EXIT.ok;
+  // As for any command: a controller that could not be reached is told apart
+  // from one that refused, so a script knows to retry.
+  return session.kind === "failed" && session.error instanceof ConnectionError
+    ? EXIT.connection
+    : EXIT.api;
 };
 
 /** Why the reads that need the session were not made. */
