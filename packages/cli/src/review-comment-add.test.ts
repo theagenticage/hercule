@@ -1,7 +1,7 @@
 /**
- * Tests `hercule review-comment add`: it quotes the lines from the checkout's
- * diff and creates the comment with them, and it creates nothing when it
- * cannot quote them.
+ * Tests `hercule review-comment add`: it quotes the lines from a checkout's
+ * diff, or from the pages of a change's files, and creates the comment with
+ * them, and it creates nothing when it cannot quote them.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ const SESSION_ID = buildId("5e55100a");
 const WORKSPACE_ID = buildId("90a4c5a1");
 const CHECKOUT_ID = buildId("c4ec0a17");
 const AT = "2026-12-03T10:00:00.000Z";
+const ENTITY_ID = buildId("e4717e1d");
 
 const PATCH = [
   "@@ -10,3 +10,4 @@",
@@ -195,7 +196,11 @@ describe("hercule review-comment add", () => {
   });
 
   it.each([
-    [["--path", "src/cart.ts", "--lines", "11"], "--checkout is required"],
+    [["--path", "src/cart.ts", "--lines", "11"], "--checkout or --entity is required"],
+    [
+      ["--checkout", "c4ec0a17", "--entity", ENTITY_ID, "--path", "src/cart.ts", "--lines", "11"],
+      "give --checkout or --entity, not both",
+    ],
     [["--checkout", "c4ec0a17", "--path", "src/cart.ts", "--lines", "12-11"], "--lines takes"],
     [
       ["--checkout", "c4ec0a17", "--path", "src/cart.ts", "--lines", "11", "--side", "both"],
@@ -252,10 +257,176 @@ describe("hercule review-comment add", () => {
     const help = io.stdout.join("\n");
     for (const flag of [
       "--checkout <id>",
+      "--entity <id>",
       "--path <path>",
       "--lines <start>[-<end>]",
       "--side <side>",
     ])
       expect(help).toContain(flag);
+  });
+});
+
+describe("hercule review-comment add --entity", () => {
+  /** One page of the change's files, as `externalEntity.readChanges` answers it. */
+  interface Page {
+    readonly base?: string;
+    readonly head: string;
+    readonly paths: ReadonlyArray<string>;
+    readonly nextCursor?: string;
+    readonly truncated?: boolean;
+    readonly patch?: string | null;
+  }
+
+  /** Returns a CLI on a stub controller that answers each read of the change's files with the next of `pages`. */
+  const createEntityCli = (pages: ReadonlyArray<Page>) => {
+    let read = 0;
+    const fetch = stubFetch((request: StubRequest) => {
+      if (request.path === `/api/v1/external-entities/${ENTITY_ID}/changes`) {
+        const page = pages[Math.min(read++, pages.length - 1)]!;
+        const patch = page.patch === undefined ? PATCH : page.patch;
+        return {
+          base: page.base ?? "a".repeat(40),
+          head: page.head,
+          additions: 2,
+          deletions: 1,
+          files: page.paths.map((path) => ({
+            path,
+            previousPath: null,
+            change: "modified",
+            additions: 2,
+            deletions: 1,
+            binary: false,
+            patch,
+            ...(patch === null ? { patchOmitted: "tooLarge" } : {}),
+          })),
+          ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+          truncated: page.truncated ?? false,
+        };
+      }
+      if (
+        request.method === "POST" &&
+        request.path === `/api/v1/sessions/${SESSION_ID}/review-comments`
+      )
+        return {
+          id: buildId("c0"),
+          sessionId: SESSION_ID,
+          ...(request.body as object),
+          state: "open",
+          createdAt: AT,
+          createdBy: "user",
+          updatedAt: AT,
+        };
+      return {};
+    });
+    const io = stubIo({
+      env: { HERCULE_TOKEN: "test-token", HERCULE_API_URL: "http://controller.test" },
+      fetch,
+      stdin: "Round the total instead.",
+    });
+    const run = (...flags: ReadonlyArray<string>) =>
+      main(
+        ["--home", home, "review-comment", "add", SESSION_ID, "--entity", ENTITY_ID, ...flags],
+        io,
+      );
+    const cursors = () =>
+      fetch.calls
+        .filter((call) => call.path.endsWith("/changes"))
+        .map((call) => call.query.get("cursor"));
+    return { run, fetch, io, cursors };
+  };
+
+  const HEAD = "b".repeat(40);
+  const NEWER_HEAD = "c".repeat(40);
+
+  it("pages the change's files until it finds the path, and anchors the comment on the change's diff", async () => {
+    const { run, fetch, cursors } = createEntityCli([
+      { head: HEAD, paths: ["src/a.ts"], nextCursor: "2" },
+      { head: HEAD, paths: ["src/cart.ts"] },
+    ]);
+
+    expect(await run("--path", "src/cart.ts", "--lines", "11-12")).toBe(0);
+
+    expect(cursors()).toEqual([null, "2"]);
+    expect(readCreated(fetch.calls)).toEqual({
+      anchor: {
+        kind: "entityDiff",
+        entityId: ENTITY_ID,
+        path: "src/cart.ts",
+        side: "new",
+        startLine: 11,
+        endLine: 12,
+        excerpt: "const delivery = deliveryCost(items);\nreturn sum + delivery;",
+      },
+      body: "Round the total instead.",
+    });
+    // The comment quotes no outside thread, and needs no session or workspace read.
+    expect(fetch.calls.some((call) => call.path.startsWith("/api/v1/workspaces"))).toBe(false);
+  });
+
+  it("reads again from the first page when the change's head moves between pages", async () => {
+    const { run, fetch, cursors } = createEntityCli([
+      { head: HEAD, paths: ["src/a.ts"], nextCursor: "2" },
+      { head: NEWER_HEAD, paths: ["src/cart.ts"] },
+      { head: NEWER_HEAD, paths: ["src/a.ts"], nextCursor: "2" },
+      { head: NEWER_HEAD, paths: ["src/cart.ts"] },
+    ]);
+
+    expect(await run("--path", "src/cart.ts", "--lines", "11")).toBe(0);
+
+    expect(cursors()).toEqual([null, "2", null, "2"]);
+    expect(readCreated(fetch.calls)?.anchor).toMatchObject({
+      excerpt: "const delivery = deliveryCost(items);",
+    });
+  });
+
+  it("reads again from the first page when the change's base moves between pages, its head the same", async () => {
+    const retargeted = "d".repeat(40);
+    const { run, cursors } = createEntityCli([
+      { head: HEAD, paths: ["src/a.ts"], nextCursor: "2" },
+      { base: retargeted, head: HEAD, paths: ["src/cart.ts"] },
+      { base: retargeted, head: HEAD, paths: ["src/a.ts"], nextCursor: "2" },
+      { base: retargeted, head: HEAD, paths: ["src/cart.ts"] },
+    ]);
+
+    expect(await run("--path", "src/cart.ts", "--lines", "11")).toBe(0);
+
+    expect(cursors()).toEqual([null, "2", null, "2"]);
+  });
+
+  it.each([
+    [
+      "a path in no page",
+      [{ head: HEAD, paths: ["src/a.ts"], truncated: true }],
+      "is not in the change's diff, as far as the source lists its files",
+    ],
+    [
+      "a file whose patch is left out",
+      [{ head: HEAD, paths: ["src/cart.ts"], patch: null }],
+      "left out (too large to send)",
+    ],
+    [
+      "a cursor that repeats",
+      [{ head: HEAD, paths: ["src/a.ts"], nextCursor: "2" }],
+      "did not stop paging its files",
+    ],
+    [
+      "a head that keeps moving",
+      [
+        { head: HEAD, paths: [], nextCursor: "2" },
+        { head: NEWER_HEAD, paths: [], nextCursor: "2" },
+        { head: HEAD, paths: [], nextCursor: "2" },
+        { head: NEWER_HEAD, paths: [], nextCursor: "2" },
+        { head: HEAD, paths: [], nextCursor: "2" },
+        { head: NEWER_HEAD, paths: [] },
+      ],
+      "moved to a new commit while its files were read, 3 times",
+    ],
+  ] as const)("creates nothing for %s, and says why", async (_name, pages, reason) => {
+    const { run, fetch, io } = createEntityCli(pages);
+
+    expect(await run("--path", "src/cart.ts", "--lines", "11")).toBe(2);
+
+    expect(readCreated(fetch.calls)).toBeUndefined();
+    expect(io.stderr.join("\n")).toContain(reason);
   });
 });

@@ -10,6 +10,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type * as HttpClient from "effect/http/HttpClient";
 import {
   PluginError,
+  SourceRateLimited,
   type AuthError,
   type EntityLookup,
   type EntityLookupContext,
@@ -19,6 +20,7 @@ import {
   type IngestConnection,
 } from "@hercule/plugin-host";
 import { readItemBlocks } from "./entity-blocks";
+import { readPullRequestFiles, readPullRequestReviewThreads } from "./entity-changes";
 import { ISSUE_KIND, PULL_REQUEST_KIND } from "./entity-kinds";
 import {
   buildFoundObservation,
@@ -187,8 +189,9 @@ export const resolveItem = (
  * Connection's rate-limit governor (`governGithubRequests`), which its ingest
  * handle and workflow actions share: a lookup may spend the share of each
  * bucket that background feeds leave free, and still waits out an empty
- * bucket or a wait GitHub asked for. A rate limit is a `PluginError` here, because a lookup has no
- * way to wait, and so is an error status from GitHub.
+ * bucket or a wait GitHub asked for. A rate limit is a `SourceRateLimited`
+ * here, because a lookup has no way to wait, so the host tells the user how
+ * long to wait instead. An error status from GitHub is a `PluginError`.
  */
 export const buildGithubEntityLookup = (
   httpClient: Layer.Layer<HttpClient.HttpClient>,
@@ -197,15 +200,16 @@ export const buildGithubEntityLookup = (
     connection: IngestConnection,
     context: EntityLookupContext,
     use: (token: string) => Effect.Effect<A, FeedError, HttpClient.HttpClient>,
-  ): Effect.Effect<A, AuthError | PluginError> =>
+  ): Effect.Effect<A, AuthError | PluginError | SourceRateLimited> =>
     readConnectionToken(context).pipe(
       Effect.flatMap((token) =>
         use(token).pipe(governGithubRequests(connection.id, token, "interactive")),
       ),
       Effect.catchTag("GithubRateLimited", (limit) =>
         Effect.fail(
-          new PluginError({
+          new SourceRateLimited({
             message: `GitHub is limiting how fast this Connection may ask. Try again in ${String(limit.retryAfterSeconds)} seconds.`,
+            retryAfterSeconds: limit.retryAfterSeconds,
           }),
         ),
       ),
@@ -220,6 +224,12 @@ export const buildGithubEntityLookup = (
       withToken(connection, context, (token) => resolveItem(token, target)),
     readBlocks: (connection, context, ref) =>
       withToken(connection, context, (token) => readItemBlocks(token, ref)),
+    changeReview: {
+      readFiles: (connection, context, ref, cursor) =>
+        withToken(connection, context, (token) => readPullRequestFiles(token, ref, cursor)),
+      readReviewThreads: (connection, context, ref) =>
+        withToken(connection, context, (token) => readPullRequestReviewThreads(token, ref)),
+    },
     refreshRefs: (connection, context, refs) =>
       withToken(connection, context, (token) =>
         Effect.map(readEntitiesByRef(token, refs), ({ observations }) => observations),

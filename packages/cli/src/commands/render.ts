@@ -68,6 +68,9 @@ import {
   type WikiPageWithRevisions,
   type Notification,
   type EntityBlocks,
+  type EntityChanges,
+  type EntityReviewThreads,
+  type ReviewThread,
   type TaskLinkedEntities,
   type NotificationAction,
   type OpenRequest,
@@ -1619,6 +1622,81 @@ const renderFileDiff = (file: FileDiff): ReadonlyArray<string> =>
     ? [`${formatChangedPath(file)}: ${describeOmittedPatch(file.patchOmitted ?? "tooLarge")}`]
     : file.patch.replace(/\n$/, "").split("\n");
 
+/**
+ * Returns a page of a change's files as `entity changes` prints it: the base
+ * and head commits and the totals of the whole change, then each file with
+ * its patch indented by two spaces, or one indented line saying why its
+ * patch is left out. The patch was written outside Hercule, and the indent
+ * keeps any of its lines from passing for a heading. A page with a next page
+ * ends with the cursor to read it; a cut list ends with a line that says so.
+ */
+const renderEntityChanges = (changes: EntityChanges): ReadonlyArray<string> => [
+  `base ${changes.base}, head ${changes.head}`,
+  `${String(changes.files.length)} ${changes.files.length === 1 ? "file" : "files"} on this page, +${String(changes.additions)} -${String(changes.deletions)} over the whole change`,
+  ...changes.files.flatMap((file) => [
+    "",
+    `${file.change}: ${formatChangedPath(file)}${file.binary ? "" : `, +${String(file.additions)} -${String(file.deletions)}`}`,
+    ...(file.patch === null
+      ? [`  ${describeOmittedPatch(file.patchOmitted ?? "tooLarge")}`]
+      : file.patch
+          .replace(/\n$/, "")
+          .split("\n")
+          .map((line) => `  ${line}`)),
+  ]),
+  ...(changes.nextCursor === undefined
+    ? []
+    : ["", `more files: read the next page with --cursor ${changes.nextCursor}`]),
+  ...(changes.truncated
+    ? ["", "the list is cut: the source stopped listing files before the change's end"]
+    : []),
+];
+
+/** The most lines of a thread's hunk `entity review-threads` prints: its end, which holds the commented line. */
+const PRINTED_HUNK_LINES = 4;
+
+/**
+ * Returns the words for the lines a review thread is about: `line 12` or
+ * `lines 10-12`, numbered as written for an outdated thread, or `the whole
+ * file` for a thread on no line.
+ */
+const describeThreadLines = (thread: ReviewThread): string => {
+  const end = thread.line ?? thread.originalLine;
+  if (end === null) return "the whole file";
+  const lines =
+    thread.startLine === null || thread.startLine === end
+      ? `line ${String(end)}`
+      : `lines ${String(thread.startLine)}-${String(end)}`;
+  return thread.line === null ? `outdated, written on ${lines}` : lines;
+};
+
+/**
+ * Returns a change's review threads as `entity review-threads` prints them:
+ * for each, a heading with whether it is open, its file, side and lines,
+ * then the end of the hunk it was written on, then its comments with their
+ * authors and times, then the first comment's address. Everything under a
+ * heading is indented: it was written outside Hercule, and the indent keeps
+ * any of its lines from passing for a heading.
+ */
+const renderEntityReviewThreads = (reply: EntityReviewThreads): ReadonlyArray<string> => [
+  ...(reply.threads.length === 0 ? ["no review threads"] : []),
+  ...reply.threads.flatMap((thread, index) => [
+    ...(index === 0 ? [] : [""]),
+    `${thread.resolved ? "resolved" : "open"}: ${formatPathForTerminal(thread.path)}, ${thread.side} side, ${describeThreadLines(thread)}`,
+    ...thread.diffHunk
+      .split("\n")
+      .slice(-PRINTED_HUNK_LINES)
+      .map((line) => `  | ${line}`),
+    ...thread.comments.flatMap((comment) => [
+      `  ${comment.author.name} at ${comment.createdAt}:`,
+      ...comment.body.split("\n").map((line) => `    ${line}`),
+    ]),
+    `  ${thread.comments[0]?.url ?? ""}`,
+  ]),
+  ...(reply.truncated
+    ? ["", "more threads exist at the source: these are the newest, open ones first"]
+    : []),
+];
+
 /** Returns the issues of a `validation` error, one indented line each, or none for another error. */
 const indentIssues = (error: ApiError): ReadonlyArray<string> =>
   (readValidationIssues(error) ?? []).map((issue) => `  ${formatIssue(issue)}`);
@@ -1711,6 +1789,9 @@ const VALUE_RENDERERS: Partial<
           })),
         );
   },
+  "externalEntity.readChanges": (value) => renderEntityChanges(value as EntityChanges),
+  "externalEntity.readReviewThreads": (value) =>
+    renderEntityReviewThreads(value as EntityReviewThreads),
   "externalEntity.readBlocks": (value) => {
     const { blocks } = value as EntityBlocks;
     return blocks.length === 0 ? ["no blocks"] : formatBlocksAsText(blocks).split("\n");

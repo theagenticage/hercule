@@ -603,6 +603,9 @@ importers:
         specifier: 4.0.7
         version: 4.0.7
     devDependencies:
+      '@hercule/client-core':
+        specifier: workspace:*
+        version: link:../../packages/client-core
       '@hercule/contract':
         specifier: workspace:*
         version: link:../../packages/contract

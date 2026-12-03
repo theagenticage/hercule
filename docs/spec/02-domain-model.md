@@ -436,6 +436,7 @@ Fields:
 
 - **Only the user creates a comment with `origin`.** A session that sends one is refused `forbidden`, so no session can pass its text off as an outside reviewer's.
 - `origin.entityId` must name a stored External Entity (`not_found`), and `origin.entityRef` must equal that entity's ref (`validation`).
+- *(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390): Slice 5a.)* **A comment that quotes an outside thread** has the thread's comments as its `body`, in the order they were written, each as `<name>: <text>` with a blank line between two, cut in the middle past 4,096 characters as an excerpt is (`formatReviewThreadBody` in `@hercule/client-core/changes`). `origin.author` is the thread's first comment's author, and `origin.url` that comment's address.
 
 All lengths are in characters (`string.length`, as `MAX_PROMPT_LENGTH` counts).
 

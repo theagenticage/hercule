@@ -6,6 +6,7 @@
 import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH } from "@hercule/contract";
 import { describe, expect, it } from "vitest";
 import { cutExcerpt, extractPatchLines, readFirstSection, splitCutExcerpt } from "./patch-lines";
+import { placeReviewComment } from "./review-placement";
 
 const PATCH = [
   "diff --git a/src/cart.ts b/src/cart.ts",
@@ -24,6 +25,40 @@ const PATCH = [
   " last",
   "\\ No newline at end of file",
 ].join("\n");
+
+/**
+ * A pull request's file as the GitHub plugin writes it: the git header lines
+ * it puts before GitHub's hunks, here for a rename, and GitHub's hunks, which
+ * end with no line feed.
+ */
+const GITHUB_PATCH = [
+  "diff --git a/src/basket.ts b/src/cart.ts",
+  "rename from src/basket.ts",
+  "rename to src/cart.ts",
+  "--- a/src/basket.ts",
+  "+++ b/src/cart.ts",
+  "@@ -1,3 +1,3 @@",
+  " export const total = (items) =>",
+  "-  items.reduce(add, 0);",
+  "+  items.reduce(add, 0) + delivery(items);",
+].join("\n");
+
+describe("a patch with the header lines the GitHub plugin writes", () => {
+  it("quotes lines of either side and places a comment on them, past the rename lines", () => {
+    expect(extractPatchLines(GITHUB_PATCH, "new", 1, 2)).toBe(
+      "export const total = (items) =>\n  items.reduce(add, 0) + delivery(items);",
+    );
+    expect(extractPatchLines(GITHUB_PATCH, "old", 2, 2)).toBe("  items.reduce(add, 0);");
+    expect(
+      placeReviewComment(GITHUB_PATCH, "new", "  items.reduce(add, 0) + delivery(items);"),
+    ).toEqual({ kind: "placed", startLine: 2, endLine: 2 });
+  });
+
+  it("quotes nothing from a rename alone, which has no hunk", () => {
+    const renameOnly = "diff --git a/a.png b/b.png\nrename from a.png\nrename to b.png";
+    expect(extractPatchLines(renameOnly, "new", 1, 1)).toBeUndefined();
+  });
+});
 
 describe("extractPatchLines", () => {
   it("reads added and context lines on the new side", () => {

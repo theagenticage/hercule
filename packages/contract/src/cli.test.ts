@@ -153,6 +153,8 @@ const COMMANDS: Record<string, string> = {
   "externalEntity.read": "entity read",
   "externalEntity.readInboxGroup": "entity group",
   "externalEntity.readBlocks": "entity blocks",
+  "externalEntity.readChanges": "entity changes",
+  "externalEntity.readReviewThreads": "entity review-threads",
   "externalEntity.listForTask": "entity linked",
   "externalEntity.takeOn": "entity take-on",
   "externalEntity.matchProject": "entity match-project",

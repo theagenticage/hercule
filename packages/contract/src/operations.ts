@@ -376,6 +376,16 @@ const TABLE = {
     method: "GET",
     path: "/api/v1/external-entities/:id/blocks",
   },
+  "externalEntity.readChanges": {
+    requires: "task.read",
+    method: "GET",
+    path: "/api/v1/external-entities/:id/changes",
+  },
+  "externalEntity.readReviewThreads": {
+    requires: "task.read",
+    method: "GET",
+    path: "/api/v1/external-entities/:id/review-threads",
+  },
   "externalEntity.takeOn": {
     requires: "task.update",
     method: "POST",

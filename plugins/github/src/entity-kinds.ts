@@ -55,6 +55,9 @@ const PULL_REQUEST: EntityKindDeclaration = {
   noun: "Pull request",
   plural: "Pull requests",
   lasting: 1,
+  // A client opens a pull request with its files and review threads, read
+  // by the lookup's `changeReview`.
+  changeReview: true,
   refPrefix: "github:pr:",
   pace: "fast",
   patience: 24,

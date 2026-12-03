@@ -111,15 +111,23 @@ const CUT_MARK = "\n…\n";
  * comment again after the file changed, so both are kept. A cut never splits
  * a character made of two code units.
  */
-export const cutExcerpt = (excerpt: string): string => {
-  if (excerpt.length <= MAX_REVIEW_COMMENT_EXCERPT_LENGTH) return excerpt;
-  const room = MAX_REVIEW_COMMENT_EXCERPT_LENGTH - CUT_MARK.length;
+export const cutExcerpt = (excerpt: string): string =>
+  cutInMiddle(excerpt, MAX_REVIEW_COMMENT_EXCERPT_LENGTH);
+
+/**
+ * Returns `text` cut in the middle to at most `maximum` UTF-16 code units,
+ * with a line holding `…` where the middle was, or `text` unchanged when it
+ * fits. A cut never splits a character made of two code units.
+ */
+export const cutInMiddle = (text: string, maximum: number): string => {
+  if (text.length <= maximum) return text;
+  const room = maximum - CUT_MARK.length;
   let headEnd = Math.ceil(room / 2);
-  let tailStart = excerpt.length - (room - headEnd);
+  let tailStart = text.length - (room - headEnd);
   // Moves each cut off the middle of a surrogate pair, to the side that keeps the text shorter.
-  if (isLowSurrogate(excerpt.charCodeAt(headEnd))) headEnd--;
-  if (isLowSurrogate(excerpt.charCodeAt(tailStart))) tailStart++;
-  return `${excerpt.slice(0, headEnd)}${CUT_MARK}${excerpt.slice(tailStart)}`;
+  if (isLowSurrogate(text.charCodeAt(headEnd))) headEnd--;
+  if (isLowSurrogate(text.charCodeAt(tailStart))) tailStart++;
+  return `${text.slice(0, headEnd)}${CUT_MARK}${text.slice(tailStart)}`;
 };
 
 /**

@@ -44,6 +44,8 @@ import {
   type EntityCard,
   type EntityCards,
   type EntityCardsQuery,
+  EntityChanges,
+  type EntityReviewThreads,
   type TaskLinkedEntities,
   type TaskLinkedEntity,
   type EntityLinkInput,
@@ -97,6 +99,8 @@ import {
   type LookupObservation,
   type RegisteredSavedQuery,
   type RegisteredSignalKind,
+  type ReadOutcome,
+  type Unreadable,
 } from "../plugins";
 import { resourceRepository } from "../resources";
 import { Settings } from "../settings";
@@ -111,6 +115,7 @@ import { announceEntityChanges } from "./announce";
 import { readFieldValues } from "./entity-fields";
 import { buildActiveEntityKind, isRestrictedPlace } from "./entity-records";
 import { buildEntityCard } from "./entity-cards";
+import { boundEntityChanges, boundReviewThreads, ReviewThreadsDraft } from "./change-review";
 import { buildPromptContextOrigin, buildPromptContextThing } from "./prompt-context";
 import { listEntityKindSources, type EntityKindSource } from "./workflow-offers";
 import { isPendingTarget } from "./pending-target";
@@ -137,9 +142,31 @@ const decodeKnownEntityBlocks = Schema.decodeUnknownEffect(
   Schema.Struct({ blocks: Schema.Array(KnownBlock).check(Schema.isMaxLength(MAX_ENTITY_BLOCKS)) }),
 );
 
-/** The message of the error `readBlocks` fails with. It names no plugin and no credential. */
+/**
+ * The message of the error `readBlocks`, `readChanges` and
+ * `readReviewThreads` fail with. It names no plugin and no credential.
+ */
 const SOURCE_UNREADABLE_MESSAGE =
   "The source could not be read right now. Try again later, or open the thing at its source.";
+
+/**
+ * Returns the error a read at the source fails with when no Connection
+ * answered: `rate-limited`, saying how long to wait, when a source asked to
+ * wait, else `source-unreadable`.
+ */
+const createUnreadableError = (outcome: Unreadable): InvalidState =>
+  outcome.retryAfterSeconds === undefined
+    ? createInvalidStateError(SOURCE_UNREADABLE_MESSAGE, { reason: "source-unreadable" })
+    : createInvalidStateError(
+        `The source asked to wait before it is read again. Try again in ${String(Math.max(1, Math.ceil(outcome.retryAfterSeconds)))} seconds.`,
+        { reason: "rate-limited" },
+      );
+
+/** Decodes the page of files a plugin read against the contract's bounds. */
+const decodeChangesDraft = Schema.decodeUnknownEffect(EntityChanges);
+
+/** Decodes the review threads a plugin read against the contract's bounds, its texts aside. */
+const decodeReviewThreadsDraft = Schema.decodeUnknownEffect(ReviewThreadsDraft);
 
 /** Builds the reply of `search` from how the search ended. */
 const buildSearchReply = (
@@ -325,6 +352,81 @@ const make = Effect.gen(function* () {
       savedQueries: catalog.savedQueries,
     };
   });
+
+  /**
+   * Reads one part of a change at its source, for `readChanges` and
+   * `readReviewThreads`: checks the grants and the entity, asks `read` with
+   * the kind's plugin, the entity's ref and the Connections that observed
+   * it, checks the plugin's draft with `decode`, and returns the reply
+   * `bound` builds from it. `what` names the part in the log. Needs the
+   * grants `task.read` and `signal.query`, the pair `readBlocks` needs.
+   * Fails with:
+   *
+   * - `NotFound` for an unknown id, a partial record or a place, as `read`
+   *   does;
+   * - `InvalidState`, reason `no-change-review`, when the entity's kind does
+   *   not declare `changeReview` or its plugin is not active;
+   * - `InvalidState` as `createUnreadableError` says when no Connection could
+   *   read the source, and reason `source-unreadable` when the plugin's
+   *   draft does not fit its schema or the reply cannot fit 4 MiB. The
+   *   cause goes to the controller's log.
+   */
+  const readChangeReview = <D, A>(
+    id: string,
+    what: string,
+    read: (
+      pluginId: string,
+      ref: string,
+      observingConnectionIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadOutcome<unknown>>,
+    decode: (draft: unknown) => Effect.Effect<D, Schema.SchemaError>,
+    bound: (draft: D) => A | undefined,
+  ): Effect.Effect<A, Unauthenticated | Forbidden | NotFound | InvalidState | SqlError> =>
+    Effect.gen(function* () {
+      yield* requireGrant("task.read");
+      yield* requireGrant("signal.query");
+      const record = yield* readTaskableEntityOrFail(id);
+      if (!record.isWorkRecord)
+        return yield* Effect.fail(createNotFoundError("no such external entity"));
+      const owner = (yield* readCatalog).kinds.get(record.kind);
+      if (owner?.declaration.changeReview !== true) {
+        return yield* Effect.fail(
+          createInvalidStateError(
+            "This thing is not a change to review, so it has no files or review threads to read. Read its blocks instead.",
+            { reason: "no-change-review" },
+          ),
+        );
+      }
+      const unreadable = createInvalidStateError(SOURCE_UNREADABLE_MESSAGE, {
+        reason: "source-unreadable",
+      });
+      const outcome = yield* read(
+        owner.pluginId,
+        record.ref,
+        yield* entities.listObservingConnectionIds(record.ref),
+      );
+      if ("unreadable" in outcome) {
+        yield* Effect.logWarning(`No Connection could read the ${what} of ${record.ref}.`);
+        return yield* Effect.fail(createUnreadableError(outcome));
+      }
+      const draft = yield* Effect.catch(decode(outcome.read), (error) =>
+        Effect.andThen(
+          // Only where the value failed (path and message), never the value itself.
+          Effect.logWarning(
+            `The plugin ${owner.pluginId} returned ${what} for ${record.ref} that do not fit the bounds: ${truncateMessage(listDecodeIssues(error).map(formatIssue).join("; "))}`,
+          ),
+          Effect.fail(unreadable),
+        ),
+      );
+      const reply = bound(draft);
+      if (reply === undefined) {
+        yield* Effect.logWarning(
+          `The ${what} of ${record.ref} do not fit 4 MiB even with every patch or thread left out.`,
+        );
+        return yield* Effect.fail(unreadable);
+      }
+      return reply;
+    });
 
   /** Returns the reporter that `prepareObservations` checks an observation against. */
   const buildReporter = (
@@ -1237,10 +1339,12 @@ const make = Effect.gen(function* () {
      * a partial record or a place, as `read` does.
      *
      * Answers no blocks when the plugin of the entity's kind is not active or
-     * offers none. Fails with `InvalidState` (reason `source-unreadable`)
-     * when no Connection could read the source, or the plugin answered
-     * blocks of a type the contract does not know. The message is the same safe
-     * sentence for every cause; the cause goes to the controller's log.
+     * offers none. Fails with `InvalidState`, reason `rate-limited`, when no
+     * Connection could read the source and one was asked to wait, and reason
+     * `source-unreadable` when no Connection could read it for another cause,
+     * or the plugin answered blocks of a type the contract does not know. The
+     * message is the same safe sentence for every other cause; the cause goes
+     * to the controller's log.
      */
     readBlocks: (
       id: string,
@@ -1266,7 +1370,7 @@ const make = Effect.gen(function* () {
         );
         if ("unreadable" in outcome) {
           yield* Effect.logWarning(`No Connection could read the blocks of ${record.ref}.`);
-          return yield* Effect.fail(unreadable);
+          return yield* Effect.fail(createUnreadableError(outcome));
         }
         return yield* Effect.catch(decodeKnownEntityBlocks({ blocks: outcome.blocks }), (error) =>
           Effect.andThen(
@@ -1278,6 +1382,48 @@ const make = Effect.gen(function* () {
           ),
         );
       }),
+
+    /**
+     * Reads, from the source, one page of the files of the change `id`
+     * names, such as a pull request, with their patches: the first page for
+     * a null `cursor`. Read when asked and never stored. See
+     * `readChangeReview` for the grants and the failures, and
+     * `boundEntityChanges` for the bounds put on the reply.
+     */
+    readChanges: (
+      id: string,
+      cursor: string | null,
+    ): Effect.Effect<
+      EntityChanges,
+      Unauthenticated | Forbidden | NotFound | InvalidState | SqlError
+    > =>
+      readChangeReview(
+        id,
+        "files",
+        (pluginId, ref, observing) => lookups.readFiles(pluginId, ref, cursor, observing),
+        decodeChangesDraft,
+        boundEntityChanges,
+      ),
+
+    /**
+     * Reads, from the source, the review threads of the change `id` names:
+     * at most 100, the open ones first. Read when asked and never stored. See
+     * `readChangeReview` for the grants and the failures, and
+     * `boundReviewThreads` for the bounds put on the reply.
+     */
+    readReviewThreads: (
+      id: string,
+    ): Effect.Effect<
+      EntityReviewThreads,
+      Unauthenticated | Forbidden | NotFound | InvalidState | SqlError
+    > =>
+      readChangeReview(
+        id,
+        "review threads",
+        (pluginId, ref, observing) => lookups.readReviewThreads(pluginId, ref, observing),
+        decodeReviewThreadsDraft,
+        boundReviewThreads,
+      ),
 
     /**
      * Returns the active Task of the entity, or makes one, and says which.

@@ -17,6 +17,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import {
   appendPromptContext,
+  EntityChanges,
+  EntityReviewThreads,
   MAX_ACTING_CONNECTIONS,
   MAX_LIVE_WORKFLOWS,
   type ExternalRef,
@@ -48,6 +50,7 @@ import {
   PluginHost,
   type BlocksOutcome,
   type DecidedResolution,
+  type ReadOutcome,
   type SearchOutcome,
 } from "../plugins";
 import { buildPluginStack, IDLE_FEEDS, IDLE_INGEST_OPEN, USER } from "../plugins/testing";
@@ -127,6 +130,17 @@ const trackerPlugin: Plugin = {
         connectionType: "acme/acme",
         feeds: IDLE_FEEDS,
         entityKinds: [TICKET_KIND, PROJECT_KIND],
+        // The ticket kind declares `changeReview`, which the host refuses
+        // without this facet. The scripted `EntityLookups` stands in for it.
+        entityLookup: {
+          recognize: () => [],
+          search: () => Effect.die("scripted by EntityLookups"),
+          resolve: () => Effect.die("scripted by EntityLookups"),
+          changeReview: {
+            readFiles: () => Effect.die("scripted by EntityLookups"),
+            readReviewThreads: () => Effect.die("scripted by EntityLookups"),
+          },
+        },
         kinds: {
           "acme.thing.done": {
             description: "Something was done.",
@@ -150,6 +164,8 @@ interface Script {
   search: () => SearchOutcome;
   recognize: (text: string) => ReadonlyArray<EntityRecognition>;
   readBlocks: () => BlocksOutcome;
+  readFiles: (cursor: string | null) => ReadOutcome<unknown>;
+  readReviewThreads: () => ReadOutcome<unknown>;
   readonly resolved: Array<EntityRecognition>;
 }
 
@@ -158,6 +174,8 @@ const buildScript = (): Script => ({
   search: () => ({ observations: [], incomplete: false, outcome: "results" }),
   recognize: () => [],
   readBlocks: () => ({ blocks: [] }),
+  readFiles: () => ({ unreadable: true }),
+  readReviewThreads: () => ({ unreadable: true }),
   resolved: [],
 });
 
@@ -168,6 +186,9 @@ const buildLookups = (script: Script): EntityLookups["Service"] => ({
     ),
   listLinkSources: () => Effect.succeed(["acme"]),
   readBlocks: () => Effect.sync(() => script.readBlocks()),
+  readFiles: (_pluginId, _ref, cursor) =>
+    Effect.sync(() => script.readFiles(cursor) as ReadOutcome<never>),
+  readReviewThreads: () => Effect.sync(() => script.readReviewThreads() as ReadOutcome<never>),
   search: () => Effect.sync(() => script.search()),
   resolve: (_pluginId, target) =>
     Effect.sync(() => {
@@ -1004,6 +1025,18 @@ describe("readBlocks", () => {
     expect(errors[2]).toEqual(errors[0]);
   });
 
+  it("fails rate-limited when the source asked to wait", async () => {
+    const error = await run((arranged) =>
+      Effect.gen(function* () {
+        arranged.script.readBlocks = () => ({ unreadable: true, retryAfterSeconds: 30 });
+        return yield* Effect.flip(arranged.service.readBlocks(yield* ARRANGE_ONE(arranged)));
+      }),
+    );
+    expect(error).toMatchObject({
+      error: { code: "invalid_state", details: { reason: "rate-limited" } },
+    });
+  });
+
   it("refuses an unknown id, a place, and a session without the grants", async () => {
     const { unknown, place, forbidden } = await run((arranged) =>
       Effect.gen(function* () {
@@ -1037,6 +1070,241 @@ describe("readBlocks", () => {
     expect(forbidden).toMatchObject({
       error: { code: "forbidden", details: { grant: "signal.read" } },
     });
+  });
+});
+
+describe("readChanges and readReviewThreads", () => {
+  const ARRANGE_ONE = ({ report, connectionId, entityId }: Arranged) =>
+    Effect.gen(function* () {
+      yield* report(connectionId, [buildObservation("1")]);
+      return yield* entityId(ticketRef("1"));
+    });
+  const BASE = "a".repeat(40);
+  const HEAD = "b".repeat(40);
+  const buildFile = (path: string, patch: string | null) => ({
+    path,
+    previousPath: null,
+    change: "modified" as const,
+    additions: 1,
+    deletions: 1,
+    binary: false,
+    patch,
+    ...(patch === null ? { patchOmitted: "tooLarge" as const } : {}),
+  });
+  const buildThread = (id: string, body = "Round this.") => ({
+    id,
+    path: "src/cart.ts",
+    side: "new" as const,
+    startLine: null,
+    line: 3,
+    originalLine: 3,
+    resolved: false,
+    outdated: false,
+    diffHunk: "@@ -1,3 +1,3 @@\n a\n-b\n+c",
+    comments: [
+      {
+        author: { name: "octocat" },
+        body,
+        createdAt: "2026-03-01T00:00:00Z",
+        url: "https://github.com/acme/shop/pull/1#discussion_r1",
+      },
+    ],
+  });
+
+  it("returns the page of files the lookup read for the cursor asked", async () => {
+    const { first, second, cursors } = await run((arranged) =>
+      Effect.gen(function* () {
+        const cursors: Array<string | null> = [];
+        arranged.script.readFiles = (cursor) => {
+          cursors.push(cursor);
+          return {
+            read: {
+              base: BASE,
+              head: HEAD,
+              additions: 2,
+              deletions: 2,
+              files: [buildFile(cursor === null ? "a.ts" : "b.ts", "@@ -1 +1 @@\n-a\n+b")],
+              ...(cursor === null ? { nextCursor: "2" } : {}),
+              truncated: false,
+            },
+          };
+        };
+        const id = yield* ARRANGE_ONE(arranged);
+        return {
+          first: yield* arranged.service.readChanges(id, null),
+          second: yield* arranged.service.readChanges(id, "2"),
+          cursors,
+        };
+      }),
+    );
+    expect(cursors).toEqual([null, "2"]);
+    // The reply is what the HTTP layer encodes with the contract's schema.
+    expect(() => Schema.encodeSync(EntityChanges)(first)).not.toThrow();
+    expect(first).toMatchObject({ base: BASE, head: HEAD, nextCursor: "2", truncated: false });
+    expect(first.files.map((file) => file.path)).toEqual(["a.ts"]);
+    expect(second.files.map((file) => file.path)).toEqual(["b.ts"]);
+    expect(second).not.toHaveProperty("nextCursor");
+  });
+
+  it("leaves out a patch over 1 MiB as tooLarge, and patches from the last file back past 4 MiB", async () => {
+    const reply = await run((arranged) =>
+      Effect.gen(function* () {
+        const big = "+".repeat(1024 * 1024 + 1);
+        const almost = "+".repeat(1000 * 1024);
+        arranged.script.readFiles = () => ({
+          read: {
+            base: BASE,
+            head: HEAD,
+            additions: 0,
+            deletions: 0,
+            files: [
+              buildFile("huge.ts", big),
+              ...["1.ts", "2.ts", "3.ts", "4.ts", "5.ts"].map((path) => buildFile(path, almost)),
+            ],
+            truncated: false,
+          },
+        });
+        return yield* arranged.service.readChanges(yield* ARRANGE_ONE(arranged), null);
+      }),
+    );
+    expect(reply.files.map((file) => file.patchOmitted ?? "kept")).toEqual([
+      "tooLarge",
+      "kept",
+      "kept",
+      "kept",
+      "kept",
+      "tooLarge",
+    ]);
+  });
+
+  it("returns the review threads the lookup read, with a long body cut", async () => {
+    const reply = await run((arranged) =>
+      Effect.gen(function* () {
+        arranged.script.readReviewThreads = () => ({
+          read: { threads: [buildThread("t1", "x".repeat(70 * 1024))], truncated: true },
+        });
+        return yield* arranged.service.readReviewThreads(yield* ARRANGE_ONE(arranged));
+      }),
+    );
+    expect(reply.truncated).toBe(true);
+    expect(reply.threads).toHaveLength(1);
+    // GitHub's time has no milliseconds; the contract sends one form of a time.
+    expect(reply.threads[0]!.comments[0]!.createdAt).toBe("2026-03-01T00:00:00.000Z");
+    expect(() => Schema.encodeSync(EntityReviewThreads)(reply)).not.toThrow();
+    const body = reply.threads[0]!.comments[0]!.body;
+    expect(body.endsWith("…")).toBe(true);
+    expect(new TextEncoder().encode(body).byteLength).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it("fails rate-limited, with the shortest wait, when the source asked to wait", async () => {
+    const error = await run((arranged) =>
+      Effect.gen(function* () {
+        arranged.script.readFiles = () => ({ unreadable: true, retryAfterSeconds: 41.2 });
+        return yield* Effect.flip(arranged.service.readChanges(yield* ARRANGE_ONE(arranged), null));
+      }),
+    );
+    expect(error).toMatchObject({
+      error: {
+        code: "invalid_state",
+        message: "The source asked to wait before it is read again. Try again in 42 seconds.",
+        details: { reason: "rate-limited" },
+      },
+    });
+  });
+
+  it("fails with one safe error when no Connection could read or a draft breaks the bounds", async () => {
+    const errors = await run((arranged) =>
+      Effect.gen(function* () {
+        const id = yield* ARRANGE_ONE(arranged);
+        const unreadable = yield* Effect.flip(arranged.service.readReviewThreads(id));
+        arranged.script.readReviewThreads = () => ({
+          read: {
+            threads: Array.from({ length: 101 }, (_, index) => buildThread(`t${index}`)),
+            truncated: false,
+          },
+        });
+        const tooMany = yield* Effect.flip(arranged.service.readReviewThreads(id));
+        arranged.script.readFiles = () => ({
+          read: {
+            base: BASE,
+            head: HEAD,
+            additions: 0,
+            deletions: 0,
+            // A patch with patchOmitted breaks the rule that only a left-out patch says why.
+            files: [{ ...buildFile("a.ts", "@@"), patchOmitted: "binary" }],
+            truncated: false,
+          },
+        });
+        const omittedWithPatch = yield* Effect.flip(arranged.service.readChanges(id, null));
+        return [unreadable, tooMany, omittedWithPatch];
+      }),
+    );
+    for (const error of errors) {
+      expect(error).toMatchObject({
+        error: { code: "invalid_state", details: { reason: "source-unreadable" } },
+      });
+    }
+  });
+
+  it("fails no-change-review for a thing whose kind is not active, before asking the source", async () => {
+    const { changes, threads, asked } = await run((arranged) =>
+      Effect.gen(function* () {
+        let asked = 0;
+        arranged.script.readFiles = () => {
+          asked++;
+          return { unreadable: true };
+        };
+        const id = yield* ARRANGE_ONE(arranged);
+        yield* withTransaction(
+          arranged.sql,
+          arranged.sql`UPDATE external_entities SET kind = 'gone/ticket'`,
+        );
+        return {
+          changes: yield* Effect.flip(arranged.service.readChanges(id, null)),
+          threads: yield* Effect.flip(arranged.service.readReviewThreads(id)),
+          asked,
+        };
+      }),
+    );
+    for (const error of [changes, threads]) {
+      expect(error).toMatchObject({
+        error: { code: "invalid_state", details: { reason: "no-change-review" } },
+      });
+    }
+    expect(asked).toBe(0);
+  });
+
+  it("refuses an unknown id, a place, and a session without the grants", async () => {
+    const { unknown, place, forbidden } = await run((arranged) =>
+      Effect.gen(function* () {
+        const id = yield* ARRANGE_ONE(arranged);
+        yield* arranged.report(arranged.connectionId, [
+          {
+            kind: "project",
+            ref: projectRef("harbour"),
+            title: "Harbour",
+            fields: { key: "HARBOUR" },
+            concerns: [],
+            sourceUpdatedAt: "2026-03-01T00:00:00.000Z",
+          },
+        ]);
+        const noGrants = { ...A_SESSION, grants: ["task.read"] } as unknown as Actor;
+        return {
+          unknown: yield* Effect.flip(
+            arranged.service.readChanges("0199e0e7-0000-7000-8000-000000000000", null),
+          ),
+          place: yield* Effect.flip(
+            arranged.service.readReviewThreads(yield* arranged.entityId(projectRef("harbour"))),
+          ),
+          forbidden: yield* Effect.flip(
+            Effect.provideService(arranged.service.readReviewThreads(id), CurrentActor, noGrants),
+          ),
+        };
+      }),
+    );
+    expect(unknown).toMatchObject({ error: { code: "not_found" } });
+    expect(place).toMatchObject({ error: { code: "not_found" } });
+    expect(forbidden).toMatchObject({ error: { code: "forbidden" } });
   });
 });
 
