@@ -59,6 +59,7 @@ import {
   BINARY,
   CONVERSATION,
   FILE_STORAGE_LINE,
+  SSH_FILE_STORAGE_LINE,
   HELD_BY_GOOGLE_LINE,
   KEYRING_LINE,
   NETWORK_ERROR_LINE,
@@ -147,7 +148,8 @@ describe("how the process is started", () => {
     GOOGLE_APPLICATION_CREDENTIALS: "/etc/google.json",
     GOOGLE_CLOUD_PROJECT: "project",
     AGY_CONFIG: "/etc/agy",
-    // The two variables `agy` is given must win over the runner's own.
+    // The variables `agy` is given must win over the runner's own.
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "0",
     AGY_CLI_DISABLE_AUTO_UPDATE: "1",
     SSH_CONNECTION: "203.0.113.5 5000 203.0.113.9 22",
   };
@@ -156,6 +158,7 @@ describe("how the process is started", () => {
     HOME: "/home/runner",
     HERCULE_RUNNER: "runner-1",
     TMPDIR: "/var/folders/runner/T",
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true",
     SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   };
@@ -184,7 +187,7 @@ describe("how the process is started", () => {
     expect(spawned.cwd).toBe(cwd);
   });
 
-  it("gives the sign-in, the version command and a session the same environment: the runner's own agy settings and credentials dropped, the two variables set, and the runner's own TMPDIR also for the process that runs tools", async () => {
+  it("gives the sign-in, the version command and a session the same environment: the runner's own agy settings and credentials dropped, the three variables set, and the runner's own TMPDIR also for the process that runs tools", async () => {
     const { home, fake } = setUp();
     const ctx = buildContext(home, BINARY, RUNNER_ENV);
     const versionEnvs: Array<Readonly<Record<string, string | undefined>>> = [];
@@ -528,6 +531,12 @@ describe("the sign that a process uses the account's own login", () => {
     const { home, fake } = setUp({
       workerLogs: { authenticate: [FILE_STORAGE_LINE, `${FILE_STORAGE_LINE}\nmore`] },
     });
+
+    expect(await openAndReadPlan(fake, home)).toBe(PLAN_LABEL);
+  });
+
+  it("passes for an agy that names SSH_CONNECTION as its reason, as one older than AGY_CLI_FORCE_FILE_TOKEN_STORAGE does", async () => {
+    const { home, fake } = setUp({ workerLogs: { authenticate: SSH_FILE_STORAGE_LINE } });
 
     expect(await openAndReadPlan(fake, home)).toBe(PLAN_LABEL);
   });

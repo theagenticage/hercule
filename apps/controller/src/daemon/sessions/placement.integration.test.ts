@@ -92,6 +92,11 @@ const WITHOUT_AUTO: HarnessDefinition = buildHarnessDefinition("without-auto", [
   },
 });
 
+/** A harness that compacts at its own threshold whatever the spec says, like Antigravity. */
+const OWN_COMPACTION: HarnessDefinition = buildHarnessDefinition("own-compaction", [], {
+  autoCompactTokenLimit: "unsupported",
+});
+
 /** What both multi-harness harnesses run: one provider's subscription, signed in on each machine. */
 const MULTI_RUN = {
   providerId: "multi/multi",
@@ -113,6 +118,7 @@ const buildPlugins = (): ReadonlyArray<Plugin> => [
     UNFORKABLE,
     UNSTRUCTURED,
     WITHOUT_AUTO,
+    OWN_COMPACTION,
   ]),
   // One provider that two harnesses run, so one account can be placed in either.
   createPluginFixture({
@@ -154,6 +160,7 @@ const FACTS: RunnerFacts = {
     "harnesses/unforkable",
     "harnesses/unstructured",
     "harnesses/without-auto",
+    "harnesses/own-compaction",
     "multi/delta",
     "multi/epsilon",
   ],
@@ -356,6 +363,76 @@ const SCHEMA = {
   required: ["verdict"],
   properties: { verdict: { type: "string", enum: ["accept", "dismiss"] } },
 };
+
+describe("placeSession with an auto-compaction token limit", () => {
+  const setTokenLimit = async (arranged: Arranged, limit: number | null): Promise<void> => {
+    const response = await send("PATCH", arranged.harness.base, "/api/v1/settings", {
+      body: { controller: { "session.autoCompactTokenLimit": limit } },
+      token: arranged.token,
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+  };
+
+  it("leaves the harness's default when the setting is unset or null", async () => {
+    await withFleet(async (arranged) => {
+      const unset = await spawnSessionOrFail(arranged, { prompt: "hello" });
+      await setTokenLimit(arranged, null);
+      const cleared = await spawnSessionOrFail(arranged, { prompt: "hello" });
+
+      for (const session of [unset, cleared]) {
+        expect(await readStoredSpec(arranged, session.id)).not.toHaveProperty("autoCompaction");
+      }
+    });
+  });
+
+  it("puts the limit on a Thread's spec and on the start frame when its harness takes one", async () => {
+    await withFleet(async (arranged) => {
+      await setTokenLimit(arranged, 200_000);
+
+      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
+
+      expect((await readStoredSpec(arranged, session.id))["autoCompaction"]).toEqual({
+        tokenLimit: 200_000,
+      });
+      const [frame] = await waitForStartFrames(arranged, session.id, 1);
+      expect(frame!.spec.autoCompaction).toEqual({ tokenLimit: 200_000 });
+    });
+  });
+
+  it("puts the limit on a session spawned from an Agent", async () => {
+    await withFleet(async (arranged) => {
+      await setTokenLimit(arranged, 500_000);
+      const agent = await createAgent(arranged, {
+        name: "compacter",
+        systemPrompt: "You work.",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/alpha"),
+        permissionProfileId: (await readProfileNamed(arranged, "worker")).id,
+        accessMode: "auto",
+      });
+
+      const session = await spawnSessionOrFail(arranged, { agentId: agent.id, prompt: "go" });
+
+      expect((await readStoredSpec(arranged, session.id))["autoCompaction"]).toEqual({
+        tokenLimit: 500_000,
+      });
+    });
+  });
+
+  it("leaves the limit off the spec of a harness that compacts at its own threshold", async () => {
+    await withFleet(async (arranged) => {
+      await setTokenLimit(arranged, 200_000);
+
+      const session = await spawnSessionOrFail(arranged, {
+        prompt: "hello",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/own-compaction"),
+      });
+
+      expect(await readStoredSpec(arranged, session.id)).not.toHaveProperty("autoCompaction");
+      const [frame] = await waitForStartFrames(arranged, session.id, 1);
+      expect(frame!.spec).not.toHaveProperty("autoCompaction");
+    });
+  });
+});
 
 describe("placeSession from an Agent", () => {
   /** Creates the agent the tests start from, with every field that has to be copied to the session. */

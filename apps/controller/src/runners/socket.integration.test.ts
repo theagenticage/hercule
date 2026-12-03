@@ -502,20 +502,20 @@ describe("the hello exchange", () => {
     });
   });
 
-  // Version 19 added the catalog models a session start carries, which a version 18 runner would
-  // drop. So versions 18 and 19 refuse each other at hello; this is the version 19 controller
-  // refusing a version 18 runner.
-  it("refuses a runner on protocol version 18 and says to upgrade it", async () => {
+  // Version 20 added a token limit to a session spec's auto-compaction, which a version 19 runner
+  // cannot decode. So versions 19 and 20 refuse each other at hello; this is the version 20
+  // controller refusing a version 19 runner.
+  it("refuses a runner on protocol version 19 and says to upgrade it", async () => {
     await withServer(async (harness) => {
       const joined = await enlist(harness);
       const wire = await dialRunnerSocket(harness.base, joined.credential);
-      wire.send(buildHello({ protocolVersion: 18 }));
+      wire.send(buildHello({ protocolVersion: 19 }));
 
       const ending = await wire.closed();
-      expect(PROTOCOL_VERSION).toBe(19);
+      expect(PROTOCOL_VERSION).toBe(20);
       expect(ending.reason).toBe(
-        "this controller uses runner protocol version 19 and the runner does not; " +
-          "upgrade the runner to a build that uses version 19",
+        "this controller uses runner protocol version 20 and the runner does not; " +
+          "upgrade the runner to a build that uses version 20",
       );
       expect(wire.frames).toEqual([]);
     });

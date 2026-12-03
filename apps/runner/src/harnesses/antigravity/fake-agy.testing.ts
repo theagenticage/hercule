@@ -44,8 +44,12 @@ export const CONVERSATION = "558eccc9-5c63-48a1-bf9f-14edaf5a58a5";
 
 const tokenPath = (home: string): string => join(home, APP_DATA_DIR, "antigravity-oauth-token");
 
-/** What a worker of a process that uses the account's own login writes in its log (a line of a real `agy`). */
+/** What a worker of a process that uses the account's own login writes in its log (a line of a real `agy` 1.5.22). */
 export const FILE_STORAGE_LINE =
+  "I1202 23:32:15.036909       1 composite_token_storage.go:207] Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set";
+
+/** The same sign from an `agy` that does not know `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` (a line of a real `agy` 1.5.15). */
+export const SSH_FILE_STORAGE_LINE =
   "I1125 16:54:06.115838      87 composite_token_storage.go:176] Using file-based token storage because SSH session detected";
 
 /** What a worker writes when it kept looking for the login in the keychain. */
@@ -276,6 +280,8 @@ export interface FakeAgyOptions {
   readonly version?: string | null;
   /** Makes `agy --version` never end. */
   readonly hangVersion?: boolean;
+  /** Runs `agy usage --json`. The default fails, as `agy usage` does with no network. */
+  readonly usage?: Run;
   /**
    * The recording the process plays. The default is `cancel`. A name also
    * decides the conversation's id (`readRecordedConversation`). Pass
@@ -420,8 +426,14 @@ export const buildFakeAgy = (home: string, options: FakeAgyOptions = {}): FakeAg
       exited: harness.exited,
     };
   };
-  const run: Run = (command) => {
+  const run: Run = (command, env) => {
     ran.push(command);
+    if (command[1] === "usage") {
+      return (
+        options.usage?.(command, env) ??
+        Effect.succeed({ code: 1, stdout: "", stderr: "Error: no network" })
+      );
+    }
     if (options.hangVersion === true) return Effect.never;
     return Effect.succeed(
       options.version === null

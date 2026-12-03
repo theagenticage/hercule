@@ -39,23 +39,41 @@ const buildLister = (initial: Answers) => {
 };
 
 describe("listing the models pi ships for a provider", () => {
-  it("returns the ids of the provider's models, and none of another provider's", async () => {
+  it("returns the provider's models with their context windows, and none of another provider's", async () => {
     const { list } = buildLister({
       get_available_models: () => ({
         success: true,
         data: {
           models: [
-            { id: "vendor/a", name: "A", provider: "openrouter", input: ["text"] },
-            { id: "vendor/b", name: "B", provider: "openrouter", input: ["text"] },
+            {
+              id: "vendor/a",
+              name: "A",
+              provider: "openrouter",
+              input: ["text"],
+              contextWindow: 1_000_000,
+            },
+            // A window pi gives as something other than a positive whole number is unknown.
+            {
+              id: "vendor/b",
+              name: "B",
+              provider: "openrouter",
+              input: ["text"],
+              contextWindow: 0,
+            },
             { id: "glm-5.3", name: "GLM", provider: "zai", input: ["text"] },
           ],
         },
       }),
     });
 
-    const ids = await Effect.runPromise(list(BINARY, createPiHome(), undefined, ENV, "openrouter"));
+    const models = await Effect.runPromise(
+      list(BINARY, createPiHome(), undefined, ENV, "openrouter"),
+    );
 
-    expect([...ids]).toEqual(["vendor/a", "vendor/b"]);
+    expect([...models]).toEqual([
+      ["vendor/a", 1_000_000],
+      ["vendor/b", undefined],
+    ]);
   });
 
   it("lists once for a home while nothing changed, and once for starts that arrive together", async () => {
@@ -75,7 +93,7 @@ describe("listing the models pi ships for a provider", () => {
     );
     await Effect.runPromise(list(BINARY, home, undefined, ENV, "openrouter"));
 
-    expect(together.map((ids) => [...ids])).toEqual([["vendor/a"], ["vendor/a"]]);
+    expect(together.map((ids) => [...ids.keys()])).toEqual([["vendor/a"], ["vendor/a"]]);
     expect(spawns).toHaveLength(1);
   });
 
@@ -110,8 +128,8 @@ describe("listing the models pi ships for a provider", () => {
     );
 
     expect(spawns).toHaveLength(3);
-    expect([...afterStoreAppeared]).toEqual(["vendor/a"]);
-    expect([...afterRefresh]).toEqual(["vendor/a", "vendor/new"]);
+    expect([...afterStoreAppeared.keys()]).toEqual(["vendor/a"]);
+    expect([...afterRefresh.keys()]).toEqual(["vendor/a", "vendor/new"]);
   });
 
   it("tells two stores of the same size apart, because the key is the content", async () => {
@@ -171,7 +189,7 @@ describe("listing the models pi ships for a provider", () => {
     const ids = await Effect.runPromise(list(BINARY, home, undefined, ENV, "openrouter"));
 
     expect(failure).toContain("pi is broken");
-    expect([...ids]).toEqual(["vendor/a"]);
+    expect([...ids.keys()]).toEqual(["vendor/a"]);
     expect(spawns).toHaveLength(2);
   });
 
@@ -183,7 +201,7 @@ describe("listing the models pi ships for a provider", () => {
     answerWith(answerShippedModels("openrouter", ["vendor/a"]));
     const ids = await Effect.runPromise(list(BINARY, home, undefined, ENV, "openrouter"));
 
-    expect([...ids]).toEqual(["vendor/a"]);
+    expect([...ids.keys()]).toEqual(["vendor/a"]);
     expect(spawns).toHaveLength(2);
   });
 });

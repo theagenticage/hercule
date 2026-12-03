@@ -1096,6 +1096,25 @@ describe("notices and warnings", () => {
       text: "Conversation was cleared",
     },
     {
+      name: "a transcript lost to a full disk",
+      message: buildSystem("session_writes_lost", {
+        error_code: "ENOSPC",
+        lost: ["transcript", "global_config"],
+        transcript_session_ids: [NATIVE],
+      }),
+      kind: "runtime.warning",
+      text: "Claude Code could not save part of the session transcript because the disk is full, so a resume may miss part of the conversation",
+    },
+    {
+      name: "settings lost to a used-up quota",
+      message: buildSystem("session_writes_lost", {
+        error_code: "EDQUOT",
+        lost: ["global_config"],
+      }),
+      kind: "runtime.warning",
+      text: "Claude Code could not save its settings because the disk quota is used up",
+    },
+    {
       name: "a model refusal with no fallback",
       message: buildSystem("model_refusal_no_fallback", { content: "The model refused" }),
       kind: "runtime.warning",

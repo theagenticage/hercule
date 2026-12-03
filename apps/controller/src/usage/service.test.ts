@@ -22,17 +22,22 @@ const READ: UsageOrigin = { source: "read" };
 const minutesFromNow = (minutes: number): string =>
   new Date(Date.parse(NOW) + minutes * 60_000).toISOString();
 
+type WindowReading = Extract<UsageReading, { kind: "window" }>;
+
 const windowReading = (
   window: "five-hour" | "weekly",
   usedPercent: number,
   takenAt: string,
-): UsageReading => ({ kind: "window", window, usedPercent, resetsAt: null, hit: false, takenAt });
+): WindowReading => ({ kind: "window", window, usedPercent, resetsAt: null, hit: false, takenAt });
 
 const fiveHour = (usedPercent: number, takenAt: string) =>
   windowReading("five-hour", usedPercent, takenAt);
 
 const weekly = (usedPercent: number, takenAt: string) =>
   windowReading("weekly", usedPercent, takenAt);
+
+/** A window that limits only `scope` of the account. */
+const scoped = (scope: string, reading: WindowReading): UsageReading => ({ ...reading, scope });
 
 const credit = (remaining: number, takenAt: string): UsageReading => ({
   kind: "credit",
@@ -245,6 +250,110 @@ describe("recording readings", () => {
       { kind: "window", window: "five-hour", usedPercent: 20, source: "session" },
       { kind: "window", window: "weekly", usedPercent: 70, source: "read" },
       { kind: "credit", remaining: 5, source: "read" },
+    ]);
+  });
+
+  it("keeps a scoped window beside the whole account's window of the same name, each on its own", async () => {
+    const stored = await run(
+      Effect.gen(function* () {
+        const accountUsage = yield* AccountUsage;
+        const id = yield* addAccount;
+        yield* accountUsage.record(
+          id,
+          [weekly(10, minutesFromNow(-10)), scoped("gemini", weekly(80, minutesFromNow(-10)))],
+          SESSION,
+        );
+        // Newer for the scoped window only: the whole account's window keeps its reading.
+        yield* accountUsage.record(
+          id,
+          [weekly(5, minutesFromNow(-20)), scoped("gemini", weekly(90, minutesFromNow(-5)))],
+          SESSION,
+        );
+        return yield* accountUsage.read(id);
+      }),
+    );
+    expect(stored).toEqual([
+      expect.objectContaining({ window: "weekly", usedPercent: 10 }),
+      expect.objectContaining({ window: "weekly", usedPercent: 90, scope: "gemini" }),
+    ]);
+    expect(stored[0]).not.toHaveProperty("scope");
+  });
+
+  it("stores one row per window and scope, however often it is reported", async () => {
+    const rows = await run(
+      Effect.gen(function* () {
+        const accountUsage = yield* AccountUsage;
+        const id = yield* addAccount;
+        for (const minutes of [-30, -20, -10]) {
+          yield* accountUsage.record(
+            id,
+            [
+              weekly(1, minutesFromNow(minutes)),
+              scoped("gemini", weekly(2, minutesFromNow(minutes))),
+            ],
+            SESSION,
+          );
+        }
+        return yield* countRows("account_usage_readings");
+      }),
+    );
+    expect(rows).toBe(2);
+  });
+
+  it("keeps only the newest of several readings of one window and scope in a report", async () => {
+    const stored = await run(
+      Effect.gen(function* () {
+        const accountUsage = yield* AccountUsage;
+        const id = yield* addAccount;
+        yield* accountUsage.record(
+          id,
+          [
+            scoped("gemini", weekly(30, minutesFromNow(-1))),
+            scoped("gemini", weekly(20, minutesFromNow(-5))),
+            scoped("claude", weekly(40, minutesFromNow(-5))),
+          ],
+          SESSION,
+        );
+        return yield* accountUsage.read(id);
+      }),
+    );
+    expect(stored).toMatchObject([
+      { scope: "claude", usedPercent: 40 },
+      { scope: "gemini", usedPercent: 30 },
+    ]);
+  });
+
+  it("sorts each window's whole-account reading first, then its scopes by name", async () => {
+    const stored = await run(
+      Effect.gen(function* () {
+        const accountUsage = yield* AccountUsage;
+        const id = yield* addAccount;
+        yield* accountUsage.record(
+          id,
+          [
+            credit(5, NOW),
+            scoped("gemini", weekly(1, NOW)),
+            scoped("claude", fiveHour(2, NOW)),
+            weekly(3, NOW),
+            scoped("claude", weekly(4, NOW)),
+            fiveHour(5, NOW),
+          ],
+          READ,
+        );
+        return yield* accountUsage.read(id);
+      }),
+    );
+    expect(
+      stored.map((reading) =>
+        reading.kind === "credit" ? "credit" : `${reading.window}/${reading.scope ?? ""}`,
+      ),
+    ).toEqual([
+      "five-hour/",
+      "five-hour/claude",
+      "weekly/",
+      "weekly/claude",
+      "weekly/gemini",
+      "credit",
     ]);
   });
 
@@ -469,6 +578,35 @@ describe("an endpoint read's whole answer", () => {
       }),
     );
     expect(readings).toMatchObject([{ kind: "window", window: "five-hour", usedPercent: 41 }]);
+  });
+
+  it("removes a scope the answer no longer gives and keeps the window of the same name it gives", async () => {
+    const { run } = setup();
+    const readings = await run(
+      Effect.gen(function* () {
+        const accountUsage = yield* AccountUsage;
+        const id = yield* addAccount;
+        yield* accountUsage.record(
+          id,
+          [
+            weekly(40, minutesFromNow(-20)),
+            scoped("gemini", weekly(20, minutesFromNow(-20))),
+            scoped("claude", weekly(30, minutesFromNow(-20))),
+          ],
+          answerAt(minutesFromNow(-20)),
+        );
+        yield* accountUsage.record(
+          id,
+          [weekly(41, minutesFromNow(-5)), scoped("claude", weekly(31, minutesFromNow(-5)))],
+          answerAt(minutesFromNow(-5)),
+        );
+        return yield* accountUsage.read(id);
+      }),
+    );
+    expect(readings).toEqual([
+      expect.objectContaining({ window: "weekly", usedPercent: 41 }),
+      expect.objectContaining({ window: "weekly", usedPercent: 31, scope: "claude" }),
+    ]);
   });
 
   it("leaves a session's readings alone, because a session reports only what changed", async () => {

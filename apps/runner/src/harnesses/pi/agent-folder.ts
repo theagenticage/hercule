@@ -18,6 +18,12 @@
  *   when the launch carries a catalog (see `setProviderModels`). The home's file
  *   is where a user, or a test, points a provider at another `baseUrl`. It may
  *   hold a literal `apiKey`, so each copy is written with mode 0600.
+ * - `settings.json`: only for a session whose spec caps its context with
+ *   `autoCompaction: { tokenLimit }`, and then only the compaction settings
+ *   that cap it (see `buildCompactionSettings`), written with mode 0600. It is
+ *   the only settings file pi reads: pi reads a workspace's
+ *   `.pi/settings.json` only in a project it trusts, and the adapter starts
+ *   pi with `--no-approve`, which trusts none.
  * - `bin`: a link to the home's `bin` folder, when the home has one. pi looks
  *   for its `fd` and `rg` tools there before it looks on PATH, and offline it
  *   never downloads them. Without the link, a runner whose working copies of
@@ -31,7 +37,7 @@
  *   the folder's mode 0700 is what keeps them private. They are removed with
  *   the folder.
  * - No `auth.json`: the account's key comes from the environment. No
- *   `settings.json`, `SYSTEM.md`, `APPEND_SYSTEM.md`, `AGENTS.md`, `CLAUDE.md`,
+ *   `SYSTEM.md`, `APPEND_SYSTEM.md`, `AGENTS.md`, `CLAUDE.md`,
  *   `keybindings.json`, `trust.json`, `prompts`, `themes`, `skills` or
  *   `extensions`: Hercule passes the model, the thinking level, the
  *   instructions and the extension on the command line, turns off pi's own
@@ -67,9 +73,46 @@ export interface ModelFiles {
   readonly modelsText: string | undefined;
   /** The home's `bin` folder, which holds the `fd` and `rg` tools pi found or fetched earlier. */
   readonly toolsFolder: string | undefined;
+  /** The text of `settings.json`, which caps the context of the session's models (see `buildCompactionSettings`). */
+  readonly settingsText: string | undefined;
 }
 
 const MODELS_FILE = "models.json";
+const SETTINGS_FILE = "settings.json";
+
+/**
+ * The tokens pi keeps free below a model's context window when no setting
+ * says otherwise: pi compacts once the context passes the window minus these.
+ */
+const DEFAULT_RESERVE_TOKENS = 16_384;
+
+/**
+ * Builds the text of pi's `settings.json` that makes pi compact a model's
+ * context once it passes `tokenLimit` tokens, for a session whose spec sets
+ * `autoCompaction: { tokenLimit }`. pi compacts once the context passes the
+ * model's window minus its `reserveTokens`, so each model whose window
+ * `contextWindows` knows gets `window - tokenLimit` as its own, keyed the way
+ * pi looks it up: `<provider>/<model id>`, even for an id with slashes in it.
+ *
+ * A model whose window is no more than `tokenLimit` plus pi's default reserve
+ * keeps that default, because pi already compacts it at or below the limit.
+ * Returns undefined when no model needs a setting, so no file is written.
+ */
+export const buildCompactionSettings = (
+  provider: string,
+  tokenLimit: number,
+  contextWindows: ReadonlyMap<string, number | undefined>,
+): string | undefined => {
+  const modelOverrides = Object.fromEntries(
+    [...contextWindows].flatMap(([id, window]) =>
+      window !== undefined && window > tokenLimit + DEFAULT_RESERVE_TOKENS
+        ? [[`${provider}/${id}`, { reserveTokens: window - tokenLimit }]]
+        : [],
+    ),
+  );
+  if (Object.keys(modelOverrides).length === 0) return undefined;
+  return `${JSON.stringify({ compaction: { modelOverrides } }, null, 2)}\n`;
+};
 const TOOLS_FOLDER = "bin";
 
 /** Returns whether `path` is a folder, or a link to one. */
@@ -93,8 +136,9 @@ const readOptionalText = (path: string): string | undefined => {
 };
 
 /**
- * Writes `files` into `directory`: `models-store.json`, `models.json` and a
- * link named `bin` to the home's tools folder, for each that the launch has.
+ * Writes `files` into `directory`: `models-store.json`, `models.json`,
+ * `settings.json` and a link named `bin` to the home's tools folder, for each
+ * that the launch has.
  * Throws when a file cannot be written.
  */
 export const writeModelFiles = (directory: string, files: ModelFiles): void => {
@@ -104,6 +148,9 @@ export const writeModelFiles = (directory: string, files: ModelFiles): void => {
   }
   if (files.modelsText !== undefined) {
     writeFileSync(join(directory, MODELS_FILE), files.modelsText, { mode: 0o600 });
+  }
+  if (files.settingsText !== undefined) {
+    writeFileSync(join(directory, SETTINGS_FILE), files.settingsText, { mode: 0o600 });
   }
 };
 
@@ -166,14 +213,19 @@ export const createAgentFolder = (recordedFolders: RecordedFolders, files: Model
  *   shipped model would replace pi's own definition of it and lose its
  *   thinking levels, compatibility settings and cost.
  *
+ * With a `tokenLimit` (a session whose spec sets `autoCompaction: {
+ * tokenLimit }`), it also builds the text of `settings.json` from the context
+ * windows of the models pi ships and of the catalog models, pi's own window
+ * winning for a model it ships (see `buildCompactionSettings`).
+ *
  * It returns them in memory and writes nothing: `createAgentFolder` and
  * `writeModelFiles` write them into the folder of each pi process.
  *
  * Fails with an `Error` when pi cannot list its models (a guess would declare
- * a shipped model), when there are models to declare and the home's file is not
- * a plain JSON object (a file with comments, say, which the copy could not
- * keep), and when a file cannot be read. The messages name the file and what
- * to do, and never quote its content.
+ * a shipped model, or leave a model's context uncapped), when there are models
+ * to declare and the home's file is not a plain JSON object (a file with
+ * comments, say, which the copy could not keep), and when a file cannot be
+ * read. The messages name the file and what to do, and never quote its content.
  */
 export const makeModelFilesBuilder = (spawn: PiSpawn) => {
   const listNativeModels = makeNativeModelLister(spawn);
@@ -181,6 +233,7 @@ export const makeModelFilesBuilder = (spawn: PiSpawn) => {
     binary: string,
     ctx: Pick<HarnessRunnerContext, "home" | "modelArgument" | "catalogModels">,
     env: Readonly<Record<string, string | undefined>>,
+    tokenLimit: number | undefined,
   ): Effect.Effect<ModelFiles, Error> =>
     Effect.gen(function* () {
       const toError = (error: unknown): Error =>
@@ -195,22 +248,25 @@ export const makeModelFilesBuilder = (spawn: PiSpawn) => {
         }),
         catch: toError,
       });
-      let modelsText = homeText;
       const declarations = ctx.catalogModels;
+      if (declarations === undefined && tokenLimit === undefined) {
+        return { store, modelsText: homeText, toolsFolder, settingsText: undefined };
+      }
+      const provider = yield* Effect.try({
+        try: () => readPiProvider(ctx.modelArgument),
+        catch: toError,
+      });
+      const native = yield* listNativeModels(binary, ctx.home, store, env, provider).pipe(
+        Effect.mapError(
+          (message) =>
+            new Error(
+              `pi could not list the models it ships for ${provider}, so Hercule cannot tell which models to declare to it or how far to let their context grow: ${message}`,
+            ),
+        ),
+      );
+      let modelsText = homeText;
       if (declarations !== undefined) {
-        const provider = yield* Effect.try({
-          try: () => readPiProvider(ctx.modelArgument),
-          catch: toError,
-        });
-        const nativeIds = yield* listNativeModels(binary, ctx.home, store, env, provider).pipe(
-          Effect.mapError(
-            (message) =>
-              new Error(
-                `pi could not list the models it ships for ${provider}, so Hercule cannot tell which models to declare to it: ${message}`,
-              ),
-          ),
-        );
-        const update = setProviderModels(homeText, provider, declarations, nativeIds);
+        const update = setProviderModels(homeText, provider, declarations, new Set(native.keys()));
         if (update._tag === "unreadable") {
           return yield* Effect.fail(
             new Error(
@@ -220,6 +276,17 @@ export const makeModelFilesBuilder = (spawn: PiSpawn) => {
         }
         if (update._tag === "write") modelsText = update.text;
       }
-      return { store, modelsText, toolsFolder };
+      const settingsText =
+        tokenLimit === undefined
+          ? undefined
+          : buildCompactionSettings(
+              provider,
+              tokenLimit,
+              new Map([
+                ...(declarations ?? []).map((model) => [model.slug, model.contextWindow] as const),
+                ...native,
+              ]),
+            );
+      return { store, modelsText, toolsFolder, settingsText };
     });
 };

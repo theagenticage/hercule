@@ -848,7 +848,9 @@ const buildArgv = (
     "--no-prompt-templates",
     "--no-themes",
     // Hercule handles approvals through the extension below. pi's own prompt
-    // would appear on the JSON channel, where no person is reading it.
+    // would appear on the JSON channel, where no person is reading it. It also
+    // leaves the workspace untrusted, so pi never reads its `.pi/settings.json`
+    // over the agent folder's (see `agent-folder.ts`).
     "--no-approve",
     "--offline",
     "-e",
@@ -1879,7 +1881,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
       // The scratch directory is pi's agent directory for this call: the
       // account's model files are written into it, with the models the request
       // carries declared (see `makeModelFilesBuilder`).
-      buildModelFiles(ctx.binary, ctx, buildEnv(ctx)).pipe(
+      buildModelFiles(ctx.binary, ctx, buildEnv(ctx), undefined).pipe(
         Effect.mapError(describeError),
         Effect.andThen((files) =>
           Effect.try({
@@ -2106,8 +2108,13 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           catch: buildPrepareFailure,
         });
         // Computed once, before any folder exists. The session's own pi and
-        // each subagent's get these files written into a folder of their own.
-        const modelFiles = yield* buildModelFiles(binary, ctx, buildEnv(ctx)).pipe(
+        // each subagent's get these files written into a folder of their own,
+        // so a token limit caps a subagent's context too. Unlike
+        // `autoCompaction: false`, which only the rotated session needs, a
+        // limit is about how large any of the session's contexts may grow.
+        const tokenLimit =
+          typeof spec.autoCompaction === "object" ? spec.autoCompaction.tokenLimit : undefined;
+        const modelFiles = yield* buildModelFiles(binary, ctx, buildEnv(ctx), tokenLimit).pipe(
           Effect.mapError(buildPrepareFailure),
         );
         const child = yield* Effect.try({

@@ -678,6 +678,22 @@ describe("what the controller sends for a session", () => {
     ).toBe("Failure");
   });
 
+  it("turns auto-compaction off, or sets the token limit it compacts at", () => {
+    expect(decode(SessionSpec, { ...spec, autoCompaction: false })._tag).toBe("Success");
+    for (const tokenLimit of [100_000, 1_000_000]) {
+      expect(decode(SessionSpec, { ...spec, autoCompaction: { tokenLimit } })._tag).toBe("Success");
+    }
+    for (const autoCompaction of [
+      true,
+      { tokenLimit: 99_999 },
+      { tokenLimit: 1_000_001 },
+      { tokenLimit: 150_000.5 },
+      {},
+    ]) {
+      expect(decode(SessionSpec, { ...spec, autoCompaction })._tag).toBe("Failure");
+    }
+  });
+
   it("requires both timeouts on the spec, so a runner never has to pick one", () => {
     // The runner reads its two time limits from here and has no default of its
     // own, so a spec missing either one is a controller bug the schema rejects.

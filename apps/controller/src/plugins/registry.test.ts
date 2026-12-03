@@ -54,6 +54,7 @@ const SHIPPED = [
         disallowedTools: "native",
         structuredOutput: "supported",
         textGeneration: "supported",
+        autoCompactTokenLimit: "native",
       },
       runs: [
         {
@@ -94,6 +95,7 @@ const SHIPPED = [
         disallowedTools: "unsupported",
         structuredOutput: "supported",
         textGeneration: "supported",
+        autoCompactTokenLimit: "native",
       },
       runs: [
         {
@@ -129,6 +131,7 @@ const SHIPPED = [
         disallowedTools: "native",
         structuredOutput: "supported",
         textGeneration: "supported",
+        autoCompactTokenLimit: "native",
       },
       runs: [
         {
@@ -231,6 +234,7 @@ const SHIPPED = [
         disallowedTools: "unsupported",
         structuredOutput: "unsupported",
         textGeneration: "unsupported",
+        autoCompactTokenLimit: "unsupported",
       },
       runs: [
         {
@@ -488,6 +492,7 @@ const SHIPPED_PROVIDERS = [
           description:
             "Uses your Google plan through Antigravity. You sign in to Antigravity once on each machine that runs it.",
           setup: [{ kind: "harness-login", method: "sign-in" }],
+          usage: { readBy: "harness", harnessId: "antigravity/antigravity" },
           harnesses: ["antigravity/antigravity"],
         },
       ],

@@ -122,6 +122,30 @@ describe("a sign-in while sessions and probes run", () => {
     expect(readLoginFailure(refused)).toContain("a check of this account");
   });
 
+  it("is refused while a probe reads the account's usage", async () => {
+    const home = createSignedInHome();
+    const fake = buildFakeAgy(home, { usage: () => Effect.never });
+    const adapter = makeAntigravityAdapter(fake);
+    const logins = makeLogins(buildLoginMachine(0).spawn);
+    const ctx = buildContext(home, BINARY);
+
+    const refused = await run(
+      Effect.gen(function* () {
+        const probing = yield* Effect.forkChild(adapter.probe(ctx, { readUsage: true }));
+        yield* Effect.promise(() =>
+          waitUntil("the probe ran agy usage", () =>
+            fake.ran.some((command) => command[1] === "usage"),
+          ),
+        );
+        const answer = yield* logins.start(REQUEST, ACCOUNT, adapter, ctx, "sign-in");
+        yield* Fiber.interrupt(probing);
+        return answer;
+      }),
+    );
+
+    expect(readLoginFailure(refused)).toContain("a check of this account");
+  });
+
   it("does not touch another account's home", async () => {
     const running = createSignedInHome();
     const other = createSignedInHome("bo@example.com");

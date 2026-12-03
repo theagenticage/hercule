@@ -132,6 +132,13 @@
  * Later only. After the upgrade the same signal is on To do, reads back, and
  * resolves with `signal done`, and the table is gone.
  *
+ * Migration 138 rebuilds `account_usage_readings` so a usage window can be
+ * scoped to part of an account. When the edge database has the table and has
+ * not run it yet, the fixture writes the OpenAI account's five-hour and weekly
+ * windows as a session reported them. After the upgrade the account reads with
+ * the same two windows, in order and with no scope. Its Codex stand-in never
+ * answers, so nothing reports over them.
+ *
  * Migration 136 gives a Task a lead Thread: the oldest Thread on it, archived
  * and Done ones included, or none. The edge binary has no way to start a
  * Thread without a signed-in harness, so the fixture writes two Tasks into its
@@ -396,6 +403,32 @@ const THREAD_TASKS_MIGRATION = 111;
  * Thread of each Task.
  */
 const TASK_LEADS_MIGRATION = 136;
+
+/** The migration that adds `account_usage_readings`. */
+const ACCOUNT_USAGE_MIGRATION = 97;
+
+/** The migration that rebuilds `account_usage_readings` with a scope in each reading's key. */
+const ACCOUNT_USAGE_SCOPE_MIGRATION = 138;
+
+/** The usage windows the fixture stores for the OpenAI account, as a session reported them. */
+const SEEDED_USAGE_WINDOWS = [
+  {
+    kind: "window",
+    window: "five-hour",
+    usedPercent: 42,
+    resetsAt: "2026-06-01T15:00:00.000Z",
+    hit: false,
+    takenAt: "2026-06-01T10:00:00.000Z",
+  },
+  {
+    kind: "window",
+    window: "weekly",
+    usedPercent: 100,
+    resetsAt: null,
+    hit: true,
+    takenAt: "2026-06-01T10:00:00.000Z",
+  },
+] as const;
 
 /** The Tasks of the lead fixture, and the sessions on them. */
 const LEAD_TASKS = {
@@ -1944,6 +1977,36 @@ function persistOpenPullRequestRows(home: string): boolean {
   }
 }
 
+/**
+ * Writes `SEEDED_USAGE_WINDOWS` for the account into the database the edge
+ * binary created, when that database has `account_usage_readings` but not the
+ * scope migration. Returns whether it wrote them. The rows go straight into
+ * the database because only a running session or an active read stores usage,
+ * and both need a signed-in harness.
+ */
+function persistAccountUsageReadings(home: string, providerAccountId: string): boolean {
+  const version = readMigrationVersion(home);
+  if (version < ACCOUNT_USAGE_MIGRATION || version >= ACCOUNT_USAGE_SCOPE_MIGRATION) return false;
+  const database = new Database(join(home, "data", "hercule.db"));
+  try {
+    const insert = database.query(
+      `INSERT INTO account_usage_readings (provider_account_id, reading, source, taken_at, value)
+       VALUES (?, ?, 'session', ?, ?)`,
+    );
+    for (const reading of SEEDED_USAGE_WINDOWS) {
+      insert.run(
+        uuidBlob(providerAccountId),
+        reading.window,
+        reading.takenAt,
+        JSON.stringify(reading),
+      );
+    }
+    return true;
+  } finally {
+    database.close();
+  }
+}
+
 /** What `persistTaskLeadRows` leaves for the checks after the upgrade. */
 interface SeededTaskLeadRows {
   /** The id of the older of the two Threads on `LEAD_TASKS.withThreads`. */
@@ -3118,6 +3181,7 @@ describe("upgrading from the previous edge release", () => {
         withoutLedger: piAccount.id,
       });
       const workspaceLeasesSeeded = persistWorkspaceLeases(home);
+      const accountUsageSeeded = persistAccountUsageReadings(home, codexAccount.id);
       const mcpServerRowsSeeded = persistMcpServerRows(home, {
         projectId: project.id,
         threadId: codexSessionId,
@@ -3480,6 +3544,19 @@ describe("upgrading from the previous edge release", () => {
           snapshot.harnessId,
         ]),
       ).toEqual(expect.arrayContaining([[SEEDED_RUNNER_ID, "codex/codex"]]));
+      if (accountUsageSeeded) {
+        // Migration 138 copied both windows as readings of the whole account.
+        const usage = expectJson<{ usage: ReadonlyArray<Record<string, unknown>> }>(
+          await runCli(["provider-account", "read", codexAccount.id, "--json"], upgraded),
+        ).usage;
+        expect(usage).toEqual(
+          SEEDED_USAGE_WINDOWS.map((reading) => ({ ...reading, source: "session" })),
+        );
+      } else {
+        console.log(
+          `Skipping the account usage fixture: the edge database has no usage table, or already ran migration ${String(ACCOUNT_USAGE_SCOPE_MIGRATION)}.`,
+        );
+      }
       const readAccount = expectJson<ListedAccount>(
         await runCli(["provider-account", "read", claudeAccount.id, "--json"], upgraded),
       );

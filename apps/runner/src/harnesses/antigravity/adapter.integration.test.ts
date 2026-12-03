@@ -48,10 +48,12 @@ import { buildLoginCommand, openSignedInAgy, readAgyVersion, type AgySpawn } fro
 import { buildContext } from "./fake-agy.testing";
 import { APP_DATA_DIR, deleteSessionFiles } from "./harness-home";
 import { makeProbe } from "./probe";
+import { readAgyUsage } from "./usage";
 
 const pinnedBinary = findAgyTestBinary();
 
-const FILE_STORAGE_LINE = "Using file-based token storage because SSH session detected";
+const FILE_STORAGE_LINE =
+  "Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set";
 const UPDATE_LINE = "Spawned background update process";
 
 /** How long each arm of the update test waits for the updater to start. */
@@ -219,7 +221,9 @@ const readLogFolder = (command: ReadonlyArray<string>): string =>
   dirname(command[command.indexOf("--log-file") + 1]!);
 
 const probeAccount = (account: Account): Promise<ProbeResult> =>
-  Effect.runPromise(makeProbe({ spawn: spawnAgy, run: runProcess })(account.ctx, binary));
+  Effect.runPromise(
+    makeProbe({ spawn: spawnAgy, run: runProcess })(account.ctx, binary, { readUsage: false }),
+  );
 
 /** Returns the text of every regular file below `folder` that is small enough to be a log. */
 const readFilesBelow = (folder: string): ReadonlyArray<string> =>
@@ -301,12 +305,26 @@ describe.skipIf(pinnedBinary === undefined)("a real agy with a made-up login", (
     expect(listTree(account.ctx.home)).toEqual([]);
   }, 30_000);
 
+  it("reads no usage with no network, and leaves the Harness Home and HOME as they were", async () => {
+    const account = makeAccount();
+    writeUnexpiredToken(account.ctx.home);
+    const homeBefore = listTree(account.ctx.home);
+    const tokenBefore = hashFile(tokenPath(account.ctx.home));
+
+    const usage = await Effect.runPromise(readAgyUsage(runProcess, account.ctx, binary));
+
+    expect(usage).toBeNull();
+    expect(listTree(account.ctx.home)).toEqual(homeBefore);
+    expect(hashFile(tokenPath(account.ctx.home))).toBe(tokenBefore);
+    expect(listTree(account.userHome)).toEqual([]);
+  }, 30_000);
+
   it("probes a home with no token file as unauthenticated and starts no session process", async () => {
     const account = makeAccount();
     const { spawn, spawned } = buildRecordingSpawn();
 
     const probed = await Effect.runPromise(
-      makeProbe({ spawn, run: runProcess })(account.ctx, binary),
+      makeProbe({ spawn, run: runProcess })(account.ctx, binary, { readUsage: false }),
     );
 
     expect(probed.auth.status).toBe("unauthenticated");
@@ -426,14 +444,15 @@ describe.skipIf(pinnedBinary === undefined)("a real agy with a made-up login", (
     for (const log of logs) expect(log).toContain(FILE_STORAGE_LINE);
   }, 30_000);
 
-  // Skipped on macOS: without the variable `agy` there reads the machine's
+  // Skipped on macOS: without the variables `agy` there reads the machine's
   // real keychain, which this test must never touch.
   it.skipIf(process.platform === "darwin")(
-    "refuses an agy that does not honour the variable that keeps the login in the Harness Home",
+    "refuses an agy that does not honour the variables that keep the login in the Harness Home",
     async () => {
       const account = makeAccount();
       writeUnexpiredToken(account.ctx.home);
       const { spawn } = buildRecordingSpawn((env) => {
+        delete env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"];
         delete env["SSH_CONNECTION"];
       });
 

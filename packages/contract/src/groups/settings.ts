@@ -22,7 +22,7 @@ import { PluginId } from "@hercule/plugin-host";
 import { Schema } from "effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
-import { AccessMode, MAX_FACT_LENGTH } from "@hercule/protocol";
+import { AccessMode, AutoCompactTokenLimit, MAX_FACT_LENGTH } from "@hercule/protocol";
 import { closedStruct, optional } from "../closed";
 import { Forbidden, Internal, Unauthenticated, Validation } from "../errors";
 import { Id, Timestamp } from "../ids";
@@ -165,6 +165,13 @@ export const SETTING_VALUES = {
      * its runner stops it, to be resumed at the next message.
      */
     "session.idleUnloadMinutes": PositiveMinutes,
+    /**
+     * The context size, in tokens, at which a session's harness compacts its
+     * context, so it caps the context of every session that compacts. From
+     * 100,000 to 1,000,000, which are Claude Code's bounds. `null` or unset
+     * leaves each harness at its own default.
+     */
+    "session.autoCompactTokenLimit": Schema.NullOr(AutoCompactTokenLimit),
     /**
      * How long a session that cannot be resumed keeps its ephemeral workspace
      * after it exits, in hours. Applies to sessions that exit after a change.

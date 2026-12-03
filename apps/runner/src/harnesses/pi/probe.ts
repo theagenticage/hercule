@@ -54,7 +54,12 @@ interface PiModel {
   readonly input?: unknown;
   /** The model's thinking levels; a level the model does not support maps to `null`. */
   readonly thinkingLevelMap?: Readonly<Record<string, string | null>>;
+  /** The most tokens the model reads in one request. */
+  readonly contextWindow?: unknown;
 }
+
+/** A model of pi's catalog that has the id and the name a listing needs. */
+export type ListedPiModel = PiModel & { readonly id: string; readonly name: string };
 
 /**
  * Returns a failed command's error text: its stderr, else its stdout, else a
@@ -124,30 +129,18 @@ const buildThinkingOption = (model: PiModel): ReadonlyArray<ModelOption> => {
  */
 const PI_MAX_IMAGE_BYTES = 3_538_944;
 
-const buildCatalog = (
-  models: ReadonlyArray<PiModel>,
-  provider: string,
-): ReadonlyArray<ModelDescriptor> =>
-  models
-    .filter(
-      (model) =>
-        model.provider === provider &&
-        typeof model.id === "string" &&
-        model.id !== "" &&
-        typeof model.name === "string" &&
-        model.name !== "",
-    )
-    .map((model) => ({
-      slug: truncateFact(model.id as string),
-      name: truncateFact(model.name as string),
-      // A catalog entry with no input list is read as text only, so a missing
-      // list never lets images through.
-      imageInput:
-        Array.isArray(model.input) && model.input.includes("image")
-          ? { maxBytes: PI_MAX_IMAGE_BYTES }
-          : null,
-      options: buildThinkingOption(model),
-    }));
+const buildCatalog = (models: ReadonlyArray<ListedPiModel>): ReadonlyArray<ModelDescriptor> =>
+  models.map((model) => ({
+    slug: truncateFact(model.id),
+    name: truncateFact(model.name),
+    // A catalog entry with no input list is read as text only, so a missing
+    // list never lets images through.
+    imageInput:
+      Array.isArray(model.input) && model.input.includes("image")
+        ? { maxBytes: PI_MAX_IMAGE_BYTES }
+        : null,
+    options: buildThinkingOption(model),
+  }));
 
 /**
  * The environment variables the model store refresh keeps. `pi update
@@ -305,8 +298,7 @@ const removeScratchDirectory = (scratch: string): void =>
  * includes the models a session declared in the home's `models.json`. If it
  * did, a declared model would count as one pi ships, and the adapter would
  * never again update that model's declaration. The key comes from the
- * environment, not from the agent directory. The adapter also calls this to
- * find the models pi ships (`makeNativeModelLister`).
+ * environment, not from the agent directory.
  */
 export const fetchCatalog = (
   spawn: PiSpawn,
@@ -315,6 +307,21 @@ export const fetchCatalog = (
   env: Readonly<Record<string, string | undefined>>,
   provider: string,
 ): Effect.Effect<ReadonlyArray<ModelDescriptor>, string> =>
+  fetchPiModels(spawn, binary, store, env, provider).pipe(Effect.map(buildCatalog));
+
+/**
+ * Lists the models of `provider` as pi's own catalog has them, the way
+ * `fetchCatalog` reads them, and leaves out a model with no id or no name.
+ * The adapter also calls this to find the models pi ships and their context
+ * windows (`makeNativeModelLister`).
+ */
+export const fetchPiModels = (
+  spawn: PiSpawn,
+  binary: string,
+  store: Buffer | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+  provider: string,
+): Effect.Effect<ReadonlyArray<ListedPiModel>, string> =>
   Effect.acquireUseRelease(
     Effect.try({
       try: () => {
@@ -361,7 +368,14 @@ export const fetchCatalog = (
           const models = (
             answer["data"] as { readonly models?: ReadonlyArray<PiModel> } | undefined
           )?.models;
-          return buildCatalog(models ?? [], provider);
+          return (models ?? []).filter(
+            (model): model is ListedPiModel =>
+              model.provider === provider &&
+              typeof model.id === "string" &&
+              model.id !== "" &&
+              typeof model.name === "string" &&
+              model.name !== "",
+          );
         }),
       );
     },

@@ -1203,6 +1203,11 @@ const buildSessionOptions = (
       // turns off only the automatic compaction. `DISABLE_COMPACT` would also
       // turn off `/compact`, which the user can still send as a message.
       ...(spec.autoCompaction === false ? { DISABLE_AUTO_COMPACT: "1" } : {}),
+      // A token limit becomes the window the CLI compacts against, written
+      // in full: the CLI reads the variable as a plain token count.
+      ...(typeof spec.autoCompaction === "object"
+        ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(spec.autoCompaction.tokenLimit) }
+        : {}),
     },
     plugins: buildPlugins(ctx),
   };

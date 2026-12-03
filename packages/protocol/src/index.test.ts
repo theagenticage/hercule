@@ -527,8 +527,8 @@ const controllerMessages: ReadonlyArray<ControllerMessage> = [
 ];
 
 describe("the protocol version", () => {
-  it("is 19, the version that added the catalog models of a session start", () => {
-    expect(PROTOCOL_VERSION).toBe(19);
+  it("is 20, the version that added an auto-compaction token limit and scoped usage windows", () => {
+    expect(PROTOCOL_VERSION).toBe(20);
   });
 });
 
@@ -665,6 +665,7 @@ describe("the runner-to-controller catalogue", () => {
     ["a percentage that is not finite", { ...usageWindow, usedPercent: Number.NaN }],
     ["a window with another name", { ...usageWindow, window: "daily" }],
     ["a reset time that is not a timestamp", { ...usageWindow, resetsAt: "tomorrow" }],
+    ["an empty scope", { ...usageWindow, scope: "" }],
     ["a negative credit", { ...usageCredit, remaining: -1 }],
     ["a credit limit of zero", { ...usageCredit, limit: 0 }],
   ])("refuses a usage report with %s", (_name, reading) => {
@@ -672,6 +673,15 @@ describe("the runner-to-controller catalogue", () => {
       decodeFromRunner({ _tag: "accountUsageReported", sessionId: SESSION_ID, readings: [reading] })
         ._tag,
     ).toBe("Failure");
+  });
+
+  it("carries a window that limits only one scope of the account", () => {
+    const report = {
+      _tag: "accountUsageReported",
+      sessionId: SESSION_ID,
+      readings: [usageWindow, { ...usageWindow, scope: "gemini", hit: true }],
+    };
+    expect(Schema.decodeUnknownSync(RunnerToController)(report)).toEqual(report);
   });
 
   it("refuses a usage report with no readings", () => {

@@ -65,7 +65,8 @@ export type AccountUsageSource = Schema.Schema.Type<typeof AccountUsageSource>;
 
 /**
  * One reading of a Provider Account's usage: a usage window or the credit
- * left, each as the wire carries it plus the `source` it was stored from.
+ * left, each as the wire carries it plus the `source` it was stored from. A
+ * window's optional `scope` comes from the wire too.
  * Built from the protocol shapes so the public shape cannot drift from them.
  */
 export const AccountUsageReading = Schema.Union([
@@ -142,9 +143,11 @@ export const ProviderAccount = Schema.Struct({
   expiresAt: Schema.NullOr(Timestamp),
   /**
    * The account's Account Usage as last reported: one reading per usage
-   * window, then the credit left. Sorted five-hour, weekly, monthly, then the
-   * credit; an account holds at most one credit reading. Empty when nothing
-   * has been reported. It is never an estimate.
+   * window and scope, then the credit left. A window with no `scope` covers
+   * the whole account; a scoped one limits only that part of it, such as one
+   * model family. Sorted five-hour, weekly, monthly, then the credit; an
+   * account holds at most one credit reading. Empty when nothing has been
+   * reported. It is never an estimate.
    */
   usage: Schema.Array(AccountUsageReading),
   /**

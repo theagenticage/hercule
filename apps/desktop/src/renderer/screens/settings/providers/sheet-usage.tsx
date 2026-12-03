@@ -22,7 +22,7 @@ export function SheetUsage({ usage }: { readonly usage: AccountUsageGauge }): JS
             </span>
           </div>
         ) : (
-          <div key={line.label} className={`pa-use-row is-${line.tone}`}>
+          <div key={line.key} className={`pa-use-row is-${line.tone}`}>
             <span>{line.label}</span>
             <span className="pa-use-bar" aria-hidden="true">
               <i style={{ width: `${String(line.fillPercent)}%` }} />

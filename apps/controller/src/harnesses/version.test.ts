@@ -80,15 +80,14 @@ describe("computeHarnessVersionVerdict", () => {
   });
 
   // pi has changed its RPC mode between releases, so a release newer than the
-  // one anyone tested is flagged, but a release the tests ran on is ok.
-  it("holds pi to the oldest release this build supports, with a newer one it was tested on", () => {
-    expect(PI_VERSION).toBe("1.3.0");
-    expect(PI_TESTED_VERSION).toBe("1.6.0");
-    // pi 0.87 and older exit at start on the flags that load pi's MCP.
-    expect(computeHarnessVersionVerdict("pi/pi", "0.87.1")).toBe("below-floor");
-    expect(computeHarnessVersionVerdict("pi/pi", "1.3.0")).toBe("ok");
-    expect(computeHarnessVersionVerdict("pi/pi", "1.6.0")).toBe("ok");
-    expect(computeHarnessVersionVerdict("pi/pi", "1.6.1")).toBe("above-tested-max");
+  // one anyone tested is flagged.
+  it("holds pi to the oldest release this build supports, and flags one newer than it was tested on", () => {
+    expect(PI_VERSION).toBe("1.7.0");
+    expect(PI_TESTED_VERSION).toBe("1.7.0");
+    // pi 1.6 and older compact with the wrong token limit (pi issue #9512).
+    expect(computeHarnessVersionVerdict("pi/pi", "1.6.0")).toBe("below-floor");
+    expect(computeHarnessVersionVerdict("pi/pi", "1.7.0")).toBe("ok");
+    expect(computeHarnessVersionVerdict("pi/pi", "1.7.1")).toBe("above-tested-max");
   });
 
   it("holds Codex to the release this build's types were generated from, floor and tested maximum alike", () => {

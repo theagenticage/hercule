@@ -23,6 +23,7 @@ export { dedupKeyRepository, type DedupOperation } from "./dedup-keys";
 export { findAttachmentRefusal } from "./attachment-refusal";
 export { inputRepository, type LostWakeUp, type StoredInput } from "./inputs";
 export {
+  buildAutoCompaction,
   buildContinuingSpec,
   buildConversationTimeouts,
   buildStepSessionTimeouts,

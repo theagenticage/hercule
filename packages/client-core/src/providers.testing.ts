@@ -91,6 +91,7 @@ const DECLARED: Harness["declared"] = {
   disallowedTools: "native",
   structuredOutput: "supported",
   textGeneration: "supported",
+  autoCompactTokenLimit: "native",
 };
 
 /** The providers of the shipped plugins, as `provider.query` lists them. */

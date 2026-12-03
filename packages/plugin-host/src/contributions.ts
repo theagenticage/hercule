@@ -32,6 +32,12 @@ export const DeclaredCapabilities = Schema.Struct({
    * controller never offers or picks a model in it for `textGeneration.model`.
    */
   textGeneration: Schema.Literals(["supported", "unsupported"]),
+  /**
+   * Whether the harness compacts at the token limit a session's spec sets in
+   * `autoCompaction: { tokenLimit }`. `unsupported` means it compacts at its
+   * own threshold whatever the spec says.
+   */
+  autoCompactTokenLimit: Support,
 });
 
 export type DeclaredCapabilities = Schema.Schema.Type<typeof DeclaredCapabilities>;

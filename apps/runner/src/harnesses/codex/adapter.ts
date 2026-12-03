@@ -422,11 +422,15 @@ const retryWhileOverloaded = <A>(request: Effect.Effect<A, RpcError>): Effect.Ef
 const UNREACHABLE_TOKEN_LIMIT = "9223372036854775807";
 
 /**
- * Returns the `-c` arguments that turn Codex's automatic compaction off, as
- * far as Codex allows, for a session whose spec sets `autoCompaction: false`.
- * Returns none for every other session, which keeps Codex's default.
+ * Returns the `-c` arguments that carry the spec's `autoCompaction` to Codex.
+ * Returns none when the spec leaves it out, which keeps Codex's default.
  *
- * An assistant's session is rotated by the controller instead of being
+ * `{ tokenLimit }` sets the limit in the default scope, so Codex still caps it
+ * at 90% of the context window: a model whose window is smaller than the limit
+ * compacts at its own 90% rather than past its window.
+ *
+ * `false` turns Codex's automatic compaction off, as far as Codex allows. An
+ * assistant's session is rotated by the controller instead of being
  * compacted (spec 06 section 9.2). The pinned Codex release has no setting
  * that turns automatic compaction off, so this is partial:
  *
@@ -441,15 +445,18 @@ const UNREACHABLE_TOKEN_LIMIT = "9223372036854775807";
  * Harness Home's `config.toml`, because every session of the account reads that
  * file.
  */
-const buildCompactionOverrides = (spec: SessionSpec): ReadonlyArray<string> =>
-  spec.autoCompaction === false
-    ? [
-        "-c",
-        "model_auto_compact_token_limit_scope=body_after_prefix",
-        "-c",
-        `model_auto_compact_token_limit=${UNREACHABLE_TOKEN_LIMIT}`,
-      ]
-    : [];
+const buildCompactionOverrides = (spec: SessionSpec): ReadonlyArray<string> => {
+  if (spec.autoCompaction === undefined) return [];
+  if (spec.autoCompaction === false) {
+    return [
+      "-c",
+      "model_auto_compact_token_limit_scope=body_after_prefix",
+      "-c",
+      `model_auto_compact_token_limit=${UNREACHABLE_TOKEN_LIMIT}`,
+    ];
+  }
+  return ["-c", `model_auto_compact_token_limit=${spec.autoCompaction.tokenLimit}`];
+};
 
 /**
  * The gate of a Codex session (spec 19 section 4.1): the command of a hook

@@ -51,6 +51,7 @@ describe("describeAccountUsage", () => {
     expect(usage?.lines).toEqual([
       {
         kind: "window",
+        key: "five-hour",
         label: "5-hour",
         valueText: "61%",
         fillPercent: 61,
@@ -60,12 +61,31 @@ describe("describeAccountUsage", () => {
       },
       {
         kind: "window",
+        key: "weekly",
         label: "Weekly",
         valueText: "38%",
         fillPercent: 38,
         tone: "normal",
         resetsText: "resets Mon 09:00",
         tooltip: "38% used, Weekly window, resets Mon 09:00",
+      },
+    ]);
+  });
+
+  it("names a scoped window after the whole account's one, and keys each line apart", () => {
+    const usage = describe_([
+      buildWindow("weekly", { usedPercent: 38 }),
+      buildWindow("weekly", { usedPercent: 100, hit: true, scope: "gemini" }),
+    ]);
+
+    expect(usage?.lines).toMatchObject([
+      { key: "weekly", label: "Weekly", tooltip: "38% used, Weekly window, resets 14:00" },
+      {
+        key: "weekly/gemini",
+        label: "Weekly · gemini",
+        valueText: "Hit",
+        tone: "fail",
+        tooltip: "Limit reached, Weekly window for gemini, resets 14:00",
       },
     ]);
   });
