@@ -223,7 +223,11 @@
 .side-pane-chooser > button:hover,
 .side-pane-chooser > button:focus-visible {
   background: var(--hover);
-  outline: none;
+}
+/* The focus ring sits inside the row, so the rows' 2px gap never hides half of it. */
+.side-pane-chooser > button:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--r-sm);
 }
 .side-pane-chooser > button > svg {
   flex: none;

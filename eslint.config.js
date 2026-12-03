@@ -210,7 +210,46 @@ const highlightsNamespaceImport = {
     "Import what you use from @pierre/highlights by name: a namespace import keeps the library's bundled colour themes in the highlighter's chunk.",
 };
 
-const libraryFences = [codeMirrorFence, reactFlowFence, dagreFence, acpFence, highlightsFence];
+/**
+ * The desktop app's diff library is imported only in its adapter, which
+ * builds the options of every diff in one function. The library keeps one
+ * highlighter for the whole page, and the first options that ask for one
+ * pick its engine; the adapter always picks the highlights engine, the one
+ * the code blocks use, where any other file could pick the library's
+ * default, a Shiki the app does not ship. The adapter imports the library
+ * statically and is itself loaded lazily, so the fence refuses every
+ * `import()` of it, the adapter's own included.
+ */
+const diffView = "apps/desktop/src/renderer/screens/changes/diff-view.tsx";
+const diffsFenceMessage = `@pierre/diffs is imported only in ${diffView}, statically. Draw a diff with its DiffView.`;
+const diffsFence = {
+  pattern: { group: ["@pierre/diffs", "@pierre/diffs/*"], message: diffsFenceMessage },
+  calls: buildImportCalls("/^@pierre\\x2Fdiffs(\\x2F|$)/", diffsFenceMessage),
+};
+/**
+ * The diff library's worker pool is refused everywhere, the adapter
+ * included: the app tokenizes on the main thread and starts no worker (ADR
+ * 0060).
+ */
+const diffsWorkerFenceMessage =
+  "The desktop app starts no worker: diffs are tokenized on the main thread (ADR 0060), so @pierre/diffs/worker is never imported.";
+const diffsWorkerFence = {
+  pattern: {
+    group: ["@pierre/diffs/worker", "@pierre/diffs/worker/*"],
+    message: diffsWorkerFenceMessage,
+  },
+  calls: buildImportCalls("/^@pierre\\x2Fdiffs\\x2Fworker/", diffsWorkerFenceMessage),
+};
+
+const libraryFences = [
+  codeMirrorFence,
+  reactFlowFence,
+  dagreFence,
+  acpFence,
+  highlightsFence,
+  diffsFence,
+  diffsWorkerFence,
+];
 const libraryPatterns = libraryFences.map((fence) => fence.pattern);
 const libraryCalls = libraryFences.flatMap((fence) => fence.calls);
 
@@ -505,6 +544,20 @@ export default tseslint.config(
       }),
       "no-restricted-syntax": browserSyntax({
         more: [...desktopRendererSyntax, ...markupSyntax, highlightsNamespaceImport],
+      }),
+    },
+  },
+  {
+    // The diff library's adapter. Its `import()` of the library stays
+    // refused, and so does the library's worker.
+    files: [diffView],
+    rules: {
+      "no-restricted-imports": browserImports({
+        allowed: diffsFence,
+        more: [specimensPattern, iconListPattern],
+      }),
+      "no-restricted-syntax": browserSyntax({
+        more: [...desktopRendererSyntax, ...markupSyntax],
       }),
     },
   },

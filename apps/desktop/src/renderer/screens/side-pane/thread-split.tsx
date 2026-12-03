@@ -12,10 +12,10 @@ import {
   type JSX,
   type ReactNode,
 } from "react";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useMatch, useRouteContext } from "@tanstack/react-router";
-import { resolveWorkKey, toggleSidePaneMaximized } from "@hercule/client-core";
-import { sessionQuery } from "../../app/queries";
+import { resolveWorkKey, toggleChangesTab, toggleSidePaneMaximized } from "@hercule/client-core";
+import { sessionQuery, workspacesQuery } from "../../app/queries";
 import { HeaderEnd } from "../thread/header-end";
 import { SidePaneHostContext, changeSidePaneLayout, useSidePaneLayout } from "./use-side-pane";
 import "./thread-split.css";
@@ -56,7 +56,9 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
  * While the pane is maximized it takes the whole main area. The main pane
  * stays laid out under it, so the transcript keeps its place, and is inert,
  * so the keyboard cannot reach what it hides. Esc, the menu's Maximize Side
- * Pane (⌘⇧M) and the pane's own button return it to the split.
+ * Pane (⌘⇧M) and the pane's own button return it to the split. The menu's
+ * Toggle Changes (⌘⇧D) shows or hides the Changes of the thread's workspace
+ * (`toggleChangesTab`), and does nothing for a thread with no workspace.
  *
  * The session is in the cache before the split renders: the thread's loader
  * reads it. Only its work key is selected, so the session's frequent
@@ -70,6 +72,7 @@ export function ThreadSplit({
   readonly children: ReactNode;
 }): JSX.Element {
   const { controller, bridge } = useRouteContext({ from: "/_connected" });
+  const queryClient = useQueryClient();
   const workKey = useSuspenseQuery({
     ...sessionQuery(controller.client, sessionId),
     select: resolveWorkKey,
@@ -88,8 +91,18 @@ export function ThreadSplit({
         if (command === "toggleSidePaneMaximized") {
           changeSidePaneLayout(workKey, toggleSidePaneMaximized);
         }
+        if (command === "toggleChanges") {
+          // Both reads are in the cache: the thread's loader reads the session, the shell the workspaces.
+          const workspaceId = queryClient.getQueryData(
+            sessionQuery(controller.client, sessionId).queryKey,
+          )?.workspaceId;
+          const workspace = queryClient
+            .getQueryData(workspacesQuery(controller.client).queryKey)
+            ?.find((each) => each.id === workspaceId);
+          changeSidePaneLayout(workKey, (current) => toggleChangesTab(current, workspace));
+        }
       }),
-    [bridge, workKey],
+    [bridge, controller, queryClient, sessionId, workKey],
   );
 
   useEffect(() => {

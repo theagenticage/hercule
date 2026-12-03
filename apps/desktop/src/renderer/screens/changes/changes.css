@@ -1,0 +1,386 @@
+/* The Changes surface: its toolbar, its file list and its files. The
+   measurements are the change-views prototype's variant A (`.pc-a-tools`,
+   `.pc-file` and what follows them, branch prototype/change-views). Each
+   departure from the prototype says why. */
+
+/* The diff's colours. The diff library draws in a shadow root, which the
+   app's rules do not reach but custom properties do, so its eleven token
+   colours are set here from the app's syntax tokens, the ones the
+   transcript's code blocks use, and inherit into every diff of the surface.
+   `--diff-code-bg` is the fill code sits on (diff-view.tsx). */
+.changes {
+  --diff-code-bg: var(--surface);
+  --diffs-foreground: var(--syn-foreground);
+  --diffs-background: var(--diff-code-bg);
+  --diffs-token-keyword: var(--syn-keyword);
+  --diffs-token-string: var(--syn-string);
+  --diffs-token-string-expression: var(--syn-string);
+  --diffs-token-function: var(--syn-function);
+  --diffs-token-constant: var(--syn-constant);
+  --diffs-token-parameter: var(--syn-parameter);
+  --diffs-token-comment: var(--syn-comment);
+  --diffs-token-punctuation: var(--syn-punctuation);
+  --diffs-token-link: var(--syn-link);
+  --diffs-token-inserted: var(--ok);
+  --diffs-token-deleted: var(--fail-ink);
+
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- The toolbar ---------- */
+.changes-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 2px 10px 8px;
+  font-size: var(--t-12);
+}
+.changes-toolbar-gap {
+  flex: 1;
+}
+.changes-scope-wrap {
+  display: inline-flex;
+  min-width: 0;
+}
+.changes-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px 0 8px;
+  border-radius: var(--r-xs);
+  color: var(--ink);
+  font-size: var(--t-13);
+}
+.changes-scope > b {
+  overflow: hidden;
+  font-weight: var(--w-bold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.changes-scope > .ic {
+  color: var(--faint);
+}
+button.changes-scope:hover {
+  background: var(--hover);
+}
+/* The scopes' menu, 4px under its button. */
+.changes-scope-menu {
+  position-area: block-end span-inline-end;
+  margin-top: 4px;
+  min-width: 240px;
+  max-width: 360px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.changes-scope-menu [role="menuitemradio"] {
+  justify-content: space-between;
+}
+.changes-scope-menu [aria-checked="true"] .changes-scope-label {
+  font-weight: var(--w-bold);
+}
+.changes-scope-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.changes-scope-detail {
+  flex: none;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-11);
+}
+/* "N files": words that show and hide the file list. */
+.changes-file-count {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--r-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.changes-file-count:hover:not(:disabled),
+.changes-file-count[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--ink);
+}
+.changes-file-count:disabled {
+  cursor: default;
+}
+.changes-layout button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: var(--t-12);
+}
+.changes-toolbar .icon-btn.is-on {
+  color: var(--accent);
+}
+.changes-stale {
+  color: var(--attention-ink);
+  white-space: nowrap;
+}
+.changes-error,
+.changes-cut {
+  margin: 0 10px 8px;
+  font-size: var(--t-12);
+}
+.changes-error {
+  color: var(--fail-ink);
+}
+.changes-cut {
+  color: var(--muted);
+}
+
+/* ---------- Counts and marks ---------- */
+.changes-counts {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  font-size: var(--t-12);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--w-medium);
+}
+.changes-counts-add {
+  color: var(--ok);
+}
+.changes-counts-del {
+  color: var(--fail-ink);
+}
+.changes-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: var(--w-bold);
+  line-height: 1;
+}
+.changes-mark--added {
+  background: color-mix(in oklab, var(--ok) 16%, transparent);
+  color: var(--ok);
+}
+.changes-mark--modified,
+.changes-mark--renamed {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.changes-mark--removed {
+  background: color-mix(in oklab, var(--fail) 14%, transparent);
+  color: var(--fail-ink);
+}
+.changes-tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: color-mix(in oklab, var(--attention-ink) 14%, transparent);
+  color: var(--attention-ink);
+  font-size: var(--t-11);
+  font-weight: var(--w-medium);
+  white-space: nowrap;
+}
+
+/* ---------- The file list ---------- */
+.changes-file-rows {
+  flex: none;
+  max-height: 132px;
+  margin: 0 10px 8px;
+  padding: 4px;
+  overflow: auto;
+  border-radius: var(--r-sm);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+  font-size: var(--t-12);
+}
+.changes-file-rows ul {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.changes-file-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--r-xs);
+  color: var(--ink);
+  text-align: left;
+}
+.changes-file-row:hover {
+  background: var(--hover);
+}
+.changes-file-row-name {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.changes-file-row-dir {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: var(--t-11);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- The files ---------- */
+.changes-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 10px 10px;
+}
+/* The ring sits inside the list, which the pane would clip outside it. */
+.changes-scroll:focus-visible {
+  outline-offset: -2px;
+}
+/* One closed box per file: the header has its own edge, and the diff under
+   it draws its sides and its foot (`.changes-file-body`). */
+.changes-file {
+  border-radius: var(--r-md);
+  background: var(--diff-code-bg);
+}
+/* Each file sits in a slot of the virtual list, which measures the slot: the
+   room under a file is the slot's padding, not a margin, so it is measured
+   with it. */
+.changes-file-slot {
+  padding-bottom: 10px;
+}
+/* The header sticks to the list's top while its diff scrolls under it. */
+.changes-file-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px 0 6px;
+  border-radius: var(--r-md);
+  background: var(--diff-code-bg);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+.changes-file[data-open] > .changes-file-head {
+  border-radius: var(--r-md) var(--r-md) 0 0;
+}
+.changes-file-fold {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  text-align: left;
+}
+.changes-file-fold:hover {
+  background: var(--hover);
+}
+.changes-path {
+  display: flex;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-12);
+  white-space: nowrap;
+}
+/* A long path loses the end of its folders, so the file's name stays. */
+.changes-path-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  text-overflow: ellipsis;
+}
+.changes-path-arrow {
+  flex: none;
+  padding: 0 6px;
+  color: var(--faint);
+}
+.changes-path-name {
+  flex: none;
+  color: var(--ink);
+  font-weight: var(--w-medium);
+}
+.changes-viewed {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--t-12);
+  cursor: pointer;
+}
+.changes-file-body {
+  position: relative;
+  overflow: hidden;
+  padding-bottom: 4px;
+  border-radius: 0 0 var(--r-md) var(--r-md);
+}
+/* The box's sides and foot, drawn over the code: a line's band and the row
+   for unchanged lines reach the diff's edges, and would cover an edge drawn
+   under them. */
+.changes-file-body::after {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--line-soft);
+  border-top: 0;
+  border-radius: inherit;
+  content: "";
+  pointer-events: none;
+}
+.changes-file-note {
+  margin: 0;
+  padding: 12px 14px 8px;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+/* A diff not read yet keeps about the room it will take: 20px per row, the diff's line height. */
+.changes-file-reading {
+  box-sizing: border-box;
+  min-height: calc(var(--diff-rows, 1) * 20px);
+}
+
+/* What the surface shows in place of the diffs: a title and why, in the
+   middle of the pane, a little above centre. */
+.changes-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: 320px;
+  margin: 18vh auto 0;
+  color: var(--muted);
+  font-size: var(--t-12);
+  text-align: center;
+}
+.changes-notice b {
+  color: var(--ink);
+  font-size: var(--t-13);
+  font-weight: var(--w-bold);
+}

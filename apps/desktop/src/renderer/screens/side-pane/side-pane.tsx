@@ -5,12 +5,13 @@
  * this module lazily, the first time a pane opens, so its code stays out of
  * the first screen's chunk.
  */
-import { useId, useRef, type JSX } from "react";
+import { Suspense, lazy, useId, useRef, type JSX } from "react";
 import { flushSync } from "react-dom";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { useRouteContext } from "@tanstack/react-router";
 import {
   MIN_MAIN_PANE_WIDTH,
   MIN_SIDE_PANE_WIDTH,
-  SIDE_PANE_SURFACES,
   closeSidePaneTab,
   findDefaultSidePaneWidth,
   isSameSidePaneTab,
@@ -19,6 +20,13 @@ import {
   toggleSidePaneMaximized,
   type SidePaneTab,
 } from "@hercule/client-core";
+import {
+  keySidePaneTab,
+  listSidePaneSurfaces,
+  nameChangesCheckouts,
+  type SidePaneSurface,
+} from "@hercule/client-core/side-pane-surfaces";
+import { resourcesQuery, sessionQuery, workspacesQuery } from "../../app/queries";
 import { CloseIcon } from "../../icons/close";
 import { MaximizeIcon } from "../../icons/maximize";
 import { PlusIcon } from "../../icons/plus";
@@ -37,28 +45,30 @@ declare module "react" {
   }
 }
 
+/**
+ * The Changes surface, loaded the first time a Changes tab opens, together
+ * with the diff's highlighter, so a diff is coloured in its first paint and
+ * neither is in the first screen's chunk (spec 17 §What change views cost).
+ */
+const ChangesSurface = lazy(() =>
+  import("../changes/changes-surface").then(async (module) => {
+    await module.preloadDiffHighlighter();
+    return { default: module.ChangesSurface };
+  }),
+);
+
 /** Moves the focus to the tab `pane` shows. */
 const focusShownTab = (pane: HTMLElement): void => {
   pane.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
-};
-
-/** Returns a key that tells `tab` from every other tab of a pane, for React's list. */
-const keyTab = (tab: SidePaneTab): string => {
-  switch (tab.kind) {
-    case "subagents":
-      return "subagents";
-    case "changes":
-      return `changes:${tab.workspaceId}:${tab.checkoutId}`;
-    case "entity":
-      return `entity:${tab.entityId}`;
-  }
 };
 
 /**
  * Renders the side pane of the work `workKey` while its layout is open: the
  * tabs it holds, a "+" that opens another, a button that maximizes the pane
  * or returns it to the split, and the shown tab's surface, or "Open a
- * surface" while it holds no tab. The dock pill of the header's right end,
+ * surface" while it holds no tab. The "+" is left out while "Open a surface"
+ * shows, because it would list the same entries. Both offer the open
+ * thread's Changes, one per checkout of its workspace, when it has one. The dock pill of the header's right end,
  * which the split draws over the tab bar's right end, closes the pane.
  * `sessionId` is the open thread, whose subagents the Subagents surface
  * lists, and `openSubagentId` is the subagent whose page is open in the main
@@ -88,6 +98,17 @@ export function SidePane({
   readonly sessionId: string;
   readonly openSubagentId: string | undefined;
 }): JSX.Element {
+  const { controller } = useRouteContext({ from: "/_connected" });
+  const workspaceId = useSuspenseQuery({
+    ...sessionQuery(controller.client, sessionId),
+    select: (session) => session.workspaceId,
+  }).data;
+  const workspaces = useSuspenseQuery(workspacesQuery(controller.client)).data;
+  const resources = useSuspenseQuery(resourcesQuery(controller.client)).data;
+  const workspace =
+    workspaceId === null ? undefined : workspaces.find((each) => each.id === workspaceId);
+  const surfaces = listSidePaneSurfaces(workspace);
+  const checkoutNames = nameChangesCheckouts(workspace, resources);
   const { layout, changeLayout } = useSidePaneLayout(workKey);
   const [storedWidth, storeWidth] = useSidePaneWidth();
   const paneRef = useRef<HTMLElement>(null);
@@ -169,8 +190,9 @@ export function SidePane({
           <div role="tablist" aria-label="Surfaces" className="side-pane-tablist">
             {layout.tabs.map((tab) => (
               <SurfaceTab
-                key={keyTab(tab)}
+                key={keySidePaneTab(tab)}
                 tab={tab}
+                name={nameSidePaneTab(tab, checkoutNames)}
                 selected={shown !== undefined && isSameSidePaneTab(tab, shown)}
                 panelId={panelId}
                 onSelect={() => {
@@ -182,7 +204,9 @@ export function SidePane({
               />
             ))}
           </div>
-          <SurfacePicker onPick={openTab} />
+          {shown === undefined ? null : (
+            <SurfacePicker surfaces={surfaces} checkoutNames={checkoutNames} onPick={openTab} />
+          )}
         </div>
         <button
           type="button"
@@ -200,18 +224,31 @@ export function SidePane({
       </header>
       {shown === undefined ? (
         <div className="side-pane-panel">
-          <SurfaceChooser onPick={openTabFromChooser} />
+          <SurfaceChooser
+            surfaces={surfaces}
+            checkoutNames={checkoutNames}
+            onPick={openTabFromChooser}
+          />
         </div>
       ) : (
         <div
           id={panelId}
           role="tabpanel"
-          aria-label={nameSidePaneTab(shown)}
+          aria-label={nameSidePaneTab(shown, checkoutNames)}
           className="side-pane-panel"
         >
-          {/* Nothing opens a Changes or an Entity tab until their surfaces exist. */}
           {shown.kind === "subagents" ? (
             <SubagentsSurface sessionId={sessionId} openSubagentId={openSubagentId} />
+          ) : shown.kind === "changes" ? (
+            // Nothing is drawn while the surface's code loads, which happens once.
+            <Suspense fallback={null}>
+              <ChangesSurface
+                key={keySidePaneTab(shown)}
+                workspaceId={shown.workspaceId}
+                checkoutId={shown.checkoutId}
+                sessionId={sessionId}
+              />
+            </Suspense>
           ) : null}
         </div>
       )}
@@ -219,21 +256,22 @@ export function SidePane({
   );
 }
 
-/** Renders one tab: its icon and name, which show its surface, and its close button. */
+/** Renders one tab: its icon and `name`, which show its surface, and its close button. */
 function SurfaceTab({
   tab,
+  name,
   selected,
   panelId,
   onSelect,
   onClose,
 }: {
   readonly tab: SidePaneTab;
+  readonly name: string;
   readonly selected: boolean;
   readonly panelId: string;
   readonly onSelect: () => void;
   readonly onClose: () => void;
 }): JSX.Element {
-  const name = nameSidePaneTab(tab);
   return (
     <span className={selected ? "side-pane-tab is-on" : "side-pane-tab"}>
       <button
@@ -261,15 +299,23 @@ function SurfaceTab({
 }
 
 /**
- * Renders the "+" button and the menu it opens, which lists the surfaces
- * "Open a surface" lists. While the menu is open, a surface's key opens it
- * too, as `findSurfaceForKey` reads it: never with ⌘, ⌃ or ⌥ held.
+ * Renders the "+" button and the menu it opens, which lists `surfaces`, the
+ * entries "Open a surface" lists. While the menu is open, a surface's key
+ * opens it too, as `findSurfaceForKey` reads it: never with ⌘, ⌃ or ⌥ held.
  *
  * The menu is the browser's own popover, as the composer's menus are: the
  * browser closes it on Esc and on a click outside it, and places it under
  * its trigger by CSS anchor positioning.
  */
-function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void }): JSX.Element {
+function SurfacePicker({
+  surfaces,
+  checkoutNames,
+  onPick,
+}: {
+  readonly surfaces: readonly SidePaneSurface[];
+  readonly checkoutNames: ReadonlyMap<string, string>;
+  readonly onPick: (tab: SidePaneTab) => void;
+}): JSX.Element {
   const menuId = useId();
   const menuRef = useRef<HTMLDivElement>(null);
   const pick = (tab: SidePaneTab): void => {
@@ -295,16 +341,16 @@ function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void
         aria-label="Open a surface"
         className="pop side-pane-picker"
         onKeyDown={(event) => {
-          const tab = findSurfaceForKey(event.nativeEvent);
+          const tab = findSurfaceForKey(event.nativeEvent, surfaces);
           if (tab === undefined) return;
           event.preventDefault();
           pick(tab);
         }}
       >
         <h4>Open a surface</h4>
-        {SIDE_PANE_SURFACES.map((each) => (
+        {surfaces.map((each) => (
           <button
-            key={each.key}
+            key={keySidePaneTab(each.tab)}
             type="button"
             role="menuitem"
             aria-keyshortcuts={each.key}
@@ -313,8 +359,8 @@ function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void
             }}
           >
             {SURFACE_ICONS[each.tab.kind]}
-            <span>{nameSidePaneTab(each.tab)}</span>
-            <kbd>{each.key}</kbd>
+            <span>{nameSidePaneTab(each.tab, checkoutNames)}</span>
+            {each.key === undefined ? null : <kbd>{each.key}</kbd>}
           </button>
         ))}
       </div>

@@ -1,0 +1,435 @@
+/**
+ * The Changes surface: one checkout's diff in the thread's side pane (spec
+ * 17 §Change views). The side pane loads this module with `import()` the
+ * first time a Changes tab opens, together with the diff's highlighter, so
+ * none of it is in the first screen's chunk.
+ */
+import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useRouteContext } from "@tanstack/react-router";
+import { readErrorMessage } from "@hercule/client-core";
+import {
+  explainMissingBranch,
+  explainUnreadableChanges,
+  isChangesReadBehind,
+  keyDiffScope,
+  keyViewedFile,
+  listDiffScopes,
+  orderChangedFiles,
+  startsFolded,
+  type DiffScopeChoice,
+} from "@hercule/client-core/changes";
+import type { ChangedFile, DiffLayout, DiffScope } from "@hercule/contract";
+import { runnersQuery, settingsQuery, workspacesQuery } from "../../app/queries";
+import { useWindowVisible } from "../../app/window-visibility";
+import { ChangesToolbar } from "./changes-toolbar";
+import { invalidateChangedFileDiffs, workspaceChangesQuery } from "./changes-queries";
+import { DiffFile, estimateDiffRows } from "./diff-file";
+import { readDiffKey, type DiffKeyAction } from "./diff-keys";
+import { FileRows } from "./file-rows";
+import { CHANGES_SCROLLER_ATTRIBUTE } from "./use-file-diffs";
+import { useVirtualLines } from "../use-virtual-lines";
+import { useRefreshOnFileChange } from "./use-refresh-on-file-change";
+import { markViewed, pruneViewed, useViewedFiles } from "./use-viewed-files";
+import "./changes.css";
+
+export { preloadDiffHighlighter } from "./diff-view";
+
+/** The Viewed marks of files with no revision, which last only until the list is read again. */
+interface UnkeptViewed {
+  /** When the list they were marked in was read, as `dataUpdatedAt`. */
+  readonly readAt: number;
+  readonly paths: ReadonlySet<string>;
+}
+
+/** One file of the virtual list: its Changed File, and whether it is unfolded. */
+interface FileLine {
+  readonly key: string;
+  readonly file: ChangedFile;
+  readonly open: boolean;
+}
+
+/**
+ * Returns about how tall a file of the list is before it is measured: its
+ * 36px header and the 10px under it, and its diff's rows while unfolded.
+ */
+const estimateFileHeight = (line: FileLine): number =>
+  46 + (line.open ? estimateDiffRows(line.file) * 20 + 4 : 0);
+
+/** Returns the words the surface shows when a scope holds no change. */
+const describeNoChanges = (scope: DiffScope): string =>
+  scope.kind === "branch"
+    ? "Nothing changed on this branch against its base."
+    : scope.kind === "uncommitted"
+      ? "Every change is in a commit."
+      : "This commit changes no file.";
+
+/**
+ * Returns the file a key of the surface acts on, as an index into
+ * `sections`, the files' elements in list order: the file holding the
+ * focus, else the first file not yet scrolled past the top of `scroller`.
+ * Returns -1 for an empty list.
+ */
+const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement): number => {
+  const focused = sections.findIndex((section) => section.contains(document.activeElement));
+  if (focused !== -1) return focused;
+  const top = scroller.getBoundingClientRect().top;
+  const index = sections.findIndex((section) => section.getBoundingClientRect().bottom > top + 1);
+  return index === -1 ? sections.length - 1 : index;
+};
+
+/**
+ * Renders the Changes surface of the checkout `checkoutId` of the workspace
+ * `workspaceId`, open beside the thread `sessionId`:
+ *
+ * - the toolbar (`ChangesToolbar`): the Diff Scope, "N files", the lines,
+ *   the read's age when it may be behind, stacked or split (saved as
+ *   `ui.diff.layout`), wrap, and Refresh;
+ * - the compact file list, while "N files" shows it;
+ * - each Changed File (`DiffFile`), in path order, in a virtual list: only
+ *   the files in and near the view are drawn, so a list of 500 costs about
+ *   what a list of 20 does. A file over 400 changed lines, a lockfile and a
+ *   generated file start folded, and so does a file marked Viewed.
+ *
+ * It reads the file list when it opens and again 2 seconds after the thread
+ * edits a file, and each file's diff as the file comes near the screen. A
+ * read in the background that fails never replaces what is shown: the last
+ * list and diffs stay, marked as not current, and the next edit tries again.
+ * Only a Refresh the user pressed shows why it failed. A workspace that is
+ * gone, not ready or on an offline runner says so instead of being read.
+ *
+ * The keys j and k (or ] and [) step to the next and the previous file, and
+ * v marks the current file Viewed, while the focus is in the surface.
+ */
+export function ChangesSurface({
+  workspaceId,
+  checkoutId,
+  sessionId,
+}: {
+  readonly workspaceId: string;
+  readonly checkoutId: string;
+  readonly sessionId: string;
+}): JSX.Element {
+  const { controller } = useRouteContext({ from: "/_connected" });
+  const { client } = controller;
+  const queryClient = useQueryClient();
+  const visible = useWindowVisible();
+  const scrollerRef = useRef<HTMLDivElement>(null);
+
+  const workspaces = useSuspenseQuery(workspacesQuery(client)).data;
+  const runners = useSuspenseQuery(runnersQuery(client)).data;
+  const workspace = workspaces.find((each) => each.id === workspaceId);
+  const runner = runners.find((each) => each.id === workspace?.runnerId);
+  const unreadable = explainUnreadableChanges(workspace, runner);
+  const readable = unreadable === undefined;
+
+  useEffect(() => {
+    pruneViewed(new Set(workspaces.map((each) => each.id)));
+  }, [workspaces]);
+
+  const [scope, setScope] = useState<DiffScope | undefined>(undefined);
+  const defaults = useQuery({
+    ...workspaceChangesQuery(client, workspaceId, checkoutId, undefined),
+    enabled: readable,
+    subscribed: visible,
+  });
+  const changes = useQuery({
+    ...workspaceChangesQuery(client, workspaceId, checkoutId, scope),
+    enabled: readable,
+    subscribed: visible,
+  });
+  // A read held from before the workspace became unreadable is not drawn: the surface says why instead.
+  const read = readable ? changes.data : undefined;
+  const files = read === undefined ? [] : orderChangedFiles(read.files);
+  const scopeKey = read === undefined ? undefined : keyDiffScope(read.scope);
+
+  const storedLayout = useQuery({
+    ...settingsQuery(client),
+    select: (settings): DiffLayout => settings.user["ui.diff.layout"] ?? "stacked",
+  }).data;
+  const saveLayout = useMutation({
+    // One scope for every settings save, so they run in the order they were made.
+    scope: { id: "settings" },
+    mutationFn: (layout: DiffLayout) =>
+      client.settings.update({ payload: { user: { "ui.diff.layout": layout } } }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(settingsQuery(client).queryKey, updated);
+    },
+  });
+  const layout = saveLayout.isPending ? saveLayout.variables : (storedLayout ?? "stacked");
+  const [wrap, setWrap] = useState(true);
+  const look = { layout, wrap };
+
+  const [fileListOpen, setFileListOpen] = useState(false);
+  const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const viewedMarks = useViewedFiles();
+  const [unkeptViewed, setUnkeptViewed] = useState<UnkeptViewed>({ readAt: 0, paths: new Set() });
+
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | undefined>(undefined);
+
+  /**
+   * Reads the list again, then marks for a new read the diffs whose file
+   * changed. `byUser` is true for the Refresh button: it alone shows why a
+   * read failed, and it reads the default scope's commits again too.
+   */
+  const refresh = async (byUser: boolean): Promise<void> => {
+    if (!readable) return;
+    if (byUser) setRefreshing(true);
+    const [result] = await Promise.all([
+      changes.refetch(),
+      byUser && scope !== undefined ? defaults.refetch() : undefined,
+    ]);
+    if (result.status === "success") {
+      invalidateChangedFileDiffs(queryClient, workspaceId, checkoutId, scope, result.data.files);
+    }
+    if (byUser) {
+      setRefreshing(false);
+      setRefreshError(
+        result.status === "error"
+          ? `Could not refresh: ${readErrorMessage(result.error)}`
+          : undefined,
+      );
+    } else if (result.status === "success") {
+      setRefreshError(undefined);
+    }
+  };
+  useRefreshOnFileChange(sessionId, () => {
+    void refresh(false);
+  });
+
+  const isViewed = (file: ChangedFile): boolean => {
+    if (scopeKey === undefined) return false;
+    const key = keyViewedFile(
+      { workspaceId, checkoutId, scopeKey, path: file.path },
+      file.revision,
+    );
+    return key === undefined
+      ? unkeptViewed.readAt === changes.dataUpdatedAt && unkeptViewed.paths.has(file.path)
+      : viewedMarks.has(key);
+  };
+  const isOpen = (file: ChangedFile): boolean =>
+    folds.get(file.path) ?? !(isViewed(file) || startsFolded(file));
+
+  /** Marks `file` Viewed, which folds it, or takes the mark off, which unfolds it. */
+  const toggleViewed = (file: ChangedFile): void => {
+    if (scopeKey === undefined) return;
+    const viewed = !isViewed(file);
+    const key = keyViewedFile(
+      { workspaceId, checkoutId, scopeKey, path: file.path },
+      file.revision,
+    );
+    if (key === undefined) {
+      const paths = new Set(
+        unkeptViewed.readAt === changes.dataUpdatedAt ? unkeptViewed.paths : [],
+      );
+      if (viewed) paths.add(file.path);
+      else paths.delete(file.path);
+      setUnkeptViewed({ readAt: changes.dataUpdatedAt, paths });
+    } else {
+      markViewed(key, viewed);
+    }
+    // The fold follows the mark again, whatever the user chose before.
+    setFolds((current) => new Map([...current].filter(([path]) => path !== file.path)));
+  };
+
+  const setOpen = (path: string, open: boolean): void => {
+    setFolds((current) => new Map(current).set(path, open));
+  };
+
+  const lines = files.map((file) => ({ key: file.path, file, open: isOpen(file) }));
+  const virtual = useVirtualLines({
+    items: lines,
+    scrollRef: scrollerRef,
+    estimateSize: estimateFileHeight,
+  });
+
+  /**
+   * Scrolls the list so the file at `path` starts at its top, and moves the
+   * focus to its header once the list has drawn it there.
+   */
+  const showFile = (path: string): void => {
+    virtual.scrollToKey(path);
+    requestAnimationFrame(() => {
+      scrollerRef.current
+        ?.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(path)}"] .changes-file-fold`)
+        ?.focus({ preventScroll: true });
+    });
+  };
+
+  const actOnKey = (action: DiffKeyAction): void => {
+    const scroller = scrollerRef.current;
+    if (scroller === null) return;
+    const sections = [...scroller.querySelectorAll<HTMLElement>("[data-file-path]")];
+    const current = findCurrentFile(sections, scroller);
+    if (current === -1) return;
+    if (action === "toggleViewed") {
+      const file = files.find((each) => each.path === sections[current]!.dataset.filePath);
+      if (file !== undefined) toggleViewed(file);
+      return;
+    }
+    const index = files.findIndex((file) => file.path === sections[current]!.dataset.filePath);
+    const step = action === "nextFile" ? 1 : -1;
+    showFile(files[Math.min(files.length - 1, Math.max(0, index + step))]!.path);
+  };
+
+  const pickScope = (choice: DiffScopeChoice): void => {
+    const defaultKey = defaults.data === undefined ? undefined : keyDiffScope(defaults.data.scope);
+    // The default scope is read under its own key, so picking it again reads nothing new.
+    setScope(keyDiffScope(choice.scope) === defaultKey ? undefined : choice.scope);
+  };
+
+  const shownScopeKey =
+    scope === undefined
+      ? defaults.data === undefined
+        ? undefined
+        : keyDiffScope(defaults.data.scope)
+      : keyDiffScope(scope);
+  const behind =
+    read !== undefined &&
+    workspace !== undefined &&
+    (changes.isRefetchError ||
+      isChangesReadBehind(read, changes.dataUpdatedAt, workspace, scope === undefined));
+
+  let body: ReactNode;
+  if (unreadable !== undefined) {
+    body = <ChangesNotice title="Changes cannot be read" detail={unreadable} />;
+  } else if (read === undefined) {
+    body = changes.isError ? (
+      <ChangesNotice
+        title="Could not read the changes"
+        detail={readErrorMessage(changes.error)}
+        alert
+      />
+    ) : (
+      <ChangesNotice title="Reading the changes…" />
+    );
+  } else if (files.length === 0) {
+    body = <ChangesNotice title="No changes" detail={describeNoChanges(read.scope)} />;
+  } else {
+    body = (
+      <div className="changes-files" style={{ minHeight: virtual.totalSize }}>
+        {virtual.lines.map((line) =>
+          line.kind === "gap" ? (
+            <div key={line.key} style={{ height: line.height }} />
+          ) : (
+            <div
+              key={line.item.key}
+              ref={virtual.measureElement}
+              data-index={line.index}
+              className="changes-file-slot"
+            >
+              <DiffFile
+                workspaceId={workspaceId}
+                checkoutId={checkoutId}
+                scope={scope}
+                file={line.item.file}
+                open={line.item.open}
+                viewed={isViewed(line.item.file)}
+                look={look}
+                onToggleOpen={() => {
+                  setOpen(line.item.file.path, !line.item.open);
+                }}
+                onToggleViewed={() => {
+                  toggleViewed(line.item.file);
+                }}
+              />
+            </div>
+          ),
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <section
+      className="changes"
+      aria-label="Changes"
+      onKeyDown={(event) => {
+        const action = readDiffKey(event.nativeEvent);
+        if (action === undefined) return;
+        event.preventDefault();
+        actOnKey(action);
+      }}
+    >
+      <ChangesToolbar
+        scopes={!readable || defaults.data === undefined ? [] : listDiffScopes(defaults.data)}
+        shownScopeKey={shownScopeKey}
+        scopeNote={defaults.data === undefined ? undefined : explainMissingBranch(defaults.data)}
+        read={
+          read === undefined
+            ? undefined
+            : { files: files.length, additions: read.additions, deletions: read.deletions }
+        }
+        fileListOpen={fileListOpen}
+        look={look}
+        staleSince={behind ? new Date(changes.dataUpdatedAt).toISOString() : undefined}
+        refreshing={refreshing}
+        refreshDisabled={!readable}
+        onPickScope={pickScope}
+        onToggleFileList={() => {
+          setFileListOpen(!fileListOpen);
+        }}
+        onPickLayout={(next) => {
+          saveLayout.mutate(next);
+        }}
+        onToggleWrap={() => {
+          setWrap(!wrap);
+        }}
+        onRefresh={() => {
+          void refresh(true);
+        }}
+      />
+      {refreshError === undefined && saveLayout.error === null ? null : (
+        <p className="changes-error" role="alert">
+          {refreshError ?? `Could not save the layout: ${readErrorMessage(saveLayout.error)}`}
+        </p>
+      )}
+      {read?.truncated === true ? (
+        <p className="changes-cut">
+          Some changes are left out: a read lists at most 500 files and 100 commits.
+        </p>
+      ) : null}
+      {fileListOpen && files.length > 0 ? (
+        <FileRows
+          files={files}
+          onPick={(path) => {
+            // The file unfolds first, so the list is laid out with its diff before it scrolls.
+            flushSync(() => {
+              setOpen(path, true);
+            });
+            showFile(path);
+          }}
+        />
+      ) : null}
+      <div
+        ref={scrollerRef}
+        className="changes-scroll"
+        tabIndex={0}
+        aria-label="Changed files' diffs"
+        {...{ [CHANGES_SCROLLER_ATTRIBUTE]: "" }}
+      >
+        {body}
+      </div>
+    </section>
+  );
+}
+
+/** Renders what the surface shows in place of the diffs: a title and, below it, why. */
+function ChangesNotice({
+  title,
+  detail,
+  alert,
+}: {
+  readonly title: string;
+  readonly detail?: string;
+  readonly alert?: boolean;
+}): JSX.Element {
+  return (
+    <div className="changes-notice" role={alert === true ? "alert" : undefined}>
+      <b>{title}</b>
+      {detail === undefined ? null : <span>{detail}</span>}
+    </div>
+  );
+}

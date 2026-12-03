@@ -250,3 +250,39 @@ describe("the fence around the desktop app's syntax highlighter", () => {
     expect(messages).toEqual([expect.stringContaining("a namespace import keeps")]);
   });
 });
+
+/** The starts of the messages of the fences around the desktop app's diff library and its worker. */
+const diffsFenceMessages = [
+  "@pierre/diffs is imported only in",
+  "The desktop app starts no worker",
+];
+
+/** Lints `code` as the file at `filePath` and returns the line of each report of the diff library's fences. */
+const lintDiffsFenceLines = async (code: string, filePath: string): Promise<number[]> => {
+  const results = await eslint.lintText(code, { filePath: `${root}${filePath}` });
+  return results
+    .flatMap((result) => result.messages)
+    .filter((message) => diffsFenceMessages.some((start) => message.message.includes(start)))
+    .map((message) => message.line);
+};
+
+describe("the fences around the desktop app's diff library", () => {
+  const code = [
+    'import { parsePatchFiles } from "@pierre/diffs";',
+    'import { FileDiff } from "@pierre/diffs/react";',
+    'export const load = () => import("@pierre/diffs");',
+    'import { WorkerPoolManager } from "@pierre/diffs/worker";',
+  ].join("\n");
+
+  it("refuses every import of the library in any other renderer file, the worker by both fences", async () => {
+    expect(
+      await lintDiffsFenceLines(code, "apps/desktop/src/renderer/screens/changes/diff-file.tsx"),
+    ).toEqual([1, 2, 3, 4, 4]);
+  });
+
+  it("allows the adapter a static import, and still refuses its import() and the worker", async () => {
+    expect(
+      await lintDiffsFenceLines(code, "apps/desktop/src/renderer/screens/changes/diff-view.tsx"),
+    ).toEqual([3, 4]);
+  });
+});

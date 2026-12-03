@@ -7,8 +7,8 @@
  * the page acts on it.
  *
  * The packaged app's View menu holds only the sidebar's two faces, Toggle
- * Sidebar and Maximize Side Pane, so it has no page zoom and no reload. In development, View adds Reload and Toggle
- * Developer Tools.
+ * Sidebar, Maximize Side Pane and Toggle Changes, so it has no page zoom and
+ * no reload. In development, View adds Reload and Toggle Developer Tools.
  *
  * This module imports only Electron's types, and the layer takes Electron's
  * `Menu` as an argument, so unit tests can use the module without Electron.
@@ -119,9 +119,11 @@ const buildEditMenu = (
  *   ⌥⌘2, which calls `showOrchestrationFace`: they switch the sidebar's
  *   face. They take ⌥⌘ because ⌘1 to ⌘9 already pick an item in Go. Below
  *   a separator, Toggle Sidebar, ⌘B, calls `toggleSidebar`, which hides or
- *   shows the sidebar, and Maximize Side Pane, ⌘⇧M, calls
+ *   shows the sidebar, Maximize Side Pane, ⌘⇧M, calls
  *   `toggleSidePaneMaximized`, which maximizes the open thread's side pane
- *   or returns it to the split. It takes ⇧ because ⌘M is macOS's Minimize.
+ *   or returns it to the split, and Toggle Changes, ⌘⇧D, calls
+ *   `toggleChanges`, which shows or hides the open thread's Changes tab.
+ *   Maximize takes ⇧ because ⌘M is macOS's Minimize.
  *   `development` adds Reload and Toggle Developer Tools, under a separator.
  *   Where `hasMacMenu` is false, Toggle Developer Tools takes
  *   `TOGGLE_DEVELOPER_TOOLS_ACCELERATOR`.
@@ -140,7 +142,8 @@ const buildEditMenu = (
  *   `buildEditMenu` gives, and that it has no Substitutions and Speech where
  *   `hasMacMenu` is false. Window is Electron's own.
  * - Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar,
- *   Maximize Side Pane, Office, Inbox and Workflows are enabled only when
+ *   Maximize Side Pane, Toggle Changes, Office, Inbox and Workflows are
+ *   enabled only when
  *   `signedIn` is true. Only the shell
  *   carries them out, and the shell never shows while signed out, so they
  *   are dimmed then rather than doing nothing. Main knows only whether a
@@ -169,6 +172,7 @@ const buildMenuTemplate = (options: {
   readonly showOrchestrationFace: () => void;
   readonly toggleSidebar: () => void;
   readonly toggleSidePaneMaximized: () => void;
+  readonly toggleChanges: () => void;
   readonly openSettings: () => void;
   readonly openDestination: (destination: Destination) => void;
   readonly send: () => void;
@@ -260,6 +264,12 @@ const buildMenuTemplate = (options: {
           enabled: options.signedIn,
           click: options.toggleSidePaneMaximized,
         },
+        {
+          label: "Toggle Changes",
+          accelerator: "CmdOrCtrl+Shift+D",
+          enabled: options.signedIn,
+          click: options.toggleChanges,
+        },
         ...(options.development ? developmentViewItems : []),
       ],
     },
@@ -308,8 +318,8 @@ export class MainMenu extends Context.Service<
   {
     /**
      * Enables Settings…, Sign Out, New Thread, View's Threads, Work, Toggle
-     * Sidebar and Maximize Side Pane, Office, Inbox and Workflows when
-     * `signedIn` is true. Otherwise
+     * Sidebar, Maximize Side Pane and Toggle Changes, Office, Inbox and
+     * Workflows when `signedIn` is true. Otherwise
      * disables them and removes the Go menu's items, which the app can no
      * longer open.
      */
@@ -331,7 +341,8 @@ export class MainMenu extends Context.Service<
  * item until the page sends its items.
  *
  * Choosing Settings…, Sign Out, New Thread, Threads, Work, Toggle
- * Sidebar, Maximize Side Pane, Office, Inbox, Workflows or Send shows the
+ * Sidebar, Maximize Side Pane, Toggle Changes, Office, Inbox, Workflows or
+ * Send shows the
  * window and sends the page that menu command. Choosing an item in Go shows the window and asks
  * the page to open its destination. Choosing Undo or Redo shows no window,
  * see `MainWindow.stepHistoryInFocusedContents`. `development` adds Reload
@@ -383,6 +394,7 @@ export const makeMainMenuLayer = (
               showOrchestrationFace: () => sendMenuCommand("showOrchestrationFace"),
               toggleSidebar: () => sendMenuCommand("toggleSidebar"),
               toggleSidePaneMaximized: () => sendMenuCommand("toggleSidePaneMaximized"),
+              toggleChanges: () => sendMenuCommand("toggleChanges"),
               openSettings: () => sendMenuCommand("openSettings"),
               send: () => sendMenuCommand("send"),
               stepHistory: (step) => runFork(window.stepHistoryInFocusedContents(step)),

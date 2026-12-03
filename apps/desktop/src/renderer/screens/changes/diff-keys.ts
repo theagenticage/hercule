@@ -1,0 +1,35 @@
+/**
+ * The single-letter keys of the Changes surface (spec 17 §Change views,
+ * Keys): j and k, or ] and [, step to the next or the previous file, and v
+ * marks the current file Viewed. They act only while the focus is inside
+ * the surface, which listens for them itself, never on the window.
+ */
+import { isTextField } from "../../app/text-field";
+
+/** What a key of the Changes surface does. */
+export type DiffKeyAction = "nextFile" | "previousFile" | "toggleViewed";
+
+const ACTIONS_BY_KEY: Readonly<Record<string, DiffKeyAction>> = {
+  j: "nextFile",
+  "]": "nextFile",
+  k: "previousFile",
+  "[": "previousFile",
+  v: "toggleViewed",
+};
+
+/**
+ * Returns what `event` asks the Changes surface to do, or undefined when it
+ * asks nothing of it:
+ *
+ * - a key held with ⌘, ⌃ or ⌥ keeps the meaning the system and the menu
+ *   give it;
+ * - a key typed into a text field edits the text. The field is judged by
+ *   `composedPath()[0]`, the element the key landed on, so a field inside a
+ *   shadow root, such as the diff's, counts too;
+ * - a key another handler already took is left alone.
+ */
+export const readDiffKey = (event: KeyboardEvent): DiffKeyAction | undefined => {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return undefined;
+  if (isTextField(event.composedPath()[0] ?? null)) return undefined;
+  return ACTIONS_BY_KEY[event.key];
+};
