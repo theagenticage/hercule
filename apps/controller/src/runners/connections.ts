@@ -60,6 +60,10 @@ import {
   type RepositorySkillsInspect,
   type RepositorySkillsPreview,
   type RepositorySkillsInspection,
+  type WorkspaceChangesReport,
+  type WorkspaceChangesRequest,
+  type WorkspaceFileDiffReport,
+  type WorkspaceFileDiffRequest,
   type WorkspaceInspect,
   type WorkspaceInspection,
   type InstallRequest,
@@ -130,6 +134,8 @@ export type Request =
   | WorkspaceInspect
   | RepositorySkillsInspect
   | RepositorySkillsPreview
+  | WorkspaceChangesRequest
+  | WorkspaceFileDiffRequest
   | TextGenerationRequest
   | SessionRespondToQuestion;
 
@@ -254,6 +260,8 @@ export type Answer =
   | SessionInputResult
   | WorkspaceInspection
   | RepositorySkillsInspection
+  | WorkspaceChangesReport
+  | WorkspaceFileDiffReport
   | TextGenerationReport
   | SessionRespondToQuestionResult;
 

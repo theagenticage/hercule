@@ -16,12 +16,15 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { ProvisionCheckout, WorkspaceKind, WorkspaceProvision } from "@hercule/protocol";
+import type { RegisteredCheckout } from "./registry";
 
 /**
  * The user's own git configuration is kept out: a test must not depend on the
@@ -171,6 +174,32 @@ export const snapshotContents = (dir: string): string => {
 };
 
 export const createId = (): string => crypto.randomUUID();
+
+/**
+ * Registers the checkout at `path` the way the registry records it: its real
+ * root and, for a linked worktree, the common Git directory with its inode.
+ * A test that reads a checkout's changes needs the record, because the read
+ * checks the checkout's storage against it.
+ */
+export const registerTestCheckout = (
+  path: string,
+  extra: Partial<RegisteredCheckout> = {},
+): RegisteredCheckout => {
+  const root = realpathSync(path);
+  const common = realpathSync(resolve(root, runGitOrThrow(root, "rev-parse", "--git-common-dir")));
+  return {
+    checkoutId: createId(),
+    resourceId: createId(),
+    remote: "file:///unused",
+    path,
+    canonicalRoot: root,
+    ...(common === join(root, ".git")
+      ? {}
+      : { commonDirectory: common, commonDirectoryIdentity: String(statSync(common).ino) }),
+    remoteName: "origin",
+    ...extra,
+  };
+};
 
 type CheckoutOverrides = Partial<ProvisionCheckout> &
   Pick<ProvisionCheckout, "resourceId" | "remote">;

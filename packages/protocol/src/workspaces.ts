@@ -192,6 +192,185 @@ export const WorkspaceRemoval = Schema.Union([WorkspaceDispose, WorkspaceDetach]
 
 export type WorkspaceRemoval = Schema.Schema.Type<typeof WorkspaceRemoval>;
 
+/** The most Changed Files one `WorkspaceChanges` lists. */
+export const MAX_CHANGED_FILES = 500;
+
+/** The most commits one `WorkspaceChanges` lists, newest first. */
+export const MAX_CHANGE_COMMITS = 100;
+
+/** The longest path of a Changed File, in characters. The runner also leaves out a path over 4,096 bytes of UTF-8. */
+export const MAX_DIFF_PATH_LENGTH = 4096;
+
+/** The longest commit subject in a `CommitSummary`, in characters. The runner cuts it at 512 bytes of UTF-8. */
+export const MAX_COMMIT_SUBJECT_LENGTH = 512;
+
+/** A commit's full object name: 40 hex digits for SHA-1, 64 for SHA-256. */
+export const CommitSha = Schema.String.check(
+  Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, {
+    title: "commit",
+    description: "a full commit hash of 40 or 64 lowercase hex digits",
+  }),
+);
+
+export type CommitSha = Schema.Schema.Type<typeof CommitSha>;
+
+/**
+ * A file's path inside a checkout, relative and in POSIX form: segments
+ * joined by `/`, none of them empty, `.` or `..`, and no NUL anywhere. So it
+ * has no leading or trailing `/`. Git paths never break these rules, so a
+ * path that does is a request that tries to leave the checkout.
+ */
+export const DiffPath = Schema.String.check(
+  Schema.isBetweenLength(1, MAX_DIFF_PATH_LENGTH),
+  Schema.makeFilter<string>((path) =>
+    !path.includes("\0") &&
+    path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..")
+      ? undefined
+      : "a relative path inside the checkout: no empty, . or .. segment, no leading or trailing /, no NUL",
+  ),
+);
+
+/**
+ * Which two states of a checkout a diff compares (GLOSSARY Diff Scope):
+ * `branch` compares the branch's base with the working tree, `uncommitted`
+ * compares HEAD with the working tree, and `commit` compares one commit with
+ * its first parent.
+ */
+export const DiffScope = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("branch") }),
+  Schema.Struct({ kind: Schema.Literal("uncommitted") }),
+  Schema.Struct({ kind: Schema.Literal("commit"), sha: CommitSha }),
+]);
+
+export type DiffScope = Schema.Schema.Type<typeof DiffScope>;
+
+const LineCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** One file in a diff (GLOSSARY Changed File). */
+export const ChangedFile = Schema.Struct({
+  path: DiffPath,
+  /** The path before a rename; null unless `change` is `renamed`. */
+  previousPath: Schema.NullOr(DiffPath),
+  change: Schema.Literals(["added", "modified", "removed", "renamed"]),
+  additions: LineCount,
+  deletions: LineCount,
+  binary: Schema.Boolean,
+});
+
+export type ChangedFile = Schema.Schema.Type<typeof ChangedFile>;
+
+/**
+ * One Changed File with its unified patch (GLOSSARY File Diff). `patch` is
+ * null exactly when `patchOmitted` says why it was left out: the file is
+ * binary, or the patch is too large to send.
+ */
+export const FileDiff = Schema.Struct({
+  ...ChangedFile.fields,
+  patch: Schema.NullOr(Schema.String),
+  patchOmitted: Schema.optionalKey(Schema.Literals(["binary", "tooLarge"])),
+}).check(
+  Schema.makeFilter((file) =>
+    (file.patch === null) === (file.patchOmitted !== undefined)
+      ? undefined
+      : "patch is null exactly when patchOmitted is set",
+  ),
+);
+
+export type FileDiff = Schema.Schema.Type<typeof FileDiff>;
+
+/** One commit of a `branch` diff. */
+export const CommitSummary = Schema.Struct({
+  sha: CommitSha,
+  subject: Schema.String.check(Schema.isMaxLength(MAX_COMMIT_SUBJECT_LENGTH)),
+  authoredAt: Timestamp,
+});
+
+export type CommitSummary = Schema.Schema.Type<typeof CommitSummary>;
+
+/** A checkout's Changed Files under one Diff Scope, as the runner read them. */
+export const WorkspaceChanges = Schema.Struct({
+  checkoutId: StorageId,
+  /** The scope the runner used: the one asked for, or the checkout's default. */
+  scope: DiffScope,
+  /** The resolved base commit; null on an unborn HEAD and for a root commit. */
+  base: Schema.NullOr(CommitSha),
+  /** HEAD's commit, whatever the scope; null on an unborn HEAD. */
+  head: Schema.NullOr(CommitSha),
+  /** At most `MAX_CHANGED_FILES`, ordered by path. */
+  files: Schema.Array(ChangedFile).check(Schema.isMaxLength(MAX_CHANGED_FILES)),
+  /** The lines added in the listed files. */
+  additions: LineCount,
+  /** The lines removed in the listed files. */
+  deletions: LineCount,
+  /** True when some files or commits were left out. */
+  truncated: Schema.Boolean,
+  /** The commits from the base to HEAD, newest first; filled for `branch` only. */
+  commits: Schema.Array(CommitSummary).check(Schema.isMaxLength(MAX_CHANGE_COMMITS)),
+});
+
+export type WorkspaceChanges = Schema.Schema.Type<typeof WorkspaceChanges>;
+
+/**
+ * How much a checkout has changed under its default Diff Scope (GLOSSARY
+ * Change Totals). `unpushed` counts the commits on HEAD its upstream does not
+ * have, and is null when the branch has no upstream.
+ */
+export const ChangeTotals = Schema.Struct({
+  files: LineCount,
+  additions: LineCount,
+  deletions: LineCount,
+  unpushed: Schema.NullOr(LineCount),
+});
+
+export type ChangeTotals = Schema.Schema.Type<typeof ChangeTotals>;
+
+/** Asks the runner for one checkout's Changed Files. `scope: null` asks for the default scope. */
+export const WorkspaceChangesRequest = Schema.Struct({
+  _tag: Schema.Literal("workspaceChangesRequest"),
+  requestId: Fact,
+  workspaceId: StorageId,
+  checkoutId: StorageId,
+  scope: Schema.NullOr(DiffScope),
+});
+
+export type WorkspaceChangesRequest = Schema.Schema.Type<typeof WorkspaceChangesRequest>;
+
+/** The runner's answer to a `WorkspaceChangesRequest` with the same `requestId`. */
+export const WorkspaceChangesReport = Schema.Struct({
+  _tag: Schema.Literal("workspaceChangesReport"),
+  requestId: Fact,
+  result: Schema.Union([
+    Schema.Struct({ _tag: Schema.Literal("read"), changes: WorkspaceChanges }),
+    Schema.Struct({ _tag: Schema.Literal("failed"), message: Message }),
+  ]),
+});
+
+export type WorkspaceChangesReport = Schema.Schema.Type<typeof WorkspaceChangesReport>;
+
+/** Asks the runner for one file's File Diff. `scope: null` asks for the default scope. */
+export const WorkspaceFileDiffRequest = Schema.Struct({
+  _tag: Schema.Literal("workspaceFileDiffRequest"),
+  requestId: Fact,
+  workspaceId: StorageId,
+  checkoutId: StorageId,
+  scope: Schema.NullOr(DiffScope),
+  path: DiffPath,
+});
+
+export type WorkspaceFileDiffRequest = Schema.Schema.Type<typeof WorkspaceFileDiffRequest>;
+
+/** The runner's answer to a `WorkspaceFileDiffRequest` with the same `requestId`. */
+export const WorkspaceFileDiffReport = Schema.Struct({
+  _tag: Schema.Literal("workspaceFileDiffReport"),
+  requestId: Fact,
+  result: Schema.Union([
+    Schema.Struct({ _tag: Schema.Literal("read"), file: FileDiff }),
+    Schema.Struct({ _tag: Schema.Literal("failed"), message: Message }),
+  ]),
+});
+
+export type WorkspaceFileDiffReport = Schema.Schema.Type<typeof WorkspaceFileDiffReport>;
+
 /** The state of one working copy, once the machine has made it. */
 export const CheckoutReport = Schema.Struct({
   checkoutId: StorageId,
@@ -210,6 +389,13 @@ export const CheckoutReport = Schema.Struct({
   headCommit: Schema.optionalKey(Schema.NullOr(Fact)),
   baseCommit: Schema.optionalKey(Schema.NullOr(Fact)),
   startingRevision: Schema.optionalKey(Schema.NullOr(StartingRevision)),
+  /**
+   * The checkout's Change Totals. Absent leaves what the controller stored,
+   * null clears it and a value replaces it, as for `headCommit`. A runner on
+   * protocol 21 always sends it; null when the calculation failed or ran out
+   * of time.
+   */
+  changeTotals: Schema.optionalKey(Schema.NullOr(ChangeTotals)),
 });
 
 export type CheckoutReport = Schema.Schema.Type<typeof CheckoutReport>;

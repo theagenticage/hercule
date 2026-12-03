@@ -198,6 +198,8 @@ const COMMANDS: Record<string, string> = {
   "workspace.provision": "workspace provision",
   "workspace.attach": "workspace attach",
   "workspace.inspect": "workspace inspect",
+  "workspace.readChanges": "workspace changes",
+  "workspace.readFileDiff": "workspace diff",
   "workspace.dispose": "workspace dispose",
   "workspace.disposeMany": "workspace dispose-many",
   "workspace.detach": "workspace detach",
@@ -482,6 +484,8 @@ const RESOLVES: Record<string, string> = {
   "workspace.query projectId": "project.query",
   "workspace.read id": "workspace.query",
   "workspace.inspect id": "workspace.query",
+  "workspace.readChanges id": "workspace.query",
+  "workspace.readFileDiff id": "workspace.query",
   "workspace.provision resourceId": "resource.query",
   "workspace.provision runnerId": "runner.query",
   "workspace.attach resourceId": "resource.query",
@@ -740,6 +744,8 @@ describe("the resolvers", () => {
       "discussion.query sessionId",
       "discussion.read fromPostId",
       "discussion.create resourceId",
+      "workspace.readChanges checkoutId",
+      "workspace.readFileDiff checkoutId",
     ]) {
       expect(collectResolvers()[name], `${name} should take a full id`).toBeUndefined();
     }

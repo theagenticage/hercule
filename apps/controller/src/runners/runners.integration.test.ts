@@ -1393,8 +1393,8 @@ describe("retiring a runner that still has sessions", () => {
         // Below the default watermark, so the session is placed on the runner
         // and waits there instead of starting.
         arranged.wire.send({
-          _tag: "watermarkReport",
-          watermark: { diskFreeBytes: 4 * GIB, availableMemoryBytes: 16 * GIB },
+          _tag: "metricsReport",
+          metrics: { diskFreeBytes: 4 * GIB, availableMemoryBytes: 16 * GIB },
         });
         await waitUntil("stored the low reading", async () => {
           const runner = await readRunner(arranged.harness.base, arranged.token, arranged.runnerId);

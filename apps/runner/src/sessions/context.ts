@@ -404,6 +404,7 @@ export const resolveSessionContext = (
                 placed.checkouts,
                 buildSubstrateEnv(machine.baseEnv),
                 machine.fileClock,
+                machine.storageDir,
               ),
         ctx: {
           cwd: placed.cwd,

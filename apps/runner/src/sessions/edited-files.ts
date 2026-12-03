@@ -14,10 +14,16 @@ import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join as joinPath, relative, resolve, sep } from "node:path";
 import { EditedFile, MAX_EDITED_FILES } from "@hercule/protocol";
 import { Schema } from "effect";
+import type { RegisteredCheckout } from "../workspaces/registry";
 
 /** A checkout of the session's workspace. */
 export interface SessionCheckout {
   readonly resourceId: string;
+  /**
+   * The checkout as the workspace registry records it. The edit listing
+   * checks the checkout's Git storage against it before it reads anything.
+   */
+  readonly registered: RegisteredCheckout;
   /**
    * The checkout's directory in the canonical namespace, computed once at
    * placement. It is the directory as registered when the disk cannot resolve it.
@@ -79,10 +85,11 @@ const resolveCanonicalPath = (absolutePath: string): string => {
  * canonical namespace. A checkout the disk cannot resolve keeps its own path.
  */
 export const buildSessionCheckouts = (
-  checkouts: ReadonlyArray<{ readonly resourceId: string; readonly path: string }>,
+  checkouts: ReadonlyArray<RegisteredCheckout>,
 ): ReadonlyArray<SessionCheckout> =>
   checkouts.map((checkout) => ({
     resourceId: checkout.resourceId,
+    registered: checkout,
     path: tryRealpath(checkout.path) ?? resolve(checkout.path),
   }));
 

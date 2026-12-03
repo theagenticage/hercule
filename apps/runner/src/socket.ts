@@ -71,7 +71,11 @@ import type { AttachmentCache, AttachmentUploader } from "./attachments";
 import type { CredentialRelay, GithubTokenCopies } from "./credentials";
 import type { DiskMeasurements } from "./disk-usage";
 import type { FileClock } from "./edit-marks";
-import { fitRepositorySkillsInspection } from "./frame-size";
+import {
+  fitRepositorySkillsInspection,
+  fitWorkspaceChangesReport,
+  fitWorkspaceFileDiffReport,
+} from "./frame-size";
 import { refreshFacts } from "./probe";
 import type { ControllerMove } from "./repoint";
 import { describeCause } from "./report";
@@ -99,7 +103,14 @@ import type { FolderProblems } from "./folder-problems";
 import type { RecordedFolders } from "./recorded-folders";
 import { WORKSPACE_ACTION_IDS } from "./workspace-actions";
 import type { WorkspaceSteps } from "./workspace-steps";
-import type { Workspaces } from "./workspaces";
+import {
+  DIFF_READ_DEADLINE,
+  MAX_DIFF_READS,
+  MAX_FAILURE_BYTES,
+  cutToBytes,
+  describeReadFailure,
+  type Workspaces,
+} from "./workspaces";
 
 const SOCKET_PATH = "/api/v1/runners/socket";
 
@@ -590,6 +601,73 @@ export const connect = (
       );
     };
 
+    // Diff reads run at most `MAX_DIFF_READS` at a time. Change Totals inside a
+    // workspace report never take a turn, so open diff tabs cannot hold up a
+    // turn's end.
+    const diffReads = Semaphore.makeUnsafe(MAX_DIFF_READS);
+
+    /**
+     * Runs one diff read in a turn of `diffReads`, under `DIFF_READ_DEADLINE`,
+     * which counts the wait for a turn. Returns the value read, or the reason
+     * it failed in a message for the user, cut to `MAX_FAILURE_BYTES`. Past
+     * the deadline the read is interrupted, which kills its git processes.
+     */
+    const runDiffRead = <A>(
+      read: Effect.Effect<A, Error>,
+    ): Effect.Effect<
+      | { readonly _tag: "read"; readonly value: A }
+      | { readonly _tag: "failed"; readonly message: string }
+    > =>
+      diffReads
+        .withPermits(1)(read)
+        .pipe(
+          Effect.timeoutOrElse({
+            duration: DIFF_READ_DEADLINE,
+            orElse: () =>
+              Effect.fail(
+                new Error(
+                  `Reading the changes took longer than ${String(Duration.toSeconds(DIFF_READ_DEADLINE))} seconds and was stopped.`,
+                ),
+              ),
+          }),
+          Effect.map((value) => ({ _tag: "read" as const, value })),
+          Effect.catch((error) =>
+            Effect.as(Effect.logWarning(`A diff read failed: ${describeReadFailure(error)}`), {
+              _tag: "failed" as const,
+              message: cutToBytes(error.message, MAX_FAILURE_BYTES),
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.succeed({
+              _tag: "failed" as const,
+              message: cutToBytes(describeCause(cause, MAX_FAILURE_BYTES), MAX_FAILURE_BYTES),
+            }),
+          ),
+        );
+
+    /**
+     * Writes a diff answer. An answer that cannot be encoded, which only a
+     * bug causes, is replaced by a `failed` one: a runner that stays silent
+     * makes the controller wait out its deadline.
+     */
+    const writeDiffAnswer = (
+      frame: typeof RunnerToController.Type,
+      failed: (message: string) => typeof RunnerToController.Type,
+    ): Effect.Effect<void> =>
+      Effect.suspend(() => write(encodeFrameText(frame))).pipe(
+        Effect.catchCause((cause) =>
+          Effect.suspend(() =>
+            write(
+              encodeFrameText(
+                failed(cutToBytes(describeCause(cause, MAX_FAILURE_BYTES), MAX_FAILURE_BYTES)),
+              ),
+            ),
+          ),
+        ),
+        // The socket closed: nothing is left to send.
+        Effect.catchCause(() => Effect.void),
+      );
+
     const answerProbe = (request: ProbeRequest) => {
       const sendProbeReport = (result: ProbeResult) =>
         write(
@@ -974,6 +1052,48 @@ export const connect = (
                 connection,
               ),
             );
+          case "workspaceChangesRequest":
+            return yield* Effect.asVoid(
+              Effect.forkIn(
+                Effect.flatMap(runDiffRead(options.workspaces.readChanges(message)), (result) =>
+                  writeDiffAnswer(
+                    fitWorkspaceChangesReport({
+                      _tag: "workspaceChangesReport",
+                      requestId: message.requestId,
+                      result:
+                        result._tag === "read" ? { _tag: "read", changes: result.value } : result,
+                    }),
+                    (failure) => ({
+                      _tag: "workspaceChangesReport",
+                      requestId: message.requestId,
+                      result: { _tag: "failed", message: failure },
+                    }),
+                  ),
+                ),
+                connection,
+              ),
+            );
+          case "workspaceFileDiffRequest":
+            return yield* Effect.asVoid(
+              Effect.forkIn(
+                Effect.flatMap(runDiffRead(options.workspaces.readFileDiff(message)), (result) =>
+                  writeDiffAnswer(
+                    fitWorkspaceFileDiffReport({
+                      _tag: "workspaceFileDiffReport",
+                      requestId: message.requestId,
+                      result:
+                        result._tag === "read" ? { _tag: "read", file: result.value } : result,
+                    }),
+                    (failure) => ({
+                      _tag: "workspaceFileDiffReport",
+                      requestId: message.requestId,
+                      result: { _tag: "failed", message: failure },
+                    }),
+                  ),
+                ),
+                connection,
+              ),
+            );
           case "repositorySkillsInspect":
             return yield* Effect.asVoid(
               Effect.forkIn(
@@ -1143,7 +1263,7 @@ export const connect = (
         [
           reportMetrics({
             readDiskAndMemory: options.readDiskAndMemory,
-            send: (metrics) => write(encodeFrameText({ _tag: "watermarkReport", metrics })),
+            send: (metrics) => write(encodeFrameText({ _tag: "metricsReport", metrics })),
             ...(options.workspaceRemovals === undefined
               ? {}
               : { workspaceRemovals: options.workspaceRemovals }),

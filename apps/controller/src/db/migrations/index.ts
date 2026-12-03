@@ -143,6 +143,7 @@ import wikiPageArchive from "./0134-wiki-page-archive";
 import stageReports from "./0136-stage-reports";
 import runnerProblems from "./0137-runner-problems";
 import accountUsageScope from "./0138-account-usage-scope";
+import checkoutChangeTotals from "./0139-checkout-change-totals";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -280,6 +281,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [136, "stage-reports", Effect.succeed(stageReports)],
   [137, "runner-problems", Effect.succeed(runnerProblems)],
   [138, "account-usage-scope", Effect.succeed(accountUsageScope)],
+  [139, "checkout-change-totals", Effect.succeed(checkoutChangeTotals)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */

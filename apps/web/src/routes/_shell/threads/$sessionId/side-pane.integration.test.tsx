@@ -320,6 +320,7 @@ const WORKSPACE: Workspace = {
       baseCommit: null,
       startingRevision: null,
       baseBranch: null,
+      changeTotals: null,
     },
   ],
   designatedConnectionId: null,

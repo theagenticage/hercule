@@ -4488,6 +4488,7 @@ const buildEphemeralWorkspace = (sessionIds: readonly string[]): Workspace => ({
       baseCommit: null,
       startingRevision: null,
       baseBranch: null,
+      changeTotals: null,
     },
   ],
   designatedConnectionId: null,
@@ -4520,6 +4521,7 @@ const buildPrimaryWorkspace = (sessionIds: readonly string[]): Workspace => ({
       baseCommit: null,
       startingRevision: null,
       baseBranch: null,
+      changeTotals: null,
     },
   ],
 });
