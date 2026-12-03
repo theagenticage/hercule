@@ -9,7 +9,13 @@
  * - `?state=split`: the same files side by side, as `ui.diff.layout` saves it;
  * - `?state=offline`: the workspace's runner is offline, so the surface says
  *   why it reads nothing;
- * - `?state=empty`: a branch with no change yet.
+ * - `?state=empty`: a branch with no change yet;
+ * - `?state=comments`: the thread's Review Comments (review-fixture.ts): a
+ *   finding, a comment in the file's outdated strip, comments in the next
+ *   message as the composer's chips, a queued message's comment, and the
+ *   review the user sent, unfolded under its bubble; the pointer rests on a
+ *   line, so the gutter shows its "+";
+ * - `?state=draft`: the "+" pressed on a line, with a comment being written.
  *
  * The page takes its theme from `?theme=whitehaven` or `?theme=orient-express`.
  */
@@ -17,6 +23,7 @@
 // its module loads.
 import "./fixed-clock";
 import { FIX_CHANGES, FIX_CHANGES_EMPTY, FIX_CHANGES_SPLIT } from "./changes-fixture";
+import { FIX_THREAD_WITH_COMMENTS } from "./review-fixture";
 import { mountThreadSpecimen } from "./shell-page";
 import { markSheetReady } from "./sheet-page";
 import { STUDIO_MAC } from "./sidebar-fixture";
@@ -50,8 +57,16 @@ const records =
         ),
       }
     : THREAD_PAGE_RECORDS;
+const commented = state === "comments" || state === "draft";
 // Opened while its runner is offline, the tab has read nothing yet.
-await mountThreadSpecimen(records, state === "offline" ? FIX_THREAD : { ...FIX_THREAD, changes });
+await mountThreadSpecimen(
+  records,
+  commented
+    ? FIX_THREAD_WITH_COMMENTS
+    : state === "offline"
+      ? FIX_THREAD
+      : { ...FIX_THREAD, changes },
+);
 (
   await waitFor("the dock pill's Side pane toggle", () =>
     document.querySelector<HTMLElement>('.header-end button[aria-label="Side pane"]'),
@@ -77,5 +92,63 @@ if (state === "offline" || state === "empty") {
     );
     return bodies.length > 0 && drawn ? bodies : null;
   });
+}
+
+/**
+ * Moves the pointer onto the line of the diff of `path` whose new number is
+ * `line`, so the gutter shows its "+", and returns the "+".
+ */
+async function hoverLine(path: string, line: number): Promise<HTMLElement> {
+  const host = await waitFor(`the diff of ${path}`, () =>
+    document.querySelector(`[data-file-path="${path}"] diffs-container`),
+  );
+  const row = await waitFor(`line ${String(line)} of ${path}`, () =>
+    host.shadowRoot?.querySelector<HTMLElement>(
+      `[data-line-type^="change-addition"][data-line="${String(line)}"], [data-line-type="context"][data-line="${String(line)}"]`,
+    ),
+  );
+  const box = row.getBoundingClientRect();
+  row.dispatchEvent(
+    new PointerEvent("pointermove", {
+      bubbles: true,
+      composed: true,
+      pointerType: "mouse",
+      clientX: box.left + 40,
+      clientY: box.top + box.height / 2,
+    }),
+  );
+  return waitFor("the gutter's +", () => host.querySelector<HTMLElement>(".changes-line-comment"));
+}
+
+if (commented) {
+  // The review the user sent with the steered message, unfolded under its bubble.
+  (
+    await waitFor("the sent review's fold", () =>
+      document.querySelector<HTMLElement>(".review-fold"),
+    )
+  ).click();
+  await waitFor("the sent review", () => document.querySelector(".review-sent-card"));
+  // The fold held the reader's place; back at the bottom, the composer shows in full.
+  const transcript = await waitFor("the transcript", () => document.querySelector(".transcript"));
+  while (document.querySelector(".composer.is-scrolled") !== null) {
+    transcript.scrollTop = transcript.scrollHeight;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+  await waitFor("the finding's card", () =>
+    document.querySelector('.changes-comment[data-state="open"]'),
+  );
+  const plus = await hoverLine("src/checkout/card-errors.ts", 4);
+  if (state === "draft") {
+    plus.click();
+    const field = await waitFor("the comment's field", () =>
+      document.querySelector<HTMLTextAreaElement>(".changes-form-field"),
+    );
+    // Through the element's own setter, as typing does, so React sees the new text.
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      field,
+      "Say which card error this is, for support.",
+    );
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
 }
 await markSheetReady();

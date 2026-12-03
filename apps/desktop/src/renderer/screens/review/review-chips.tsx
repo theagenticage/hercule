@@ -1,0 +1,147 @@
+/**
+ * The Review Comments a message carries, as chips (spec 17 §Change views,
+ * Review Comments): above the composer's field, one per comment included in
+ * the next message, and under a queued input, one per comment it carries.
+ */
+import type { JSX } from "react";
+import {
+  decideChipRemoval,
+  describeCommentLines,
+  describeCommentPlace,
+  isOwnComment,
+  listIncludedComments,
+} from "@hercule/client-core/changes";
+import { openSidePaneTab, readErrorMessage } from "@hercule/client-core";
+import type { Input, ReviewComment } from "@hercule/contract";
+import { ChatIcon } from "../../icons/chat";
+import { CloseIcon } from "../../icons/close";
+import { changeSidePaneLayout } from "../side-pane/use-side-pane";
+import { revealReviewComment } from "./reveal-comment";
+import { useReviewCommentActions, useReviewComments } from "./use-review-comments";
+import "./review.css";
+
+/** Returns "1 comment" or "N comments". */
+export const countComments = (count: number): string =>
+  `${String(count)} ${count === 1 ? "comment" : "comments"}`;
+
+/** Returns a chip's tooltip: where the comment is, in full, and its text. */
+const describeChip = (comment: ReviewComment): string =>
+  `${comment.anchor.path}:${describeCommentLines(comment.anchor)}\n${comment.body}`;
+
+/**
+ * Renders the comments of the thread `sessionId` that go with the next
+ * message, as a row of chips above the composer's field, or nothing when
+ * there are none. Each chip names the comment's file and lines, the session
+ * that wrote it when one did, and the start of its text:
+ *
+ * - pressing it opens the Changes of the comment's checkout in the side pane
+ *   of the work `workKey` and shows the comment there, with its card
+ *   focused. Without a side pane (`workspaceId` undefined) it opens nothing;
+ * - its × takes the comment off the message: the user's own is deleted, and
+ *   a session's goes back to the margin, `open` (`decideChipRemoval`).
+ */
+export function ReviewChips({
+  sessionId,
+  workKey,
+  workspaceId,
+}: {
+  readonly sessionId: string;
+  readonly workKey: string | undefined;
+  readonly workspaceId: string | undefined;
+}): JSX.Element | null {
+  const included = listIncludedComments(useReviewComments(sessionId));
+  const actions = useReviewCommentActions(sessionId);
+  if (included.length === 0) return null;
+  return (
+    <div className="review-chips" role="group" aria-label="Review comments in the next message">
+      <span className="review-chips-label">
+        <ChatIcon size={14} />
+        Review · {countComments(included.length)}
+      </span>
+      {included.map((comment) => {
+        const { anchor } = comment;
+        return (
+          <span key={comment.id} className="review-chip" title={describeChip(comment)}>
+            <button
+              type="button"
+              className="review-chip-open"
+              disabled={workKey === undefined || workspaceId === undefined}
+              onClick={() => {
+                if (workKey === undefined || workspaceId === undefined) return;
+                if (anchor.kind !== "workspaceDiff") return;
+                changeSidePaneLayout(workKey, (layout) =>
+                  openSidePaneTab(layout, {
+                    kind: "changes",
+                    workspaceId,
+                    checkoutId: anchor.checkoutId,
+                  }),
+                );
+                revealReviewComment(comment.id);
+              }}
+            >
+              <span className="review-chip-place">{describeCommentPlace(anchor)}</span>
+              {isOwnComment(comment) ? null : <span className="review-chip-who">Finding</span>}
+              <span className="review-chip-body">{comment.body}</span>
+            </button>
+            <button
+              type="button"
+              className="review-chip-x"
+              aria-label={`Take ${describeCommentPlace(anchor)} off the message`}
+              title="Take it off the message"
+              aria-disabled={actions.pending || undefined}
+              onClick={() => {
+                if (actions.pending) return;
+                actions.change(
+                  decideChipRemoval(comment) === "delete"
+                    ? { comment, delete: true }
+                    : { comment, update: { state: "open" } },
+                );
+              }}
+            >
+              <CloseIcon size={12} />
+            </button>
+          </span>
+        );
+      })}
+      {actions.error === null ? null : (
+        <span className="review-chips-error" role="alert">
+          {readErrorMessage(actions.error)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Renders the comments a queued input carries (`Input.context`) as quiet
+ * chips under its row, or nothing when it carries none. A comment the
+ * thread's list no longer holds is left out.
+ */
+export function QueuedReviewChips({
+  sessionId,
+  input,
+}: {
+  readonly sessionId: string;
+  readonly input: Input;
+}): JSX.Element | null {
+  const comments = useReviewComments(sessionId);
+  const ids = (input.context ?? []).flatMap((reference) =>
+    reference.kind === "reviewComment" ? [reference.commentId] : [],
+  );
+  const carried = ids.flatMap((id) => comments.filter((comment) => comment.id === id));
+  if (carried.length === 0) return null;
+  return (
+    <span className="queued-review" role="group" aria-label="Review comments it carries">
+      {carried.map((comment) => (
+        <span
+          key={comment.id}
+          className="review-chip review-chip--quiet"
+          title={describeChip(comment)}
+        >
+          <ChatIcon size={12} />
+          <span className="review-chip-place">{describeCommentPlace(comment.anchor)}</span>
+        </span>
+      ))}
+    </span>
+  );
+}

@@ -370,3 +370,184 @@ button.changes-scope:hover {
   font-size: var(--t-13);
   font-weight: var(--w-bold);
 }
+
+/* ---------- Review Comments ---------- */
+/* A diff the user can comment on keeps room between each line's number and
+   its code for the gutter's "+" (diff-view.tsx, DIFF_CSS): 3px, the 16px
+   button, 3px. A number ends 9px before the gutter's right edge and the code
+   starts 1ch after it, so 6px more room makes the 22px. The library draws
+   the "+" in its gutter, 2px inside that edge; the right margin moves it
+   12px out, 3px after the number. */
+.changes-file[data-commenting] diffs-container {
+  --diff-utility-room: 6px;
+}
+.changes-line-comment {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 2px -12px 0 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-fg);
+  cursor: pointer;
+}
+
+/* A comment under its lines, and the form one is written in. The library
+   puts each in a slot under the line, in the page's own tree. */
+.changes-comment {
+  max-width: 640px;
+  margin: 6px 12px 8px;
+  padding: 8px 10px 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    var(--shadow-1);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-feature-settings: var(--font-ui-features);
+  font-size: var(--t-13);
+  line-height: 1.45;
+  white-space: normal;
+  cursor: auto;
+  user-select: text;
+}
+.changes-comment:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+/* In the next message: the accent's edge on the left, as a chip's tint. */
+.changes-comment[data-state="included"] {
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    inset 0 0 0 1px color-mix(in oklab, var(--accent) 45%, var(--line)),
+    var(--shadow-1);
+}
+/* Sent: quiet, read only. */
+.changes-comment[data-state="sent"] {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+  color: var(--muted);
+}
+.changes-comment-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  margin: 0;
+}
+.changes-comment-you {
+  font-size: var(--t-12);
+  font-weight: var(--w-bold);
+}
+.changes-comment-author {
+  display: inline-flex;
+  min-width: 0;
+  font-size: var(--t-12);
+}
+.changes-comment-kind {
+  flex: none;
+  color: var(--faint);
+  font-size: var(--t-12);
+}
+.changes-comment-gap {
+  flex: 1;
+}
+.changes-comment-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: color-mix(in oklab, var(--ink) 7%, transparent);
+  color: var(--muted);
+  font-size: var(--t-11);
+  font-weight: var(--w-medium);
+}
+.changes-comment-add.is-on {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 40%, transparent);
+}
+.changes-comment .review-excerpt {
+  margin-top: 6px;
+}
+.changes-comment .review-body {
+  margin: 4px 0 0;
+}
+.changes-comment-error {
+  margin: 6px 0 0;
+  color: var(--fail-ink);
+  font-size: var(--t-12);
+}
+.changes-form-place {
+  color: var(--muted);
+  font-size: var(--t-12);
+  font-weight: var(--w-medium);
+}
+.changes-form-place > .review-place {
+  font-weight: var(--w-regular);
+}
+.changes-form-field {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 4px 0 8px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: var(--field);
+  box-shadow: inset 0 0 0 1px var(--control-edge);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.45;
+  resize: vertical;
+  caret-color: var(--accent);
+}
+.changes-form-field:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.changes-form-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+/* The one place that says where the comment goes. In a tight row it is cut
+   from its end, so "⌘↵" is what stays. */
+.changes-form-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--t-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.changes-form-foot > .btn {
+  flex: none;
+}
+
+/* The comments a diff cannot place: above the diff, with the lines each
+   quotes. Those on files the diff does not change sit above the files. */
+.changes-outdated {
+  padding: 6px 0 2px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.changes-outdated .changes-comment {
+  margin-top: 4px;
+}
+.changes-outdated-head {
+  margin: 4px 14px 2px;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+.changes-unlisted {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  margin: 0 10px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+}

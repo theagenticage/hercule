@@ -96,7 +96,11 @@ const SENT_IMAGE_ROW_HEIGHT = 166;
  * line, and the gaps between them), then the 8px gap above it.
  */
 const CONTEXT_CARD_ROW_HEIGHT = 104;
-/** The height the fold "Context sent with it" adds under the cards, folded, in CSS pixels: its 24px button and the 8px gap above it. */
+/**
+ * The height the fold "Context sent with it" adds under the cards, folded, in
+ * CSS pixels: its 24px button and the 8px gap above it. The fold "Review · N
+ * comments" adds the same.
+ */
 const CONTEXT_FOLD_HEIGHT = 32;
 /** The height the sender's chip adds above a bubble another agent sent, in CSS pixels: its 18px row and the 4px under it. */
 const SENDER_ROW_HEIGHT = 22;
@@ -119,6 +123,7 @@ const estimateBlockHeight = (block: ThreadBlock): number => {
           ? 0
           : CONTEXT_CARD_ROW_HEIGHT * Math.ceil(block.context.things.length / 2) +
             CONTEXT_FOLD_HEIGHT) +
+        (block.review === undefined ? 0 : CONTEXT_FOLD_HEIGHT) +
         (block.senderSessionId === undefined ? 0 : SENDER_ROW_HEIGHT)
       );
     case "agent":
@@ -271,6 +276,7 @@ export function Transcript({
           <UserMessage
             text={block.text}
             context={block.context}
+            review={block.review}
             attachments={block.attachments}
             at={block.at}
             timezone={timezone}
@@ -285,6 +291,7 @@ export function Transcript({
             senderSessionId={block.senderSessionId}
             text={block.text}
             context={block.context}
+            review={block.review}
             attachments={block.attachments}
             at={block.at}
             timezone={timezone}

@@ -9,11 +9,10 @@ import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH, type ReviewCommentSide } from "@herc
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 /**
- * Returns lines `startLine` to `endLine` of one side of a unified patch,
- * joined by line feeds, or `undefined` when any of them is not in a hunk on
- * that side. Lines are numbered as the diff numbers them: `old` counts the
- * file before the change (context and removed lines), `new` the file after
- * it (context and added lines).
+ * Returns the lines of one side of a unified patch, by line number, in the
+ * order the patch holds them. Lines are numbered as the diff numbers them:
+ * `old` counts the file before the change (context and removed lines), `new`
+ * the file after it (context and added lines).
  *
  * Each hunk is read for exactly the lines its header counts, so nothing
  * after it is taken for a line of the file: not the text before the first
@@ -22,12 +21,10 @@ const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
  * regular file to a symbolic link. Git's `\ No newline at end of file` marker
  * is skipped.
  */
-export const extractPatchLines = (
+export const readPatchSide = (
   patch: string,
   side: ReviewCommentSide,
-  startLine: number,
-  endLine: number,
-): string | undefined => {
+): ReadonlyMap<number, string> => {
   const found = new Map<number, string>();
   let oldLine = 0;
   let newLine = 0;
@@ -60,6 +57,21 @@ export const extractPatchLines = (
       newLeft = header === null ? 0 : Number(header[4] ?? 1);
     }
   }
+  return found;
+};
+
+/**
+ * Returns lines `startLine` to `endLine` of one side of a unified patch
+ * (`readPatchSide`), joined by line feeds, or `undefined` when any of them is
+ * not in a hunk on that side.
+ */
+export const extractPatchLines = (
+  patch: string,
+  side: ReviewCommentSide,
+  startLine: number,
+  endLine: number,
+): string | undefined => {
+  const found = readPatchSide(patch, side);
   const lines: string[] = [];
   for (let number = startLine; number <= endLine; number++) {
     const text = found.get(number);

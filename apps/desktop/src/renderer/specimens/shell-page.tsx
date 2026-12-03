@@ -74,6 +74,7 @@ import type {
   Provider,
   ProviderAccount,
   Resource,
+  ReviewComment,
   Runner,
   Session,
   SignedInUser,
@@ -134,6 +135,7 @@ import {
   providerAccountsQuery,
   providersQuery,
   queuedInputsQuery,
+  reviewCommentsQuery,
   rerunsQuery,
   resourcesQuery,
   runnersQuery,
@@ -311,6 +313,8 @@ export interface ThreadScreenRecords {
   readonly task?: Task;
   /** What the thread's Task links, in link order, which its card reads. None when left out. */
   readonly linkedEntities?: ReadonlyArray<TaskLinkedEntity>;
+  /** The thread's Review Comments, oldest first. None when left out. */
+  readonly reviewComments?: ReadonlyArray<ReviewComment>;
 }
 
 /**
@@ -939,6 +943,10 @@ const seedQueryCache = (
     queryClient.setQueryData(queuedInputsQuery(client, sessionId).queryKey, opened.queuedInputs);
     // The Bureau book draws a thread with no subagents.
     queryClient.setQueryData(subagentsQuery(client, sessionId).queryKey, opened.subagents ?? []);
+    queryClient.setQueryData(
+      reviewCommentsQuery(client, sessionId).queryKey,
+      opened.reviewComments ?? [],
+    );
     // The Bureau book draws no skill chip, so the thread has no skills.
     queryClient.setQueryData(sessionSkillsQuery(client, sessionId).queryKey, {
       items: [],

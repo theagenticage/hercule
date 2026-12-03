@@ -51,6 +51,7 @@ import {
   type InboxList,
   type InboxValueQuery,
   type Input,
+  type ReviewComment,
   type RunSummary,
   type Runner,
   type Session,
@@ -1584,6 +1585,38 @@ export const runningTurnQuery = (client: HerculeClient, sessionId: string) =>
     ...LIVE_KEPT_READ_OPTIONS,
   });
 
+/**
+ * Reads the Review Comments of the session `sessionId` that the app draws:
+ * the open, included and sent ones, oldest first, following the cursor to
+ * the last page. A dismissed comment is drawn nowhere. The Changes margin,
+ * the composer's chips, the queued inputs' chips and the Thread Card all
+ * read it. A push on the `reviewComment` topic that names the session reads
+ * it again.
+ */
+export const reviewCommentsQuery = (client: HerculeClient, sessionId: string) =>
+  queryOptions({
+    queryKey: queryKeys.reviewComments(sessionId),
+    queryFn: async (): Promise<readonly ReviewComment[]> => {
+      const comments: ReviewComment[] = [];
+      let cursor: string | undefined;
+      for (;;) {
+        const page = await client.reviewComment.query({
+          params: { id: sessionId },
+          query: {
+            state: ["open", "included", "sent"],
+            limit: MAX_PAGE_LIMIT,
+            ...(cursor === undefined ? {} : { cursor }),
+          },
+        });
+        comments.push(...page.items);
+        if (page.nextCursor === undefined) return comments;
+        cursor = page.nextCursor;
+      }
+    },
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
 /** Reads the signed-in user's name, for the sidebar's foot and Settings > Profile. */
 export const userQuery = (client: HerculeClient) =>
   queryOptions({
@@ -2237,6 +2270,8 @@ export const ensureThreadData = async (
     transcript,
     inputs,
     senders,
+    // The comments add chips to the composer and its queued inputs; the thread opens without them.
+    waitForOptionalReads([queryClient.prefetchQuery(reviewCommentsQuery(client, sessionId))]),
   ]);
 };
 

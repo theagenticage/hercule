@@ -15,6 +15,7 @@ import { queuedInputsQuery, sessionQuery } from "../../app/queries";
 import { buildHueStyle } from "../../faces";
 import { ClockIcon } from "../../icons/clock";
 import { QueuedImages } from "../attachments/queued-images";
+import { QueuedReviewChips } from "../review/review-chips";
 import { buildSenderLook, SenderChip, SenderChipPlaceholder } from "../session/sender-chip";
 import { QueuedText } from "./queued-text";
 import { useSenderReading } from "./use-sender-reading";
@@ -63,7 +64,8 @@ export function QueuedInputs({ sessionId }: { readonly sessionId: string }): JSX
  * Renders one queued input: the clock, its images, its text on one line
  * (with a chip for each skill it names, see `QueuedText`),
  * how soon it runs, then Steer when `offersSteer` is true and Cancel when
- * `offersCancel` is true. Below them, the row shows why its last delivery
+ * `offersCancel` is true. The Review Comments it carries show as chips on a
+ * line under it (`QueuedReviewChips`). Below them, the row shows why its last delivery
  * failed, when one did, and why Steer or Cancel failed, when one does.
  *
  * An input another session's agent queued draws that agent's chip in place
@@ -154,6 +156,7 @@ function QueuedInputRow({
             Cancel
           </button>
         ) : null}
+        <QueuedReviewChips sessionId={sessionId} input={input} />
         {showsReason ? <span className="queued-note">{input.reason}</span> : null}
         {failureMessage === null ? null : (
           <span className="queued-note queued-error" role="alert">

@@ -37,6 +37,7 @@ import { LinkIcon } from "../../icons/link";
 import { MoreIcon } from "../../icons/more";
 import { TasksIcon } from "../../icons/tasks";
 import { ChangeCounts } from "../changes/change-counts";
+import { CommentBubble } from "../changes/comment-bubble";
 import { EntityStatusIcon } from "../desk/status-shape";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
@@ -161,6 +162,7 @@ function ChangesRow({
         >
           <DiffIcon size={16} />
           <Label>{row.repoName === undefined ? "Changes" : `Changes · ${row.repoName}`}</Label>
+          <CommentBubble count={row.waiting} />
           {row.totals === undefined ? null : (
             <ChangeCounts additions={row.totals.additions} deletions={row.totals.deletions} />
           )}
@@ -346,6 +348,7 @@ function SiblingRow({
             <StateDot working={row.state === "working"} />
             <Label>{row.label}</Label>
             <Signal row={row} />
+            <CommentBubble count={row.findings} />
             <SubagentMark total={total} running={running} />
           </Link>
         }

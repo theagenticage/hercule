@@ -14,3 +14,16 @@
 .changes-counts-del {
   color: var(--fail-ink);
 }
+
+/* Review Comments that wait on the user (comment-bubble.tsx): the bubble and
+   how many, in amber, wherever one is drawn. */
+.comment-bubble {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  color: var(--attention-ink);
+  font-size: var(--t-12);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--w-bold);
+}

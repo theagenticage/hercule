@@ -1,0 +1,268 @@
+/**
+ * Tests that a Review Comment is placed by the lines it quotes: at the one
+ * place they match, at the match nearest its own line when there are
+ * several, and in the outdated strip when there is none; and what a client
+ * draws of comments: their lines in words, the composer's chips, what
+ * taking one off a message does, and the order the keys step through.
+ */
+import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH, type ReviewComment } from "@hercule/contract";
+import { describe, expect, it } from "vitest";
+import { cutExcerpt } from "./patch-lines";
+import {
+  buildReviewContext,
+  decideChipRemoval,
+  describeCommentPlace,
+  groupCommentsByPath,
+  listCheckoutComments,
+  listIncludedComments,
+  listUnlistedComments,
+  orderSteppedComments,
+  placeFileComments,
+  placeReviewComment,
+  putReviewComment,
+  waitsOnUser,
+} from "./review-comments";
+
+const PATCH = [
+  "diff --git a/src/cart.ts b/src/cart.ts",
+  "--- a/src/cart.ts",
+  "+++ b/src/cart.ts",
+  "@@ -10,5 +10,6 @@ export const total = (items) => {",
+  "   const sum = items.reduce(add, 0);",
+  "-  return sum;",
+  "+  const delivery = deliveryCost(items);",
+  "+  return sum + delivery;",
+  " }",
+  " ",
+  " return;",
+  "@@ -40,4 +41,4 @@",
+  "-old tail",
+  "+new tail",
+  " }",
+  " ",
+  " return;",
+].join("\n");
+
+describe("placeReviewComment", () => {
+  it("places an excerpt that matches once at its lines", () => {
+    expect(
+      placeReviewComment(
+        PATCH,
+        "new",
+        "  const delivery = deliveryCost(items);\n  return sum + delivery;",
+      ),
+    ).toEqual({ kind: "placed", startLine: 11, endLine: 12 });
+  });
+
+  it("reads the side the comment is on", () => {
+    expect(placeReviewComment(PATCH, "old", "  return sum;")).toEqual({
+      kind: "placed",
+      startLine: 11,
+      endLine: 11,
+    });
+    expect(placeReviewComment(PATCH, "new", "  return sum;")).toEqual({ kind: "outdated" });
+  });
+
+  it("picks the match nearest the hint when the lines repeat", () => {
+    const excerpt = "}\n\nreturn;";
+    expect(placeReviewComment(PATCH, "new", excerpt, 13)).toEqual({
+      kind: "placed",
+      startLine: 13,
+      endLine: 15,
+    });
+    expect(placeReviewComment(PATCH, "new", excerpt, 40)).toEqual({
+      kind: "placed",
+      startLine: 42,
+      endLine: 44,
+    });
+    // With no hint, the first match wins.
+    expect(placeReviewComment(PATCH, "new", excerpt)).toMatchObject({ startLine: 13 });
+  });
+
+  it("matches whole lines only", () => {
+    expect(placeReviewComment(PATCH, "new", "const sum")).toEqual({ kind: "outdated" });
+    expect(placeReviewComment(PATCH, "new", "new tail\n}")).toEqual({
+      kind: "placed",
+      startLine: 41,
+      endLine: 42,
+    });
+  });
+
+  it("never matches across the lines a hunk separator hides", () => {
+    // Line 15 ends the first hunk and line 41 starts the second.
+    expect(placeReviewComment(PATCH, "new", "return;\nnew tail")).toEqual({ kind: "outdated" });
+  });
+
+  it("calls a comment whose lines are gone outdated", () => {
+    expect(placeReviewComment(PATCH, "new", "  return total;")).toEqual({ kind: "outdated" });
+  });
+
+  it("places an excerpt that was cut in the middle at the lines it was cut from", () => {
+    const long = Array.from(
+      { length: 200 },
+      (_, index) => `+line ${String(index)} ${"x".repeat(30)}`,
+    );
+    const patch = ["@@ -0,0 +1,200 @@", ...long].join("\n");
+    const quoted = long
+      .slice(10, 190)
+      .map((line) => line.slice(1))
+      .join("\n");
+    expect(quoted.length).toBeGreaterThan(MAX_REVIEW_COMMENT_EXCERPT_LENGTH);
+    expect(placeReviewComment(patch, "new", cutExcerpt(quoted), 11)).toEqual({
+      kind: "placed",
+      startLine: 11,
+      endLine: 190,
+    });
+  });
+});
+
+const comment = (
+  id: string,
+  fields: {
+    readonly path?: string;
+    readonly startLine?: number;
+    readonly endLine?: number;
+    readonly excerpt?: string;
+    readonly state?: ReviewComment["state"];
+    readonly createdBy?: string;
+    readonly checkoutId?: string;
+    readonly updatedAt?: string;
+  } = {},
+): ReviewComment => ({
+  id,
+  sessionId: "s-1",
+  anchor: {
+    kind: "workspaceDiff",
+    checkoutId: fields.checkoutId ?? "c-1",
+    path: fields.path ?? "src/cart.ts",
+    side: "new",
+    startLine: fields.startLine ?? 11,
+    endLine: fields.endLine ?? fields.startLine ?? 11,
+    excerpt: fields.excerpt ?? "  const delivery = deliveryCost(items);",
+  },
+  body: "Name it deliveryFee.",
+  state: fields.state ?? "included",
+  createdAt: "2026-12-03T10:00:00.000Z",
+  createdBy: fields.createdBy ?? "user",
+  updatedAt: fields.updatedAt ?? "2026-12-03T10:00:00.000Z",
+});
+
+describe("placeFileComments", () => {
+  it("puts comments that match in the margin by last line, and the rest in the outdated strip", () => {
+    const late = comment("late", { excerpt: "new tail", startLine: 41 });
+    const early = comment("early");
+    const gone = comment("gone", { excerpt: "  return total;" });
+    expect(placeFileComments([late, gone, early], PATCH)).toEqual({
+      placed: [
+        { comment: early, startLine: 11, endLine: 11 },
+        { comment: late, startLine: 41, endLine: 41 },
+      ],
+      outdated: [gone],
+    });
+  });
+});
+
+describe("listCheckoutComments", () => {
+  it("keeps the checkout's comments that are not dismissed", () => {
+    const kept = comment("kept");
+    const sent = comment("sent", { state: "sent" });
+    expect(
+      listCheckoutComments(
+        [
+          kept,
+          sent,
+          comment("dismissed", { state: "dismissed" }),
+          comment("other", { checkoutId: "c-2" }),
+        ],
+        "c-1",
+      ),
+    ).toEqual([kept, sent]);
+  });
+});
+
+describe("the composer's chips", () => {
+  it("lists the included comments in the order they were included", () => {
+    const second = comment("second", { updatedAt: "2026-12-03T10:05:00.000Z" });
+    const first = comment("first", { updatedAt: "2026-12-03T10:01:00.000Z" });
+    expect(
+      listIncludedComments([second, comment("open", { state: "open" }), first]).map(
+        (each) => each.id,
+      ),
+    ).toEqual(["first", "second"]);
+  });
+
+  it("names a comment by its file and lines", () => {
+    expect(describeCommentPlace({ path: "src/cart.ts", startLine: 11, endLine: 11 })).toBe(
+      "cart.ts:11",
+    );
+    expect(describeCommentPlace({ path: "cart.ts", startLine: 11, endLine: 14 })).toBe(
+      "cart.ts:11–14",
+    );
+  });
+
+  it("deletes the user's own comment and gives a session's back to the margin", () => {
+    expect(decideChipRemoval({ createdBy: "user" })).toBe("delete");
+    expect(decideChipRemoval({ createdBy: "session:01a0" })).toBe("open");
+  });
+
+  it("counts only open comments as waiting on the user", () => {
+    expect(waitsOnUser({ state: "open" })).toBe(true);
+    expect(waitsOnUser({ state: "included" })).toBe(false);
+  });
+});
+
+describe("orderSteppedComments", () => {
+  it("steps through the comments not sent, by file and then by line", () => {
+    const comments = [
+      comment("b-20", { path: "b.ts", startLine: 20 }),
+      comment("a-sent", { path: "a.ts", startLine: 1, state: "sent" }),
+      comment("b-5", { path: "b.ts", startLine: 5, state: "open" }),
+      comment("a-9", { path: "a.ts", startLine: 9 }),
+      comment("gone", { path: "gone.ts" }),
+    ];
+    expect(orderSteppedComments(comments, ["a.ts", "b.ts"]).map((each) => each.id)).toEqual([
+      "a-9",
+      "b-5",
+      "b-20",
+    ]);
+  });
+});
+
+describe("putReviewComment", () => {
+  it("replaces a comment in its place, adds a new one last, and drops a dismissed one", () => {
+    const first = comment("first");
+    const second = comment("second");
+    const edited = { ...first, body: "Edited." };
+    expect(putReviewComment([first, second], edited)).toEqual([edited, second]);
+    const third = comment("third");
+    expect(putReviewComment([first, second], third)).toEqual([first, second, third]);
+    expect(putReviewComment([first, second], { ...first, state: "dismissed" })).toEqual([second]);
+  });
+});
+
+describe("buildReviewContext", () => {
+  it("names each comment the message carries, and nothing for none", () => {
+    expect(buildReviewContext([])).toEqual({});
+    expect(buildReviewContext([comment("a"), comment("b")])).toEqual({
+      context: [
+        { kind: "reviewComment", commentId: "a" },
+        { kind: "reviewComment", commentId: "b" },
+      ],
+    });
+  });
+});
+
+describe("groupCommentsByPath and listUnlistedComments", () => {
+  it("groups the comments by file, and finds those on a file the list does not hold", () => {
+    const a1 = comment("a1", { path: "a.ts" });
+    const b = comment("b", { path: "b.ts" });
+    const a2 = comment("a2", { path: "a.ts" });
+    expect(groupCommentsByPath([a1, b, a2])).toEqual(
+      new Map([
+        ["a.ts", [a1, a2]],
+        ["b.ts", [b]],
+      ]),
+    );
+    expect(listUnlistedComments([a1, b, a2], ["a.ts"])).toEqual([b]);
+  });
+});

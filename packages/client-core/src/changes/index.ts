@@ -9,5 +9,6 @@ export * from "./file-changes";
 export * from "./file-order";
 export * from "./patch-lines";
 export * from "./readable";
+export * from "./review-comments";
 export * from "./scope";
 export * from "./viewed-files";

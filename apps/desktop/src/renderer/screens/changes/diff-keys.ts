@@ -1,13 +1,21 @@
 /**
  * The single-letter keys of the Changes surface (spec 17 §Change views,
- * Keys): j and k, or ] and [, step to the next or the previous file, and v
- * marks the current file Viewed. They act only while the focus is inside
- * the surface, which listens for them itself, never on the window.
+ * Keys): j and k, or ] and [, step to the next or the previous file, v
+ * marks the current file Viewed, n and p step to the next or the previous
+ * Review Comment not sent yet, and a adds the focused comment to the next
+ * message or takes it out. They act only while the focus is inside the
+ * surface, which listens for them itself, never on the window.
  */
 import { isTextField } from "../../app/text-field";
 
 /** What a key of the Changes surface does. */
-export type DiffKeyAction = "nextFile" | "previousFile" | "toggleViewed";
+export type DiffKeyAction =
+  | "nextFile"
+  | "previousFile"
+  | "toggleViewed"
+  | "nextComment"
+  | "previousComment"
+  | "toggleComment";
 
 const ACTIONS_BY_KEY: Readonly<Record<string, DiffKeyAction>> = {
   j: "nextFile",
@@ -15,6 +23,9 @@ const ACTIONS_BY_KEY: Readonly<Record<string, DiffKeyAction>> = {
   k: "previousFile",
   "[": "previousFile",
   v: "toggleViewed",
+  n: "nextComment",
+  p: "previousComment",
+  a: "toggleComment",
 };
 
 /**

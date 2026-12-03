@@ -21,13 +21,16 @@ const pressOn = (target: EventTarget, key: string, init: KeyboardEventInit = {})
 };
 
 describe("readDiffKey", () => {
-  it("reads j, ], k, [ and v pressed on the surface", () => {
+  it("reads j, ], k, [, v, n, p and a pressed on the surface", () => {
     const surface = document.body.appendChild(document.createElement("div"));
     expect(pressOn(surface, "j")).toBe("nextFile");
     expect(pressOn(surface, "]")).toBe("nextFile");
     expect(pressOn(surface, "k")).toBe("previousFile");
     expect(pressOn(surface, "[")).toBe("previousFile");
     expect(pressOn(surface, "v")).toBe("toggleViewed");
+    expect(pressOn(surface, "n")).toBe("nextComment");
+    expect(pressOn(surface, "p")).toBe("previousComment");
+    expect(pressOn(surface, "a")).toBe("toggleComment");
     expect(pressOn(surface, "x")).toBeUndefined();
     surface.remove();
   });
@@ -48,6 +51,10 @@ describe("readDiffKey", () => {
     // The event reaches the document retargeted at the host, which is no text field.
     expect(pressOn(field, "j")).toBeUndefined();
     expect(pressOn(field, "v")).toBeUndefined();
+    // n, p and a typed into a comment's form in the diff write the letter, never step or include.
+    expect(pressOn(field, "n")).toBeUndefined();
+    expect(pressOn(field, "p")).toBeUndefined();
+    expect(pressOn(field, "a")).toBeUndefined();
     host.remove();
   });
 

@@ -22,11 +22,12 @@ import {
   type Pose,
   type SenderReading,
 } from "@hercule/client-core";
-import type { Attachment, PromptContextBlock } from "@hercule/contract";
+import type { Attachment, PromptContextBlock, ReviewContextBlock } from "@hercule/contract";
 import { buildHueStyle, Face, type Look } from "../../faces";
 import { CheckIcon } from "../../icons/check";
 import { CopyIcon } from "../../icons/copy";
 import { SentImages } from "../attachments/sent-images";
+import { ReviewFold } from "../review/review-fold";
 import { useCopyResult } from "../use-copy-result";
 import { Markdown } from "./markdown";
 import { MessageContext } from "./message-context";
@@ -230,6 +231,7 @@ function SkillMessageText({
 export const hasSameMessageProps = <
   Props extends {
     readonly context?: PromptContextBlock | undefined;
+    readonly review?: ReviewContextBlock | undefined;
     readonly attachments: readonly Attachment[];
   },
 >(
@@ -240,12 +242,14 @@ export const hasSameMessageProps = <
     const isSame =
       key === "context"
         ? previous.context?.text === next.context?.text
-        : key === "attachments"
-          ? previous.attachments.length === next.attachments.length &&
-            previous.attachments.every(
-              (attachment, index) => attachment.id === next.attachments[index]?.id,
-            )
-          : Object.is(previous[key as keyof Props], next[key as keyof Props]);
+        : key === "review"
+          ? previous.review?.text === next.review?.text
+          : key === "attachments"
+            ? previous.attachments.length === next.attachments.length &&
+              previous.attachments.every(
+                (attachment, index) => attachment.id === next.attachments[index]?.id,
+              )
+            : Object.is(previous[key as keyof Props], next[key as keyof Props]);
     if (!isSame) return false;
   }
   return true;
@@ -267,6 +271,8 @@ export const hasSameMessageProps = <
  * `text` is the user's words. When the message carried a `context` block, the
  * things it names hang under the bubble as live cards, with the block folded
  * under them (`MessageContext`), and the message is 88% of the column.
+ * When it carried Review Comments, `review` folds them under the bubble
+ * (`ReviewFold`), and the message is 88% of the column too.
  * A message sent with images and no text draws no bubble. A message steered
  * into the running turn reads "Steered" before its time. A message still on
  * its way into the session reads "Sending…" in place of its time.
@@ -283,6 +289,7 @@ export const hasSameMessageProps = <
 export const UserMessage = memo(function UserMessage({
   text,
   context,
+  review,
   attachments,
   at,
   timezone,
@@ -295,6 +302,7 @@ export const UserMessage = memo(function UserMessage({
 }: {
   readonly text: string;
   readonly context?: PromptContextBlock | undefined;
+  readonly review?: ReviewContextBlock | undefined;
   readonly attachments: readonly Attachment[];
   readonly at: string;
   readonly timezone: string;
@@ -314,7 +322,7 @@ export const UserMessage = memo(function UserMessage({
     <div
       className={
         (agent === undefined ? "msg--me" : "msg--me msg--agent") +
-        (context === undefined ? "" : " msg--context")
+        (context === undefined && review === undefined ? "" : " msg--context")
       }
       style={agent === undefined ? undefined : buildHueStyle(buildSenderLook(agent).hue)}
       role={agent === undefined ? undefined : "group"}
@@ -344,6 +352,7 @@ export const UserMessage = memo(function UserMessage({
           </div>
         )}
         {context === undefined ? null : <MessageContext context={context} />}
+        {review === undefined ? null : <ReviewFold review={review} />}
         <div className="bubble-meta">
           {text === "" ? null : <MessageCopyButton text={text} />}
           {sending

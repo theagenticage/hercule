@@ -2,19 +2,29 @@
  * One Changed File of the Changes surface: its sticky header and, while it
  * is unfolded, its diff (spec 17 §Change views, Files).
  */
-import { useEffect, useRef, type JSX } from "react";
+import { useEffect, useRef, useState, type JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
-import { startsFolded } from "@hercule/client-core/changes";
-import type { ChangedFile, DiffScope } from "@hercule/contract";
+import {
+  cutExcerpt,
+  describeCommentPlace,
+  extractPatchLines,
+  placeFileComments,
+  startsFolded,
+  waitsOnUser,
+} from "@hercule/client-core/changes";
+import type { ChangedFile, DiffScope, ReviewComment } from "@hercule/contract";
 import { useWindowVisible } from "../../app/window-visibility";
 import { CheckIcon } from "../../icons/check";
 import { ChevronDownIcon } from "../../icons/chevron-down";
 import { ChevronRightIcon } from "../../icons/chevron-right";
+import { useReviewCommentActions } from "../review/use-review-comments";
 import { ChangeCounts, ChangeMark } from "./change-counts";
 import { isFileDiffBehind, workspaceFileDiffQuery } from "./changes-queries";
-import { DiffView, type DiffLook } from "./diff-view";
+import { CommentBubble } from "./comment-bubble";
+import { CommentCard, CommentForm } from "./comment-card";
+import { DiffView, type DiffLines, type DiffLook, type DiffNote } from "./diff-view";
 import { useNearViewport } from "./use-file-diffs";
 
 declare module "react" {
@@ -23,6 +33,17 @@ declare module "react" {
     "--diff-rows"?: number;
   }
 }
+
+/** The words of a form's failure when the lines picked are not all in the diff's hunks. */
+const LINES_NOT_IN_DIFF = "These lines are not all in the diff. Pick lines the diff shows.";
+
+/**
+ * Returns the outdated strip's heading for `count` comments: on a diff with
+ * a patch (`placeable`), the lines they quote changed; on one without, such
+ * as a binary file, the diff is not shown.
+ */
+const describeOutdated = (count: number, placeable: boolean): string =>
+  `${count === 1 ? "1 comment" : `${String(count)} comments`} ${placeable ? (count === 1 ? "quotes lines that changed" : "quote lines that changed") : "cannot be shown on this diff"}.`;
 
 /** The most rows a placeholder makes room for, so a huge file does not push the rest far away. */
 const MAX_ESTIMATED_ROWS = 80;
@@ -59,6 +80,17 @@ export const estimateDiffRows = (file: ChangedFile): number =>
  * A diff read before the list that says the file changed is read again,
  * once per list (`isFileDiffBehind`). With `takeFocus`, the fold button
  * takes the focus once it is drawn, and `onFocusTaken` is called.
+ *
+ * `comments` are the comments of the thread `sessionId` on this file. Once
+ * its diff is read, each sits under the lines its excerpt matches
+ * (`placeFileComments`); one that matches nowhere, or any on a diff with no
+ * patch, goes to the outdated strip above the diff, with the lines it
+ * quotes. The header counts those that wait on the user. With `canComment`,
+ * the gutter's "+" and a drag over line numbers open the form a comment is
+ * written in, under its lines; it saves the lines it quotes with the text,
+ * and the comment goes with the next message. The card of the comment
+ * `focusCommentId` takes the focus once drawn, and `onCommentFocused` is
+ * called.
  */
 export function DiffFile({
   workspaceId,
@@ -73,6 +105,11 @@ export function DiffFile({
   onSetOpen,
   onToggleViewed,
   onFocusTaken,
+  sessionId,
+  comments,
+  canComment,
+  focusCommentId,
+  onCommentFocused,
 }: {
   readonly workspaceId: string;
   readonly checkoutId: string;
@@ -90,6 +127,11 @@ export function DiffFile({
     viewed: boolean,
   ) => void;
   readonly onFocusTaken: () => void;
+  readonly sessionId: string;
+  readonly comments: readonly ReviewComment[];
+  readonly canComment: boolean;
+  readonly focusCommentId: string | undefined;
+  readonly onCommentFocused: () => void;
 }): JSX.Element {
   const { controller } = useRouteContext({ from: "/_connected" });
   const sectionRef = useRef<HTMLElement>(null);
@@ -131,6 +173,76 @@ export function DiffFile({
     onFocusTaken();
   }, [takeFocus, onFocusTaken]);
 
+  const actions = useReviewCommentActions(sessionId);
+  // The lines of the comment being written, while its form is open.
+  const [draft, setDraft] = useState<DiffLines | undefined>(undefined);
+  const patch = diff.data?.patch ?? null;
+  // A diff read with no patch places nothing: its comments wait in the strip.
+  const placed =
+    diff.data === undefined
+      ? undefined
+      : patch === null
+        ? { placed: [], outdated: comments }
+        : placeFileComments(comments, patch);
+  const renderCard = (comment: ReviewComment, quoted: boolean): JSX.Element => (
+    <CommentCard
+      key={comment.id}
+      sessionId={sessionId}
+      comment={comment}
+      quoted={quoted}
+      takeFocus={focusCommentId === comment.id}
+      onFocusTaken={onCommentFocused}
+    />
+  );
+  const saveDraft = async (lines: DiffLines, body: string): Promise<void> => {
+    const excerpt =
+      patch === null
+        ? undefined
+        : extractPatchLines(patch, lines.side, lines.startLine, lines.endLine);
+    if (excerpt === undefined) throw new Error(LINES_NOT_IN_DIFF);
+    await actions.create(
+      {
+        kind: "workspaceDiff",
+        checkoutId,
+        path: shown.path,
+        ...lines,
+        excerpt: cutExcerpt(excerpt),
+      },
+      body,
+    );
+    setDraft(undefined);
+  };
+  // The form comes first, so it keeps its slot, and its text, while cards come and go.
+  const notes: DiffNote[] = [
+    ...(draft === undefined
+      ? []
+      : [
+          {
+            key: "draft",
+            side: draft.side,
+            line: draft.endLine,
+            content: (
+              <CommentForm
+                key="draft"
+                place={describeCommentPlace({ path: shown.path, ...draft })}
+                saveLabel="Add to message"
+                onSave={(body) => saveDraft(draft, body)}
+                onCancel={() => {
+                  setDraft(undefined);
+                }}
+              />
+            ),
+          },
+        ]),
+    ...(placed?.placed ?? []).map(({ comment, endLine }) => ({
+      key: comment.id,
+      side: comment.anchor.side,
+      line: endLine,
+      content: renderCard(comment, false),
+    })),
+  ];
+  const waiting = comments.filter(waitsOnUser).length;
+
   const slash = shown.path.lastIndexOf("/");
   return (
     <section
@@ -138,6 +250,7 @@ export function DiffFile({
       className="changes-file"
       data-file-path={file.path}
       data-open={open ? "" : undefined}
+      data-commenting={canComment ? "" : undefined}
     >
       <header className="changes-file-head">
         <button
@@ -173,6 +286,7 @@ export function DiffFile({
             Not current
           </span>
         ) : null}
+        <CommentBubble count={waiting} />
         {shown.binary ? null : (
           <ChangeCounts additions={shown.additions} deletions={shown.deletions} />
         )}
@@ -197,6 +311,14 @@ export function DiffFile({
       </header>
       {open ? (
         <div className="changes-file-body">
+          {placed === undefined || placed.outdated.length === 0 ? null : (
+            <div className="changes-outdated" role="group" aria-label="Outdated comments">
+              <p className="changes-outdated-head">
+                {describeOutdated(placed.outdated.length, patch !== null)}
+              </p>
+              {placed.outdated.map((comment) => renderCard(comment, true))}
+            </div>
+          )}
           {shown.binary || diff.data?.patchOmitted === "binary" ? (
             <p className="changes-file-note">A binary file. Its changes are not shown.</p>
           ) : diff.data?.patchOmitted === "tooLarge" ? (
@@ -205,6 +327,8 @@ export function DiffFile({
             <DiffView
               patch={diff.data.patch}
               look={look}
+              notes={notes}
+              commenting={canComment ? { draft, onComment: setDraft } : undefined}
               emptyNotice={
                 <p className="changes-file-note">
                   {diff.data.change === "renamed"

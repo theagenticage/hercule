@@ -534,7 +534,7 @@ const FIX_STEPS_WITH_RESULTS: ReadonlyArray<TranscriptStep> = [
 ];
 
 /** The message the user queued behind the turn, four minutes ago. */
-const QUEUED_INPUT: Input = {
+export const QUEUED_INPUT: Input = {
   id: "in-apple-pay",
   sessionId: FIX_THREAD_ID,
   source: "user",

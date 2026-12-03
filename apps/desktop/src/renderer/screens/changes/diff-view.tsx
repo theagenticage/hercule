@@ -13,10 +13,17 @@
  * transcript's code blocks use, and never starts a worker: tokenizing a
  * 4,600-line file takes about 4 ms (ADR 0060).
  */
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { parsePatchFiles, preloadHighlighter, registerCustomCSSVariableTheme } from "@pierre/diffs";
-import { FileDiff, type FileDiffOptions } from "@pierre/diffs/react";
-import type { DiffLayout } from "@hercule/contract";
+import {
+  FileDiff,
+  type DiffLineAnnotation,
+  type FileDiffOptions,
+  type SelectedLineRange,
+} from "@pierre/diffs/react";
+import type { DiffLayout, ReviewCommentSide } from "@hercule/contract";
+import { useStableCallback } from "../../app/use-stable-callback";
+import { PlusIcon } from "../../icons/plus";
 
 /**
  * The name of the app's one diff theme. Its colours are the library's
@@ -45,6 +52,9 @@ const TAB_COLUMNS = 2;
  * - A wrapped line hangs 2ch past its own indentation: `--diff-indent` is
  *   the width of the line's leading whitespace, which `markLineIndents`
  *   sets on each line.
+ * - A diff the user can comment on keeps room between each line's number
+ *   and its code for the gutter's "+", `--diff-utility-room`, which
+ *   changes.css sets on such a diff's host.
  */
 const DIFF_CSS = `
 :host {
@@ -104,10 +114,12 @@ const DIFF_CSS = `
   border-radius: 0;
   background-color: transparent;
 }
+[data-line] { padding-inline-start: calc(1ch + var(--diff-utility-room, 0px)); }
 [data-overflow="wrap"] [data-line] {
-  padding-inline-start: calc(1ch + var(--diff-indent, 0ch) + 2ch);
+  padding-inline-start: calc(1ch + var(--diff-utility-room, 0px) + var(--diff-indent, 0ch) + 2ch);
   text-indent: calc(0ch - var(--diff-indent, 0ch) - 2ch);
 }
+[data-gutter-utility-slot] { z-index: 4; }
 `;
 
 /**
@@ -137,6 +149,14 @@ export interface DiffLook {
   readonly wrap: boolean;
 }
 
+/** What a diff the user can comment on reports of the lines the user picks. */
+export interface DiffSelectionHandlers {
+  /** Called with the lines picked once a press or a drag over line numbers ends, or null when none are. */
+  readonly onLineSelected: (range: SelectedLineRange | null) => void;
+  /** Called when a drag over line numbers ends, with the lines it picked. */
+  readonly onLineSelectionEnd: (range: SelectedLineRange | null) => void;
+}
+
 /**
  * Returns the options every diff of the app is drawn with, for `look`.
  * Nothing else builds them, so every diff passes the same engine:
@@ -145,10 +165,17 @@ export interface DiffLook {
  * for one pick its engine; the library's default is a JavaScript Shiki,
  * which this app does not ship.
  *
- * The gutter's "+" and line selection stay off until Review Comments can be
- * written, so the diff offers nothing that does nothing.
+ * With `selection`, the user can comment on the diff: the gutter shows a
+ * "+" on the line under the pointer, drawn by the caller
+ * (`renderGutterUtility`, never the library's `onGutterUtilityClick`, which
+ * the library refuses beside it), and pressing or dragging over line
+ * numbers picks lines. Without it, the diff offers neither, so it offers
+ * nothing that does nothing.
  */
-export const buildDiffOptions = (look: DiffLook): FileDiffOptions<undefined, undefined> => ({
+export const buildDiffOptions = (
+  look: DiffLook,
+  selection?: DiffSelectionHandlers,
+): FileDiffOptions<DiffNote, undefined> => ({
   theme: DIFF_THEME,
   preferredHighlighter: "highlights",
   diffStyle: look.layout === "split" ? "split" : "unified",
@@ -157,8 +184,14 @@ export const buildDiffOptions = (look: DiffLook): FileDiffOptions<undefined, und
   hunkSeparators: "line-info",
   lineDiffType: "word-alt",
   disableFileHeader: true,
-  enableGutterUtility: false,
-  enableLineSelection: false,
+  enableGutterUtility: selection !== undefined,
+  enableLineSelection: selection !== undefined,
+  ...(selection === undefined
+    ? {}
+    : {
+        onLineSelected: selection.onLineSelected,
+        onLineSelectionEnd: selection.onLineSelectionEnd,
+      }),
   unsafeCSS: DIFF_CSS,
   ...(look.wrap ? { onPostRender: markLineIndents } : {}),
 });
@@ -177,11 +210,74 @@ export const preloadDiffHighlighter = (): Promise<void> =>
     preferredHighlighter: "highlights",
   }).catch(() => undefined);
 
+/** Lines of one side of a diff, counted as the diff numbers them. */
+export interface DiffLines {
+  readonly side: ReviewCommentSide;
+  readonly startLine: number;
+  readonly endLine: number;
+}
+
+/** What a diff draws under one of its lines, such as a Review Comment's card. */
+export interface DiffNote {
+  /** Tells the notes apart, so each keeps its own state across renders. */
+  readonly key: string;
+  readonly side: ReviewCommentSide;
+  readonly line: number;
+  readonly content: ReactNode;
+}
+
+/** How the user comments on a diff: the gutter's "+" and the lines it picks. */
+export interface DiffCommenting {
+  /** The lines of the comment being written, kept picked while its form is open; undefined with none. */
+  readonly draft: DiffLines | undefined;
+  /** Called with the lines to write a comment on. */
+  readonly onComment: (lines: DiffLines) => void;
+}
+
+/** The library's name of each side of a diff. */
+const LIBRARY_SIDES = { old: "deletions", new: "additions" } as const;
+
+/**
+ * Returns the lines a pick of the library holds, on one side: the side its
+ * last line is on. A pick that starts on the other side, such as a drag in
+ * the stacked layout from a removed line to an added one, is read as its
+ * last line alone, so a comment never quotes lines of two files.
+ */
+const readPickedLines = (range: SelectedLineRange): DiffLines => {
+  const side = (range.endSide ?? range.side) === "deletions" ? "old" : "new";
+  const startSide = range.side ?? range.endSide;
+  if (startSide !== (range.endSide ?? range.side)) {
+    return { side, startLine: range.end, endLine: range.end };
+  }
+  return {
+    side,
+    startLine: Math.min(range.start, range.end),
+    endLine: Math.max(range.start, range.end),
+  };
+};
+
+/** Returns `lines` as the library's pick, so they show picked. */
+const toLibraryRange = (lines: DiffLines): SelectedLineRange => ({
+  start: lines.startLine,
+  end: lines.endLine,
+  side: LIBRARY_SIDES[lines.side],
+});
+
 /**
  * Renders `patch`, the unified patch of one file, as `look` asks, or
  * `emptyNotice` when the patch holds no changed line, such as a rename
  * without edits. The file's header is the Changes surface's own, so the
  * library draws none.
+ *
+ * `notes` are drawn under their lines, in the library's annotation slots,
+ * which are in the page's own tree, so the app's stylesheet styles them.
+ *
+ * With `commenting`, the gutter shows a "+" on the line under the pointer,
+ * 3px from the line's number and from its code, and the user can pick lines
+ * by pressing or dragging over their numbers. Pressing "+" comments on the
+ * lines picked, or on its own line when none are; a drag over two or more
+ * lines comments on them at once. While a comment is being written, its
+ * lines stay picked and the "+" is hidden.
  *
  * The patch is parsed with `parsePatchFiles`, never drawn with the
  * library's `PatchDiff`, which fails on a patch it reads as several files.
@@ -190,12 +286,79 @@ export function DiffView({
   patch,
   look,
   emptyNotice,
+  notes,
+  commenting,
 }: {
   readonly patch: string;
   readonly look: DiffLook;
   readonly emptyNotice: ReactNode;
+  readonly notes: readonly DiffNote[];
+  readonly commenting: DiffCommenting | undefined;
 }): ReactNode {
+  // The lines the user picked, drawn picked until a comment's form opens on them. The library
+  // reports a pick in the task before the click on "+" that made it, so the click reads the
+  // ref rather than a render.
+  const [picked, setPicked] = useState<SelectedLineRange | null>(null);
+  const pickedRef = useRef<SelectedLineRange | null>(null);
+  const comment = (lines: DiffLines): void => {
+    pickedRef.current = null;
+    setPicked(null);
+    commenting?.onComment(lines);
+  };
+  // The library compares its options key by key, and draws the whole diff again when one
+  // differs, so the handlers it is given keep their identity from one render to the next.
+  const onLineSelected = useStableCallback((range: SelectedLineRange | null) => {
+    pickedRef.current = range;
+    setPicked(range);
+  });
+  const onLineSelectionEnd = useStableCallback((range: SelectedLineRange | null) => {
+    if (range !== null && range.start !== range.end) comment(readPickedLines(range));
+  });
   const file = parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0];
   if (file === undefined || file.hunks.length === 0) return emptyNotice;
-  return <FileDiff fileDiff={file} options={buildDiffOptions(look)} disableWorkerPool />;
+  const draft = commenting?.draft;
+  // While a comment is being written, its lines stay picked and nothing else can be.
+  const selects = commenting !== undefined && draft === undefined;
+  const annotations: DiffLineAnnotation<DiffNote>[] = notes.map((note) => ({
+    side: LIBRARY_SIDES[note.side],
+    lineNumber: note.line,
+    metadata: note,
+  }));
+  return (
+    <FileDiff<DiffNote>
+      fileDiff={file}
+      options={buildDiffOptions(look, selects ? { onLineSelected, onLineSelectionEnd } : undefined)}
+      lineAnnotations={annotations}
+      selectedLines={draft === undefined ? picked : toLibraryRange(draft)}
+      renderAnnotation={(annotation) => annotation.metadata.content}
+      {...(selects
+        ? {
+            renderGutterUtility: (getHoveredLine) => (
+              <button
+                type="button"
+                className="changes-line-comment"
+                aria-label="Comment on this line"
+                title="Comment on this line"
+                onClick={() => {
+                  const range = pickedRef.current;
+                  const hovered = getHoveredLine();
+                  if (range !== null) {
+                    comment(readPickedLines(range));
+                  } else if (hovered !== undefined) {
+                    comment({
+                      side: hovered.side === "deletions" ? "old" : "new",
+                      startLine: hovered.lineNumber,
+                      endLine: hovered.lineNumber,
+                    });
+                  }
+                }}
+              >
+                <PlusIcon size={12} />
+              </button>
+            ),
+          }
+        : {})}
+      disableWorkerPool
+    />
+  );
 }
