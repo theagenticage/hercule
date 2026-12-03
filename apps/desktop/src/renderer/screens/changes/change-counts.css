@@ -21,7 +21,7 @@
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 3px;
+  gap: 4px;
   color: var(--attention-ink);
   font-size: var(--t-12);
   font-variant-numeric: tabular-nums;
