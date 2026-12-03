@@ -41,6 +41,17 @@ export interface PerfCountsPage {
   readonly isLive: () => boolean;
   /** Sends the app an invalidation on `topic`, naming `ids`, as the controller does after a change. */
   readonly push: (topic: MutableLiveTopic, ids: readonly string[]) => void;
+  /**
+   * Starts the answer of the Changes world's thread: sends its stream an
+   * empty replay, then the row that starts the agent's answer, as the
+   * controller does when the agent begins to write.
+   */
+  readonly startAnswer: () => void;
+  /**
+   * Sends the Changes world's thread `deltas`, the next pieces of the answer
+   * its agent is writing, on the thread's tap, as the controller streams them.
+   */
+  readonly pushAnswerText: (deltas: readonly string[]) => void;
   /** Changes the fake controller's world in the way `change` names, before a push tells the app. */
   readonly changeWorld: (change: string) => void;
 }
