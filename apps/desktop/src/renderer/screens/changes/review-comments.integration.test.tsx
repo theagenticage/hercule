@@ -599,33 +599,35 @@ describe("the Changes surface's Review Comments", () => {
     expect(screen.getByText("Sent")).not.toBeNull();
   });
 
-  it("reads the list again when two writes settle together, and ends as the controller has it", async () => {
+  it("keeps every other card waiting while one write runs, and ends as the controller has it", async () => {
     const user = userEvent.setup();
     const store = [FINDING, OUTDATED];
     const base = buildReviewCommentHandlers(THREAD.session.id, store);
-    // Both updates answer at once, in one task, once the test opens the gate.
+    // The finding's update answers once the test opens the gate.
     let openGate = (): void => undefined;
     const gate = new Promise<void>((resolve) => {
       openGate = resolve;
     });
-    const gated =
-      (key: string): Handler =>
-      async (call) => {
-        await gate;
-        const handler = base[key]!;
-        return typeof handler === "function" ? handler(call) : handler;
-      };
     const findingKey = `PATCH /api/v1/review-comments/${FINDING.id}`;
-    const outdatedKey = `PATCH /api/v1/review-comments/${OUTDATED.id}`;
     const { calls, queryClient, client } = await renderSurface({
       comments: [],
-      handlers: { ...base, [findingKey]: gated(findingKey), [outdatedKey]: gated(outdatedKey) },
+      handlers: {
+        ...base,
+        [findingKey]: async (call) => {
+          await gate;
+          const handler = base[findingKey]!;
+          return typeof handler === "function" ? handler(call) : handler;
+        },
+      },
     });
     const reads = (): number =>
       calls.filter((call) => call.method === "GET" && call.path === COMMENTS_PATH).length;
 
     await user.click(await screen.findByRole("button", { name: "Add to message" }));
-    await user.click(screen.getByRole("button", { name: "In next message" }));
+    // While the finding's write runs, the other card waits: no two writes of a thread at once.
+    const other = screen.getByRole("button", { name: "In next message" });
+    expect(other.getAttribute("aria-disabled")).toBe("true");
+    await user.click(other);
     const readsBefore = reads();
     // The controller also changed the finding's text meanwhile, which no answer carries.
     store[0] = { ...store[0]!, body: "Read the rate from the settings, per country." };
@@ -638,10 +640,13 @@ describe("the Changes surface's Review Comments", () => {
       expect(queryClient.isMutating()).toBe(0);
     });
     expect(reads()).toBeGreaterThan(readsBefore);
+    expect(calls.filter((call) => call.path === `/api/v1/review-comments/${OUTDATED.id}`)).toEqual(
+      [],
+    );
     const list = queryClient.getQueryData(reviewCommentsQuery(client, THREAD.session.id).queryKey);
     expect(list?.map((each) => [each.id, each.state, each.body])).toEqual([
       [FINDING.id, "included", "Read the rate from the settings, per country."],
-      [OUTDATED.id, "open", OUTDATED.body],
+      [OUTDATED.id, "included", OUTDATED.body],
     ]);
   });
 

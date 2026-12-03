@@ -35,7 +35,7 @@ import {
   type ThreadRecords,
 } from "../../app/testing";
 import { ChangesSurface } from "../changes/changes-surface";
-import type { DiffNote } from "../changes/diff-view";
+import type { DiffCommenting, DiffNote } from "../changes/diff-view";
 import { revealReviewComment } from "../review/reveal-comment";
 import { reviewCommentMutationKey } from "../review/use-review-comments";
 import { renderThreadPart } from "../thread/testing";
@@ -43,13 +43,29 @@ import { EntitySurface } from "./entity-surface";
 
 vi.mock("../changes/diff-view", () => ({
   preloadDiffHighlighter: () => Promise.resolve(),
-  DiffView: ({ notes }: { readonly notes: readonly DiffNote[] }) => (
+  DiffView: ({
+    notes,
+    commenting,
+  }: {
+    readonly notes: readonly DiffNote[];
+    readonly commenting: DiffCommenting | undefined;
+  }) => (
     <div className="stub-diff">
       {notes.map((note) => (
         <div key={note.key} data-note={`${note.side}:${String(note.line)}`}>
           {note.content}
         </div>
       ))}
+      {commenting === undefined ? null : (
+        <button
+          type="button"
+          onClick={() => {
+            commenting.onComment({ side: "new", startLine: 2, endLine: 2 });
+          }}
+        >
+          Comment on line 2
+        </button>
+      )}
     </div>
   ),
 }));
@@ -725,6 +741,71 @@ describe("Review mode's Add all to message", () => {
     });
     // Every write of the batch ran under the first thread's key, so its Send waited for all.
     expect(writeKeys).toEqual([reviewCommentMutationKey(THREAD.session.id)]);
+  });
+
+  it("keeps a gutter comment and an open comment's Add to message waiting while it writes", async () => {
+    const user = userEvent.setup();
+    // 49 in the message, and the user's own comment on the tax line, taken off it.
+    const open: ReviewComment = {
+      id: "01a23c00-0000-7000-8000-0000000000e4",
+      sessionId: THREAD.session.id,
+      anchor: {
+        kind: "entityDiff",
+        entityId: PULL_REQUEST.id,
+        path: PATH,
+        side: "new",
+        startLine: 3,
+        endLine: 3,
+        excerpt: "const tax = 3;",
+      },
+      body: "Name the rate.",
+      state: "open",
+      createdAt: "2026-09-10T09:10:00.000Z",
+      createdBy: "user",
+      updatedAt: "2026-09-10T09:10:00.000Z",
+    };
+    const store = [...buildIncluded(MAX_REVIEW_COMMENTS_PER_INPUT - 1), open];
+    const handlers = buildReviewCommentHandlers(THREAD.session.id, store);
+    const gate = buildGate();
+    const { calls } = await renderEntity(PULL_REQUEST, [], {
+      ...handlers,
+      [`POST ${COMMENTS_PATH}`]: behind(gate.passed, handlers[`POST ${COMMENTS_PATH}`]!),
+    });
+
+    const section = await screen.findByRole("region", { name: "Review threads" });
+    const card = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(`[data-comment-id="${open.id}"]`);
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await user.click(await within(section).findByRole("button", { name: "Add all to message" }));
+    await waitFor(() => {
+      expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(1);
+    });
+
+    // While the batch writes, the open comment's Add to message and a gutter comment wait.
+    const add = within(card).getByRole("button", { name: "Add to message" });
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    await user.click(add);
+    await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    await user.type(field, "Why two?");
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    const form = screen.getByRole("group", { name: "cart.ts:2" });
+    expect(
+      within(form).getByRole("button", { name: "Add to message" }).getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    await gate.open();
+    await waitFor(() => {
+      expect(store.filter((comment) => comment.state === "included")).toHaveLength(
+        MAX_REVIEW_COMMENTS_PER_INPUT,
+      );
+    });
+    // Only the batch's one quote was written: the message holds 50, never 51.
+    expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(1);
+    expect(readCalls(calls, "PATCH", `/api/v1/review-comments/${open.id}`)).toHaveLength(0);
+    expect((field as HTMLTextAreaElement).value).toBe("Why two?");
   });
 
   it("says why a row's write was refused, on that row", async () => {

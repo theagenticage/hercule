@@ -3,7 +3,13 @@
  * §Change views, Review Comments): the Changes margin, the composer's chips,
  * the queued inputs and the Thread Card all read the same live list.
  */
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import type { HerculeClient } from "@hercule/client-core";
 import { putReviewComment } from "@hercule/client-core/changes";
@@ -108,7 +114,11 @@ export interface ReviewCommentActions {
   readonly change: (change: CommentChange) => void;
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
   readonly edit: (comment: ReviewComment, body: string) => Promise<void>;
-  /** Whether a call runs, so the caller's buttons wait. */
+  /**
+   * Whether any write to the thread's comments runs, this caller's or
+   * another's, such as "Add all to message": the caller's buttons wait, so
+   * no two writes can include more than one message carries.
+   */
   readonly pending: boolean;
   /** Why the last call failed, or null. */
   readonly error: Error | null;
@@ -139,6 +149,7 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     putIntoComments(queryClient, client, comment);
   };
   const settle = (owner: string): Promise<void> => settleComments(queryClient, client, owner);
+  const writing = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId) }) > 0;
   const create = useMutation({
     mutationKey: reviewCommentMutationKey(sessionId),
     mutationFn: ({ owner, payload }: { owner: string; payload: ReviewCommentCreateInput }) =>
@@ -178,7 +189,7 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     edit: async (comment, body) => {
       await change.mutateAsync({ comment, update: { body } });
     },
-    pending: create.isPending || change.isPending,
+    pending: writing,
     error: create.error ?? change.error,
   };
 }

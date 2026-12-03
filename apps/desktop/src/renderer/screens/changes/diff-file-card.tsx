@@ -290,6 +290,7 @@ export function DiffFileCard({
                 key={`draft-${String(draft.id)}`}
                 place={describeCommentPlace({ path: shown.path, ...draft.lines })}
                 saveLabel="Add to message"
+                waiting={actions.pending}
                 onSave={(body) => saveDraft(draft, body)}
                 onCancel={() => {
                   setDraft(undefined);
