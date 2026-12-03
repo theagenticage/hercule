@@ -177,7 +177,14 @@ export {
   removeTerminalControls,
 } from "./agent-text";
 
-export { appendPromptContext, splitPromptContext } from "./prompt-context";
+export {
+  appendPromptContext,
+  composePrompt,
+  drawBoundaryToken,
+  formatReviewContext,
+  replacePromptContextBoundary,
+  splitPromptContext,
+} from "./prompt-context";
 
 export { describeLostAccess, describeRestrictedThing } from "./restricted-things";
 
@@ -193,6 +200,8 @@ export type {
   PromptContextInput,
   PromptContextOrigin,
   PromptContextThing,
+  ReviewContextBlock,
+  ReviewContextComment,
 } from "./prompt-context";
 
 export { LoginForm, SetupForm, TaskCreateForm } from "./forms";
@@ -414,6 +423,7 @@ export {
   MAX_INPUT_ANSWER_WAIT,
   MAX_THREAD_THINGS,
   ContextReference,
+  MAX_REVIEW_COMMENTS_PER_INPUT,
   refuseEmptyPrompt,
 } from "./groups/session";
 export {

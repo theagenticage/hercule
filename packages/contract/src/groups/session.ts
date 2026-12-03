@@ -625,6 +625,9 @@ export const EntityContextReference = closedStruct({
 
 export type EntityContextReference = Schema.Schema.Type<typeof EntityContextReference>;
 
+/** The most Review Comments one `session.input` carries. */
+export const MAX_REVIEW_COMMENTS_PER_INPUT = 50;
+
 /**
  * One piece of context sent with a prompt. Context only tells the agent about
  * something. It never takes anything on: to make a Task of things, use
