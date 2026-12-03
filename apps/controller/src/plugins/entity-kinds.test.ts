@@ -621,6 +621,91 @@ describe("registerEventSourceContribution with entity kinds", () => {
     );
   });
 
+  describe("a kind that declares changeReview", () => {
+    const lookup = {
+      recognize: () => [],
+      search: () => Effect.succeed([]),
+      resolve: () => Effect.succeed({ missing: "unknown" as const }),
+    };
+    const changeReview = {
+      readFiles: () => Effect.die("never read"),
+      readReviewThreads: () => Effect.die("never read"),
+    };
+    const capabilities: PluginManifest["capabilities"] = ["event-sources", "events", "entities"];
+
+    it("is refused, naming the kind, when the plugin has no entityLookup", async () => {
+      expect(
+        await register(
+          capabilities,
+          buildSource({ entityKinds: [buildKind("change", { changeReview: true })] }),
+        ),
+      ).toBe(
+        "the entity kind acme/change of the event source acme/tracker is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview to read its files and review threads. Add changeReview to the entityLookup, or leave changeReview out of the kind.",
+      );
+    });
+
+    it("is refused when the plugin's entityLookup has no changeReview", async () => {
+      expect(
+        await register(
+          capabilities,
+          buildSource({
+            entityKinds: [buildKind("ticket"), buildKind("change", { changeReview: true })],
+            entityLookup: lookup,
+          }),
+        ),
+      ).toContain("the entity kind acme/change of the event source acme/tracker is invalid");
+    });
+
+    it("registers when the entityLookup has changeReview", async () => {
+      expect(
+        await register(
+          capabilities,
+          buildSource({
+            entityKinds: [buildKind("change", { changeReview: true })],
+            entityLookup: { ...lookup, changeReview },
+          }),
+        ),
+      ).toBe("registered");
+    });
+
+    it("registers when an earlier source of the plugin has the entityLookup with changeReview", async () => {
+      const sources: Array<RegisteredEventSource> = [];
+      const registerNext = (contribution: EventSourceContribution) =>
+        Effect.runPromise(
+          Effect.match(
+            registerEventSourceContribution(MANIFEST, contribution, [], new Map(), sources, []),
+            { onFailure: (error) => error.message, onSuccess: () => "registered" },
+          ),
+        );
+      expect(
+        await registerNext(
+          buildSource({
+            id: "lookup",
+            connectionType: "acme/lookup",
+            entityLookup: { ...lookup, changeReview },
+          }),
+        ),
+      ).toBe("registered");
+      expect(
+        await registerNext(
+          buildSource({ entityKinds: [buildKind("change", { changeReview: true })] }),
+        ),
+      ).toBe("registered");
+    });
+
+    it("leaves a lookup with changeReview valid when no kind declares it", async () => {
+      expect(
+        await register(
+          capabilities,
+          buildSource({
+            entityKinds: [buildKind("ticket")],
+            entityLookup: { ...lookup, changeReview },
+          }),
+        ),
+      ).toBe("registered");
+    });
+  });
+
   it("registers entity kinds when the capability is requested", async () => {
     expect(
       await register(

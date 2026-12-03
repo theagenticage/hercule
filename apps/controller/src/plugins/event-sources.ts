@@ -209,6 +209,8 @@ const decodeFeeds = (
  * - a feed is invalid, as `decodeFeeds` explains;
  * - a signal kind is invalid, as `decodeSignalKinds` explains;
  * - an entity kind is invalid, as `decodeEntityKinds` explains;
+ * - an entity kind declares `changeReview`, and neither this source nor an
+ *   earlier source of the plugin has an `entityLookup` with `changeReview`;
  * - a saved query is invalid, as `decodeSavedQueries` explains.
  *
  * The collections belong to the registration pass, which passes them in for
@@ -378,6 +380,21 @@ export const registerEventSourceContribution = (
         source.entityKinds.map(({ word, refPrefix }) => ({ kind: word, refPrefix })),
       ),
     });
+    // A client opens a thing of a change-review kind with its files and
+    // review threads, which only the plugin's one lookup can read. A lookup
+    // with `changeReview` and no kind that declares it is fine: it is never
+    // asked.
+    const pluginLookup =
+      contribution.entityLookup ??
+      ownSources.find((source) => source.entityLookup !== undefined)?.entityLookup;
+    const changeReviewKind = entityKinds.find((kind) => kind.changeReview === true);
+    if (changeReviewKind !== undefined && pluginLookup?.changeReview === undefined) {
+      return yield* Effect.fail(
+        new PluginError({
+          message: `the entity kind ${changeReviewKind.word} of the event source ${id} is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview to read its files and review threads. Add changeReview to the entityLookup, or leave changeReview out of the kind.`,
+        }),
+      );
+    }
     const savedQueries = yield* decodeSavedQueries(manifest, id, contribution.savedQueries ?? [], {
       signalKinds: new Set(
         [...ownSources.flatMap((source) => source.signalKinds), ...signalKinds].map(

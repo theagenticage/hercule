@@ -4,7 +4,8 @@
  *
  * - `recognize` is pure. It asks every active plugin's lookup what the text
  *   names, with no credentials and no request.
- * - `search`, `resolve` and `readBlocks` call one plugin's lookup through its eligible
+ * - `search`, `resolve`, `readBlocks`, `readFiles` and `readReviewThreads`
+ *   call one plugin's lookup through its eligible
  *   Connections: `connected` or `error`, of a plugin that is active, oldest
  *   first. Credentials are read by the plugin at the moment of each call, and
  *   no call runs inside a transaction.
@@ -30,13 +31,16 @@ import {
   AuthError,
   ConnectionUnavailable,
   PluginError,
+  SourceRateLimited,
   type EntityBlockDraft,
+  type EntityChangesDraft,
   type EntityLookup,
   type EntityLookupContext,
   type EntityObservation,
   type EntityRecognition,
   type EntityMissing,
   type EntityResolution,
+  type EntityReviewThreadsDraft,
   type IngestConnection,
 } from "@hercule/plugin-host";
 import {
@@ -56,8 +60,11 @@ export const LOOKUP_TIMEOUT_SECONDS = 8;
 /** The most Connections `resolve` asks. Eligible Connections beyond them are left out. */
 export const MAX_RESOLVE_CONNECTIONS = 8;
 
-/** The most Connections `readBlocks` asks, one after another, until one answers. */
-export const MAX_READ_BLOCKS_CONNECTIONS = 3;
+/**
+ * The most Connections `readBlocks`, `readFiles` and `readReviewThreads` ask,
+ * one after another, until one answers.
+ */
+export const MAX_SOURCE_READ_CONNECTIONS = 3;
 
 /** The most Connections `search` asks. Eligible Connections beyond them are left out. */
 export const MAX_SEARCH_CONNECTIONS = 4;
@@ -95,17 +102,32 @@ export type DecidedResolution =
   | { readonly unavailable: true };
 
 /**
- * What `readBlocks` returns: the drafts a Connection read (an empty list is
- * an answer), or `unreadable` when no Connection answered.
+ * No Connection could read a thing at its source. `retryAfterSeconds` is set
+ * when a Connection asked failed because the source asked to wait: the
+ * shortest wait any of them was asked for.
  */
-export type BlocksOutcome =
-  | { readonly blocks: ReadonlyArray<EntityBlockDraft> }
-  | { readonly unreadable: true };
+export interface Unreadable {
+  readonly unreadable: true;
+  readonly retryAfterSeconds?: number;
+}
 
-/** How one call to a lookup ended. */
+/**
+ * What `readBlocks` returns: the drafts a Connection read (an empty list is
+ * an answer), or `Unreadable` when no Connection answered.
+ */
+export type BlocksOutcome = { readonly blocks: ReadonlyArray<EntityBlockDraft> } | Unreadable;
+
+/** What `readFiles` and `readReviewThreads` return: the draft a Connection read, or `Unreadable`. */
+export type ReadOutcome<A> = { readonly read: A } | Unreadable;
+
+/**
+ * How one call to a lookup ended. A `failed` call carries
+ * `retryAfterSeconds` when the source asked to wait (`SourceRateLimited`).
+ */
 export type Asked<A> =
   | { readonly status: "answered"; readonly value: A }
-  | { readonly status: "failed" | "timed-out" };
+  | { readonly status: "failed"; readonly retryAfterSeconds?: number }
+  | { readonly status: "timed-out" };
 
 /** What one Connection said about a target. */
 interface ConnectionAnswer {
@@ -245,7 +267,8 @@ export const makeConnectionCalls = Effect.gen(function* () {
    * Runs one call to a plugin's lookup for one Connection, with a timeout of
    * `timeoutSeconds`.
    * Never fails: a failure of any kind (including a rejected credential and a
-   * plugin that throws) is `failed`, and running past the timeout is
+   * plugin that throws) is `failed`, with the wait when the source asked to
+   * wait (`SourceRateLimited`), and running past the timeout is
    * `timed-out`. A Connection that is no longer eligible is not asked and is
    * `failed`, and its `credentials` refuse once it stops being eligible.
    * Interruption passes through, since the controller is stopping.
@@ -256,7 +279,7 @@ export const makeConnectionCalls = Effect.gen(function* () {
     call: (
       connection: IngestConnection,
       context: EntityLookupContext,
-    ) => Effect.Effect<A, AuthError | PluginError>,
+    ) => Effect.Effect<A, AuthError | PluginError | SourceRateLimited>,
     timeoutSeconds: number = LOOKUP_TIMEOUT_SECONDS,
   ): Effect.Effect<Asked<A>> =>
     Effect.gen(function* () {
@@ -304,7 +327,10 @@ export const makeConnectionCalls = Effect.gen(function* () {
       yield* Effect.logWarning(
         `The entity lookup of ${source.pluginId} failed on the Connection ${connection.id}: ${summarizeCause(exit.cause)}`,
       );
-      return { status: "failed" };
+      const rateLimited = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+      return rateLimited instanceof SourceRateLimited
+        ? { status: "failed", retryAfterSeconds: rateLimited.retryAfterSeconds }
+        : { status: "failed" };
     });
 
   return { listEligibleConnections, ask };
@@ -331,6 +357,61 @@ const make = Effect.gen(function* () {
         }
       }
       return Option.none();
+    });
+
+  /**
+   * Reads one thing at the source of the plugin `pluginId` with the call
+   * `selectCall` picks from its lookup, through its eligible Connections, one
+   * after another, at most 3, and stops at the first one that answers. The
+   * order is `preferredConnectionIds` first, in the caller's order (the
+   * caller puts the Connections that observed the thing with access `ok`
+   * first), then the other eligible Connections, oldest first. It never
+   * reads the thing with `resolve` first.
+   *
+   * Answers `unsupported` without asking any Connection when the plugin is
+   * not active or `selectCall` finds no call on its lookup. Answers
+   * `Unreadable` when no Connection is eligible, or each one asked failed or
+   * timed out, with the shortest wait a source asked for, if any did.
+   */
+  const readInTurn = <A>(
+    pluginId: string,
+    preferredConnectionIds: ReadonlyArray<string>,
+    selectCall: (
+      lookup: EntityLookup,
+    ) =>
+      | ((
+          connection: IngestConnection,
+          context: EntityLookupContext,
+        ) => Effect.Effect<A, AuthError | PluginError | SourceRateLimited>)
+      | undefined,
+  ): Effect.Effect<ReadOutcome<A> | { readonly unsupported: true }> =>
+    Effect.gen(function* () {
+      const found = yield* findLookupSource(pluginId);
+      const call = Option.isSome(found) ? selectCall(found.value.lookup) : undefined;
+      if (Option.isNone(found) || call === undefined) return { unsupported: true };
+      const { source } = found.value;
+      const eligible = yield* listEligibleConnections(source);
+      // The preferred Connections go first, in the caller's order, because
+      // another account may not see the thing at all. The others follow in
+      // the order the eligible list has: oldest first.
+      const preferred = preferredConnectionIds.flatMap((id) =>
+        eligible.filter((connection) => connection.id === id),
+      );
+      const ordered = [
+        ...preferred,
+        ...eligible.filter((connection) => !preferredConnectionIds.includes(connection.id)),
+      ];
+      let retryAfterSeconds: number | undefined;
+      for (const connection of ordered.slice(0, MAX_SOURCE_READ_CONNECTIONS)) {
+        const answer = yield* ask(source, connection, call);
+        if (answer.status === "answered") return { read: answer.value };
+        if (answer.status === "failed" && answer.retryAfterSeconds !== undefined) {
+          retryAfterSeconds = Math.min(retryAfterSeconds ?? Infinity, answer.retryAfterSeconds);
+        }
+      }
+      return retryAfterSeconds === undefined
+        ? { unreadable: true }
+        : { unreadable: true, retryAfterSeconds };
     });
 
   return {
@@ -406,46 +487,70 @@ const make = Effect.gen(function* () {
 
     /**
      * Reads the blocks the Inbox pane draws for the thing `ref` of the plugin
-     * `pluginId`, through its eligible Connections, one after another, at
-     * most 3, and stops at the first one that answers. The order is
-     * `preferredConnectionIds` first, in the caller's order (the caller puts
-     * the Connections that observed the thing with access `ok` first), then
-     * the other eligible Connections, oldest first. An empty list is an
-     * answer. It never reads the thing with `resolve` first.
-     *
-     * Answers `{ blocks: [] }` without asking any Connection when the plugin
-     * is not active or its lookup has no `readBlocks`. Answers `unreadable`
-     * when no Connection is eligible, or each one asked failed or timed out.
+     * `pluginId`, as `readInTurn` reads. Answers `{ blocks: [] }` without
+     * asking any Connection when the plugin is not active or its lookup has
+     * no `readBlocks`.
      */
     readBlocks: (
       pluginId: string,
       ref: string,
       preferredConnectionIds: ReadonlyArray<string>,
     ): Effect.Effect<BlocksOutcome> =>
-      Effect.gen(function* () {
-        const found = yield* findLookupSource(pluginId);
-        const readBlocks = Option.isSome(found) ? found.value.lookup.readBlocks : undefined;
-        if (Option.isNone(found) || readBlocks === undefined) return { blocks: [] };
-        const { source } = found.value;
-        const eligible = yield* listEligibleConnections(source);
-        // The preferred Connections go first, in the caller's order, because
-        // another account may not see the thing at all. The others follow in
-        // the order the eligible list has: oldest first.
-        const preferred = preferredConnectionIds.flatMap((id) =>
-          eligible.filter((connection) => connection.id === id),
-        );
-        const ordered = [
-          ...preferred,
-          ...eligible.filter((connection) => !preferredConnectionIds.includes(connection.id)),
-        ];
-        for (const connection of ordered.slice(0, MAX_READ_BLOCKS_CONNECTIONS)) {
-          const answer = yield* ask(source, connection, (ingestConnection, context) =>
-            readBlocks(ingestConnection, context, ref),
-          );
-          if (answer.status === "answered") return { blocks: answer.value };
-        }
-        return { unreadable: true };
-      }),
+      Effect.map(
+        readInTurn(pluginId, preferredConnectionIds, (lookup) => {
+          const readBlocks = lookup.readBlocks;
+          return readBlocks === undefined
+            ? undefined
+            : (connection, context) => readBlocks(connection, context, ref);
+        }),
+        (outcome) =>
+          "unsupported" in outcome
+            ? { blocks: [] }
+            : "unreadable" in outcome
+              ? outcome
+              : { blocks: outcome.read },
+      ),
+
+    /**
+     * Reads one page of the files of the change `ref` of the plugin
+     * `pluginId`, the first for a null `cursor`, as `readInTurn` reads.
+     * Answers `Unreadable` without asking any Connection when the plugin is
+     * not active or its lookup has no `changeReview`.
+     */
+    readFiles: (
+      pluginId: string,
+      ref: string,
+      cursor: string | null,
+      preferredConnectionIds: ReadonlyArray<string>,
+    ): Effect.Effect<ReadOutcome<EntityChangesDraft>> =>
+      Effect.map(
+        readInTurn(pluginId, preferredConnectionIds, (lookup) => {
+          const changeReview = lookup.changeReview;
+          return changeReview === undefined
+            ? undefined
+            : (connection, context) => changeReview.readFiles(connection, context, ref, cursor);
+        }),
+        (outcome) => ("unsupported" in outcome ? { unreadable: true } : outcome),
+      ),
+
+    /**
+     * Reads the review threads of the change `ref` of the plugin `pluginId`,
+     * as `readFiles` reads.
+     */
+    readReviewThreads: (
+      pluginId: string,
+      ref: string,
+      preferredConnectionIds: ReadonlyArray<string>,
+    ): Effect.Effect<ReadOutcome<EntityReviewThreadsDraft>> =>
+      Effect.map(
+        readInTurn(pluginId, preferredConnectionIds, (lookup) => {
+          const changeReview = lookup.changeReview;
+          return changeReview === undefined
+            ? undefined
+            : (connection, context) => changeReview.readReviewThreads(connection, context, ref);
+        }),
+        (outcome) => ("unsupported" in outcome ? { unreadable: true } : outcome),
+      ),
 
     /**
      * Reads the thing `target` names through the eligible Connections of the

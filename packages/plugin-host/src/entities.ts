@@ -758,11 +758,158 @@ export type EntityResolution =
 export type EntityBlockDraft = { readonly type: string; readonly [field: string]: unknown };
 
 /**
+ * The source asked to wait before it is read again, such as GitHub's rate
+ * limit. A lookup fails with it, rather than with a `PluginError`, so the
+ * core can tell the user that waiting `retryAfterSeconds` helps. A plugin
+ * that cannot tell a rate limit apart fails with `PluginError` instead.
+ */
+export class SourceRateLimited extends Schema.TaggedError<SourceRateLimited>()(
+  "SourceRateLimited",
+  {
+    message: Schema.String,
+    retryAfterSeconds: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  },
+) {}
+
+// ---------------------------------------------------------------------------
+// Change review
+// ---------------------------------------------------------------------------
+
+/** The most files one page of a change's files holds. */
+export const MAX_CHANGED_FILES_PER_PAGE = 100;
+
+/** The longest cursor of a change's pages of files. */
+export const MAX_CHANGES_CURSOR_LENGTH = 512;
+
+/** The most review threads one read of a change returns. */
+export const MAX_REVIEW_THREADS = 100;
+
+/** The most comments of one review thread a read returns. */
+export const MAX_REVIEW_THREAD_COMMENTS = 20;
+
+/**
+ * One changed file of a change, with its patch, as a checkout's File Diff
+ * is. `patch` is a complete unified patch, its `diff --git`, `---` and `+++`
+ * lines included: a plugin whose source sends the hunks alone writes those
+ * lines before them. `patch` is null exactly when `patchOmitted` says why:
+ * `binary`, or `tooLarge` when the source sent no patch for a text file. A
+ * path is at most 4,096 characters, relative, with no `.` or `..` segment.
+ */
+export interface FileDiffDraft {
+  readonly path: string;
+  /** The path before a rename; null unless `change` is `renamed`. */
+  readonly previousPath: string | null;
+  readonly change: "added" | "modified" | "removed" | "renamed";
+  readonly additions: number;
+  readonly deletions: number;
+  readonly binary: boolean;
+  readonly patch: string | null;
+  readonly patchOmitted?: "binary" | "tooLarge";
+}
+
+/**
+ * One page of a change's files, as `EntityChangeReviewLookup.readFiles`
+ * returns it. `base` and `head` are the commits the change compares, full
+ * lowercase hashes, and `additions` and `deletions` count the whole change,
+ * not this page, so a client that sees `head` move between two pages starts
+ * again from the first. `files` holds at most `MAX_CHANGED_FILES_PER_PAGE`.
+ * `nextCursor`, at most `MAX_CHANGES_CURSOR_LENGTH` characters, is absent on
+ * the last page. `truncated` is true only on the last page, when the source
+ * stopped listing before the change's end.
+ *
+ * The core checks a page against the contract's `EntityChanges`, so a page
+ * that breaks a bound is a plugin error.
+ */
+export interface EntityChangesDraft {
+  readonly base: string;
+  readonly head: string;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly files: ReadonlyArray<FileDiffDraft>;
+  readonly nextCursor?: string;
+  readonly truncated: boolean;
+}
+
+/**
+ * One review thread of a change: comments on lines of one file.
+ *
+ * - `side` is the side of the diff the lines are on: `old` for the file
+ *   before the change, `new` for after it.
+ * - `line` is the last line the thread is about, numbered on `side`, and
+ *   null when the source marks the thread outdated or the thread is about
+ *   the whole file. `originalLine` is the line it was written on.
+ * - `startLine` is the first line of a thread about several lines, numbered
+ *   as `line` is, or as `originalLine` is when `line` is null. Null for a
+ *   thread about one line.
+ * - `diffHunk` is the hunk the first comment was written on, from its header
+ *   to the commented line. The core keeps its end when it cuts it.
+ * - `comments` are in the order they were written, 1 to
+ *   `MAX_REVIEW_THREAD_COMMENTS`. A comment's `body` is the source's text,
+ *   which the core cuts when long, and its `createdAt` is an ISO 8601 time
+ *   with an offset or `Z`, such as GitHub's `2026-11-01T10:00:00Z`.
+ */
+export interface ReviewThreadDraft {
+  readonly id: string;
+  readonly path: string;
+  readonly side: "old" | "new";
+  readonly startLine: number | null;
+  readonly line: number | null;
+  readonly originalLine: number | null;
+  readonly resolved: boolean;
+  readonly outdated: boolean;
+  readonly diffHunk: string;
+  readonly comments: ReadonlyArray<{
+    readonly author: { readonly name: string };
+    readonly body: string;
+    readonly createdAt: string;
+    readonly url: string;
+  }>;
+}
+
+/**
+ * A change's review threads, as `EntityChangeReviewLookup.readReviewThreads`
+ * returns them: the open ones first, then the resolved ones, newest first in
+ * each, at most `MAX_REVIEW_THREADS`. `truncated` is true when the source
+ * holds more threads than were returned. The core checks them against the
+ * contract's `EntityReviewThreads`, its texts unbounded.
+ */
+export interface EntityReviewThreadsDraft {
+  readonly threads: ReadonlyArray<ReviewThreadDraft>;
+  readonly truncated: boolean;
+}
+
+/**
+ * Reads a change someone reviews, such as a pull request: its files with
+ * their patches, and its review threads. A plugin offers it on its
+ * `entityLookup` when one of its kinds declares `changeReview: true`. Each
+ * call runs as `readBlocks` runs, with the lookup's timeout of 8 seconds.
+ * Each fails with `AuthError` when the credentials were rejected,
+ * `SourceRateLimited` when the source asked to wait, and `PluginError` for
+ * any other failure, a thing that was not found included.
+ */
+export interface EntityChangeReviewLookup {
+  /** Reads one page of the files of the change `ref`: the first for a null `cursor`, else the page `nextCursor` named. */
+  readonly readFiles: (
+    connection: IngestConnection,
+    context: EntityLookupContext,
+    ref: string,
+    cursor: string | null,
+  ) => Effect.Effect<EntityChangesDraft, AuthError | PluginError | SourceRateLimited>;
+  /** Reads the review threads of the change `ref`. */
+  readonly readReviewThreads: (
+    connection: IngestConnection,
+    context: EntityLookupContext,
+    ref: string,
+  ) => Effect.Effect<EntityReviewThreadsDraft, AuthError | PluginError | SourceRateLimited>;
+}
+
+/**
  * Searching, recognizing and reading things at the source, for the Add button
  * on Work, and refreshing the things on a screen the user is looking at. A
  * lookup runs outside any transaction, and the host gives each call a timeout
  * of 8 seconds (15 for `refreshRefs` and `refreshBranches`) and fails it with
- * `PluginError`.
+ * `PluginError`. Any call that reads the source may fail with
+ * `SourceRateLimited` when the source asked to wait.
  */
 export interface EntityLookup {
   /** Returns everything `text` names, in order, at most 20. Pure: no fetch, no credentials, no redirects. */
@@ -776,7 +923,7 @@ export interface EntityLookup {
     connection: IngestConnection,
     context: EntityLookupContext,
     query: { readonly text: string; readonly scopeRef?: string; readonly limit: number },
-  ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError>;
+  ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError | SourceRateLimited>;
   /**
    * Reads one thing, by its ref or by a scoped recognition. Fails with an
    * `AuthError` when the credentials were rejected, and with a `PluginError`
@@ -786,17 +933,25 @@ export interface EntityLookup {
     connection: IngestConnection,
     context: EntityLookupContext,
     target: EntityRecognition,
-  ) => Effect.Effect<EntityResolution, AuthError | PluginError>;
+  ) => Effect.Effect<EntityResolution, AuthError | PluginError | SourceRateLimited>;
   /**
    * Reads the blocks the Inbox pane draws for the thing `ref`, at most 8, in
    * order. Optional. Fails with AuthError when the credentials were rejected,
-   * PluginError for any other failure (including the thing not being found).
+   * SourceRateLimited when the source asked to wait, and PluginError for any
+   * other failure (including the thing not being found).
    */
   readonly readBlocks?: (
     connection: IngestConnection,
     context: EntityLookupContext,
     ref: string,
-  ) => Effect.Effect<ReadonlyArray<EntityBlockDraft>, AuthError | PluginError>;
+  ) => Effect.Effect<ReadonlyArray<EntityBlockDraft>, AuthError | PluginError | SourceRateLimited>;
+  /**
+   * Reads the files and review threads of a change, for the kinds that
+   * declare `changeReview: true`. Optional, and required when a kind of the
+   * plugin declares `changeReview`: the host refuses the plugin's source at
+   * load without it.
+   */
+  readonly changeReview?: EntityChangeReviewLookup;
   /**
    * Reads the things `refs` name, now, for a screen the user is looking at,
    * and returns what it read. A ref the source does not answer is left out of
@@ -809,7 +964,7 @@ export interface EntityLookup {
     connection: IngestConnection,
     context: EntityLookupContext,
     refs: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError>;
+  ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError | SourceRateLimited>;
   /**
    * Reads the pull requests whose head is each of `branches`, now, for a
    * screen the user is looking at, as `IngestEntities.listTrackedBranches`
@@ -821,5 +976,5 @@ export interface EntityLookup {
     connection: IngestConnection,
     context: EntityLookupContext,
     branches: ReadonlyArray<TrackedBranch>,
-  ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError>;
+  ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError | SourceRateLimited>;
 }

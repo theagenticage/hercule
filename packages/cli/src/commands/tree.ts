@@ -570,8 +570,11 @@ const buildOneOfFields = (
 };
 
 /**
- * Builds every field of one schema, except the three paging fields: `--limit`,
- * `--cursor` and `--sort` are handled by name everywhere and have no row.
+ * Builds every field of one schema, except the three paging fields of a query
+ * that pages: `--limit`, `--cursor` and `--sort` are handled by name
+ * everywhere and have no row. A query pages when it has `limit`; the
+ * `cursor` of a query without one, whose source chooses the page size, is
+ * an ordinary flag with its own row.
  *
  * - A field with no row is missing from the contract's CLI table, so this
  *   throws rather than creating a flag with no name.
@@ -592,6 +595,7 @@ const buildFields = (
   // the fields of all its members, each one given once.
   const members = struct?.members ?? (struct === undefined ? [] : [struct]);
   const properties = mergeProperties(members);
+  const pages = carriedIn === "query" && properties.some(([name]) => name === "limit");
   // A query parameter schema is wrapped in the codec that reads a query
   // string, so for a query the struct with the field schemas is one level
   // down.
@@ -604,9 +608,9 @@ const buildFields = (
   };
   return (
     properties
-      // Only a query string pages by name. A payload field called `cursor`, such
-      // as the Inbox's, is an ordinary flag with its own row.
-      .filter(([name]) => carriedIn !== "query" || !PAGE_FIELDS.has(name))
+      // Only a query string that pages does so by name. A payload field called
+      // `cursor`, such as the Inbox's, is an ordinary flag with its own row.
+      .filter(([name]) => !pages || !PAGE_FIELDS.has(name))
       .flatMap(([name, type]) => {
         const row = rows[name];
         if (row === undefined) throw new Error(`${id}: ${name} has no row`);
