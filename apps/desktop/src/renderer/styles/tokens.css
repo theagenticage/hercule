@@ -672,6 +672,22 @@
   /* The button material: a neutral tablet that turns faintly see-through as the level rises. */
   --btn-fill: color-mix(in oklab, var(--raised) calc(100% - 30% * var(--glass-level)), transparent);
 
+  /* Syntax colours, for code blocks and diffs (spec 17, Syntax colours). Each colour is one of
+     the crew wheel's hues at the theme's own ink lightness (--char-ink-l), so it reads like the
+     theme's text; comments and punctuation step back to --faint and --muted. Each holds 4.5:1 on
+     --sunken and --surface in every theme, which tokens.test.ts checks. Colour only: the
+     highlighter sets no font style or weight. --syn-foreground is a token the highlighter leaves
+     plain. */
+  --syn-keyword: oklch(var(--char-ink-l) 0.13 var(--hue-grape));
+  --syn-string: oklch(var(--char-ink-l) 0.12 var(--hue-mint));
+  --syn-function: oklch(var(--char-ink-l) 0.12 var(--hue-sky));
+  --syn-constant: oklch(var(--char-ink-l) 0.12 var(--hue-peach));
+  --syn-parameter: oklch(var(--char-ink-l) 0.11 var(--hue-orchid));
+  --syn-comment: var(--faint);
+  --syn-punctuation: var(--muted);
+  --syn-link: oklch(var(--char-ink-l) 0.1 var(--hue-teal));
+  --syn-foreground: var(--ink);
+
   font-family: var(--font-ui);
   font-feature-settings: var(--font-ui-features);
   color: var(--ink);

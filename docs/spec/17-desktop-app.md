@@ -344,7 +344,7 @@ The development CSP adds what the dev server needs, and only in development:
 
 - the dev server's HMR socket and origin in `connect-src`: `ws://127.0.0.1:<port>` and `http://127.0.0.1:<port>`
 - `'unsafe-inline'` in `script-src`, for the React Refresh preamble
-- `'unsafe-inline'` in `style-src`, for the styles Vite injects in development
+- ~~`'unsafe-inline'` in `style-src`, for the styles Vite injects in development~~ *(Amended 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390): the release policy allows it too, see the relaxations above.)*
 
 ## Auth and the token
 
@@ -905,6 +905,7 @@ A face's accessible name is its label and its pose's words: "Fix 3-D Secure chec
     - **Only settled blocks are coloured.** While a fence is still streaming, its block stays plain text on the zero-React streaming path. Once the closing fence arrives, the block draws plain text first and swaps in the coloured spans when the highlighter is ready, with the same font metrics, so nothing moves.
     - **One lazy chunk, no worker.** `screens/syntax/` imports `@pierre/highlights` directly, never `@pierre/diffs`, so a thread with code and no diff never loads the diff view. Every language is in the one chunk, loaded on the first code block or diff, never in the first screen. Tokenizing runs on the main thread. Results are kept in a 200-block cache keyed by language and text.
     - **Plain when it cannot help.** A block whose language the highlighter does not know stays plain, and logs nothing. A block over 2,000 lines or 200 KiB stays plain.
+    - *(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* **Where the colours reach.** `CodeBlock` is the one component that colours, so every screen that draws markdown with it gets them: a thread, a Conversation, the Inbox's prose, a wiki page, a Discussion's posts and a skill's page. The Inbox's code blocks (`CodeBlockView`, a signal's `code` block) carry no language today, so they stay plain until a block can name one.
   - **What it costs** is in [Performance](#performance).
 - **The header is the book's** *(amended 2026-10-24, [#829](https://github.com/theagenticage/hercule/issues/829).)*: one glass pill with the crumb and the tabs, then the right-hand buttons. The book's "Changes +48 -12 | Commit" is left out, ~~because nothing reports those numbers yet~~ *(amended 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390))*: the Thread Card shows a checkout's Change Totals instead ([Change views](#change-views)), and Hercule has no Commit button. One component, `ThreadTabsPill`, draws the pill for every screen that has one; `ThreadHeader` and `DraftHeader` are thin wrappers around it.
   - **The crumb** is the project's tile and name, a "/", then the work's name. The work's name is the row's name: its lead Thread's title, as the sidebar row names it. It is cut at 280px, and its tooltip holds the full name. It is text only and links nowhere.
@@ -6442,6 +6443,21 @@ The pane is most of the Inbox chunk's growth. The two block renderers load only 
 - **Work per request.** A request's body passes through the same `TransformStream` as before. Each piece of the body Chromium hands over now clears and sets one timer. Nothing else runs per piece.
 - **Counts.** Every request, render, element and idle-timer count of `perf:counts` (Inbox, Work, MCP servers) is unchanged. Four `restyled` counts moved by run-to-run noise (+28 of 19,327 at most, three of them down or by 1), and only the three bundle sizes above went up.
 - **Not measured:** memory, launch and idle wakeups in the packaged app. The change adds no state that lives past a request, and no work while idle.
+
+**Syntax colours,** slice 1 of [Change views](#change-views), measured 2026-12-03 on Linux with `perf:counts` (the desktop container) on the change against `main` (`2e9e9829d`), and with the highlighter on Node 24 on the same 16-core host, against [What change views cost](#what-change-views-cost). *(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)*
+
+| Measure | Expected | Measured |
+|---|---|---|
+| The first screen's JavaScript, gzipped | unchanged: the highlighter loads with `import()` | 548,288 to 548,724 bytes: 436 more, the hook and the memoized `CodeBlock` in the Markdown chunk. The highlighter is not in it. Over the 250 kB guide as before |
+| The highlighter's chunk (`highlighter-*.js`), loaded on the first code block with a language | about 570 kB: every language, and none of the library's bundled colour themes | 562,970 bytes, 249.6 kB gzipped. It imports the library by name, so the build leaves out the themes module (about 361 kB) |
+| The whole renderer | - | 4,946,258 to 5,510,527 bytes: 564,269 more, the highlighter's chunk and 1,299 bytes elsewhere |
+| Main's startup file | - | 178,664 to 178,691 bytes: 27 more, the two words added to the policy |
+| Tokenizing `apps/controller/src/sessions/service.ts`, 4,662 lines of TypeScript | under 20 ms warm | 1.5 to 3.3 ms warm; 16 ms for the first call, which compiles the WebAssembly; 16 ms to load the module. On Node, not in the packaged app |
+| Processes and workers | none added | none added: tokenizing runs on the main thread |
+| Work while idle, and per streamed token | none | none: a block has no timer or subscription once loaded, and a fence being written stays plain text until it closes |
+
+- **Counts.** Every request, render, element and idle-timer count of `perf:counts` (Inbox, Work, MCP servers) is unchanged; no screen it drives draws a code block. Restyle counts moved by run-to-run noise only (+17 of 19,601 at most).
+- **Not measured:** memory and long tasks in the packaged app. The 40-file diff row of [What change views cost](#what-change-views-cost) is measured by the slice that draws diffs.
 
 ## Slices
 

@@ -124,3 +124,32 @@ describe("the copy button", () => {
     expect(getComputedStyle(failed).color).toBe("var(--fail-ink)");
   });
 });
+
+describe("the syntax colours", () => {
+  it("draws the code plain until the highlighter loads, then the same text in coloured spans that change only the colour", async () => {
+    // A fresh copy of the block's modules, so the highlighter has not loaded yet.
+    vi.resetModules();
+    const { CodeBlock: FreshCodeBlock } = await import("./code-block");
+    const { preloadHighlighter } = await import("../syntax/use-syntax-runs");
+    const clipboard = stubCopyCommand(true);
+    const text = 'const greeting = "hi";\n// Says hello.\nconsole.log(greeting);\n';
+    const { container } = render(<FreshCodeBlock text={text} language="ts" />);
+    const code = container.querySelector("code")!;
+
+    expect(code.querySelector("span")).toBeNull();
+    expect(code.textContent).toBe(text);
+
+    await act(() => preloadHighlighter());
+
+    const spans = [...code.querySelectorAll("span")];
+    expect(spans.length).toBeGreaterThan(0);
+    expect(code.textContent).toBe(text);
+    // Only the colour, so the glyphs, the line height and the wrapping stay as they were.
+    for (const span of spans) {
+      expect(span.getAttribute("style")).toMatch(/^color: var\(--syn-[a-z]+\);$/);
+      expect(span.attributes).toHaveLength(1);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(clipboard.get("text/plain")).toBe(text);
+  });
+});

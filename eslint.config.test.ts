@@ -204,3 +204,38 @@ describe("the config", () => {
     }
   });
 });
+
+/** The start of the message of the fence around the desktop app's syntax highlighter. */
+const highlightsFenceMessage = "@pierre/highlights is imported only in";
+
+/** Lints `code` as the file at `filePath` and returns the line of each report of the highlighter's fence. */
+const lintHighlightsFenceLines = async (code: string, filePath: string): Promise<number[]> => {
+  const results = await eslint.lintText(code, { filePath: `${root}${filePath}` });
+  return results
+    .flatMap((result) => result.messages)
+    .filter((message) => message.message.includes(highlightsFenceMessage))
+    .map((message) => message.line);
+};
+
+describe("the fence around the desktop app's syntax highlighter", () => {
+  const code = [
+    'import { codeToTokens } from "@pierre/highlights";',
+    'import type { Theme } from "@pierre/highlights/core";',
+    'export const load = () => import("@pierre/highlights");',
+  ].join("\n");
+
+  it("refuses every import of the library in any other renderer file", async () => {
+    expect(
+      await lintHighlightsFenceLines(code, "apps/desktop/src/renderer/screens/session/x.tsx"),
+    ).toEqual([1, 2, 3]);
+  });
+
+  it("allows the facade a static import, and still refuses its import()", async () => {
+    expect(
+      await lintHighlightsFenceLines(
+        code,
+        "apps/desktop/src/renderer/screens/syntax/highlighter.ts",
+      ),
+    ).toEqual([3]);
+  });
+});

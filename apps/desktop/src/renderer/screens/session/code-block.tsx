@@ -1,7 +1,8 @@
-import { useState, type JSX } from "react";
+import { memo, useState, type JSX } from "react";
 import { CheckIcon } from "../../icons/check";
 import { CopyIcon } from "../../icons/copy";
 import { WrapIcon } from "../../icons/wrap";
+import { useSyntaxRuns } from "../syntax/use-syntax-runs";
 import { useCopyResult } from "../use-copy-result";
 import "./code-block.css";
 
@@ -17,18 +18,23 @@ import "./code-block.css";
  *   moment the copy button shows a check mark and reads "Copied", or reads
  *   "Copy failed" in the failure colour when the browser refused. A visually hidden status line
  *   says the same to a screen reader.
+ * - The code is coloured when the highlighter knows its language (spec 17,
+ *   **Syntax colours**). It draws plain until the highlighter has loaded, then
+ *   coloured, with only the colour of its text changed, so nothing moves.
  *
  * The caller must key the block by its place among its siblings, never by its
  * text, so a streaming message that finishes a fence does not reset the wrap
- * state of the blocks above it.
+ * state of the blocks above it. The block is memoized, so a message that grows
+ * below it does not draw it again.
  */
-export function CodeBlock({
+export const CodeBlock = memo(function CodeBlock({
   text,
   language,
 }: {
   readonly text: string;
   readonly language: string | undefined;
 }): JSX.Element {
+  const runs = useSyntaxRuns(text, language);
   const [wrapped, setWrapped] = useState(true);
   const { result, copy } = useCopyResult();
   const copyLabel =
@@ -66,8 +72,20 @@ export function CodeBlock({
         </span>
       </div>
       <pre className="code-block-text" data-wrapped={wrapped ? "" : undefined}>
-        <code>{text}</code>
+        <code>
+          {runs === null
+            ? text
+            : runs.map((run, index) =>
+                run.color === undefined ? (
+                  run.text
+                ) : (
+                  <span key={index} style={{ color: run.color }}>
+                    {run.text}
+                  </span>
+                ),
+              )}
+        </code>
       </pre>
     </div>
   );
-}
+});
