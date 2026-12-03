@@ -92,6 +92,8 @@ import {
   McpServerListHoldersLayer,
   Provisioning,
   ProvisioningLayer,
+  WorkspaceDiffs,
+  WorkspaceDiffsLayer,
   TextGenerationLayer,
   Retirement,
   RetirementLayer,
@@ -609,12 +611,20 @@ const workspaceRoutes = HttpApiBuilder.group(api, "workspace", (handlers) =>
     // Provisioning and disposing of a workspace do more than write rows: the
     // runner holding the directory has to be told.
     const provisioning = yield* Provisioning;
+    // A checkout's changes are read from its runner, not from a row.
+    const diffs = yield* WorkspaceDiffs;
     return handlers
       .handle("query", ({ query }) => withApiErrors(workspaces.query(query)))
       .handle("read", ({ params }) => withApiErrors(workspaces.read(params.id)))
       .handle("provision", ({ payload }) => withApiErrors(provisioning.provisionWorkspace(payload)))
       .handle("attach", ({ payload }) => withApiErrors(provisioning.attachWorkspace(payload)))
       .handle("inspect", ({ params }) => withApiErrors(provisioning.inspectWorkspace(params.id)))
+      .handle("readChanges", ({ params, query }) =>
+        withApiErrors(diffs.readChanges({ id: params.id, ...query })),
+      )
+      .handle("readFileDiff", ({ params, query }) =>
+        withApiErrors(diffs.readFileDiff({ id: params.id, ...query })),
+      )
       .handle("dispose", ({ params, payload }) =>
         withApiErrors(provisioning.disposeWorkspace(params.id, payload)),
       )
@@ -1295,6 +1305,7 @@ const operationServices = Layer.mergeAll(
     Layer.provideMerge(DispatchWithTasksLayer),
   ),
   ProvisioningLayer,
+  WorkspaceDiffsLayer,
   SessionSkillsLayer,
   // The subscription service checks a run target through its Run Targets
   // port: the controller daemon answers it with RunService.read, which checks

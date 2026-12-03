@@ -1,6 +1,14 @@
 /** Observes current filesystem and Git facts without changing preparation receipts. */
 import * as Effect from "effect/Effect";
-import { MAX_BRANCHES, type CheckoutReport, type WorkspaceReport } from "@hercule/protocol";
+import * as Option from "effect/Option";
+import {
+  MAX_BRANCHES,
+  type ChangeTotals,
+  type CheckoutReport,
+  type WorkspaceReport,
+} from "@hercule/protocol";
+import { CHANGE_TOTALS_DEADLINE } from "./changes/limits";
+import { readChangeTotals } from "./changes/read";
 import {
   readCurrentBranch,
   readDefaultBranch,
@@ -69,7 +77,28 @@ const inspectCheckout = (
     };
   });
 
-/** Returns current checkout facts and the recorded preparation state, with a fresh observation time. */
+/**
+ * Returns the checkout's Change Totals, or null when they cannot be read
+ * within `CHANGE_TOTALS_DEADLINE`. Never fails: a report is never held up or
+ * failed by its totals.
+ */
+const readTotalsInTime = (checkout: RegisteredCheckout): Effect.Effect<ChangeTotals | null> =>
+  readChangeTotals(checkout).pipe(
+    Effect.timeoutOption(CHANGE_TOTALS_DEADLINE),
+    Effect.map(Option.getOrNull),
+    Effect.catchCause((cause) =>
+      Effect.as(
+        Effect.logDebug(`The Change Totals of ${checkout.path} could not be read`, cause),
+        null,
+      ),
+    ),
+  );
+
+/**
+ * Returns current checkout facts and the recorded preparation state, with a
+ * fresh observation time. Every checkout's Change Totals are read at the same
+ * time as the facts, each within the same deadline from the start.
+ */
 export const observeWorkspace = (
   entry: RegisteredWorkspace,
   env: GitEnv,
@@ -97,7 +126,14 @@ export const observeWorkspace = (
       ...(entry.ownership === "adopted" ? { path: entry.root } : {}),
       checkouts: available
         ? yield* Effect.all(
-            entry.checkouts.map((checkout) => inspectCheckout(checkout, env)),
+            entry.checkouts.map((checkout) =>
+              Effect.map(
+                Effect.all([inspectCheckout(checkout, env), readTotalsInTime(checkout)], {
+                  concurrency: "unbounded",
+                }),
+                ([report, changeTotals]) => ({ ...report, changeTotals }),
+              ),
+            ),
             { concurrency: "unbounded" },
           )
         : [],

@@ -192,7 +192,13 @@ export {
   TaskServicePortsLayer,
   TaskServiceWithPortsLayer,
 } from "./tasks";
-export { Provisioning, ProvisioningLayer, WorkspaceSweepInterval } from "./workspaces";
+export {
+  Provisioning,
+  ProvisioningLayer,
+  WorkspaceDiffs,
+  WorkspaceDiffsLayer,
+  WorkspaceSweepInterval,
+} from "./workspaces";
 export {
   forwardTargetChanges,
   TextGenerationDeadline,

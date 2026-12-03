@@ -69,6 +69,10 @@ import {
   RepositorySkillsInspect,
   RepositorySkillsInspection,
   RepositorySkillsPreview,
+  WorkspaceChangesReport,
+  WorkspaceChangesRequest,
+  WorkspaceFileDiffReport,
+  WorkspaceFileDiffRequest,
 } from "./workspaces";
 import {
   WorkspaceStepResult,
@@ -202,8 +206,15 @@ export {
  *   only part of an account. A runner on 19 cannot decode a spec with a token
  *   limit and would fail the start, and a controller on 19 would refuse a
  *   probe result with a scoped window, so the two refuse each other at hello.
+ * - Version 21 added `CheckoutReport.changeTotals` and the four frames that
+ *   read a checkout's changes (`workspaceChangesRequest`,
+ *   `workspaceChangesReport`, `workspaceFileDiffRequest`,
+ *   `workspaceFileDiffReport`). It also renamed the metrics report on the
+ *   wire, from `watermarkReport { watermark }` to `metricsReport { metrics }`.
+ *   A peer on 20 cannot decode the new frames or the renamed report, so the
+ *   two refuse each other at hello.
  */
-export const PROTOCOL_VERSION = 20;
+export const PROTOCOL_VERSION = 21;
 
 /**
  * The close code and reason the controller uses to end the connection of a
@@ -499,18 +510,11 @@ export type RunnerFactsReport = Schema.Schema.Type<typeof RunnerFactsReport>;
 /**
  * A runner's latest Runner Metrics, sent right after every hello and on the
  * runner's periodic check.
- *
- * The frame was named for the report before the report became the Runner
- * Metrics. On the wire it keeps the old tag `watermarkReport` and the old key
- * `watermark`, so a runner and a controller of either age read each other's
- * report. `encodeKeys` renames the key between the wire and the decoded
- * `metrics` field. The next raise of `PROTOCOL_VERSION` renames both on the
- * wire.
  */
 export const MetricsReport = Schema.Struct({
-  _tag: Schema.Literal("watermarkReport"),
+  _tag: Schema.Literal("metricsReport"),
   metrics: RunnerMetrics,
-}).pipe(Schema.encodeKeys({ metrics: "watermark" }));
+});
 
 export type MetricsReport = Schema.Schema.Type<typeof MetricsReport>;
 
@@ -792,6 +796,8 @@ export const RunnerToController = Schema.Union([
   WorkspaceReport,
   WorkspaceInspection,
   RepositorySkillsInspection,
+  WorkspaceChangesReport,
+  WorkspaceFileDiffReport,
   CredentialRequest,
   WorkspaceStepResult,
   WorkspaceStepsReport,
@@ -887,6 +893,8 @@ export const ControllerToRunner = Schema.Union([
   WorkspaceInspect,
   RepositorySkillsInspect,
   RepositorySkillsPreview,
+  WorkspaceChangesRequest,
+  WorkspaceFileDiffRequest,
   CredentialAnswer,
   GithubTokenAnswer,
   WorkspaceStepStart,

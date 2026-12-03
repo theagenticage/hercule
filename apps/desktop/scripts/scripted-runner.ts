@@ -1404,7 +1404,7 @@ export async function enlistScriptedRunner(
             _tag: "runnerHello",
             // Plain Node cannot load the protocol package, so the version is
             // written out; `satisfies` fails the typecheck when it changes.
-            protocolVersion: 20 satisfies typeof PROTOCOL_VERSION,
+            protocolVersion: 21 satisfies typeof PROTOCOL_VERSION,
             capabilities: [
               "workspaceLifecycle" satisfies typeof WORKSPACE_LIFECYCLE_CAPABILITY,
               "attachments" satisfies typeof ATTACHMENTS_CAPABILITY,
@@ -1491,9 +1491,7 @@ export async function enlistScriptedRunner(
     setSignedIn: (next) => {
       signedIn = next;
     },
-    // The wire keeps the report's old name: the frame is `watermarkReport`
-    // and its key `watermark`.
-    reportMetrics: (metrics) => send({ _tag: "watermarkReport", watermark: metrics }),
+    reportMetrics: (metrics) => send({ _tag: "metricsReport", metrics }),
     reportDiskUsage: (diskUsage) => send({ _tag: "diskUsageReport", diskUsage }),
     goOffline: async () => {
       if (socket.readyState === WebSocket.OPEN) send({ _tag: "goodbye" });

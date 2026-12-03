@@ -140,7 +140,7 @@ const waitUntil = async (ready: () => boolean): Promise<void> => {
  * stub's hello, and the runner ignores every request from an unproven peer.
  */
 const waitUntilProven = (stub: Stub): Promise<void> =>
-  waitUntil(() => stub.received.some((frame) => frame._tag === "watermarkReport"));
+  waitUntil(() => stub.received.some((frame) => frame._tag === "metricsReport"));
 
 const decodeRunnerFrame = (raw: unknown): RunnerMessage =>
   Effect.runSync(Schema.decodeUnknownEffect(RunnerToController)(raw));
@@ -639,8 +639,8 @@ describe("which controller a runner accepts", () => {
     // runner whose free disk is unknown. The frame is found by tag, not by
     // position, because the sessions snapshot is sent at the same moment.
     await waitUntilProven(stub);
-    expect(stub.received.find((frame) => frame._tag === "watermarkReport")).toEqual({
-      _tag: "watermarkReport",
+    expect(stub.received.find((frame) => frame._tag === "metricsReport")).toEqual({
+      _tag: "metricsReport",
       metrics: {
         diskFreeBytes: 200 * 1024 ** 3,
         availableMemoryBytes: 1,
@@ -2295,6 +2295,164 @@ describe("when the controller asks for the skills of a workspace", () => {
       await pending;
     }
   });
+});
+
+describe("when the controller asks for a checkout's changes", () => {
+  const WORKSPACE = "0199e0e7-0000-7000-8000-0000000000d1";
+  const CHECKOUT = "0199e0e7-0000-7000-8000-0000000000d2";
+
+  const findAnswer = (stub: Stub, requestId: string) =>
+    stub.received.find(
+      (frame) =>
+        (frame._tag === "workspaceChangesReport" || frame._tag === "workspaceFileDiffReport") &&
+        frame.requestId === requestId,
+    );
+
+  const askChanges = (stub: Stub, requestId: string) =>
+    stub.say({
+      _tag: "workspaceChangesRequest",
+      requestId,
+      workspaceId: WORKSPACE,
+      checkoutId: CHECKOUT,
+      scope: null,
+    });
+
+  const changes = {
+    checkoutId: CHECKOUT,
+    scope: { kind: "uncommitted" },
+    base: null,
+    head: null,
+    files: [],
+    additions: 0,
+    deletions: 0,
+    truncated: false,
+    commits: [],
+  } as const;
+
+  it("runs at most four reads at once, and the fifth when a turn frees up", async () => {
+    let running = 0;
+    let started = 0;
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const stub = await stubController();
+    const pending = runConnection(buildPin(stub), {
+      workspaces: {
+        ...workspaces,
+        readChanges: () =>
+          Effect.acquireUseRelease(
+            Effect.sync(() => {
+              running += 1;
+              started += 1;
+            }),
+            () =>
+              Effect.as(
+                Effect.promise(() => released),
+                changes,
+              ),
+            () =>
+              Effect.sync(() => {
+                running -= 1;
+              }),
+          ),
+      },
+    });
+    try {
+      await waitUntilProven(stub);
+      for (let index = 0; index < 5; index += 1)
+        askChanges(stub, `socket-changes-${String(index)}`);
+      await waitUntil(() => started === 4);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(started).toBe(4);
+      expect(running).toBe(4);
+      release();
+      await waitUntil(() =>
+        Array.from({ length: 5 }, (_, index) =>
+          findAnswer(stub, `socket-changes-${String(index)}`),
+        ).every((answer) => answer !== undefined),
+      );
+      expect(findAnswer(stub, "socket-changes-4")).toEqual({
+        _tag: "workspaceChangesReport",
+        requestId: "socket-changes-4",
+        result: { _tag: "read", changes },
+      });
+    } finally {
+      stub.hangUp();
+      await pending;
+    }
+  });
+
+  it("answers failed with the read's own message", async () => {
+    const stub = await stubController();
+    const pending = runConnection(buildPin(stub), {
+      workspaces: {
+        ...workspaces,
+        readFileDiff: () => Effect.fail(new Error("a.txt did not change in this scope.")),
+      },
+    });
+    try {
+      await waitUntilProven(stub);
+      stub.say({
+        _tag: "workspaceFileDiffRequest",
+        requestId: "socket-file-diff-failed",
+        workspaceId: WORKSPACE,
+        checkoutId: CHECKOUT,
+        scope: null,
+        path: "a.txt",
+      });
+      await waitUntil(() => findAnswer(stub, "socket-file-diff-failed") !== undefined);
+      expect(findAnswer(stub, "socket-file-diff-failed")).toEqual({
+        _tag: "workspaceFileDiffReport",
+        requestId: "socket-file-diff-failed",
+        result: { _tag: "failed", message: "a.txt did not change in this scope." },
+      });
+    } finally {
+      stub.hangUp();
+      await pending;
+    }
+  });
+
+  it("stops a read after 9 seconds and says so, before the controller stops waiting", async () => {
+    let interrupted = false;
+    const stub = await stubController();
+    const pending = runConnection(buildPin(stub), {
+      workspaces: {
+        ...workspaces,
+        readChanges: () =>
+          Effect.never.pipe(
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                interrupted = true;
+              }),
+            ),
+          ),
+      },
+    });
+    try {
+      await waitUntilProven(stub);
+      const asked = Date.now();
+      askChanges(stub, "socket-changes-slow");
+      await vi.waitFor(() => expect(findAnswer(stub, "socket-changes-slow")).toBeDefined(), {
+        timeout: 12_000,
+        interval: 100,
+      });
+      expect(Date.now() - asked).toBeGreaterThanOrEqual(9_000);
+      expect(Date.now() - asked).toBeLessThan(10_000);
+      expect(findAnswer(stub, "socket-changes-slow")).toEqual({
+        _tag: "workspaceChangesReport",
+        requestId: "socket-changes-slow",
+        result: {
+          _tag: "failed",
+          message: "Reading the changes took longer than 9 seconds and was stopped.",
+        },
+      });
+      expect(interrupted).toBe(true);
+    } finally {
+      stub.hangUp();
+      await pending;
+    }
+  }, 15_000);
 });
 
 afterAll(workspaceFixtures.cleanTemporaries);

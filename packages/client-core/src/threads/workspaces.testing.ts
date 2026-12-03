@@ -100,6 +100,7 @@ export const buildCheckout = (
   // Started from the repo's default branch, as a checkout is when the caller
   // names no base. A main workspace's clone has no base either.
   baseBranch: null,
+  changeTotals: null,
 });
 
 export const buildWorkspace = (over: Partial<Workspace> & { id: string }): Workspace => ({

@@ -83,6 +83,7 @@ describe("a checkout as the API returns it", () => {
       headCommit: null,
       baseCommit: null,
       startingRevision: null,
+      changeTotals: null,
     } as const;
     expect(Schema.encodeSync(Checkout)(checkout)).toMatchObject({ branch: null, branches: [] });
   });
@@ -107,6 +108,7 @@ describe("a checkout as the API returns it", () => {
         headCommit: null,
         baseCommit: null,
         startingRevision: null,
+        changeTotals: { files: 2, additions: 10, deletions: 1, unpushed: null },
       }),
     ).toMatchObject({ branch: ".hidden" });
   });

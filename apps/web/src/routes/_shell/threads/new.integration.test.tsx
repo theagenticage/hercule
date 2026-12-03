@@ -1868,6 +1868,7 @@ const buildCheckout = (
   baseCommit: null,
   startingRevision: null,
   baseBranch: null,
+  changeTotals: null,
 });
 
 const buildWorkspace = (

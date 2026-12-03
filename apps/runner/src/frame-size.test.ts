@@ -1,7 +1,20 @@
 /** Tests how the runner keeps a skills answer inside the largest frame the controller accepts. */
 import { describe, expect, it } from "vitest";
-import { MAX_FRAME_BYTES, type RepositorySkillsInspection } from "@hercule/protocol";
-import { fitRepositorySkillsInspection, measureFrameBytes } from "./frame-size";
+import {
+  MAX_CHANGED_FILES,
+  MAX_FRAME_BYTES,
+  type ChangedFile,
+  type RepositorySkillsInspection,
+  type WorkspaceChangesReport,
+  type WorkspaceFileDiffReport,
+} from "@hercule/protocol";
+import {
+  DIFF_FRAME_BUDGET,
+  fitRepositorySkillsInspection,
+  fitWorkspaceChangesReport,
+  fitWorkspaceFileDiffReport,
+  measureFrameBytes,
+} from "./frame-size";
 
 const inspectionWith = (
   outcome: RepositorySkillsInspection["outcome"],
@@ -41,5 +54,94 @@ describe("fitRepositorySkillsInspection", () => {
     expect(fitted.outcome.status).toBe("failed");
     expect(fitted.outcome).toHaveProperty("message", expect.stringMatching(/too large to send/));
     expect(measureFrameBytes(fitted)).toBeLessThan(MAX_FRAME_BYTES);
+  });
+});
+
+// A lone surrogate is one character that JSON writes as six bytes: the worst case per character.
+const worstPath = (index: number): string => `${String(index)}${"\ud800".repeat(4090)}`;
+
+const changedFile = (index: number): ChangedFile => ({
+  path: worstPath(index),
+  previousPath: worstPath(index + 1000),
+  change: "renamed",
+  additions: 2,
+  deletions: 1,
+  binary: false,
+});
+
+const changesReport = (files: ReadonlyArray<ChangedFile>): WorkspaceChangesReport => ({
+  _tag: "workspaceChangesReport",
+  requestId: "request-1",
+  result: {
+    _tag: "read",
+    changes: {
+      checkoutId: "checkout-1",
+      scope: { kind: "branch" },
+      base: "a".repeat(40),
+      head: "b".repeat(40),
+      files: [...files],
+      additions: files.length * 2,
+      deletions: files.length,
+      truncated: false,
+      commits: Array.from({ length: 100 }, () => ({
+        sha: "c".repeat(40),
+        subject: "\ud800".repeat(512),
+        authoredAt: "2026-12-03T10:00:00.000Z",
+      })),
+    },
+  },
+});
+
+describe("fitWorkspaceChangesReport", () => {
+  it("returns an answer that fits as it is", () => {
+    const report = changesReport([changedFile(1)]);
+    expect(fitWorkspaceChangesReport(report)).toBe(report);
+  });
+
+  it("drops files from the end until the worst-case answer fits, and recounts the lines", () => {
+    const report = changesReport(
+      Array.from({ length: MAX_CHANGED_FILES }, (_, index) => changedFile(index)),
+    );
+    expect(measureFrameBytes(report)).toBeGreaterThan(MAX_FRAME_BYTES);
+
+    const fitted = fitWorkspaceChangesReport(report);
+
+    expect(measureFrameBytes(fitted)).toBeLessThanOrEqual(DIFF_FRAME_BUDGET);
+    if (fitted.result._tag !== "read") throw new Error("expected the files that fit");
+    const kept = fitted.result.changes.files;
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.length).toBeLessThan(MAX_CHANGED_FILES);
+    expect(kept.map((file) => file.path)).toEqual(
+      report.result._tag === "read"
+        ? report.result.changes.files.slice(0, kept.length).map((file) => file.path)
+        : [],
+    );
+    expect(fitted.result.changes).toMatchObject({
+      truncated: true,
+      additions: kept.length * 2,
+      deletions: kept.length,
+    });
+  });
+});
+
+describe("fitWorkspaceFileDiffReport", () => {
+  const fileReport = (patch: string): WorkspaceFileDiffReport => ({
+    _tag: "workspaceFileDiffReport",
+    requestId: "request-1",
+    result: { _tag: "read", file: { ...changedFile(1), patch } },
+  });
+
+  it("returns an answer that fits as it is", () => {
+    const report = fileReport("@@ -1 +1 @@\n-a\n+b\n");
+    expect(fitWorkspaceFileDiffReport(report)).toBe(report);
+  });
+
+  it("leaves out a patch whose JSON passes the budget, even under 1 MiB of characters", () => {
+    const fitted = fitWorkspaceFileDiffReport(fileReport("\ud800".repeat(1024 * 1024)));
+    expect(fitted.result).toMatchObject({
+      _tag: "read",
+      file: { patch: null, patchOmitted: "tooLarge" },
+    });
+    expect(measureFrameBytes(fitted)).toBeLessThanOrEqual(DIFF_FRAME_BUDGET);
   });
 });

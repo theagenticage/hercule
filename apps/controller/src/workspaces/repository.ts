@@ -16,6 +16,7 @@ import {
   WorkspaceRemoval,
   WorkspaceProvision,
   type StartingRevision,
+  type ChangeTotals,
   type CheckoutReport,
   type WorkspaceDiskUsage,
   type WorkspaceDiskUsageEntry,
@@ -86,6 +87,8 @@ export interface StoredCheckout {
   readonly baseCommit: string | null;
   readonly headCommit: string | null;
   readonly remoteBranches: ReadonlyArray<string>;
+  /** The Change Totals of the runner's latest report, or null when none are known. */
+  readonly changeTotals: ChangeTotals | null;
 }
 
 /** One checkout to insert with a new workspace. */
@@ -233,6 +236,10 @@ interface CheckoutRow {
   readonly base_commit: string | null;
   readonly head_commit: string | null;
   readonly remote_branches: string;
+  readonly changed_files: number | null;
+  readonly changed_additions: number | null;
+  readonly changed_deletions: number | null;
+  readonly changed_unpushed: number | null;
 }
 
 const COLUMNS =
@@ -246,7 +253,8 @@ const WORKSPACE_COLUMNS = COLUMNS.split(", ")
   .join(", ");
 
 const CHECKOUT_COLUMNS =
-  "id, workspace_id, resource_id, form, subdirectory, branch, branches, default_branch, base_branch, starting_revision, base_commit, head_commit, remote_branches";
+  "id, workspace_id, resource_id, form, subdirectory, branch, branches, default_branch, base_branch, starting_revision, base_commit, head_commit, remote_branches, " +
+  "changed_files, changed_additions, changed_deletions, changed_unpushed";
 
 const toWorkspace = (row: WorkspaceRow): StoredWorkspace => ({
   id: uuidToString(row.id),
@@ -296,6 +304,17 @@ const toCheckout = (row: CheckoutRow): StoredCheckout => ({
   baseCommit: row.base_commit,
   headCommit: row.head_commit,
   remoteBranches: JSON.parse(row.remote_branches) as ReadonlyArray<string>,
+  // The four columns are written together, so `changed_files` alone says
+  // whether totals are known.
+  changeTotals:
+    row.changed_files === null
+      ? null
+      : {
+          files: row.changed_files,
+          additions: row.changed_additions ?? 0,
+          deletions: row.changed_deletions ?? 0,
+          unpushed: row.changed_unpushed,
+        },
 });
 
 const buildCursorScope = (direction: SortDirection): CursorScope => ({
@@ -772,6 +791,7 @@ const make = Effect.gen(function* () {
             baseCommit: null,
             headCommit: null,
             remoteBranches: [],
+            changeTotals: null,
           } satisfies StoredCheckout;
         }),
       ),
@@ -892,11 +912,19 @@ const make = Effect.gen(function* () {
         `;
         if (changed.length === 0) return false;
         for (const checkout of report.checkouts ?? []) {
+          // Absent totals keep the stored ones, as an absent `headCommit` does;
+          // null clears all four columns and a value replaces them.
+          const keepTotals = checkout.changeTotals === undefined;
+          const totals = checkout.changeTotals ?? null;
           yield* sql`UPDATE checkouts SET branch = ${checkout.branch},
             branches = ${JSON.stringify(checkout.branches)}, default_branch = ${checkout.defaultBranch},
             form = COALESCE(${checkout.form ?? null}, form),
             head_commit = CASE WHEN ${checkout.headCommit === undefined} THEN head_commit ELSE ${checkout.headCommit ?? null} END,
-            remote_branches = COALESCE(${checkout.remoteBranches === undefined ? null : JSON.stringify(checkout.remoteBranches)}, remote_branches)
+            remote_branches = COALESCE(${checkout.remoteBranches === undefined ? null : JSON.stringify(checkout.remoteBranches)}, remote_branches),
+            changed_files = CASE WHEN ${keepTotals} THEN changed_files ELSE ${totals?.files ?? null} END,
+            changed_additions = CASE WHEN ${keepTotals} THEN changed_additions ELSE ${totals?.additions ?? null} END,
+            changed_deletions = CASE WHEN ${keepTotals} THEN changed_deletions ELSE ${totals?.deletions ?? null} END,
+            changed_unpushed = CASE WHEN ${keepTotals} THEN changed_unpushed ELSE ${totals?.unpushed ?? null} END
             WHERE id = ${uuidFromString(checkout.checkoutId)} AND workspace_id = ${uuidFromString(id)}`;
         }
         yield* announceChange(id);

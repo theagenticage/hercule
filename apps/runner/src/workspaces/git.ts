@@ -79,6 +79,137 @@ export const runCommand = (
       }),
   );
 
+/** What a git process run by `runBoundedGit` left behind. */
+export interface BoundedGitOutcome {
+  readonly exitCode: number;
+  /** The first bytes git wrote, at most the cap. */
+  readonly stdout: Uint8Array;
+  /**
+   * True when git wrote more than the cap. The process group was stopped
+   * then, so `exitCode` says nothing about success.
+   */
+  readonly overflowed: boolean;
+  /** The start of git's error output, trimmed. */
+  readonly stderr: string;
+}
+
+/** How much of git's error output is kept; it only ever goes into a short message. */
+const MAX_STDERR_BYTES = 16 * 1024;
+
+/**
+ * Reads `stream` to its end, keeping at most `limit` bytes. Calls `onOverflow`
+ * once, as soon as the stream passes the limit, and stops reading there.
+ */
+const readCapped = async (
+  stream: ReadableStream<Uint8Array>,
+  limit: number,
+  onOverflow?: () => void,
+): Promise<{ readonly bytes: Uint8Array; readonly overflowed: boolean }> => {
+  const reader = stream.getReader();
+  const chunks: Array<Uint8Array> = [];
+  let kept = 0;
+  let overflowed = false;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const room = limit - kept;
+    if (value.byteLength > room) {
+      if (room > 0) chunks.push(value.subarray(0, room));
+      kept = limit;
+      if (!overflowed && onOverflow !== undefined) {
+        overflowed = true;
+        onOverflow();
+        break;
+      }
+      overflowed = true;
+      continue;
+    }
+    chunks.push(value);
+    kept += value.byteLength;
+  }
+  return { bytes: Buffer.concat(chunks), overflowed };
+};
+
+/** Kills the process group a detached child leads, or the child alone when the group is gone. */
+const killGroup = (child: Bun.Subprocess): void => {
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    if (child.exitCode === null) child.kill("SIGKILL");
+  }
+};
+
+/**
+ * Runs git with `args` in its own process group and keeps at most
+ * `maxOutputBytes` of its output. Past that, the whole group is killed and
+ * `overflowed` is true. `writeInput`, when given, streams git's standard
+ * input; it is closed when the function returns.
+ *
+ * When the returned effect is interrupted, for instance by a deadline, the
+ * process group is killed, so no git is left running. Fails only when git
+ * cannot be started.
+ */
+export const runBoundedGit = (
+  args: ReadonlyArray<string>,
+  options: {
+    readonly cwd?: string;
+    readonly env: GitEnv;
+    readonly maxOutputBytes: number;
+    readonly writeInput?: (input: Bun.FileSink) => Promise<void>;
+  },
+): Effect.Effect<BoundedGitOutcome, Error> =>
+  Effect.acquireUseRelease(
+    Effect.try({
+      try: () =>
+        Bun.spawn(["git", ...args], {
+          ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+          env: { ...options.env },
+          detached: true,
+          stdin: options.writeInput === undefined ? "ignore" : "pipe",
+          stdout: "pipe",
+          stderr: "pipe",
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }),
+    (child) =>
+      Effect.tryPromise({
+        try: async () => {
+          const writing =
+            options.writeInput === undefined
+              ? Promise.resolve()
+              : (async () => {
+                  const input = child.stdin as Bun.FileSink;
+                  try {
+                    await options.writeInput!(input);
+                  } finally {
+                    // Git may have exited already; a closed pipe is not an error here.
+                    await Promise.resolve(input.end()).catch(() => undefined);
+                  }
+                })().catch(() => undefined);
+          const [stdout, stderr] = await Promise.all([
+            readCapped(child.stdout, options.maxOutputBytes, () => killGroup(child)),
+            readCapped(child.stderr, MAX_STDERR_BYTES),
+            writing,
+          ]);
+          const exitCode = await child.exited;
+          return {
+            exitCode,
+            stdout: stdout.bytes,
+            overflowed: stdout.overflowed,
+            stderr: new TextDecoder().decode(stderr.bytes).trim(),
+          };
+        },
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      }),
+    // A child git started may outlive git itself, so the group is killed even
+    // after git exited.
+    (child) =>
+      Effect.promise(async () => {
+        killGroup(child);
+        await child.exited;
+      }),
+  );
+
 /** Runs git with `args`; see `runCommand`. */
 export const runGit = (
   args: ReadonlyArray<string>,

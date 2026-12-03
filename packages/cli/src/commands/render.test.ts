@@ -2653,3 +2653,82 @@ describe("hercule provider-account list", () => {
     expect(list([])).toEqual(["no results"]);
   });
 });
+
+describe("hercule workspace changes and workspace diff", () => {
+  const sha = "4a2878026ad8bffbd127b61136665ef3bd97d669";
+
+  it("prints the scope, the totals, a table of the files and the branch's commits", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          checkoutId: "0199e0e7-1111-7000-8000-000000000011",
+          scope: { kind: "branch" },
+          base: sha,
+          head: null,
+          files: [
+            {
+              path: "src/new.ts",
+              previousPath: "src/old.ts",
+              change: "renamed",
+              additions: 3,
+              deletions: 1,
+              binary: false,
+            },
+            {
+              path: "logo.png",
+              previousPath: null,
+              change: "added",
+              additions: 0,
+              deletions: 0,
+              binary: true,
+            },
+          ],
+          additions: 3,
+          deletions: 1,
+          truncated: true,
+          commits: [{ sha, subject: "Add it", authoredAt: "2026-12-03T10:00:00.000Z" }],
+        },
+      },
+      lookUpCommand("workspace", "changes"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      `scope branch, base ${sha}, head none`,
+      "2 files, +3 -1",
+      "",
+      "change   path                      added  removed",
+      "renamed  src/old.ts -> src/new.ts  3      1",
+      "added    logo.png                  -      -",
+      "",
+      "4a2878026ad8  Add it",
+      "",
+      "the list is cut: the runner left some files or commits out",
+    ]);
+  });
+
+  it("prints a patch as it is, and why a patch was left out", () => {
+    const file = {
+      path: "a.txt",
+      previousPath: null,
+      change: "modified",
+      additions: 1,
+      deletions: 0,
+      binary: false,
+    } as const;
+    const command = lookUpCommand("workspace", "diff");
+    const patch = "diff --git a/a.txt b/a.txt\n@@ -1 +1,2 @@\n hello\n+changed\n";
+
+    expect(
+      renderHuman({ kind: "value", value: { ...file, patch } }, command, CONTROLLER_URL),
+    ).toEqual(patch.trimEnd().split("\n"));
+    expect(
+      renderHuman(
+        { kind: "value", value: { ...file, patch: null, patchOmitted: "tooLarge" } },
+        command,
+        CONTROLLER_URL,
+      ),
+    ).toEqual(["a.txt: Too large to show"]);
+  });
+});

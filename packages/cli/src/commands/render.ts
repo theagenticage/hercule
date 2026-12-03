@@ -50,7 +50,10 @@ import {
   formatIssue,
   isSchedule,
   toIdTail,
+  type ChangedFile,
   type DiscussionCreated,
+  type FileDiff,
+  type WorkspaceChanges,
   type DiscussionSummary,
   type DiscussionWithPosts,
   type Harness,
@@ -1533,6 +1536,52 @@ const renderSkillRevisionDiff = ({
   return parts.flatMap((part, index) => (index === 0 ? part : ["", ...part]));
 };
 
+/**
+ * Returns the text of a Changed File's path: `old -> new` for a rename, else
+ * the path.
+ */
+const formatChangedPath = (file: ChangedFile): string =>
+  file.previousPath === null ? file.path : `${file.previousPath} -> ${file.path}`;
+
+/**
+ * Returns a checkout's changes as `workspace changes` prints them: a line
+ * with the scope, the base and head commits and the totals, then a table of
+ * the files, then the commits of a `branch` scope, newest first. A list the
+ * runner cut ends with a line that says so.
+ */
+const renderWorkspaceChanges = (changes: WorkspaceChanges): ReadonlyArray<string> => {
+  const scope =
+    changes.scope.kind === "commit" ? `commit ${changes.scope.sha}` : changes.scope.kind;
+  const files = changes.files.map((file) => ({
+    change: file.change,
+    path: formatChangedPath(file),
+    added: file.binary ? "-" : String(file.additions),
+    removed: file.binary ? "-" : String(file.deletions),
+  }));
+  return [
+    `scope ${scope}, base ${changes.base ?? "none"}, head ${changes.head ?? "none"}`,
+    `${String(changes.files.length)} ${changes.files.length === 1 ? "file" : "files"}, +${String(changes.additions)} -${String(changes.deletions)}`,
+    "",
+    ...(files.length === 0 ? ["no changed files"] : renderTable(files, String)),
+    ...(changes.commits.length === 0
+      ? []
+      : ["", ...changes.commits.map((commit) => `${commit.sha.slice(0, 12)}  ${commit.subject}`)]),
+    ...(changes.truncated
+      ? ["", "the list is cut: the runner left some files or commits out"]
+      : []),
+  ];
+};
+
+/**
+ * Returns a File Diff as `workspace diff` prints it: the patch as it is, so
+ * the output can be applied with `git apply`, or one line saying why the
+ * patch was left out.
+ */
+const renderFileDiff = (file: FileDiff): ReadonlyArray<string> =>
+  file.patch === null
+    ? [`${formatChangedPath(file)}: ${describeOmittedPatch(file.patchOmitted ?? "tooLarge")}`]
+    : file.patch.replace(/\n$/, "").split("\n");
+
 /** Returns the issues of a `validation` error, one indented line each, or none for another error. */
 const indentIssues = (error: ApiError): ReadonlyArray<string> =>
   (readValidationIssues(error) ?? []).map((issue) => `  ${formatIssue(issue)}`);
@@ -1583,6 +1632,8 @@ const VALUE_RENDERERS: Partial<
     "update check started; run `hercule skill list` later to see what it found",
   ],
   "skill.diff": (value) => renderSkillRevisionDiff(value as SkillRevisionDiff),
+  "workspace.readChanges": (value) => renderWorkspaceChanges(value as WorkspaceChanges),
+  "workspace.readFileDiff": (value) => renderFileDiff(value as FileDiff),
   "skill.apply": (value) => renderSkillApplied(value as Skill),
   "skill.applyUpdates": (value) => {
     const { items } = value as { readonly items: ReadonlyArray<Skill> };

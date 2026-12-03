@@ -54,11 +54,7 @@ const listTags = (union: typeof RunnerToController | typeof ControllerToRunner):
       ? (member.members as ReadonlyArray<{ fields: { _tag: { literal: string } } }>).map(
           (nested) => nested.fields._tag.literal,
         )
-      : // A frame with a key renamed on the wire is a transformation, and its
-        // struct is the decoded side.
-        "fields" in member
-        ? [member.fields._tag.literal]
-        : [member.to.fields._tag.literal],
+      : [member.fields._tag.literal],
   );
 
 const facts = {
@@ -180,6 +176,8 @@ const WORKSPACE_ID = "0199e0e7-0000-7000-8000-000000000010";
 
 const CHECKOUT_ID = "0199e0e7-0000-7000-8000-000000000011";
 
+const COMMIT_SHA = "0123456789abcdef0123456789abcdef01234567";
+
 const RESOURCE_ID = "0199e0e7-0000-7000-8000-000000000012";
 
 const STEP_KEY = {
@@ -192,7 +190,7 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
   runnerHello,
   { _tag: "pong" },
   { _tag: "factsReport", facts },
-  { _tag: "watermarkReport", metrics },
+  { _tag: "metricsReport", metrics },
   {
     _tag: "diskUsageReport",
     diskUsage: {
@@ -345,6 +343,50 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
     },
   },
   {
+    _tag: "workspaceChangesReport",
+    requestId: REQUEST_ID,
+    result: {
+      _tag: "read",
+      changes: {
+        checkoutId: CHECKOUT_ID,
+        scope: { kind: "branch" },
+        base: COMMIT_SHA,
+        head: "f".repeat(64),
+        files: [
+          {
+            path: "src/new name.ts",
+            previousPath: "src/old.ts",
+            change: "renamed",
+            additions: 3,
+            deletions: 1,
+            binary: false,
+          },
+        ],
+        additions: 3,
+        deletions: 1,
+        truncated: false,
+        commits: [{ sha: COMMIT_SHA, subject: "Add it", authoredAt: "2026-12-03T10:00:00.000Z" }],
+      },
+    },
+  },
+  {
+    _tag: "workspaceFileDiffReport",
+    requestId: REQUEST_ID,
+    result: {
+      _tag: "read",
+      file: {
+        path: "logo.png",
+        previousPath: null,
+        change: "added",
+        additions: 0,
+        deletions: 0,
+        binary: true,
+        patch: null,
+        patchOmitted: "binary",
+      },
+    },
+  },
+  {
     _tag: "credentialRequest",
     requestId: REQUEST_ID,
     remote: "github.com/acme/web",
@@ -470,6 +512,21 @@ const controllerMessages: ReadonlyArray<ControllerMessage> = [
       { remote: "github.com/acme/web", subdirectory: "web", workspaceId: null },
     ],
   },
+  {
+    _tag: "workspaceChangesRequest",
+    requestId: REQUEST_ID,
+    workspaceId: WORKSPACE_ID,
+    checkoutId: CHECKOUT_ID,
+    scope: { kind: "commit", sha: COMMIT_SHA },
+  },
+  {
+    _tag: "workspaceFileDiffRequest",
+    requestId: REQUEST_ID,
+    workspaceId: WORKSPACE_ID,
+    checkoutId: CHECKOUT_ID,
+    scope: null,
+    path: "src/app.ts",
+  },
   // The git identity is sent once on `sessionStart`, not with every credential.
   { _tag: "credentialAnswer", requestId: REQUEST_ID, token: "ghp_a-token", username: "octocat" },
   { _tag: "credentialAnswer", requestId: REQUEST_ID, error: "no_connection" },
@@ -527,8 +584,84 @@ const controllerMessages: ReadonlyArray<ControllerMessage> = [
 ];
 
 describe("the protocol version", () => {
-  it("is 20, the version that added an auto-compaction token limit and scoped usage windows", () => {
-    expect(PROTOCOL_VERSION).toBe(20);
+  it("is 21, the version that added the change frames and renamed the metrics report", () => {
+    expect(PROTOCOL_VERSION).toBe(21);
+  });
+});
+
+describe("a checkout's changes on the wire", () => {
+  const report = (checkout: Record<string, unknown>) =>
+    decodeFromRunner({
+      _tag: "workspaceReport",
+      workspaceId: WORKSPACE_ID,
+      status: "ready",
+      checkouts: [
+        { checkoutId: CHECKOUT_ID, branch: null, branches: [], defaultBranch: null, ...checkout },
+      ],
+    });
+
+  it("carries Change Totals on a checkout report, as a value or null", () => {
+    const totals = { files: 4, additions: 40, deletions: 2, unpushed: null };
+    expect(report({ changeTotals: totals })._tag).toBe("Success");
+    expect(report({ changeTotals: null })._tag).toBe("Success");
+    expect(report({ changeTotals: { ...totals, files: -1 } })._tag).toBe("Failure");
+  });
+
+  const fileDiff = {
+    path: "a.ts",
+    previousPath: null,
+    change: "modified",
+    additions: 1,
+    deletions: 0,
+    binary: false,
+  };
+  const answer = (file: Record<string, unknown>) =>
+    decodeFromRunner({
+      _tag: "workspaceFileDiffReport",
+      requestId: REQUEST_ID,
+      result: { _tag: "read", file: { ...fileDiff, ...file } },
+    });
+
+  it("has a patch exactly when no reason to leave it out is given", () => {
+    expect(answer({ patch: "@@ -1 +1 @@" })._tag).toBe("Success");
+    expect(answer({ patch: null, patchOmitted: "tooLarge" })._tag).toBe("Success");
+    expect(answer({ patch: null })._tag).toBe("Failure");
+    expect(answer({ patch: "x", patchOmitted: "binary" })._tag).toBe("Failure");
+  });
+
+  it.each(["/etc/passwd", "../outside", "a/../../b", "a/..", "", "a\u0000b"])(
+    "refuses the path %j in a request",
+    (path) => {
+      expect(
+        decodeFromController({
+          _tag: "workspaceFileDiffRequest",
+          requestId: REQUEST_ID,
+          workspaceId: WORKSPACE_ID,
+          checkoutId: CHECKOUT_ID,
+          scope: null,
+          path,
+        })._tag,
+      ).toBe("Failure");
+    },
+  );
+
+  it.each(["a..b", "..hidden", "dir/..x/file", "with space/ünïcode", "new\nline", '"quoted'])(
+    "accepts the path %j, which stays inside the checkout",
+    (path) => {
+      expect(answer({ path, patch: "x" })._tag).toBe("Success");
+    },
+  );
+
+  it("refuses a commit scope whose sha is not a full commit hash", () => {
+    expect(
+      decodeFromController({
+        _tag: "workspaceChangesRequest",
+        requestId: REQUEST_ID,
+        workspaceId: WORKSPACE_ID,
+        checkoutId: CHECKOUT_ID,
+        scope: { kind: "commit", sha: "HEAD~1" },
+      })._tag,
+    ).toBe("Failure");
   });
 });
 
@@ -1017,16 +1150,16 @@ describe("the runner hello", () => {
 
 describe("the Runner Metrics a runner reports", () => {
   it.each(["diskFreeBytes", "availableMemoryBytes"])("rejects a report without %s", (key) => {
-    expect(
-      decodeFromRunner({ _tag: "watermarkReport", watermark: omitKey(metrics, key) })._tag,
-    ).toBe("Failure");
+    expect(decodeFromRunner({ _tag: "metricsReport", metrics: omitKey(metrics, key) })._tag).toBe(
+      "Failure",
+    );
   });
 
   it("drops a placement field: the controller, not the machine, decides whether it gets work", () => {
     const decoded = Effect.runSync(
       Schema.decodeUnknownEffect(RunnerToController)({
-        _tag: "watermarkReport",
-        watermark: { ...metrics, acceptingPlacements: false },
+        _tag: "metricsReport",
+        metrics: { ...metrics, acceptingPlacements: false },
       }),
     ) as { readonly metrics: Record<string, unknown> };
 
@@ -1034,64 +1167,34 @@ describe("the Runner Metrics a runner reports", () => {
     expect(decoded.metrics).toEqual(metrics);
   });
 
-  // Runners and controllers of the age before the rename must still read each
-  // other, so the frame keeps its old tag and key on the wire.
-  it("encodes under the old tag and the old key", () => {
-    expect(Schema.encodeSync(RunnerToController)({ _tag: "watermarkReport", metrics })).toEqual({
-      _tag: "watermarkReport",
-      watermark: metrics,
+  // Version 21 renamed the frame on the wire; both sides of a connection are on 21.
+  it("encodes under the tag metricsReport and the key metrics", () => {
+    expect(Schema.encodeSync(RunnerToController)({ _tag: "metricsReport", metrics })).toEqual({
+      _tag: "metricsReport",
+      metrics,
     });
   });
 
-  it("decodes a report in the old wire shape to `metrics`", () => {
-    expect(
-      Effect.runSync(
-        Schema.decodeUnknownEffect(RunnerToController)({
-          _tag: "watermarkReport",
-          watermark: metrics,
-        }),
-      ),
-    ).toEqual({ _tag: "watermarkReport", metrics });
-  });
-
-  it("rejects a report under the new key, which no runner sends yet", () => {
-    expect(decodeFromRunner({ _tag: "watermarkReport", metrics })._tag).toBe("Failure");
+  it("rejects a report in the wire shape before version 21", () => {
+    expect(decodeFromRunner({ _tag: "watermarkReport", watermark: metrics })._tag).toBe("Failure");
   });
 });
 
 describe("the CPU in the Runner Metrics", () => {
   const cpu = { averagePercent: 12.5, peakPercent: 80 };
 
-  // What a runner built before CPU was reported sends and reads.
-  const OldMetricsReport = Schema.Struct({
-    _tag: Schema.Literal("watermarkReport"),
-    watermark: Schema.Struct({ diskFreeBytes: Schema.Int, availableMemoryBytes: Schema.Int }),
-  });
-
   it("decodes a report from a runner that does not report CPU, with no `cpu` key", () => {
     const decoded = Effect.runSync(
-      Schema.decodeUnknownEffect(RunnerToController)({
-        _tag: "watermarkReport",
-        watermark: metrics,
-      }),
+      Schema.decodeUnknownEffect(RunnerToController)({ _tag: "metricsReport", metrics }),
     ) as { readonly metrics: Record<string, unknown> };
     expect(decoded.metrics).not.toHaveProperty("cpu");
   });
 
   it.each([cpu, null])("round-trips a report with cpu %j", (value) => {
-    const message = { _tag: "watermarkReport", metrics: { ...metrics, cpu: value } } as const;
+    const message = { _tag: "metricsReport", metrics: { ...metrics, cpu: value } } as const;
     const wire = Schema.encodeSync(RunnerToController)(message);
-    expect(wire).toEqual({ _tag: "watermarkReport", watermark: { ...metrics, cpu: value } });
+    expect(wire).toEqual(message);
     expect(Effect.runSync(Schema.decodeUnknownEffect(RunnerToController)(wire))).toEqual(message);
-  });
-
-  it("is read by a runner or controller of the age before it, which drops the extra key", () => {
-    const wire = Schema.encodeSync(RunnerToController)({
-      _tag: "watermarkReport",
-      metrics: { ...metrics, cpu },
-    });
-    const decoded = Effect.runSync(Schema.decodeUnknownEffect(OldMetricsReport)(wire));
-    expect(decoded).toEqual({ _tag: "watermarkReport", watermark: metrics });
   });
 
   it.each([
@@ -1101,7 +1204,7 @@ describe("the CPU in the Runner Metrics", () => {
     ["no peak", { averagePercent: 12.5 }],
   ])("rejects %s", (_name, badCpu) => {
     expect(
-      decodeFromRunner({ _tag: "watermarkReport", watermark: { ...metrics, cpu: badCpu } })._tag,
+      decodeFromRunner({ _tag: "metricsReport", metrics: { ...metrics, cpu: badCpu } })._tag,
     ).toBe("Failure");
   });
 });

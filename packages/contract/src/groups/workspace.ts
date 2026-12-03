@@ -22,6 +22,14 @@ import {
   WorkspacePath,
   StartingRevision,
   WorkspaceDiskUsage,
+  ChangeTotals,
+  ChangedFile,
+  CommitSha,
+  CommitSummary,
+  DiffPath,
+  DiffScope,
+  FileDiff,
+  WorkspaceChanges,
 } from "@hercule/protocol";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -39,7 +47,11 @@ import { Id, Timestamp } from "../ids";
 import { page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
 
-/** The kinds and forms come from the runner protocol; the API returns them unchanged. */
+/**
+ * The kinds and forms come from the runner protocol; the API returns them
+ * unchanged. So do the shapes of a checkout's changes, which the runner's
+ * frames carry (spec 11, "Changes of a workspace, read on demand").
+ */
 export {
   CheckoutForm,
   GitRemoteName,
@@ -49,6 +61,14 @@ export {
   WorkspacePath,
   StartingRevision,
   WorkspaceDiskUsage,
+  ChangeTotals,
+  ChangedFile,
+  CommitSha,
+  CommitSummary,
+  DiffPath,
+  DiffScope,
+  FileDiff,
+  WorkspaceChanges,
 };
 
 /** The longest branch name; git's own limit is the filesystem's. */
@@ -130,6 +150,12 @@ export const Checkout = Schema.Struct({
    * starts no branch of its own.
    */
   baseBranch: Schema.NullOr(Schema.String),
+  /**
+   * How much the checkout has changed under its default Diff Scope, from the
+   * runner's latest workspace report. Null when none are known yet or the
+   * latest calculation failed.
+   */
+  changeTotals: Schema.NullOr(ChangeTotals),
 });
 
 export type Checkout = Schema.Schema.Type<typeof Checkout>;
@@ -274,6 +300,33 @@ export const WorkspaceDisposeManyOutput = Schema.Struct({
 
 export type WorkspaceDisposeManyOutput = Schema.Schema.Type<typeof WorkspaceDisposeManyOutput>;
 
+/** The kind of a Diff Scope, as a query parameter names it. */
+export const DiffScopeKind = Schema.Literals(["branch", "uncommitted", "commit"]);
+
+export type DiffScopeKind = Schema.Schema.Type<typeof DiffScopeKind>;
+
+/**
+ * The query of `workspace.readChanges`. `checkoutId` may be left out only when
+ * the workspace has exactly one checkout. Without `scope` the runner uses the
+ * checkout's default Diff Scope. `commit` is required when `scope` is
+ * `commit`, and refused otherwise.
+ */
+export const WorkspaceChangesQuery = Schema.Struct({
+  checkoutId: Schema.optionalKey(Id),
+  scope: Schema.optionalKey(DiffScopeKind),
+  commit: Schema.optionalKey(CommitSha),
+});
+
+export type WorkspaceChangesQuery = Schema.Schema.Type<typeof WorkspaceChangesQuery>;
+
+/** The query of `workspace.readFileDiff`: the one of `workspace.readChanges`, and the file's path. */
+export const WorkspaceFileDiffQuery = Schema.Struct({
+  ...WorkspaceChangesQuery.fields,
+  path: DiffPath,
+});
+
+export type WorkspaceFileDiffQuery = Schema.Schema.Type<typeof WorkspaceFileDiffQuery>;
+
 export const WorkspaceFilter = Schema.Struct({
   runnerId: Schema.optionalKey(Id),
   resourceId: Schema.optionalKey(Id),
@@ -310,6 +363,18 @@ export const workspace = HttpApiGroup.make("workspace")
     HttpApiEndpoint.post("inspect", "/workspaces/:id/inspect", {
       params: { id: Id },
       success: Workspace,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
+    }),
+    HttpApiEndpoint.get("readChanges", "/workspaces/:id/changes", {
+      params: { id: Id },
+      query: WorkspaceChangesQuery,
+      success: WorkspaceChanges,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
+    }),
+    HttpApiEndpoint.get("readFileDiff", "/workspaces/:id/file-diff", {
+      params: { id: Id },
+      query: WorkspaceFileDiffQuery,
+      success: FileDiff,
       error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
     }),
     HttpApiEndpoint.delete("dispose", "/workspaces/:id", {

@@ -502,6 +502,16 @@ const TABLE = {
     method: "POST",
     path: "/api/v1/workspaces/:id/inspect",
   },
+  "workspace.readChanges": {
+    requires: "workspace.read",
+    method: "GET",
+    path: "/api/v1/workspaces/:id/changes",
+  },
+  "workspace.readFileDiff": {
+    requires: "workspace.read",
+    method: "GET",
+    path: "/api/v1/workspaces/:id/file-diff",
+  },
   "workspace.dispose": {
     requires: "workspace.write",
     method: "DELETE",

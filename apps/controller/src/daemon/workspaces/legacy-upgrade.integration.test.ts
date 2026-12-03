@@ -343,6 +343,10 @@ const withLegacyController = async (
           base_commit: null,
           head_commit: null,
           remote_branches: "[]",
+          changed_files: null,
+          changed_additions: null,
+          changed_deletions: null,
+          changed_unpushed: null,
         })),
       );
       expect(reader.query("PRAGMA foreign_key_check").all()).toEqual([]);

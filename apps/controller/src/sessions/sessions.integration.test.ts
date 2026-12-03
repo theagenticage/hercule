@@ -4306,8 +4306,8 @@ const GIB = 1024 * 1024 * 1024;
 /** Sends the Runner Metrics with the runner's free disk space, which admission reads. */
 const reportDiskFree = (wire: Wire, diskFreeBytes: number): void =>
   wire.send({
-    _tag: "watermarkReport",
-    watermark: { diskFreeBytes, availableMemoryBytes: 16 * GIB },
+    _tag: "metricsReport",
+    metrics: { diskFreeBytes, availableMemoryBytes: 16 * GIB },
   });
 
 /**

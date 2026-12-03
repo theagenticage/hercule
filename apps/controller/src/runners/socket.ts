@@ -367,7 +367,7 @@ const holdConnection = (runnerId: string, socket: Socket.Socket) =>
             // somebody holds a credential.
             if (!greeted) return;
             return yield* connections.reportedFacts(runnerId, mine, message.facts);
-          case "watermarkReport":
+          case "metricsReport":
             if (!greeted) return;
             return yield* connections.reportedMetrics(runnerId, mine, message.metrics);
           case "diskUsageReport":
@@ -378,6 +378,8 @@ const holdConnection = (runnerId: string, socket: Socket.Socket) =>
             return yield* connections.reportedFolderProblems(runnerId, mine, message.problems);
           case "workspaceInspection":
           case "repositorySkillsInspection":
+          case "workspaceChangesReport":
+          case "workspaceFileDiffReport":
           case "probeReport":
           case "installResult":
           case "loginUrl":

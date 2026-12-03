@@ -2346,6 +2346,83 @@ export const CLI = {
         "the runner is unavailable or needs an upgrade before it can inspect this workspace",
     },
   },
+  "workspace.readChanges": {
+    command: "workspace changes",
+    help: "Reads the files one checkout changed in a Diff Scope, from the workspace's runner now. Each file has the lines added and removed. Nothing is stored. Prints the scope, the base and head commits, the files ordered by path (at most 500) and, for the branch scope, its commits. Read one file's patch with `hercule workspace diff <id> --path <path>`.",
+    examples: [
+      { args: ["1f3a9c2e"] },
+      { args: ["1f3a9c2e", "--scope", "uncommitted"] },
+      {
+        args: [
+          "1f3a9c2e",
+          "--checkout",
+          "0199e0e7-0000-7000-8000-000000000011",
+          "--scope",
+          "commit",
+          "--commit",
+          "4a2878026ad8bffbd127b61136665ef3bd97d669",
+        ],
+      },
+    ],
+    fields: {
+      id: {
+        positional: true,
+        help: "The workspace's id, or a tail of eight or more characters.",
+        resolves: "workspace.query",
+      },
+      checkoutId: {
+        flag: "checkout",
+        help: "The checkout's full id, as `hercule workspace read` prints it; needed only when the workspace has more than one checkout.",
+      },
+      scope: {
+        flag: "scope",
+        help: "branch (the branch's base against the working tree), uncommitted (the last commit against the working tree) or commit (one commit against its parent). Without it, branch when the checkout has a base, else uncommitted.",
+      },
+      commit: {
+        flag: "commit",
+        help: "The full commit hash to read; required with --scope commit, and refused with any other scope.",
+      },
+    },
+    errors: {
+      invalid_state:
+        "the runner is offline, the workspace is not ready, the branch scope has no base, or the runner could not read the changes; the message says which",
+    },
+  },
+  "workspace.readFileDiff": {
+    command: "workspace diff",
+    help: "Reads one changed file's patch in a Diff Scope, from the workspace's runner now. Prints it as a unified diff. A binary file or a patch over 1 MiB is left out, and the command prints why instead. List the changed files first with `hercule workspace changes <id>`.",
+    examples: [
+      { args: ["1f3a9c2e", "--path", "src/app.ts"] },
+      { args: ["1f3a9c2e", "--path", "src/app.ts", "--scope", "uncommitted"] },
+    ],
+    fields: {
+      id: {
+        positional: true,
+        help: "The workspace's id, or a tail of eight or more characters.",
+        resolves: "workspace.query",
+      },
+      checkoutId: {
+        flag: "checkout",
+        help: "The checkout's full id, as `hercule workspace read` prints it; needed only when the workspace has more than one checkout.",
+      },
+      scope: {
+        flag: "scope",
+        help: "branch, uncommitted or commit, as for `hercule workspace changes`. Without it, branch when the checkout has a base, else uncommitted.",
+      },
+      commit: {
+        flag: "commit",
+        help: "The full commit hash to read; required with --scope commit, and refused with any other scope.",
+      },
+      path: {
+        flag: "path",
+        help: "The file's path inside the checkout, as `hercule workspace changes` prints it: relative, with no leading / and no .. segment.",
+      },
+    },
+    errors: {
+      invalid_state:
+        "the runner is offline, the workspace is not ready, the branch scope has no base, or the runner could not read the file; the message says which",
+    },
+  },
   "workspace.dispose": {
     command: "workspace dispose",
     help: "Removes a managed workspace after its holders stop. Ordinary removal preserves tracked changes, untracked files, ignored files and files outside checkouts. Choose --discard-changes true to discard those managed files explicitly. Committed branches and the source Git repository remain. A managed main workspace requires --discard-changes true even when clean. A standalone main clone contains its source repository and cannot be discarded. An attached checkout must be detached instead.",
