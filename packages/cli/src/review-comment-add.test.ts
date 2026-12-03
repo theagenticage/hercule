@@ -269,6 +269,7 @@ describe("hercule review-comment add", () => {
 describe("hercule review-comment add --entity", () => {
   /** One page of the change's files, as `externalEntity.readChanges` answers it. */
   interface Page {
+    readonly base?: string;
     readonly head: string;
     readonly paths: ReadonlyArray<string>;
     readonly nextCursor?: string;
@@ -284,7 +285,7 @@ describe("hercule review-comment add --entity", () => {
         const page = pages[Math.min(read++, pages.length - 1)]!;
         const patch = page.patch === undefined ? PATCH : page.patch;
         return {
-          base: "a".repeat(40),
+          base: page.base ?? "a".repeat(40),
           head: page.head,
           additions: 2,
           deletions: 1,
@@ -376,6 +377,20 @@ describe("hercule review-comment add --entity", () => {
     expect(readCreated(fetch.calls)?.anchor).toMatchObject({
       excerpt: "const delivery = deliveryCost(items);",
     });
+  });
+
+  it("reads again from the first page when the change's base moves between pages, its head the same", async () => {
+    const retargeted = "d".repeat(40);
+    const { run, cursors } = createEntityCli([
+      { head: HEAD, paths: ["src/a.ts"], nextCursor: "2" },
+      { base: retargeted, head: HEAD, paths: ["src/cart.ts"] },
+      { base: retargeted, head: HEAD, paths: ["src/a.ts"], nextCursor: "2" },
+      { base: retargeted, head: HEAD, paths: ["src/cart.ts"] },
+    ]);
+
+    expect(await run("--path", "src/cart.ts", "--lines", "11")).toBe(0);
+
+    expect(cursors()).toEqual([null, "2", null, "2"]);
   });
 
   it.each([

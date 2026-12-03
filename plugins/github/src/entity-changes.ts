@@ -3,10 +3,10 @@
  * their patches, one page at a time, and its review threads. Read when a
  * client asks, and never stored.
  *
- * - Files come from REST (`pulls/{number}/files`), 100 a page, and every page
- *   also reads the pull request itself, so each carries the current base and
- *   head commits and totals. GitHub lists at most 3,000 files of a pull
- *   request.
+ * - Files come from REST (`pulls/{number}/files`), 100 a page. Every page
+ *   reads the pull request itself before and after its files, so it carries
+ *   the base and head commits and totals its files belong to. GitHub lists
+ *   at most 3,000 files of a pull request.
  * - Review threads come from one GraphQL request: the newest 100, with the
  *   first 20 comments of each.
  */
@@ -38,6 +38,9 @@ const LAST_PAGE = MAX_LISTED_FILES / MAX_CHANGED_FILES_PER_PAGE;
 
 /** A cursor: the number of a page of files, from 2 to `LAST_PAGE`. The first page has none. */
 const PAGE_CURSOR = /^[1-9][0-9]?$/;
+
+/** How many times a page of files is read when the pull request moves while it is read. */
+const MAX_PAGE_READS = 3;
 
 /** The fields of a pull request each page of files carries. */
 const PullRequestTotals = Schema.Struct({
@@ -78,6 +81,41 @@ const GithubChangedFile = Schema.Struct({
 
 type GithubChangedFile = typeof GithubChangedFile.Type;
 
+/** The C escapes git writes in a quoted path, by the character they stand for. */
+const C_ESCAPES: Readonly<Record<string, string>> = {
+  "\x07": "\\a",
+  "\b": "\\b",
+  "\t": "\\t",
+  "\n": "\\n",
+  "\v": "\\v",
+  "\f": "\\f",
+  "\r": "\\r",
+  '"': '\\"',
+  "\\": "\\\\",
+};
+
+/** The characters that make git quote a path: control characters, `"` and `\`. */
+// eslint-disable-next-line no-control-regex -- the control characters are what git quotes.
+const NEEDS_QUOTING = /[\x00-\x1f\x7f"\\]/g;
+
+/**
+ * Returns `path` as git writes it in a patch header: as it is, or, when it
+ * holds a control character, `"` or `\`, in double quotes with those
+ * written as C escapes (`\n`, `\t`, `\"`, `\\`, or three octal digits).
+ * A file name may hold a line feed, so a header that wrote it as it is
+ * could start a line that looks like another header or another file.
+ * Characters past ASCII are written as they are, as git does with
+ * `core.quotePath` off.
+ */
+export const quoteGitPath = (path: string): string =>
+  path.search(NEEDS_QUOTING) === -1
+    ? path
+    : `"${path.replace(
+        NEEDS_QUOTING,
+        (character) =>
+          C_ESCAPES[character] ?? `\\${character.charCodeAt(0).toString(8).padStart(3, "0")}`,
+      )}"`;
+
 /**
  * Returns the header lines git writes before the hunks of a file: `diff
  * --git`, `rename` or `copy` lines when the file moved or was copied, then
@@ -86,17 +124,18 @@ type GithubChangedFile = typeof GithubChangedFile.Type;
  */
 const buildPatchHeader = (file: GithubChangedFile, hasHunks: boolean): ReadonlyArray<string> => {
   const oldPath = file.previous_filename ?? file.filename;
+  const newPath = file.filename;
   return [
-    `diff --git a/${oldPath} b/${file.filename}`,
+    `diff --git ${quoteGitPath(`a/${oldPath}`)} ${quoteGitPath(`b/${newPath}`)}`,
     ...(file.status === "renamed"
-      ? [`rename from ${oldPath}`, `rename to ${file.filename}`]
+      ? [`rename from ${quoteGitPath(oldPath)}`, `rename to ${quoteGitPath(newPath)}`]
       : file.status === "copied"
-        ? [`copy from ${oldPath}`, `copy to ${file.filename}`]
+        ? [`copy from ${quoteGitPath(oldPath)}`, `copy to ${quoteGitPath(newPath)}`]
         : []),
     ...(hasHunks
       ? [
-          file.status === "added" ? "--- /dev/null" : `--- a/${oldPath}`,
-          file.status === "removed" ? "+++ /dev/null" : `+++ b/${file.filename}`,
+          file.status === "added" ? "--- /dev/null" : `--- ${quoteGitPath(`a/${oldPath}`)}`,
+          file.status === "removed" ? "+++ /dev/null" : `+++ ${quoteGitPath(`b/${newPath}`)}`,
         ]
       : []),
   ];
@@ -154,12 +193,14 @@ const parsePageCursor = (cursor: string | null): number | undefined => {
 /**
  * Reads one page of the files of the pull request `ref` names: the first
  * for a null `cursor`, else the page the `nextCursor` of the page before it
- * named. The pull request itself is read beside it, so the page carries the
- * base and head commits and the totals as they are now. On the last page,
+ * named. The pull request itself is read before and after the page, so the
+ * page carries the base and head commits and the totals the files belong
+ * to; when either commit moved in between, the page is read again, up to
+ * `MAX_PAGE_READS` times. On the last page,
  * `truncated` is true when GitHub stopped listing before the pull request's
  * end (it lists at most 3,000 files). Fails as `fetchFeedResponse` fails,
- * and with a `PluginError` when `ref` is no pull request's or `cursor` is no
- * cursor this plugin wrote.
+ * and with a `PluginError` when `ref` is no pull request's, `cursor` is no
+ * cursor this plugin wrote, or the pull request kept moving.
  */
 export const readPullRequestFiles = (
   token: string,
@@ -180,36 +221,64 @@ export const readPullRequestFiles = (
       });
     }
     const path = `/repos/${item.repo}/pulls/${String(item.number)}`;
-    const [pullResponse, filesResponse] = yield* Effect.all(
-      [
-        fetchFeedResponse({ method: "GET", path, token }),
-        fetchFeedResponse({
-          method: "GET",
-          path: `${path}/files`,
-          token,
-          query: { per_page: String(MAX_CHANGED_FILES_PER_PAGE), page: String(page) },
-        }),
-      ],
-      { concurrency: 2 },
-    );
-    const pull = yield* decodeGithubValue(PullRequestTotals, pullResponse.body, "a pull request");
-    const files = yield* decodeGithubValue(
-      Schema.Array(GithubChangedFile),
-      filesResponse.body,
-      "the files of a pull request",
-    );
-    const hasNextPage = filesResponse.nextPageUrl !== undefined && page < LAST_PAGE;
-    const listed = (page - 1) * MAX_CHANGED_FILES_PER_PAGE + files.length;
-    return {
-      base: pull.base.sha,
-      head: pull.head.sha,
-      additions: pull.additions,
-      deletions: pull.deletions,
-      files: files.flatMap((file) => convertChangedFile(file) ?? []),
-      ...(hasNextPage ? { nextCursor: String(page + 1) } : {}),
-      truncated: !hasNextPage && pull.changed_files > listed,
-    };
+    for (let read = 1; read <= MAX_PAGE_READS; read++) {
+      const pullResponse = yield* fetchFeedResponse({ method: "GET", path, token });
+      const pull = yield* decodeGithubValue(PullRequestTotals, pullResponse.body, "a pull request");
+      const filesResponse = yield* fetchFeedResponse({
+        method: "GET",
+        path: `${path}/files`,
+        token,
+        query: { per_page: String(MAX_CHANGED_FILES_PER_PAGE), page: String(page) },
+      });
+      // A push or a new base between the two reads would put one revision's
+      // commits on another's files, so the pull request is read again. Its
+      // ETag makes an unchanged one a 304, which GitHub does not count.
+      const pullAfter = yield* fetchFeedResponse({
+        method: "GET",
+        path,
+        token,
+        ...(pullResponse.etag === undefined ? {} : { etag: pullResponse.etag }),
+      });
+      if (pullAfter.status !== 304) {
+        const after = yield* decodeGithubValue(PullRequestTotals, pullAfter.body, "a pull request");
+        if (after.base.sha !== pull.base.sha || after.head.sha !== pull.head.sha) continue;
+      }
+      const files = yield* decodeGithubValue(
+        Schema.Array(GithubChangedFile),
+        filesResponse.body,
+        "the files of a pull request",
+      );
+      return buildFilesPage(pull, files, page, filesResponse.nextPageUrl !== undefined);
+    }
+    return yield* new PluginError({
+      message: `${ref} moved to new commits while its files were read, ${String(MAX_PAGE_READS)} times. Try again once it settles.`,
+    });
   });
+
+/**
+ * Builds a page of files from the pull request `pull` and the files GitHub
+ * listed on page `page`. `hasNextLink` says whether GitHub linked a next
+ * page. On the last page, `truncated` is true when the pull request changes
+ * more files than were listed: GitHub lists at most 3,000.
+ */
+const buildFilesPage = (
+  pull: typeof PullRequestTotals.Type,
+  files: ReadonlyArray<GithubChangedFile>,
+  page: number,
+  hasNextLink: boolean,
+): EntityChangesDraft => {
+  const hasNextPage = hasNextLink && page < LAST_PAGE;
+  const listed = (page - 1) * MAX_CHANGED_FILES_PER_PAGE + files.length;
+  return {
+    base: pull.base.sha,
+    head: pull.head.sha,
+    additions: pull.additions,
+    deletions: pull.deletions,
+    files: files.flatMap((file) => convertChangedFile(file) ?? []),
+    ...(hasNextPage ? { nextCursor: String(page + 1) } : {}),
+    truncated: !hasNextPage && pull.changed_files > listed,
+  };
+};
 
 /** The fields of one review comment the read asks for. `author` is null for a deleted account. */
 const GithubReviewComment = Schema.Struct({

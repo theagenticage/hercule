@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Result, Schema } from "effect";
 import { EntityChanges } from "@hercule/contract";
+import { extractPatchLines, readFirstSection, readPatchSide } from "@hercule/client-core/changes";
 import {
   PluginError,
   SourceRateLimited,
@@ -16,6 +17,7 @@ import {
 import { readJsonBody, TEST_TOKEN } from "./actions/testing";
 import {
   convertChangedFile,
+  quoteGitPath,
   readPullRequestFiles,
   readPullRequestReviewThreads,
 } from "./entity-changes";
@@ -94,10 +96,86 @@ describe("reading the files of a pull request", () => {
     });
     // The core checks the page against the contract's schema.
     expect(Schema.is(EntityChanges)(page)).toBe(true);
+    // The pull request is read before and after the page of its files.
     expect(stub.requests.map(readStubRequestTarget)).toEqual([
       { path: "/repos/acme/shop/pulls/87", query: {} },
       { path: "/repos/acme/shop/pulls/87/files", query: { per_page: "100", page: "1" } },
+      { path: "/repos/acme/shop/pulls/87", query: {} },
     ]);
+  });
+
+  /**
+   * A stub whose pull request has the head commits `heads`, one per read of
+   * the pull request, then the last one; each answer carries an ETag. A read
+   * that sends the ETag of an unchanged head gets a 304.
+   */
+  const stubMovingHead = (heads: ReadonlyArray<string>) => {
+    let reads = 0;
+    return stubGithub((request) => {
+      const { path } = readStubRequestTarget(request);
+      if (path === "/repos/acme/shop/pulls/87/files")
+        return { status: 200, body: [modifiedFile("src/cart.ts")] };
+      const head = heads[Math.min(reads++, heads.length - 1)]!;
+      if (request.headers["if-none-match"] === `"${head}"`) return { status: 304 };
+      return {
+        status: 200,
+        body: { ...(pullRequest(1).body as object), head: { sha: head } },
+        headers: { etag: `"${head}"` },
+      };
+    });
+  };
+
+  it("asks again with the ETag, and takes a 304 as unchanged", async () => {
+    const stub = stubMovingHead([HEAD]);
+
+    const page = Result.getOrThrow(
+      await runAgainstStub(readPullRequestFiles(TEST_TOKEN, REF, null), stub),
+    );
+
+    expect(page.head).toBe(HEAD);
+    expect(stub.requests).toHaveLength(3);
+    expect(stub.requests[2]!.headers["if-none-match"]).toBe(`"${HEAD}"`);
+  });
+
+  it("reads the page again when a push lands while it is read, so files and commits match", async () => {
+    const pushed = "c".repeat(40);
+    // Before the files: HEAD; after them: pushed. Then pushed, pushed.
+    const stub = stubMovingHead([HEAD, pushed, pushed]);
+
+    const page = Result.getOrThrow(
+      await runAgainstStub(readPullRequestFiles(TEST_TOKEN, REF, null), stub),
+    );
+
+    expect(page.head).toBe(pushed);
+    expect(stub.requests).toHaveLength(6);
+  });
+
+  it("reads the page again when the base moves, as a new target branch does", async () => {
+    let reads = 0;
+    const stub = stubGithub((request) => {
+      const { path } = readStubRequestTarget(request);
+      if (path.endsWith("/files")) return { status: 200, body: [modifiedFile("src/cart.ts")] };
+      const base = reads++ === 0 ? BASE : "d".repeat(40);
+      return { status: 200, body: { ...(pullRequest(1).body as object), base: { sha: base } } };
+    });
+
+    const page = Result.getOrThrow(
+      await runAgainstStub(readPullRequestFiles(TEST_TOKEN, REF, null), stub),
+    );
+
+    expect(page.base).toBe("d".repeat(40));
+    expect(stub.requests).toHaveLength(6);
+  });
+
+  it("fails when the pull request keeps moving, after three reads", async () => {
+    const stub = stubMovingHead(["1", "2", "3", "4", "5", "6"].map((digit) => digit.repeat(40)));
+
+    const result = await runAgainstStub(readPullRequestFiles(TEST_TOKEN, REF, null), stub);
+
+    expect(Result.isFailure(result) && result.failure.message).toBe(
+      `${REF} moved to new commits while its files were read, 3 times. Try again once it settles.`,
+    );
+    expect(stub.requests).toHaveLength(9);
   });
 
   it("reads the page a cursor names, and the last page has no cursor", async () => {
@@ -209,6 +287,40 @@ describe("converting a file GitHub lists", () => {
     expect(copied.patch).toBe(
       "diff --git a/src/old.ts b/src/new.ts\ncopy from src/old.ts\ncopy to src/new.ts\n--- a/src/old.ts\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b",
     );
+  });
+
+  it("quotes a path git would quote, writing its control characters, quotes and backslashes as C escapes", () => {
+    expect(quoteGitPath("a/src/my file.ts")).toBe("a/src/my file.ts");
+    expect(quoteGitPath("a/caf\u00e9.ts")).toBe("a/caf\u00e9.ts");
+    expect(quoteGitPath('a/x\ny\t"q"\\z\u0001.ts')).toBe('"a/x\\ny\\t\\"q\\"\\\\z\\001.ts"');
+  });
+
+  it("keeps a file name that holds a line feed, a tab, quotes or spaces from forging a header line", () => {
+    // A name that, written as it is, would end the header and start another file's.
+    const forged = 'src/a\ndiff --git a/evil b/evil\n+++ b/evil\t"x" y.ts';
+    const renamed = convertChangedFile({
+      filename: forged,
+      previous_filename: "src/old name.ts",
+      status: "renamed",
+      additions: 1,
+      deletions: 1,
+      patch: "@@ -1,2 +1,2 @@\n keep\n-old\n+new",
+    })!;
+    const patch = renamed.patch!;
+    const headerLines = patch.split("\n").slice(0, 5);
+
+    expect(headerLines).toEqual([
+      'diff --git a/src/old name.ts "b/src/a\\ndiff --git a/evil b/evil\\n+++ b/evil\\t\\"x\\" y.ts"',
+      "rename from src/old name.ts",
+      'rename to "src/a\\ndiff --git a/evil b/evil\\n+++ b/evil\\t\\"x\\" y.ts"',
+      "--- a/src/old name.ts",
+      '+++ "b/src/a\\ndiff --git a/evil b/evil\\n+++ b/evil\\t\\"x\\" y.ts"',
+    ]);
+    // The patch parses as one file, and its lines as GitHub sent them.
+    expect(readFirstSection(patch)).toBe(patch);
+    expect(extractPatchLines(patch, "new", 1, 2)).toBe("keep\nnew");
+    expect(extractPatchLines(patch, "old", 2, 2)).toBe("old");
+    expect([...readPatchSide(patch, "new").keys()]).toEqual([1, 2]);
   });
 
   it("tells a binary file from a patch too large to send, and a rename alone from both", () => {

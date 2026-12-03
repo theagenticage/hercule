@@ -185,7 +185,7 @@ const quoteLines = (
   return cutExcerpt(excerpt);
 };
 
-/** How many times the pages of a change are read from the first again when its head moves. */
+/** How many times the pages of a change are read from the first when its base or head moves. */
 const MAX_CHANGE_READS = 3;
 
 /** The most pages of a change read in one pass, so a source that never stops paging cannot hold the command. */
@@ -194,9 +194,9 @@ const MAX_CHANGE_PAGES = 100;
 /**
  * Reads the pages of the files of the change `entityId`
  * (`externalEntity.readChanges`) from the first, and returns the file `path`
- * from the first page that holds it, or `moved` when the change's head
- * commit moved between two pages: the files of the earlier pages then belong
- * to an older diff. Throws a `UsageError` when the path is in no page, or
+ * from the first page that holds it, or `moved` when the change's base or
+ * head commit moved between two pages: the files of the earlier pages then
+ * belong to another diff. Throws a `UsageError` when the path is in no page, or
  * when the pages never end or a cursor repeats; and the client's `ApiError`
  * when a page cannot be read.
  */
@@ -206,7 +206,7 @@ const scanEntityFiles = async (
   path: string,
   help: string,
 ): Promise<FileDiff | "moved"> => {
-  let head: string | undefined;
+  let commits: { readonly base: string; readonly head: string } | undefined;
   let cursor: string | undefined;
   const cursors = new Set<string>();
   for (let pages = 1; ; pages++) {
@@ -214,8 +214,9 @@ const scanEntityFiles = async (
       params: { id: entityId },
       query: cursor === undefined ? {} : { cursor },
     });
-    head ??= page.head;
-    if (page.head !== head) return "moved";
+    commits ??= { base: page.base, head: page.head };
+    // A push moves the head; a new target branch moves the base alone.
+    if (page.base !== commits.base || page.head !== commits.head) return "moved";
     const file = page.files.find((candidate) => candidate.path === path);
     if (file !== undefined) return file;
     if (page.nextCursor === undefined) {
@@ -237,9 +238,9 @@ const scanEntityFiles = async (
 
 /**
  * Returns the file `path` of the change `entityId` (`scanEntityFiles`),
- * reading the pages again from the first when the change's head moved, at
- * most `MAX_CHANGE_READS` times in all. Throws a `UsageError` when the head
- * kept moving, and as `scanEntityFiles` throws.
+ * reading the pages again from the first when the change's base or head
+ * moved, at most `MAX_CHANGE_READS` times in all. Throws a `UsageError` when
+ * the change kept moving, and as `scanEntityFiles` throws.
  */
 const findEntityFile = async (
   client: HerculeClient,

@@ -9,7 +9,6 @@
  */
 import { Schema } from "effect";
 import {
-  countJsonBytes,
   MAX_REVIEW_THREAD_TEXT_BYTES,
   ReviewThread,
   ReviewThreadComment,
@@ -55,10 +54,11 @@ const CUT_MARK = "…";
 /** The bytes `CUT_MARK` takes in UTF-8. */
 const CUT_MARK_BYTES = 3;
 
-const encoder = new TextEncoder();
+/** Returns how many bytes `text` takes in UTF-8, counted without encoding it. */
+const countUtf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 
-/** Returns how many bytes `text` takes in UTF-8. */
-const countUtf8Bytes = (text: string): number => encoder.encode(text).byteLength;
+/** Returns how many bytes `value` takes as JSON in UTF-8. */
+const countJsonBytes = (value: unknown): number => countUtf8Bytes(JSON.stringify(value));
 
 /** Returns how many bytes the code point `codePoint` takes in UTF-8. */
 const countCodePointBytes = (codePoint: number): number =>
@@ -107,57 +107,70 @@ const omitPatch = (file: FileDiff): FileDiff => ({
  *   `tooLarge` from the last file backwards, because a client reads the
  *   files in order and the first are the ones it shows first.
  * - Undefined when the reply passes the cap with every patch left out.
+ *
+ * The reply's size is added up one file at a time, from each file's own
+ * JSON, so no JSON of the whole reply is built: a reply of 100 patches of
+ * 1 MiB never exists as one text. The JSON of a list is its items, a comma
+ * between two, and the brackets the empty list already has.
  */
 export const boundEntityChanges = (draft: EntityChanges): EntityChanges | undefined => {
   const files = draft.files.map((file) =>
-    file.patch !== null && countUtf8Bytes(file.patch) > MAX_ENTITY_PATCH_BYTES
+    // A text of more UTF-16 units than the cap has more bytes too, unmeasured.
+    file.patch !== null &&
+    (file.patch.length > MAX_ENTITY_PATCH_BYTES ||
+      countUtf8Bytes(file.patch) > MAX_ENTITY_PATCH_BYTES)
       ? omitPatch(file)
       : file,
   );
-  let bytes = countJsonBytes({ ...draft, files });
+  const sizes = files.map(countJsonBytes);
+  let bytes =
+    countJsonBytes({ ...draft, files: [] }) +
+    sizes.reduce((sum, size) => sum + size, 0) +
+    Math.max(0, files.length - 1);
   for (let index = files.length - 1; index >= 0 && bytes > MAX_CHANGE_REVIEW_REPLY_BYTES; index--) {
     const file = files[index]!;
     if (file.patch === null) continue;
     const omitted = omitPatch(file);
-    bytes -= countJsonBytes(file) - countJsonBytes(omitted);
+    bytes -= sizes[index]! - countJsonBytes(omitted);
     files[index] = omitted;
   }
-  const reply = { ...draft, files };
-  return countJsonBytes(reply) <= MAX_CHANGE_REVIEW_REPLY_BYTES ? reply : undefined;
+  return bytes <= MAX_CHANGE_REVIEW_REPLY_BYTES ? { ...draft, files } : undefined;
 };
 
 /**
- * Returns the reply of `readReviewThreads` built from a plugin's threads, or
- * undefined when it cannot fit `MAX_CHANGE_REVIEW_REPLY_BYTES`.
+ * Returns the reply of `readReviewThreads` built from a plugin's threads,
+ * within `MAX_CHANGE_REVIEW_REPLY_BYTES`.
  *
  * - A `diffHunk` over `MAX_REVIEW_THREAD_TEXT_BYTES` keeps its end, because
  *   it runs from the hunk's header to the commented line, which is what a
  *   reader needs. A comment's `body` over it keeps its start.
- * - While the reply's JSON passes the cap, threads are dropped from the
- *   end, which drops the resolved ones before the open ones, since the
- *   plugin lists the open ones first, and `truncated` is set.
+ * - Threads are kept in order while the reply's JSON fits the cap; the
+ *   first that does not fit and every one after it are dropped, which drops
+ *   the resolved ones before the open ones, since the plugin lists the open
+ *   ones first, and `truncated` is set.
+ *
+ * Each thread is cut and measured on its own, as `boundEntityChanges`
+ * measures files, and a dropped thread is never cut, so no JSON of the
+ * whole reply is built.
  */
-export const boundReviewThreads = (
-  draft: typeof ReviewThreadsDraft.Type,
-): EntityReviewThreads | undefined => {
-  const threads = draft.threads.map((thread) => ({
-    ...thread,
-    diffHunk: cutToUtf8Bytes(thread.diffHunk, MAX_REVIEW_THREAD_TEXT_BYTES, "end"),
-    comments: thread.comments.map((comment) => ({
-      ...comment,
-      body: cutToUtf8Bytes(comment.body, MAX_REVIEW_THREAD_TEXT_BYTES, "start"),
-    })),
-  }));
-  let kept = threads.length;
-  let bytes = countJsonBytes({ threads, truncated: draft.truncated });
-  while (kept > 0 && bytes > MAX_CHANGE_REVIEW_REPLY_BYTES) {
-    kept--;
-    // The thread and the comma before it, when it had one.
-    bytes -= countJsonBytes(threads[kept]) + (kept > 0 ? 1 : 0);
+export const boundReviewThreads = (draft: typeof ReviewThreadsDraft.Type): EntityReviewThreads => {
+  const threads: Array<EntityReviewThreads["threads"][number]> = [];
+  // Counted with `truncated: false`, a byte longer than `true`, so the
+  // reply fits whichever it ends with.
+  let bytes = countJsonBytes({ threads: [], truncated: false });
+  for (const thread of draft.threads) {
+    const bounded = {
+      ...thread,
+      diffHunk: cutToUtf8Bytes(thread.diffHunk, MAX_REVIEW_THREAD_TEXT_BYTES, "end"),
+      comments: thread.comments.map((comment) => ({
+        ...comment,
+        body: cutToUtf8Bytes(comment.body, MAX_REVIEW_THREAD_TEXT_BYTES, "start"),
+      })),
+    };
+    const size = countJsonBytes(bounded) + (threads.length > 0 ? 1 : 0);
+    if (bytes + size > MAX_CHANGE_REVIEW_REPLY_BYTES) break;
+    bytes += size;
+    threads.push(bounded);
   }
-  const reply = {
-    threads: threads.slice(0, kept),
-    truncated: draft.truncated || kept < threads.length,
-  };
-  return countJsonBytes(reply) <= MAX_CHANGE_REVIEW_REPLY_BYTES ? reply : undefined;
+  return { threads, truncated: draft.truncated || threads.length < draft.threads.length };
 };

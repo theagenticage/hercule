@@ -640,7 +640,7 @@ describe("registerEventSourceContribution with entity kinds", () => {
           buildSource({ entityKinds: [buildKind("change", { changeReview: true })] }),
         ),
       ).toBe(
-        "the entity kind acme/change of the event source acme/tracker is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview to read its files and review threads. Add changeReview to the entityLookup, or leave changeReview out of the kind.",
+        "the entity kind acme/change of the event source acme/tracker is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview with the functions readFiles and readReviewThreads to read its files and review threads. Add them to the entityLookup, or leave changeReview out of the kind.",
       );
     });
 
@@ -654,6 +654,20 @@ describe("registerEventSourceContribution with entity kinds", () => {
           }),
         ),
       ).toContain("the entity kind acme/change of the event source acme/tracker is invalid");
+    });
+
+    it("is refused when the plugin's changeReview lacks one of its functions", async () => {
+      // A plugin is plain JavaScript at run time, whatever its type says.
+      const malformed = { readFiles: changeReview.readFiles } as unknown as typeof changeReview;
+      expect(
+        await register(
+          capabilities,
+          buildSource({
+            entityKinds: [buildKind("change", { changeReview: true })],
+            entityLookup: { ...lookup, changeReview: malformed },
+          }),
+        ),
+      ).toContain("has no changeReview with the functions readFiles and readReviewThreads");
     });
 
     it("registers when the entityLookup has changeReview", async () => {

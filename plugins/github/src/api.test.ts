@@ -10,6 +10,7 @@ import {
   computeRateLimitWaitSeconds,
   GITHUB_REQUEST_TIMEOUT,
   isRateLimited,
+  MAX_GITHUB_RESPONSE_BYTES,
   parseRetryAfter,
   requestGithub,
   type GithubResponse,
@@ -168,6 +169,44 @@ describe("requestGithub", () => {
     );
 
     expect(outcome).toEqual(Result.succeed({ status: 204, body: null }));
+  });
+
+  it("stops reading a body past the most it reads, and fails saying so", async () => {
+    const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+    let pulled = 0;
+    // A body that never ends, with no Content-Length, as a runaway answer would be.
+    const endless = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        pulled++;
+        controller.enqueue(chunk);
+      },
+    });
+    const outcome = await runAgainstStub(
+      requestGithub({ method: "GET", path: "/repos/acme/shop/pulls/1/files", token: TEST_TOKEN }),
+      stubHttpClient((request) =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, new Response(endless))),
+      ),
+    );
+
+    expect(Result.isFailure(outcome) && outcome.failure.message).toContain(
+      "GitHub's response to GET /repos/acme/shop/pulls/1/files is larger than 32 MiB",
+    );
+    expect(pulled * chunk.byteLength).toBeLessThan(
+      MAX_GITHUB_RESPONSE_BYTES + 4 * chunk.byteLength,
+    );
+  });
+
+  it("fails at once on a Content-Length past the most it reads", async () => {
+    const outcome = await runAgainstStub(
+      requestGithub({ method: "GET", path: "/x", token: TEST_TOKEN }),
+      stubGithub(() => ({
+        status: 200,
+        body: {},
+        headers: { "content-length": String(MAX_GITHUB_RESPONSE_BYTES + 1) },
+      })),
+    );
+
+    expect(Result.isFailure(outcome) && outcome.failure.message).toContain("larger than 32 MiB");
   });
 
   it("sends a path to GitHub's API with the token", async () => {

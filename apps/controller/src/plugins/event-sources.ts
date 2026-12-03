@@ -210,7 +210,8 @@ const decodeFeeds = (
  * - a signal kind is invalid, as `decodeSignalKinds` explains;
  * - an entity kind is invalid, as `decodeEntityKinds` explains;
  * - an entity kind declares `changeReview`, and neither this source nor an
- *   earlier source of the plugin has an `entityLookup` with `changeReview`;
+ *   earlier source of the plugin has an `entityLookup` whose `changeReview`
+ *   holds the functions `readFiles` and `readReviewThreads`;
  * - a saved query is invalid, as `decodeSavedQueries` explains.
  *
  * The collections belong to the registration pass, which passes them in for
@@ -388,10 +389,16 @@ export const registerEventSourceContribution = (
       contribution.entityLookup ??
       ownSources.find((source) => source.entityLookup !== undefined)?.entityLookup;
     const changeReviewKind = entityKinds.find((kind) => kind.changeReview === true);
-    if (changeReviewKind !== undefined && pluginLookup?.changeReview === undefined) {
+    // Checked at run time, because a plugin is plain JavaScript and its
+    // lookup may lack a method its type promises.
+    const changeReview = pluginLookup?.changeReview;
+    const readsChanges =
+      typeof changeReview?.readFiles === "function" &&
+      typeof changeReview.readReviewThreads === "function";
+    if (changeReviewKind !== undefined && !readsChanges) {
       return yield* Effect.fail(
         new PluginError({
-          message: `the entity kind ${changeReviewKind.word} of the event source ${id} is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview to read its files and review threads. Add changeReview to the entityLookup, or leave changeReview out of the kind.`,
+          message: `the entity kind ${changeReviewKind.word} of the event source ${id} is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview with the functions readFiles and readReviewThreads to read its files and review threads. Add them to the entityLookup, or leave changeReview out of the kind.`,
         }),
       );
     }
