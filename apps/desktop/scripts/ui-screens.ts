@@ -205,6 +205,45 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     ],
     reducedMotion: true,
   },
+  // The Thread Card inline beside the transcript, on a Task, with Linked unfolded.
+  {
+    name: "thread-card-inline",
+    path: "thread-card.html",
+    contentSelector: ".thread-card .thread-card-row",
+    nonTextParts: [
+      { selector: COMPOSER_SELECTOR, kind: "boundary" },
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".thread-card svg", kind: "mark" },
+      { selector: ".thread-card-dot", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The Thread Card floating over the chat while the side pane is open.
+  {
+    name: "thread-card-floating",
+    path: "thread-card.html?state=floating",
+    contentSelector: ".thread-card--floating .thread-card-row",
+    nonTextParts: [
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".thread-card svg", kind: "mark" },
+      { selector: ".thread-card-dot", kind: "mark" },
+      { selector: ".side-pane-chooser svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The Thread Card of a Task that links nothing yet: no pull request.
+  {
+    name: "thread-card-no-entities",
+    path: "thread-card.html?state=no-entities",
+    contentSelector: ".thread-card .thread-card-row",
+    nonTextParts: [
+      { selector: COMPOSER_SELECTOR, kind: "boundary" },
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".thread-card svg", kind: "mark" },
+      { selector: ".thread-card-dot", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
   {
     name: "draft",
     path: "draft.html",
@@ -412,6 +451,17 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       { selector: ".side-sec .dot", kind: "mark" },
     ],
     fixedSizeSamples: 4,
+  },
+  // Settings > Thread card: a switch per kind each plugin declares, then Hercule's two.
+  {
+    name: "settings-thread-card",
+    path: "settings-thread-card.html",
+    contentSelector: ".set-body .set-sec",
+    nonTextParts: [
+      { selector: ".toggle", kind: "boundary" },
+      { selector: ".set-sec h2 .br", kind: "mark" },
+      { selector: ".side-sec .dot", kind: "mark" },
+    ],
   },
   // Settings > Skills: the list, a new skill's proposal, a proposal that
   // includes third-party content on an existing skill, and a skill after its

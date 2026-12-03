@@ -83,6 +83,7 @@ import type {
   SkillsPreviewFilter,
   Subagent,
   Task,
+  TaskLinkedEntity,
   TranscriptRow,
   Workspace,
   WorkspaceChanges,
@@ -150,6 +151,8 @@ import {
   taskAttentionQuery,
   startTasksQuery,
   subagentsQuery,
+  taskLinkedEntitiesQuery,
+  taskQuery,
   threadAndAgentSessionsQuery,
   transcriptQuery,
   triggersQuery,
@@ -189,6 +192,7 @@ import { AgentPage } from "../screens/thread/agent-page";
 import { ThreadSplit } from "../screens/side-pane/thread-split";
 import { Route as SettingsRoute } from "../routes/_connected/_shell/settings/route";
 import { Route as AppearanceSettingsRoute } from "../routes/_connected/_shell/settings/appearance";
+import { Route as ThreadCardSettingsRoute } from "../routes/_connected/_shell/settings/thread-card";
 import { Route as ConnectionsSettingsRoute } from "../routes/_connected/_shell/settings/connections";
 import { Route as ProvidersSettingsRoute } from "../routes/_connected/_shell/settings/providers";
 import { Route as AssistantsSettingsRoute } from "../routes/_connected/_shell/settings/assistants/index";
@@ -303,6 +307,10 @@ export interface ThreadScreenRecords {
   readonly subagents?: ReadonlyArray<Subagent>;
   /** What the Changes tab of the thread's workspace reads. None when left out. */
   readonly changes?: ThreadChangesRecords;
+  /** The thread's Task, which its card reads when the session names it. */
+  readonly task?: Task;
+  /** What the thread's Task links, in link order, which its card reads. None when left out. */
+  readonly linkedEntities?: ReadonlyArray<TaskLinkedEntity>;
 }
 
 /**
@@ -388,6 +396,14 @@ export interface AppearanceSettingsRecords {
   readonly connections: ReadonlyArray<Connection>;
 }
 
+/** What Settings > Thread card reads beyond the plugins of `SidebarRecords`. */
+export interface ThreadCardSettingsRecords {
+  /** The Connections the Settings list reads for its Connections row's dot. */
+  readonly connections: ReadonlyArray<Connection>;
+  /** The saved `ui.threadCard.hiddenKinds`. */
+  readonly hiddenKinds: ReadonlyArray<string>;
+}
+
 /**
  * What Settings > Connections reads: the Connections, the plugins that
  * declare their types and marks, and the events each Connection received.
@@ -425,6 +441,7 @@ interface OpenScreens {
   readonly permissionProfilesSettings?: PermissionProfilesSettingsRecords;
   readonly skillsSettings?: SkillsSettingsRecords;
   readonly appearanceSettings?: AppearanceSettingsRecords;
+  readonly threadCardSettings?: ThreadCardSettingsRecords;
   readonly providersSettings?: ProvidersSettingsRecords;
   readonly workflows?: WorkflowsRecords;
   readonly fleet?: FleetRecords;
@@ -598,6 +615,7 @@ const seedQueryCache = (
     permissionProfilesSettings,
     skillsSettings,
     appearanceSettings,
+    threadCardSettings,
     providersSettings,
     workflows,
     fleet,
@@ -705,6 +723,13 @@ const seedQueryCache = (
   }
   if (appearanceSettings !== undefined) {
     queryClient.setQueryData(connectionsQuery(client).queryKey, appearanceSettings.connections);
+  }
+  if (threadCardSettings !== undefined) {
+    queryClient.setQueryData(connectionsQuery(client).queryKey, threadCardSettings.connections);
+    queryClient.setQueryData(settingsQuery(client).queryKey, {
+      controller: {},
+      user: { timezone: "UTC", "ui.threadCard.hiddenKinds": threadCardSettings.hiddenKinds },
+    });
   }
   if (providersSettings !== undefined) {
     queryClient.setQueryData(
@@ -946,6 +971,13 @@ const seedQueryCache = (
     for (const sender of opened.senders ?? []) {
       queryClient.setQueryData(senderSessionQuery(client, sender.id).queryKey, sender.session);
     }
+    if (thread?.task !== undefined) {
+      queryClient.setQueryData(taskQuery(client, thread.task.id).queryKey, thread.task);
+      queryClient.setQueryData(
+        taskLinkedEntitiesQuery(client, thread.task.id).queryKey,
+        thread.linkedEntities ?? [],
+      );
+    }
     const layout = thread?.changes?.layout;
     if (layout !== undefined) {
       queryClient.setQueryData(settingsQuery(client).queryKey, {
@@ -1116,6 +1148,12 @@ const buildRouter = (
     path: "/appearance",
     getParentRoute: () => settingsRoute,
   } as never);
+  const threadCardSettingsRoute = ThreadCardSettingsRoute.update({
+    id: "/thread-card",
+    path: "/thread-card",
+    getParentRoute: () => settingsRoute,
+    loader: undefined,
+  } as never);
   const connectionsSettingsRoute = ConnectionsSettingsRoute.update({
     id: "/connections",
     path: "/connections",
@@ -1232,6 +1270,7 @@ const buildRouter = (
         runRoute,
         settingsRoute.addChildren([
           appearanceSettingsRoute,
+          threadCardSettingsRoute,
           connectionsSettingsRoute,
           providersSettingsRoute,
           assistantsSettingsRoute,
@@ -1372,6 +1411,14 @@ const assertShellDrawn = (queryClient: QueryClient, screens: OpenScreens, path: 
   ) {
     throw new Error(
       "Settings > Skills drew no list and no skill. Check the page's console for the error.",
+    );
+  }
+  if (
+    screens.threadCardSettings !== undefined &&
+    document.querySelector(".set-sec .toggle") === null
+  ) {
+    throw new Error(
+      "Settings > Thread card drew no switch. Check the page's console for the error.",
     );
   }
   if (screens.appearanceSettings !== undefined && document.querySelector(".themes") === null) {
@@ -1763,6 +1810,21 @@ export async function mountAppearanceSettingsSpecimen(
   settings: AppearanceSettingsRecords,
 ): Promise<void> {
   await mountShellSpecimen(records, "/settings/appearance", { appearanceSettings: settings });
+}
+
+/**
+ * Applies the URL's theme and draws the shell into `#root` from `records`,
+ * with Settings > Thread card open: the main pane shows the app's real
+ * Settings frame and section, which list the kinds of `records`' plugins,
+ * with `settings`' saved hidden kinds. Returns once a switch is in the
+ * document. Fails when the page has no `#root`, draws no sidebar row or no
+ * switch, or tries to read a record the cache does not hold.
+ */
+export async function mountThreadCardSettingsSpecimen(
+  records: SidebarRecords,
+  settings: ThreadCardSettingsRecords,
+): Promise<void> {
+  await mountShellSpecimen(records, "/settings/thread-card", { threadCardSettings: settings });
 }
 
 /**
