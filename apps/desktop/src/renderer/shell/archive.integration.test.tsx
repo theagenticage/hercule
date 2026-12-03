@@ -322,9 +322,9 @@ describe("archiving a row whose workspace holds Threads the sidebar does not lis
       path: `/threads/${open.id}`,
       handlers: buildThreadHandlers(THREAD_FIXTURES.finished),
     });
-    const header = await screen.findByRole("banner");
+    const end = await screen.findByRole("group", { name: "Thread actions" });
 
-    await userEvent.click(await within(header).findByRole("button", { name: "More" }));
+    await userEvent.click(within(end).getByRole("button", { name: "More" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Archive…", hidden: true }));
     const dialog = await findConfirmation("Archive Bump the Bun pin?");
     expect(readWorkspaceReads(calls)).toEqual([]);
@@ -422,9 +422,9 @@ describe("archiving from the open thread's header", () => {
       path: `/threads/${thread.id}`,
       handlers: buildThreadHandlers(THREAD_FIXTURES.finished),
     });
-    const header = await screen.findByRole("banner");
+    const end = await screen.findByRole("group", { name: "Thread actions" });
 
-    await userEvent.click(await within(header).findByRole("button", { name: "More" }));
+    await userEvent.click(within(end).getByRole("button", { name: "More" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Archive…", hidden: true }));
     await userEvent.click(
       within(await findConfirmation("Archive Bump the Bun pin?")).getByRole("button", {
@@ -432,9 +432,8 @@ describe("archiving from the open thread's header", () => {
       }),
     );
 
-    expect(await within(header).findByText("Archived 2 Nov")).toBeTruthy();
-    expect(within(header).queryByRole("button", { name: "More" })).toBeNull();
-    expect(within(header).queryByRole("button", { name: "Mark done" })).toBeNull();
+    expect(await within(end).findByText("Archived 2 Nov")).toBeTruthy();
+    expect(within(end).queryByRole("button", { name: "More" })).toBeNull();
     expect(screen.getByText("Archived").parentElement!.getAttribute("role")).toBe("status");
     expect(readArchiveRequests(calls)).toEqual([[thread.id]]);
     // The sidebar no longer holds the thread, though it is open.

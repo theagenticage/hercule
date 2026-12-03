@@ -10,10 +10,14 @@ import {
 import {
   MIN_SIDE_PANE_WIDTH,
   SIDE_PANE_SURFACES,
-  closeSidePaneSurface,
+  closeSidePane,
+  closeSidePaneTab,
+  findDefaultSidePaneWidth,
   fitSidePaneWidth,
-  openSidePaneSurface,
-  type SidePaneSurface,
+  isSameSidePaneTab,
+  nameSidePaneTab,
+  openSidePaneTab,
+  type SidePaneTab,
 } from "@hercule/client-core";
 import { Popover, PopoverContent, PopoverTrigger, cn } from "@hercule/ui";
 import { SidePaneSlotContext } from "../../app/side-pane-slot";
@@ -21,11 +25,6 @@ import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
 
 /** How far one arrow key press moves the pane's edge, in pixels. */
 const KEYBOARD_STEP = 16;
-
-/** Returns the name a surface's tab shows, such as "Subagents". */
-const nameSurface = (surface: SidePaneSurface): string =>
-  // Every surface is listed in `SIDE_PANE_SURFACES`, so the find never misses.
-  SIDE_PANE_SURFACES.find((each) => each.kind === surface)!.name;
 
 /**
  * The thread's side pane, to the right of the main pane: a container of
@@ -54,8 +53,11 @@ export function SidePane({
   const panelId = useId();
   if (!layout.open || layout.shown === undefined) return null;
 
-  const width = fitSidePaneWidth(dragWidth ?? storedWidth, available);
   const shown = layout.shown;
+  const width = fitSidePaneWidth(
+    dragWidth ?? storedWidth ?? findDefaultSidePaneWidth(shown),
+    available,
+  );
 
   const startDrag = (event: PointerEvent<HTMLDivElement>): void => {
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -116,31 +118,31 @@ export function SidePane({
       <div className="shrink-0 px-4 pt-[22px] pb-3">
         <div className="flex h-[1lh] items-center gap-1.5 text-title">
           <div role="tablist" aria-label="Surfaces" className="flex min-w-0 items-center gap-1.5">
-            {layout.surfaces.map((surface) => (
+            {layout.tabs.map((tab) => (
               <SurfaceTab
-                key={surface}
-                surface={surface}
-                selected={surface === shown}
+                key={JSON.stringify(tab)}
+                tab={tab}
+                selected={isSameSidePaneTab(tab, shown)}
                 panelId={panelId}
                 onSelect={() => {
-                  changeLayout((current) => openSidePaneSurface(current, surface));
+                  changeLayout((current) => openSidePaneTab(current, tab));
                 }}
                 onClose={() => {
-                  changeLayout((current) => closeSidePaneSurface(current, surface));
+                  changeLayout((current) => closeSidePaneTab(current, tab));
                 }}
               />
             ))}
           </div>
           <SurfacePicker
-            onPick={(surface) => {
-              changeLayout((current) => openSidePaneSurface(current, surface));
+            onPick={(tab) => {
+              changeLayout((current) => openSidePaneTab(current, tab));
             }}
           />
           <span className="ml-auto flex">
             <CloseButton
               label="Close the side pane"
               onClose={() => {
-                changeLayout((current) => ({ ...current, open: false }));
+                changeLayout(closeSidePane);
               }}
             />
           </span>
@@ -149,7 +151,7 @@ export function SidePane({
       <div
         id={panelId}
         role="tabpanel"
-        aria-label={nameSurface(shown)}
+        aria-label={nameSidePaneTab(shown)}
         className="flex min-h-0 flex-1 flex-col"
       >
         {children}
@@ -160,19 +162,19 @@ export function SidePane({
 
 /** Renders one surface's tab: its name, which shows the surface, and its close button. */
 function SurfaceTab({
-  surface,
+  tab,
   selected,
   panelId,
   onSelect,
   onClose,
 }: {
-  readonly surface: SidePaneSurface;
+  readonly tab: SidePaneTab;
   readonly selected: boolean;
   readonly panelId: string;
   readonly onSelect: () => void;
   readonly onClose: () => void;
 }): JSX.Element {
-  const name = nameSurface(surface);
+  const name = nameSidePaneTab(tab);
   return (
     <span
       className={cn(
@@ -201,15 +203,11 @@ function SurfaceTab({
  * Renders the "+" button and the menu it opens, which lists the surfaces the
  * pane can show. While the menu is open, a surface's key opens it too.
  */
-function SurfacePicker({
-  onPick,
-}: {
-  readonly onPick: (surface: SidePaneSurface) => void;
-}): JSX.Element {
+function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void }): JSX.Element {
   const [open, setOpen] = useState(false);
-  const pick = (surface: SidePaneSurface): void => {
+  const pick = (tab: SidePaneTab): void => {
     setOpen(false);
-    onPick(surface);
+    onPick(tab);
   };
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -231,7 +229,7 @@ function SurfacePicker({
           const chosen = SIDE_PANE_SURFACES.find((each) => each.key === event.key.toUpperCase());
           if (chosen === undefined) return;
           event.preventDefault();
-          pick(chosen.kind);
+          pick(chosen.tab);
         }}
       >
         <div role="menu" aria-label="Open a surface" className="flex flex-col">
@@ -240,15 +238,15 @@ function SurfacePicker({
           </span>
           {SIDE_PANE_SURFACES.map((each) => (
             <button
-              key={each.kind}
+              key={each.key}
               type="button"
               role="menuitem"
               onClick={() => {
-                pick(each.kind);
+                pick(each.tab);
               }}
               className="flex cursor-pointer items-center rounded-control px-2 py-1 text-left text-ink outline-none hover:bg-line-soft focus-visible:bg-line-soft"
             >
-              <span className="flex-1">{each.name}</span>
+              <span className="flex-1">{nameSidePaneTab(each.tab)}</span>
               <kbd className="font-mono text-fine text-faint">{each.key}</kbd>
             </button>
           ))}

@@ -934,19 +934,26 @@ export {
 } from "./threads/siblings";
 export {
   CLOSED_SIDE_PANE,
-  DEFAULT_SIDE_PANE_WIDTH,
   MIN_MAIN_PANE_WIDTH,
   MIN_SIDE_PANE_WIDTH,
   SIDE_PANE_SURFACES,
-  closeSidePaneSurface,
+  SUBAGENTS_TAB,
+  closeSidePane,
+  closeSidePaneTab,
+  findDefaultSidePaneWidth,
   fitSidePaneWidth,
-  openSidePaneSurface,
+  isSameSidePaneTab,
+  nameSidePaneTab,
+  openSidePaneTab,
   parseSidePaneLayout,
   parseSidePaneWidth,
+  resolveWorkKey,
   toggleSidePane,
-  toggleSidePaneSurface,
+  toggleSidePaneMaximized,
+  toggleSidePaneTab,
+  toggleSidePaneWithoutChooser,
   type SidePaneLayout,
-  type SidePaneSurface,
+  type SidePaneTab,
 } from "./threads/side-pane";
 export { buildProjectPickerRows, type ProjectPickerRow } from "./threads/projects";
 export { pickProjectHue, type ProjectTone } from "./threads/tone";

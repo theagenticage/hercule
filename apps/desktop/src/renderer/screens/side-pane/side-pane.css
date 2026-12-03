@@ -14,6 +14,15 @@
   background: var(--surface);
   box-shadow: -1px 0 0 var(--divider);
 }
+/* Maximized, the pane covers the main pane, which stays laid out under it
+   so the transcript keeps its place (thread-split.tsx). It sits over the
+   main pane's floating header and composer, whose layer is 5. */
+.side-pane.is-maximized {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  box-shadow: none;
+}
 /* The strip along the pane's left edge that the user drags, 8px wide and
    centred on the edge. It is outside the shell's drag strip, so a drag that
    starts at its top resizes the pane instead of moving the window. */
@@ -46,13 +55,16 @@
   background: var(--accent);
 }
 /* 10px from the pane's top and 36px tall, as the thread header's pills, so
-   the tabs sit on the title's line across the split. */
+   the tabs sit on the title's line across the split. On the right it keeps
+   room for the header's right end, which the split draws over it 14px from
+   the pane's edge (header-end.css): its measured width
+   (`--header-end-room`) and the header's 8px gap. */
 .side-pane-head {
   display: flex;
   align-items: center;
   gap: 6px;
   height: 36px;
-  margin: 10px 10px 6px 10px;
+  margin: 10px calc(14px + var(--header-end-room, 0px) + 8px) 6px 10px;
   -webkit-app-region: no-drag;
 }
 .side-pane-tabs {
@@ -175,4 +187,60 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* "Open a surface": the pane with no tab. A plain list in the middle of the
+   pane, at most 320px wide, the change-views prototype's `.pc-a-chooser`
+   (branch prototype/change-views, variant A). It sits a little above the
+   middle, as the eye expects of an empty state. */
+.side-pane-chooser {
+  flex: 1;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  width: min(320px, 100% - 32px);
+  padding-bottom: 12vh;
+}
+.side-pane-chooser h3 {
+  margin: 0 0 10px;
+  font-size: var(--t-13);
+  font-weight: var(--w-medium);
+  text-align: center;
+}
+.side-pane-chooser > button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 34px;
+  padding: 0 6px 0 10px;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--t-13);
+  text-align: left;
+}
+.side-pane-chooser > button:hover,
+.side-pane-chooser > button:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+.side-pane-chooser > button > svg {
+  flex: none;
+  color: var(--muted);
+}
+.side-pane-chooser > button > span {
+  flex: 1;
+}
+.side-pane-chooser kbd {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--ink) 8%, transparent);
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: var(--t-11);
+  font-weight: var(--w-medium);
 }

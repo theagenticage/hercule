@@ -6,10 +6,15 @@
 import type { JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
-import { describeSubagentTally, toggleSidePaneSurface } from "@hercule/client-core";
+import {
+  SUBAGENTS_TAB,
+  describeSubagentTally,
+  resolveWorkKey,
+  toggleSidePaneTab,
+} from "@hercule/client-core";
 import { sessionQuery, subagentsQuery } from "../../app/queries";
 import { Mark } from "../../marks";
-import { useHasSidePane, useSidePaneLayout } from "./use-side-pane";
+import { useHasSidePane, useSidePaneLayout } from "../side-pane/use-side-pane";
 import "./tally-pill.css";
 
 /**
@@ -28,11 +33,11 @@ export function TallyPill({ sessionId }: { readonly sessionId: string }): JSX.El
   const { client } = controller;
   const session = useSuspenseQuery(sessionQuery(client, sessionId)).data;
   const subagents = useSuspenseQuery(subagentsQuery(client, sessionId)).data;
-  const { layout, changeLayout } = useSidePaneLayout(sessionId);
+  const { layout, changeLayout } = useSidePaneLayout(resolveWorkKey(session));
   const hasSidePane = useHasSidePane();
   if (!hasSidePane || subagents.length === 0) return null;
   const tally = describeSubagentTally(subagents, session.openRequests);
-  const shown = layout.open && layout.shown === "subagents";
+  const shown = layout.open && layout.shown?.kind === "subagents";
   return (
     <span className="pill tally-pill">
       <button
@@ -41,7 +46,7 @@ export function TallyPill({ sessionId }: { readonly sessionId: string }): JSX.El
         aria-pressed={shown}
         title={shown ? "Hide the side pane" : "Show the subagents in the side pane"}
         onClick={() => {
-          changeLayout((current) => toggleSidePaneSurface(current, "subagents"));
+          changeLayout((current) => toggleSidePaneTab(current, SUBAGENTS_TAB));
         }}
       >
         <Mark state={tally.mark} />

@@ -38,6 +38,7 @@ import {
   type LiveStub,
   type ThreadRecords,
 } from "../../app/testing";
+import { ThreadSplit } from "../side-pane/thread-split";
 import { ThreadServersProvider } from "./thread-servers";
 
 /**
@@ -100,7 +101,8 @@ export interface RenderedThreadPart {
  * the app's does. It starts at the thread, whose loader makes the reads the shell's and
  * the thread's loaders make. So, as in the app, nothing waits once this
  * returns. The thread's route keeps the thread's Request drafts, as the
- * thread's layout route does in the app.
+ * thread's layout route does in the app, and draws the part in the thread's
+ * split when asked to.
  */
 export const renderThreadPart = async (
   Part: ThreadPart,
@@ -108,6 +110,7 @@ export const renderThreadPart = async (
     thread,
     handlers = {},
     withoutServers = false,
+    inThreadSplit = false,
   }: {
     readonly thread: ThreadRecords;
     readonly handlers?: Readonly<Record<string, Handler>>;
@@ -116,6 +119,12 @@ export const renderThreadPart = async (
      * such as the first moments of a thread in the Inbox.
      */
     readonly withoutServers?: boolean;
+    /**
+     * Draws the part in the thread's split (`ThreadSplit`), as the thread's layout route does,
+     * for a part that opens the side pane or sits beside the header's right end. Without it,
+     * the part is drawn as the Office's drawer draws the thread's page.
+     */
+    readonly inThreadSplit?: boolean;
   },
 ): Promise<RenderedThreadPart> => {
   const sessionId = thread.session.id;
@@ -166,13 +175,14 @@ export const renderThreadPart = async (
     component: function ThreadRoute() {
       useKeepRequestDrafts(sessionId);
       // The thread's page shares its servers with the composer's `+` and its lines.
-      return withoutServers ? (
+      const part = withoutServers ? (
         <Part sessionId={sessionId} />
       ) : (
         <ProvideThreadServers sessionId={sessionId} client={client}>
           <Part sessionId={sessionId} />
         </ProvideThreadServers>
       );
+      return inThreadSplit ? <ThreadSplit sessionId={sessionId}>{part}</ThreadSplit> : part;
     },
   });
   const router = createRouter({

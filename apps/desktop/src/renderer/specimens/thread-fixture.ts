@@ -30,6 +30,7 @@ import type {
   PermissionRequest,
   Profile,
   Session,
+  Subagent,
   TranscriptRow,
   Workspace,
 } from "@hercule/contract";
@@ -850,4 +851,64 @@ export const FIX_THREAD_WITH_SENDERS: ThreadScreenRecords = {
 export const SENDERS_PAGE_RECORDS: SidebarRecords = {
   ...THREAD_PAGE_RECORDS,
   assistants: [{ assistant: ADA, currentSession: ADA_SESSION }],
+};
+
+/** Returns the moment `minutes` after the Fix thread's turn started, as the contract writes it. */
+const afterTurnStart = (minutes: number): string =>
+  new Date(TURN_START + minutes * 60_000).toISOString();
+
+/**
+ * The Fix thread's subagents, for the side pane specimen: one that finished,
+ * two that still run, and one the second started, so the Subagents surface
+ * draws an ended row, running rows and a nested row.
+ */
+const FIX_SUBAGENTS: readonly Subagent[] = [
+  {
+    id: "fix-agent-1",
+    sessionId: FIX_THREAD_ID,
+    description: "Read the 3-D Secure guide",
+    agentType: "Explore",
+    status: "completed",
+    toolCalls: 6,
+    result: "Stripe asks for SCA on every EU card over 30 EUR.",
+    startedAt: afterTurnStart(1),
+    endedAt: afterTurnStart(3),
+  },
+  {
+    id: "fix-agent-2",
+    sessionId: FIX_THREAD_ID,
+    description: "Find where checkout confirms the payment",
+    agentType: "Explore",
+    status: "running",
+    toolCalls: 4,
+    activity: "Reading src/checkout/confirm.ts",
+    startedAt: afterTurnStart(4),
+  },
+  {
+    id: "fix-agent-3",
+    sessionId: FIX_THREAD_ID,
+    parentSubagentId: "fix-agent-2",
+    description: "Read the retry helper",
+    agentType: "Explore",
+    status: "running",
+    toolCalls: 1,
+    activity: "Reading src/lib/retry.ts",
+    startedAt: afterTurnStart(6),
+  },
+  {
+    id: "fix-agent-4",
+    sessionId: FIX_THREAD_ID,
+    description: "Write the EU card tests",
+    agentType: "general-purpose",
+    status: "running",
+    toolCalls: 9,
+    activity: "Editing test/checkout/sca.test.ts",
+    startedAt: afterTurnStart(5),
+  },
+];
+
+/** The Fix thread with its subagents, for the side pane specimen (thread-pane.tsx). */
+export const FIX_THREAD_WITH_SUBAGENTS: ThreadScreenRecords = {
+  ...FIX_THREAD,
+  subagents: FIX_SUBAGENTS,
 };

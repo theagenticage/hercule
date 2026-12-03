@@ -1,13 +1,15 @@
 /**
  * Tests the thread's side pane as the app mounts it beside the open page:
- * closed until opened, kept per thread across the thread's pages, its
- * Subagents surface with each subagent's face, row and Stop, its drag and
- * keyboard resize, and durations that stand still while the window is hidden.
+ * closed until opened, kept per work across the thread's pages and mounted
+ * across its sibling threads, "Open a surface" while it holds no tab, its
+ * maximize, its Subagents surface with each subagent's face, row and Stop,
+ * its drag and keyboard resize, and durations that stand still while the
+ * window is hidden.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { toggleSidePane } from "@hercule/client-core";
+import { SUBAGENTS_TAB, resolveWorkKey, toggleSidePaneTab } from "@hercule/client-core";
 import type { Subagent } from "@hercule/contract";
 import {
   buildSidebarHandlers,
@@ -27,7 +29,7 @@ import {
 import {
   forgetSidePaneLayouts,
   useSidePaneLayout,
-} from "../../../../../screens/subagents/use-side-pane";
+} from "../../../../../screens/side-pane/use-side-pane";
 
 /** A subagent the fixture subagent started, still running. */
 const NESTED_SUBAGENT: Subagent = {
@@ -59,6 +61,9 @@ const THREAD = {
   subagents: [FINISHED_SUBAGENT, FIXTURE_SUBAGENT, NESTED_SUBAGENT],
 };
 const SESSION_ID = THREAD.session.id;
+const WORK_KEY = resolveWorkKey(THREAD.session);
+/** A sibling of the delegating thread: another thread of the same workspace. */
+const SIBLING = THREAD_FIXTURES.waiting;
 const INTERRUPT_PATH = `/api/v1/sessions/${SESSION_ID}/interrupt`;
 const WIDTH_KEY = "hercule.side-pane.width";
 
@@ -100,32 +105,34 @@ afterEach(() => {
   setVisibility("visible");
 });
 
-/** Starts the app signed in at `path`, with the delegating thread's reads and its interrupt. */
+/**
+ * Starts the app signed in at `path`, with the reads of the delegating
+ * thread, its sibling and the failed thread, and the delegating thread's
+ * interrupt.
+ */
 const openApp = async (path: string) => {
   const calls = stubApi({
     ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, accounts: [FIXTURE_ACCOUNT] }),
     ...buildThreadHandlers(THREAD),
+    ...buildThreadHandlers(SIBLING),
     ...buildThreadHandlers(THREAD_FIXTURES.failed),
     [`POST ${INTERRUPT_PATH}`]: { body: THREAD.session },
   });
-  const app = await renderApp(
-    createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
-    {
-      path,
-    },
-  );
-  return { ...app, calls };
+  const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
+  const app = await renderApp(fake, { path });
+  return { ...app, calls, fake };
 };
 
 /**
- * Opens the side pane of the delegating thread, as the header's toggle does.
- * It changes the layout directly rather than clicking the toggle, because
- * this file tests the pane; `thread-header.test.tsx` tests the toggle's click.
+ * Opens the side pane of the delegating thread's work on its Subagents tab,
+ * as the tally pill does. It changes the layout directly rather than
+ * clicking the pill, because this file tests the pane; `tally-pill.test.tsx`
+ * tests the pill's click.
  */
 const openPane = (): void => {
-  const { result } = renderHook(() => useSidePaneLayout(SESSION_ID));
+  const { result } = renderHook(() => useSidePaneLayout(WORK_KEY));
   act(() => {
-    result.current.changeLayout(toggleSidePane);
+    result.current.changeLayout((current) => toggleSidePaneTab(current, SUBAGENTS_TAB));
   });
 };
 
@@ -182,11 +189,126 @@ describe("the thread's side pane", () => {
     // The subagent the fixture subagent started sits under it.
     expect(rows[2]!.closest("ul")?.classList.contains("subagents-tree--nested")).toBe(true);
 
-    await userEvent.click(within(pane).getByRole("button", { name: "Close the side pane" }));
+    // The dock pill, which the split draws over the pane's tab bar, closes the pane.
+    await userEvent.click(screen.getByRole("button", { name: "Side pane" }));
     expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
   });
 
-  it("keeps the layout per thread across the thread's pages", async () => {
+  it('shows "Open a surface" while it holds no tab, and opens Subagents from its row or its key', async () => {
+    await openApp(`/threads/${SESSION_ID}`);
+    await screen.findByRole("textbox");
+
+    await userEvent.click(screen.getByRole("button", { name: "Side pane" }));
+    const pane = await findPane();
+    const chooser = within(pane).getByRole("region", { name: "Open a surface" });
+    expect(within(pane).queryAllByRole("tab")).toEqual([]);
+    const row = within(chooser).getByRole("button", { name: "Subagents S" });
+    expect(row.getAttribute("aria-keyshortcuts")).toBe("S");
+
+    // A key typed into the composer is the message's, not the chooser's.
+    const field = screen.getByRole("textbox");
+    // jsdom does not compute isContentEditable from the contenteditable attribute.
+    Object.defineProperty(field, "isContentEditable", { value: true });
+    await userEvent.type(field, "s");
+    expect(within(pane).queryAllByRole("tab")).toEqual([]);
+
+    // A key held with a modifier is the system's or the menu's, not the chooser's.
+    (document.activeElement as HTMLElement).blur();
+    await userEvent.keyboard("{Control>}s{/Control}{Meta>}s{/Meta}{Alt>}s{/Alt}");
+    expect(within(pane).queryAllByRole("tab")).toEqual([]);
+
+    await userEvent.keyboard("s");
+    const tab = within(pane).getByRole("tab", { name: "Subagents" });
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(within(pane).queryByRole("region", { name: "Open a surface" })).toBeNull();
+    // The chooser's row went with the chooser, so the focus moves to the tab it opened.
+    expect(document.activeElement).toBe(tab);
+
+    // Closing the last tab closes the pane, and the focus moves to the dock pill's toggle.
+    await userEvent.click(within(pane).getByRole("button", { name: "Close Subagents" }));
+    expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Side pane" }));
+  });
+
+  it("opens Subagents from the + menu's key, but not with a modifier held", async () => {
+    await openApp(`/threads/${SESSION_ID}`);
+    await screen.findByRole("textbox");
+    await userEvent.click(screen.getByRole("button", { name: "Side pane" }));
+    const pane = await findPane();
+    // The "+" menu is a closed popover, which the keys reach once the user opens it.
+    const menu = pane.querySelector<HTMLElement>('[role="menu"][aria-label="Open a surface"]')!;
+
+    fireEvent.keyDown(menu, { key: "s", ctrlKey: true });
+    fireEvent.keyDown(menu, { key: "s", metaKey: true });
+    fireEvent.keyDown(menu, { key: "s", altKey: true });
+    expect(within(pane).queryAllByRole("tab")).toEqual([]);
+
+    fireEvent.keyDown(menu, { key: "s" });
+    expect(within(pane).getByRole("tab", { name: "Subagents" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
+  it("stays mounted, as it was, when the user moves to a sibling thread of the same work", async () => {
+    const { router } = await openApp(`/threads/${SESSION_ID}`);
+    await screen.findByRole("textbox");
+    openPane();
+    const pane = await findPane();
+    await screen.findByRole("link", { name: "Find the flaky webhook test" });
+
+    await act(() =>
+      router.navigate({ to: "/threads/$sessionId", params: { sessionId: SIBLING.session.id } }),
+    );
+    await screen.findByText(
+      "Write a runbook for retrying failed webhook deliveries, then push it.",
+    );
+
+    // The very element the first thread showed: the pane was not mounted again.
+    expect(screen.getByRole("complementary", { name: "Side pane" })).toBe(pane);
+    expect(within(pane).getByRole("tab", { name: "Subagents" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
+  it("maximizes from the menu and returns to the split on Esc", async () => {
+    const { fake } = await openApp(`/threads/${SESSION_ID}`);
+    await screen.findByRole("textbox");
+    openPane();
+    const pane = await findPane();
+    const main = document.querySelector(".thread-split-main")!;
+
+    act(() => {
+      fake.sendMenuCommand("toggleSidePaneMaximized");
+    });
+    expect(pane.closest(".thread-split")?.classList.contains("is-maximized")).toBe(true);
+    expect(main.hasAttribute("inert")).toBe(true);
+    // The resize edge goes while there is nothing beside the pane to resize against.
+    expect(within(pane).queryByRole("separator")).toBeNull();
+
+    await userEvent.keyboard("{Escape}");
+    expect(pane.closest(".thread-split")?.classList.contains("is-maximized")).toBe(false);
+    expect(main.hasAttribute("inert")).toBe(false);
+    expect(within(pane).getByRole("separator", { name: "Resize the side pane" })).toBeTruthy();
+  });
+
+  it("maximizes from its button, pressed while maximized, and returns to the split from it", async () => {
+    await openApp(`/threads/${SESSION_ID}`);
+    await screen.findByRole("textbox");
+    openPane();
+    const pane = await findPane();
+    const maximize = within(pane).getByRole("button", { name: "Maximize the side pane" });
+    expect(maximize.getAttribute("aria-pressed")).toBe("false");
+
+    await userEvent.click(maximize);
+    expect(pane.classList.contains("is-maximized")).toBe(true);
+    expect(maximize.getAttribute("aria-pressed")).toBe("true");
+    expect(maximize.title).toBe("Return to the split");
+
+    await userEvent.click(maximize);
+    expect(pane.classList.contains("is-maximized")).toBe(false);
+  });
+
+  it("keeps the layout per work across the thread's pages", async () => {
     const { router } = await openApp(`/threads/${SESSION_ID}`);
     await screen.findByRole("textbox");
     openPane();

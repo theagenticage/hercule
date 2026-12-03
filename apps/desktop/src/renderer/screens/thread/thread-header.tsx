@@ -1,15 +1,8 @@
 import { lazy, memo, Suspense, type JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
-import {
-  findGroupRow,
-  isJoinable,
-  listWorkspaceSessionTabs,
-  toggleSidePane,
-  type GroupRow,
-} from "@hercule/client-core";
+import { findGroupRow, isJoinable, listWorkspaceSessionTabs } from "@hercule/client-core";
 import type { Session } from "@hercule/contract";
-import { useDoneMoves } from "../../app/done-moves";
 import {
   liveAgentSessionsQuery,
   projectsQuery,
@@ -19,13 +12,9 @@ import {
   workspacesQuery,
 } from "../../app/queries";
 import { useSessionPresentation } from "../../app/session-presentation";
-import { CheckIcon } from "../../icons/check";
-import { SidebarIcon } from "../../icons/sidebar";
-import { UndoIcon } from "../../icons/undo";
-import { CopyLinkButton } from "../copy-link-button";
-import { useHasSidePane, useSidePaneLayout } from "../subagents/use-side-pane";
-import { ArchivedPill, ThreadMorePill } from "./archive-pills";
-import { MorePill, ProjectCrumb, ThreadTabsPill } from "./header-pills";
+import { useHasSidePane } from "../side-pane/use-side-pane";
+import { HeaderEnd } from "./header-end";
+import { ProjectCrumb, ThreadTabsPill } from "./header-pills";
 import { TranscriptSyncMarker } from "./transcript-sync-marker";
 import "../session/floating-header.css";
 import "./thread-header.css";
@@ -61,18 +50,13 @@ const RunSessionCrumbs = lazy(() =>
  *   because a new thread could not join it.
  * - The free space after the pill holds "Syncing…" while the thread, opened
  *   from its saved copy, is brought up to date (`TranscriptSyncMarker`).
- * - The buttons on the right are the side pane's toggle, on the thread's
- *   screen only, Done (or Reopen), and More, whose menu has "Archive…"
- *   (`ThreadMorePill`). A session with no row, such as a step session, has
- *   a More that is drawn but does nothing and carries `aria-disabled` to say so.
- * - An archived thread shows "Archived 2 Nov" in place of Done and More, and
- *   its `+` starts a thread in the project without the workspace. It has no
- *   row in the sidebar's list, which no longer holds archived threads, so the
- *   session itself says it is archived.
- *
- * Done marks every Thread of the row that is not done yet, as the sidebar
- * row's Done does. Once every Thread of the row is done, the button is
- * Reopen, which reopens them all. A move shows the shell's toast, with Undo.
+ * - The right end, Copy link, the dock pill and More (`HeaderEnd`), is drawn
+ *   once by the thread's split, over the header, which keeps room for it.
+ *   Outside a split, in the Office's drawer and on the screen shown while a
+ *   thread opens, the header draws it itself, without the dock pill, which
+ *   would open a pane those screens do not have.
+ * - An archived thread's `+` starts a thread in the project without the
+ *   workspace.
  *
  * It is memoized on `session`, because the page that draws it renders on
  * every stored transcript row, and the header, whose tabs measure the layout
@@ -98,6 +82,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   const workspaces = useSuspenseQuery(workspacesQuery(client)).data;
   const runners = useSuspenseQuery(runnersQuery(client)).data;
   const accounts = useSuspenseQuery(providerAccountsQuery(client)).data;
+  const hasSidePane = useHasSidePane();
 
   const workspace = workspaces.find((each) => each.id === session.workspaceId);
   const isStepSession = session.kind === "run";
@@ -146,85 +131,7 @@ export const ThreadHeader = memo(function ThreadHeader({
         newThread={newThread}
         freeSpace={<TranscriptSyncMarker sessionId={session.id} />}
       />
-      <span className="pill">
-        <CopyLinkButton kind="session" target={session.id} label={row?.title ?? session.title} />
-      </span>
-      <SidePaneToggle sessionId={session.id} />
-      {archived === undefined ? (
-        <>
-          {row === undefined ? null : <DonePill row={row} />}
-          {row === undefined ? <MorePill /> : <ThreadMorePill row={row} />}
-        </>
-      ) : (
-        <ArchivedPill archivedAt={archived.at} />
-      )}
+      {hasSidePane ? null : <HeaderEnd session={session} docked={false} />}
     </header>
   );
 });
-
-/**
- * Renders the pill with the Done button of `row`, the row of the work the
- * header shows. While a Thread of the row is not done, the button reads
- * "Done", is named "Mark done", and marks exactly those Threads
- * (`row.doneIds`). Once every Thread is done, it reads "Reopen" and reopens
- * every Thread of the row (`row.threadIds`), as the Done shelf's Reopen does.
- */
-function DonePill({ row }: { readonly row: GroupRow }): JSX.Element {
-  const { markDone, reopen } = useDoneMoves();
-  const marksDone = row.doneIds.length > 0;
-  return (
-    <span className="pill">
-      <button
-        type="button"
-        className="pill-btn"
-        aria-label={marksDone ? "Mark done" : "Reopen"}
-        onClick={(event) => {
-          // The first click turns this button into Reopen under the pointer. A second click of a
-          // double click would then reopen the whole row, including a lead that was already done.
-          if (event.detail > 1) return;
-          if (marksDone) markDone(row.doneIds);
-          else reopen(row.threadIds);
-        }}
-      >
-        {marksDone ? <CheckIcon size={14} /> : <UndoIcon size={14} />}
-        {marksDone ? "Done" : "Reopen"}
-      </button>
-    </span>
-  );
-}
-
-/**
- * Renders the toggle for the side pane of the thread `sessionId`, pressed
- * while the pane is open. The thread's header and a subagent's header both
- * draw it. The icon is the sidebar's, mirrored, because the
- * pane opens on the right.
- *
- * Renders nothing outside the thread's screen, such as in the Office's
- * thread drawer, which has no side pane.
- */
-export function SidePaneToggle({ sessionId }: { readonly sessionId: string }): JSX.Element | null {
-  const hasSidePane = useHasSidePane();
-  const { layout, changeLayout } = useSidePaneLayout(sessionId);
-  if (!hasSidePane) return null;
-  // One name, with the pressed state telling whether the pane is open. A name
-  // that flipped as well would contradict the state: "Hide the side pane,
-  // pressed". The tooltip says what a press does.
-  return (
-    <span className="pill">
-      <button
-        type="button"
-        className={layout.open ? "icon-btn is-on" : "icon-btn"}
-        aria-label="Side pane"
-        title={layout.open ? "Hide the side pane" : "Show the side pane"}
-        aria-pressed={layout.open}
-        onClick={() => {
-          changeLayout(toggleSidePane);
-        }}
-      >
-        <span className="pane-toggle-icon">
-          <SidebarIcon />
-        </span>
-      </button>
-    </span>
-  );
-}

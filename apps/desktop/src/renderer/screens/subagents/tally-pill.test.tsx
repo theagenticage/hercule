@@ -5,10 +5,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { resolveWorkKey } from "@hercule/client-core";
 import { FIXTURE_SUBAGENT, THREAD_FIXTURES, type ThreadRecords } from "../../app/testing";
 import { renderThreadPart } from "../thread/testing";
 import { TallyPill } from "./tally-pill";
-import { forgetSidePaneLayouts, useSidePaneLayout } from "./use-side-pane";
+import { forgetSidePaneLayouts, useSidePaneLayout } from "../side-pane/use-side-pane";
 
 afterEach(() => {
   forgetSidePaneLayouts();
@@ -16,19 +17,19 @@ afterEach(() => {
 
 const THREAD = THREAD_FIXTURES.delegating;
 
-/** Renders the pill, and beside it the surface the thread's side pane shows, or "closed". */
+/** Renders the pill, and beside it the surface the side pane of the thread's work shows, or "closed". */
 const renderPill = (thread: ThreadRecords = THREAD) =>
   renderThreadPart(
     function PillAndPane({ sessionId }) {
-      const { layout } = useSidePaneLayout(sessionId);
+      const { layout } = useSidePaneLayout(resolveWorkKey(thread.session));
       return (
         <>
           <TallyPill sessionId={sessionId} />
-          <output>{layout.open ? layout.shown : "closed"}</output>
+          <output>{layout.open ? layout.shown?.kind : "closed"}</output>
         </>
       );
     },
-    { thread },
+    { thread, inThreadSplit: true },
   );
 
 describe("the tally pill", () => {
