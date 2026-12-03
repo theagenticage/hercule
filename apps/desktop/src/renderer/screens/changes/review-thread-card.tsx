@@ -47,8 +47,8 @@ export interface ThreadQuote {
  * Returns what the user can do with `thread`, a review thread of `entity`,
  * for the thread `sessionId`, given `comment`, the session's Review Comment
  * that already quotes it (`findThreadComment`). Adding creates the comment
- * (`buildThreadCommentInput`), and includes an open one the controller
- * answers with; taking it out moves it back to `open`. The margin's card and
+ * (`buildThreadCommentInput`), and an open one the controller answers with
+ * is included; taking it out moves it back to `open`. The margin's card and
  * Review mode's list of threads share it, so both always say the same.
  */
 export function useThreadQuote(
@@ -73,7 +73,8 @@ export function useThreadQuote(
     busy: actions.pending,
     toggle: () => {
       if (actions.pending || state === "sent" || state === "none") return;
-      if (comment === undefined) actions.quote(sessionId, input!);
+      // A failure shows in `error`; nothing else waits on the write.
+      if (comment === undefined) actions.create(sessionId, input!).catch(() => undefined);
       else
         actions.change({ comment, update: { state: state === "included" ? "open" : "included" } });
     },

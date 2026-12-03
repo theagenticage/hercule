@@ -270,11 +270,10 @@ export function DiffFileCard({
   /** Saves `saved`'s comment for its own thread, then closes its form, unless a newer one took its place. */
   const saveDraft = async (saved: Draft, body: string): Promise<void> => {
     if (saved.excerpt === undefined) throw new Error(LINES_NOT_IN_DIFF);
-    await actions.create(
-      saved.sessionId,
-      anchorFor({ path: shown.path, ...saved.lines, excerpt: cutExcerpt(saved.excerpt) }),
+    await actions.create(saved.sessionId, {
+      anchor: anchorFor({ path: shown.path, ...saved.lines, excerpt: cutExcerpt(saved.excerpt) }),
       body,
-    );
+    });
     setDraft((current) => (current?.id === saved.id ? undefined : current));
   };
   // The form comes first, so it keeps its slot, and its text, while cards come and go.

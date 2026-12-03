@@ -11,6 +11,7 @@ import { describeThreadPlace, findThreadComment, planQuoteAll } from "@hercule/c
 import {
   MAX_REVIEW_COMMENTS_PER_INPUT,
   type ReviewComment,
+  type ReviewCommentCreateInput,
   type ReviewThread,
 } from "@hercule/contract";
 import { CheckIcon } from "../../icons/check";
@@ -58,6 +59,13 @@ export function EntityThreads({
 }): JSX.Element | null {
   const actions = useReviewCommentActions(sessionId);
   const [resolvedOpen, setResolvedOpen] = useState(false);
+  /** Quotes `inputs` one after another; a failure stops there and shows in `actions.error`. */
+  const addAll = (inputs: readonly ReviewCommentCreateInput[]): void => {
+    const quoteEach = async (): Promise<void> => {
+      for (const input of inputs) await actions.create(sessionId, input);
+    };
+    quoteEach().catch(() => undefined);
+  };
   if (threads.length === 0) return null;
   const open = threads.filter((thread) => !thread.resolved);
   const resolved = threads.filter((thread) => thread.resolved);
@@ -84,7 +92,7 @@ export function EntityThreads({
             className="btn btn--sm"
             aria-disabled={actions.pending || undefined}
             onClick={() => {
-              if (!actions.pending) actions.quoteAll(sessionId, plan.inputs);
+              if (!actions.pending) addAll(plan.inputs);
             }}
           >
             <PlusIcon size={12} />

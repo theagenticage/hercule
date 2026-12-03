@@ -8,7 +8,6 @@ import { useRouteContext } from "@tanstack/react-router";
 import { putReviewComment } from "@hercule/client-core/changes";
 import type {
   ReviewComment,
-  ReviewCommentAnchor,
   ReviewCommentCreateInput,
   ReviewCommentUpdateInput,
 } from "@hercule/contract";
@@ -48,24 +47,14 @@ type CommentChange =
 /** What a caller can do to the comments of one thread, with the state of its last call. */
 export interface ReviewCommentActions {
   /**
-   * Writes the user's comment `body` on the lines of `anchor` for the thread
-   * `sessionId`, which goes with its next message. Resolves once it is saved;
-   * rejects with why not.
+   * Writes the user's comment `payload` for the thread `sessionId`, which
+   * goes with its next message: their own words on lines of a diff, or a
+   * quote of an outside review thread with its `origin`
+   * (`buildThreadCommentInput`). When the session already has an active
+   * comment quoting that thread, the controller answers with it, and it is
+   * included. Resolves once it is saved; rejects with why not.
    */
-  readonly create: (sessionId: string, anchor: ReviewCommentAnchor, body: string) => Promise<void>;
-  /**
-   * Writes a comment that quotes an outside review thread, `input` with its
-   * `origin` (`buildThreadCommentInput`), for the thread `sessionId`, in its
-   * next message. When the thread already has an active comment quoting it,
-   * the controller answers with that comment, which is then included.
-   */
-  readonly quote: (sessionId: string, input: ReviewCommentCreateInput) => void;
-  /**
-   * Quotes several outside review threads at once, `inputs` one by one in
-   * order, as `quote` quotes one. A failure stops at that thread; those
-   * before it stay in the next message.
-   */
-  readonly quoteAll: (sessionId: string, inputs: readonly ReviewCommentCreateInput[]) => void;
+  readonly create: (sessionId: string, payload: ReviewCommentCreateInput) => Promise<void>;
   /** Changes a comment's state or text, or deletes it. */
   readonly change: (change: CommentChange) => void;
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
@@ -113,39 +102,25 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     await queryClient.cancelQueries({ queryKey: listKey(owner) });
     await queryClient.invalidateQueries({ queryKey: listKey(owner) });
   };
-  /**
-   * Creates the user's comment `payload` for the thread `owner`, and
-   * includes it when the controller answers with an open one, such as the
-   * active comment that already quotes the same outside thread.
-   */
-  const createIncluded = async (
-    owner: string,
-    payload: ReviewCommentCreateInput,
-  ): Promise<ReviewComment> => {
-    const created = await client.reviewComment.create({ params: { id: owner }, payload });
-    return created.state === "open"
-      ? client.reviewComment.update({ params: { id: created.id }, payload: { state: "included" } })
-      : created;
-  };
   const create = useMutation({
-    mutationKey: reviewCommentMutationKey(sessionId),
-    mutationFn: ({ owner, payload }: { owner: string; payload: ReviewCommentCreateInput }) =>
-      createIncluded(owner, payload),
-    onSuccess: put,
-    onSettled: (_comment, _error, { owner }) => settle(owner),
-  });
-  const createMany = useMutation({
     mutationKey: reviewCommentMutationKey(sessionId),
     mutationFn: async ({
       owner,
-      payloads,
+      payload,
     }: {
       owner: string;
-      payloads: readonly ReviewCommentCreateInput[];
+      payload: ReviewCommentCreateInput;
     }) => {
-      for (const payload of payloads) put(await createIncluded(owner, payload));
+      const created = await client.reviewComment.create({ params: { id: owner }, payload });
+      return created.state === "open"
+        ? client.reviewComment.update({
+            params: { id: created.id },
+            payload: { state: "included" },
+          })
+        : created;
     },
-    onSettled: (_done, _error, { owner }) => settle(owner),
+    onSuccess: put,
+    onSettled: (_comment, _error, { owner }) => settle(owner),
   });
   const change = useMutation({
     mutationKey: reviewCommentMutationKey(sessionId),
@@ -169,14 +144,8 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     onSettled: (_changed, _error, next) => settle(next.comment.sessionId),
   });
   return {
-    create: async (owner, anchor, body) => {
-      await create.mutateAsync({ owner, payload: { anchor, body } });
-    },
-    quote: (owner, payload) => {
-      create.mutate({ owner, payload });
-    },
-    quoteAll: (owner, payloads) => {
-      createMany.mutate({ owner, payloads });
+    create: async (owner, payload) => {
+      await create.mutateAsync({ owner, payload });
     },
     change: (next) => {
       change.mutate(next);
@@ -184,7 +153,7 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     edit: async (comment, body) => {
       await change.mutateAsync({ comment, update: { body } });
     },
-    pending: create.isPending || createMany.isPending || change.isPending,
-    error: create.error ?? createMany.error ?? change.error,
+    pending: create.isPending || change.isPending,
+    error: create.error ?? change.error,
   };
 }
