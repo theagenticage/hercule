@@ -157,6 +157,8 @@ export interface StoredSession {
    * opened shows on the next read, and nothing stale is stored.
    */
   readonly subagentNames: ReadonlyMap<SubagentId, string>;
+  /** How many subagents the session has, and how many are `running`. Counted on read, never stored. */
+  readonly subagentCounts: { readonly total: number; readonly running: number };
   /** The Permission Requests the session waits on the user's decision for, oldest first. */
   readonly openPermissionRequests: ReadonlyArray<PermissionRequest>;
   /** The session's Token Usage over its whole life; `undefined` until a harness reports some. */
@@ -324,6 +326,8 @@ interface SessionRow {
    * its name, or `null` when it has none.
    */
   readonly subagent_names: string;
+  /** A JSON object `{ total, running }`: the session's subagents, and how many of them run. */
+  readonly subagent_counts: string;
   /** A JSON array of the open Permission Requests; see `parseOpenPermissionRequests`. */
   readonly open_permission_requests: string;
   readonly usage: string | null;
@@ -374,6 +378,10 @@ const buildColumnList = (): string =>
   "FROM session_subagents WHERE session_subagents.session_id = sessions.id " +
   "AND subagent_id IN (SELECT json_extract(value, '$.subagentId') " +
   "FROM json_each(sessions.open_requests))) AS subagent_names, " +
+  // One range of `session_subagents_started` per session, so a page of
+  // sessions still costs one query and no session reads all subagent rows.
+  "(SELECT json_object('total', count(*), 'running', count(*) FILTER (WHERE status = 'running')) " +
+  "FROM session_subagents WHERE session_subagents.session_id = sessions.id) AS subagent_counts, " +
   `${buildOpenPermissionRequestsColumn("sessions")} AS open_permission_requests, ` +
   // The list is one subquery on the primary key, so a page of sessions costs one query.
   "(SELECT json_group_array(json_object('id', hex(mcp_server_id), 'name', name, " +
@@ -421,6 +429,7 @@ const toSession = (row: SessionRow): StoredSession => ({
         name === null ? [] : [[subagentId, name]],
     ),
   ),
+  subagentCounts: JSON.parse(row.subagent_counts) as StoredSession["subagentCounts"],
   openPermissionRequests: parseOpenPermissionRequests(row.open_permission_requests),
   usage: parseUsage(row.usage),
   usageProcess: parseUsage(row.usage_process),

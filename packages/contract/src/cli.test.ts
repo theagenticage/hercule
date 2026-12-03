@@ -153,6 +153,7 @@ const COMMANDS: Record<string, string> = {
   "externalEntity.read": "entity read",
   "externalEntity.readInboxGroup": "entity group",
   "externalEntity.readBlocks": "entity blocks",
+  "externalEntity.listForTask": "entity linked",
   "externalEntity.takeOn": "entity take-on",
   "externalEntity.matchProject": "entity match-project",
   "externalEntity.takeOnTogether": "entity take-on-together",
@@ -441,6 +442,7 @@ const RESOLVES: Record<string, string> = {
   "task.checkMerge id": "task.query",
   "task.checkMerge intoTaskId": "task.query",
   "task.delete id": "task.query",
+  "externalEntity.listForTask taskId": "task.query",
 
   "notification.read id": "notification.query",
   "notification.withdraw id": "notification.query",

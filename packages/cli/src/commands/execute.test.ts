@@ -56,6 +56,7 @@ const buildSession = (tail: string) => ({
   resumable: false,
   resumeHeld: false,
   toolCalls: 0,
+  subagentCounts: { total: 0, running: 0 },
   permissionProfileId: buildId("dddddddd"),
   agentId: null,
   conversationId: null,
@@ -528,6 +529,7 @@ const buildSubagent = (id: string, sessionId: string) => ({
   sessionId,
   status: "running",
   toolCalls: 0,
+  subagentCounts: { total: 0, running: 0 },
   startedAt: "2026-09-15T10:00:00.000Z",
 });
 

@@ -23,6 +23,7 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import {
+  MAX_CARD_CONTEXTS,
   MAX_ENTITY_ANCESTORS,
   MAX_ENTITY_HINTS,
   MAX_ENTITY_LINKS,
@@ -32,6 +33,7 @@ import {
   type EntityLifecycle,
   type EntityEdge,
   type EntityPlace,
+  type EntityRecord,
   type EntityStatus,
   type ExternalEntityDetail,
   type SignalEntity,
@@ -1795,6 +1797,44 @@ const make = Effect.gen(function* () {
      * compares what it asked for with what came back.
      */
     readTaskableEntities: readTaskableEntities,
+
+    /**
+     * Returns the full work records the Task `taskId` links, in link order
+     * (`linked_at`, then ref), at most `MAX_CARD_CONTEXTS`. A linked place and
+     * a partial record are left out before the cap, so they never crowd out a
+     * record. Two statements: the links with their rows, through the links'
+     * primary key and the records' ref, then the observations.
+     *
+     * Each record is built by `buildEntityFields` without its Task, places or
+     * latest change, which `listForTask` does not return.
+     */
+    listTaskLinkedRecords: (
+      taskId: string,
+      activePluginIds: ReadonlyArray<string>,
+    ): Effect.Effect<ReadonlyArray<EntityRecord>, SqlError> =>
+      Effect.gen(function* () {
+        const rows = yield* sql<EntityRow>`
+          SELECT e.* FROM task_entity_links l
+          JOIN external_entities e ON e.ref = l.ref
+          WHERE l.task_id = ${uuidFromString(taskId)}
+            AND ${sql.literal(buildWorkRecordCondition("e"))}
+          ORDER BY l.linked_at, l.ref
+          LIMIT ${MAX_CARD_CONTEXTS}`;
+        const observations = yield* readObservations(rows.map((row) => row.ref));
+        const active = new Set(activePluginIds);
+        return rows.map((row) =>
+          buildEntityFields({
+            row,
+            observations: observations.get(row.ref) ?? [],
+            activePluginIds: active,
+            taskId: undefined,
+            following: false,
+            ancestors: [],
+            contextComplete: true,
+            latestChange: undefined,
+          }),
+        );
+      }),
 
     /**
      * Returns the things on the Inbox that have no live Task, for the sheet

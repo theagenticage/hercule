@@ -291,6 +291,12 @@ const kindFields = {
   fields: Schema.optionalKey(atMost(EntityFieldDeclaration, MAX_ENTITY_KIND_FIELDS)),
   /** What the card shows beyond the generic card. Only a kind with a card has one. */
   face: Schema.optionalKey(CardFaceDeclaration),
+  /**
+   * Set when a thing of this kind is a change someone reviews, such as a pull
+   * request: a client opens it with its files and review threads. Left out
+   * for any other kind, such as an issue.
+   */
+  changeReview: Schema.optionalKey(Schema.Literal(true)),
   /** How much room it deserves. Left out means rich. A context kind has no card. */
   card: Schema.optionalKey(Schema.Literals(["rich", "compact"])),
   /** The word the UI uses for one, such as "Pull request". */

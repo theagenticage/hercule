@@ -272,6 +272,7 @@ const BASE: Session = {
   exitedAt: null,
   lastActivityAt: "2026-09-30T09:00:00.000Z",
   unenforced: [],
+  subagentCounts: { total: 0, running: 0 },
   mcpServers: [],
 };
 

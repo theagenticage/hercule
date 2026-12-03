@@ -229,6 +229,40 @@ describe("settings.update", () => {
     expect(error).toMatchObject({ _tag: "SettingError", scope: "user", key: "ui.threadRows" });
   });
 
+  it("writes the thread card and diff layout settings and reads them back", async () => {
+    const written = {
+      "ui.threadCard.hiddenKinds": ["github/issue", "linear/project"],
+      "ui.threadCard.hideLinked": true,
+      "ui.threadCard.subagents": true,
+      "ui.diff.layout": "split",
+    } as const;
+    const state = await run(
+      Effect.gen(function* () {
+        const settings = yield* SettingsOperations;
+        yield* settings.update({ user: written });
+        return yield* settings.read();
+      }),
+    );
+    expect(state.user).toEqual(written);
+  });
+
+  it.each([
+    ["ui.diff.layout", "sideways"],
+    ["ui.threadCard.hiddenKinds", ["issue"]],
+    ["ui.threadCard.hideLinked", "yes"],
+    ["ui.threadCard.subagents", 1],
+  ])("rejects %s set to %j, and writes nothing", async (key, value) => {
+    const outcome = await run(
+      Effect.gen(function* () {
+        const settings = yield* SettingsOperations;
+        const error = yield* Effect.flip(settings.update({ user: { [key]: value } }));
+        return { error, state: yield* settings.read() };
+      }),
+    );
+    expect(outcome.error).toMatchObject({ _tag: "SettingError", scope: "user", key });
+    expect(outcome.state.user).toEqual({});
+  });
+
   it("writes both session timeouts in whole minutes and reads them back", async () => {
     const state = await run(
       Effect.gen(function* () {

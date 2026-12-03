@@ -126,6 +126,9 @@ const makeManagedWorktree = (): {
 
 const UNCOMMITTED: DiffScope = { kind: "uncommitted" };
 
+/** Any revision: the exact text of one is checked where it matters. */
+const A_REVISION = expect.any(String) as string;
+
 describe("the kinds of change", () => {
   it("lists added, modified, removed, renamed, untracked, binary, executable and link changes by path", async () => {
     const { path, checkout } = makeManagedWorktree();
@@ -159,6 +162,7 @@ describe("the kinds of change", () => {
         additions: 0,
         deletions: 1,
         binary: false,
+        revision: A_REVISION,
       },
       {
         path: "image.bin",
@@ -167,6 +171,7 @@ describe("the kinds of change", () => {
         additions: 0,
         deletions: 0,
         binary: true,
+        revision: A_REVISION,
       },
       {
         path: "keep.txt",
@@ -175,6 +180,7 @@ describe("the kinds of change", () => {
         additions: 2,
         deletions: 1,
         binary: false,
+        revision: A_REVISION,
       },
       {
         path: "link",
@@ -183,6 +189,7 @@ describe("the kinds of change", () => {
         additions: 1,
         deletions: 0,
         binary: false,
+        revision: A_REVISION,
       },
       {
         path: "new-name.txt",
@@ -191,6 +198,7 @@ describe("the kinds of change", () => {
         additions: 0,
         deletions: 0,
         binary: false,
+        revision: A_REVISION,
       },
       {
         path: "run.sh",
@@ -199,6 +207,7 @@ describe("the kinds of change", () => {
         additions: 1,
         deletions: 0,
         binary: false,
+        revision: A_REVISION,
       },
       {
         path: "untracked.txt",
@@ -207,6 +216,7 @@ describe("the kinds of change", () => {
         additions: 1,
         deletions: 0,
         binary: false,
+        revision: A_REVISION,
       },
     ]);
     expect(changes).toMatchObject({ additions: 5, deletions: 2, truncated: false, commits: [] });
@@ -249,6 +259,7 @@ describe("the kinds of change", () => {
         additions: 0,
         deletions: 0,
         binary: true,
+        revision: null,
       },
       {
         path: "big.txt",
@@ -257,6 +268,7 @@ describe("the kinds of change", () => {
         additions: 0,
         deletions: 0,
         binary: false,
+        revision: null,
       },
       {
         path: "tracked.txt",
@@ -265,6 +277,7 @@ describe("the kinds of change", () => {
         additions: 9000,
         deletions: 9000,
         binary: false,
+        revision: A_REVISION,
       },
     ]);
     expect(await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "big.txt"))).toMatchObject({
@@ -282,6 +295,48 @@ describe("the kinds of change", () => {
       patchOmitted: "tooLarge",
       additions: 9000,
     });
+  });
+
+  it("gives each file a revision that changes with its content or mode, holds on a repeat read, and is null where content was left out", async () => {
+    const { path, checkout } = makeManagedWorktree();
+    write(path, "edited.txt", "one\n");
+    write(path, "chmod.sh", "#!/bin/sh\n");
+    git(path, "add", ".");
+    git(path, "commit", "-m", "two files");
+    write(path, "edited.txt", "two\n");
+    write(path, "chmod.sh", "#!/bin/sh\necho\n");
+    write(path, "big.txt", "x".repeat(2 * 1024 * 1024));
+    const readRevisions = async () =>
+      Object.fromEntries(
+        (await run(readChanges(STORAGE_DIR, checkout, UNCOMMITTED))).files.map((file) => [
+          file.path,
+          file.revision,
+        ]),
+      );
+
+    const first = await readRevisions();
+    const again = await readRevisions();
+    write(path, "edited.txt", "three\n");
+    const afterEdit = await readRevisions();
+    chmodSync(join(path, "chmod.sh"), 0o755);
+    const afterChmod = await readRevisions();
+
+    expect(first["edited.txt"]).toMatch(/^100644:[0-9a-f]{40}:100644:[0-9a-f]{40}$/);
+    expect(first["big.txt"]).toBeNull();
+    expect(again).toEqual(first);
+    expect(afterEdit["edited.txt"]).not.toBe(first["edited.txt"]);
+    expect(afterEdit["chmod.sh"]).toBe(first["chmod.sh"]);
+    // The same bytes with a new mode is a new revision.
+    expect(afterChmod["chmod.sh"]).not.toBe(afterEdit["chmod.sh"]);
+    expect(afterChmod["chmod.sh"]).toMatch(/:100755:/);
+    expect(afterChmod["edited.txt"]).toBe(afterEdit["edited.txt"]);
+    // A file's diff carries the revision its list entry has.
+    expect(
+      (await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "edited.txt"))).revision,
+    ).toBe(afterChmod["edited.txt"]);
+    expect(
+      (await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "big.txt"))).revision,
+    ).toBeNull();
   });
 
   it.each([
@@ -339,6 +394,7 @@ describe("the kinds of change", () => {
         additions: 0,
         deletions: 0,
         binary: true,
+        revision: null,
       },
       {
         path: "nul.bin",
@@ -347,6 +403,7 @@ describe("the kinds of change", () => {
         additions: 0,
         deletions: 0,
         binary: true,
+        revision: null,
       },
       {
         path: "old.bin",
@@ -355,6 +412,7 @@ describe("the kinds of change", () => {
         additions: 0,
         deletions: 0,
         binary: true,
+        revision: A_REVISION,
       },
     ]);
   });
@@ -507,6 +565,7 @@ describe("the scopes", () => {
         additions: 1,
         deletions: 0,
         binary: false,
+        revision: `000000:${"0".repeat(40)}:100644:${git(path, "rev-parse", `${root}:README.md`)}`,
       },
     ]);
     expect(
@@ -942,6 +1001,8 @@ describe("containment", () => {
         additions: 0,
         deletions: 0,
         binary: true,
+        // A special file's content is never read, so an edit to it cannot be seen.
+        revision: null,
       },
     ]);
     expect(await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "README.md"))).toMatchObject({

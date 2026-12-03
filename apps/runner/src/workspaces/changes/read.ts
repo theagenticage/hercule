@@ -209,22 +209,32 @@ const CHANGE_KINDS: Readonly<Record<string, ChangedFile["change"]>> = {
 };
 
 /**
- * Parses `git diff --raw --numstat -z` into at most `MAX_LISTED_PATHS`
- * Changed Files. The raw records come first, each a `:<modes> <ids> <status>`
- * token and one path, or two for a rename; then one numstat record per file,
+ * Parses `git diff --raw --numstat -z --no-abbrev` into at most
+ * `MAX_LISTED_PATHS` Changed Files. The raw records come first, each a
+ * `:<old mode> <new mode> <old id> <new id> <status>` token and one path, or
+ * two for a rename; then one numstat record per file,
  * `<added>\t<removed>\t<path>`, whose path is empty and followed by two
  * tokens for a rename. Only the first two tabs separate: a path may hold one.
+ *
+ * A file's `revision` is `<old mode>:<old id>:<new mode>:<new id>`: both
+ * blobs and both modes, so a content edit and a mode change each give a new
+ * one, and a repeat read without edits gives the same.
  */
 const parseTreeDiff = ({
   texts,
   invalid,
 }: Tokens): { readonly files: Array<ChangedFile>; readonly dropped: boolean } => {
-  const raw: Array<{ path: string; previousPath: string | null; change: ChangedFile["change"] }> =
-    [];
+  const raw: Array<{
+    path: string;
+    previousPath: string | null;
+    change: ChangedFile["change"];
+    revision: string;
+  }> = [];
   let dropped = false;
   let index = 0;
   while (index < texts.length && texts[index]!.startsWith(":")) {
-    const status = texts[index]!.split(" ")[4] ?? "";
+    const [oldMode = "", newMode = "", oldId = "", newId = "", status = ""] =
+      texts[index]!.slice(1).split(" ");
     const change = CHANGE_KINDS[status[0] ?? ""] ?? "modified";
     const pathCount = change === "renamed" ? 2 : 1;
     if (index + pathCount >= texts.length) break;
@@ -238,7 +248,8 @@ const parseTreeDiff = ({
       raw.length >= MAX_LISTED_PATHS
     )
       dropped = true;
-    else raw.push({ path, previousPath, change });
+    else
+      raw.push({ path, previousPath, change, revision: `${oldMode}:${oldId}:${newMode}:${newId}` });
     index += 1 + pathCount;
   }
   const counts = new Map<string, { additions: number; deletions: number; binary: boolean }>();
@@ -333,6 +344,8 @@ const readTreeDiff = (
       additions: 0,
       deletions: 0,
       binary: file.binary,
+      // Its content was left out, so an edit to it cannot be seen.
+      revision: null,
     }));
     return {
       files: [...parsed.files, ...omittedFiles].sort((left, right) =>

@@ -67,6 +67,8 @@ const changedFile = (index: number): ChangedFile => ({
   additions: 2,
   deletions: 1,
   binary: false,
+  // The longest revision the protocol allows.
+  revision: "r".repeat(200),
 });
 
 const changesReport = (files: ReadonlyArray<ChangedFile>): WorkspaceChangesReport => ({
@@ -121,6 +123,23 @@ describe("fitWorkspaceChangesReport", () => {
       additions: kept.length * 2,
       deletions: kept.length,
     });
+  });
+
+  it("sends a full list of files with long paths and revisions without dropping any", () => {
+    // A path of 200 characters, and a revision of two 64-character sha256 ids
+    // and two modes, as a sha256 repository gives.
+    const files = Array.from({ length: MAX_CHANGED_FILES }, (_, index): ChangedFile => ({
+      path: `${String(index).padStart(4, "0")}/${"p".repeat(195)}`,
+      previousPath: null,
+      change: "modified",
+      additions: 120,
+      deletions: 80,
+      binary: false,
+      revision: `100644:${"a".repeat(64)}:100755:${"b".repeat(64)}`,
+    }));
+    const report = changesReport(files);
+
+    expect(fitWorkspaceChangesReport(report)).toBe(report);
   });
 });
 

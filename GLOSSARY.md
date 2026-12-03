@@ -334,7 +334,7 @@ One working copy of a single resource inside a workspace. In v1 only git repos a
 _Avoid_: diff stats, diffstat, change summary
 
 **Changed File**:
-*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* One file in a diff: its path, its earlier path when it was renamed, how it changed (added, modified, removed or renamed), the lines added and removed, and whether it is binary. Read when asked, never stored.
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* One file in a diff: its path, its earlier path when it was renamed, how it changed (added, modified, removed or renamed), the lines added and removed, whether it is binary, and a revision that changes whenever its content or mode does. Read when asked, never stored.
 _Avoid_: diff entry, file change (the `file_change` item a harness reports is another thing)
 
 **Diff Scope**:

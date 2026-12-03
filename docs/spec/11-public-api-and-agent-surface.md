@@ -1368,7 +1368,7 @@ Disposal reserves `disposing` before runner I/O ~~and returns deletion success o
   | Shape | Fields |
   |---|---|
   | `DiffScope` | `{ kind: "branch" }` \| `{ kind: "uncommitted" }` \| `{ kind: "commit", sha }` |
-  | `ChangedFile` | `{ path, previousPath: string \| null, change: "added" \| "modified" \| "removed" \| "renamed", additions, deletions, binary }` |
+  | `ChangedFile` | `{ path, previousPath: string \| null, change: "added" \| "modified" \| "removed" \| "renamed", additions, deletions, binary, revision?: string \| null }`. `revision` is opaque: it changes when the file's content or mode changes and stays the same on a repeat read without edits. It is null when the runner left the file's content out (over 1 MiB, a special file, or past the snapshot cap), and absent from a runner that predates it, which reads as null |
   | `FileDiff` | `ChangedFile` plus `{ patch: string \| null, patchOmitted?: "binary" \| "tooLarge" }`; `patch` is null exactly when `patchOmitted` is set |
   | `CommitSummary` | `{ sha, subject, authoredAt }` |
   | `WorkspaceChanges` | `{ checkoutId, scope, base: CommitSha \| null, head: CommitSha \| null, files, additions, deletions, truncated, commits }` |

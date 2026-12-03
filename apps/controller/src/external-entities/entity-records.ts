@@ -147,6 +147,8 @@ export interface ActiveEntityKind {
   readonly fields?: ReadonlyArray<QualifiedEntityFieldDeclaration>;
   /** What the kind's card shows beyond the generic card. Left out for the generic card. */
   readonly face?: CardFaceDeclaration;
+  /** Set when a thing of the kind is a change someone reviews, such as a pull request. */
+  readonly changeReview?: true;
 }
 
 /** Builds the active kind of a plugin's declaration of an entity kind. */
@@ -157,6 +159,7 @@ export const buildActiveEntityKind = (declaration: {
   readonly lasting?: number;
   readonly fields?: ReadonlyArray<QualifiedEntityFieldDeclaration>;
   readonly face?: CardFaceDeclaration;
+  readonly changeReview?: true;
 }): ActiveEntityKind => ({
   kind: declaration.word,
   noun: declaration.noun,
@@ -164,6 +167,7 @@ export const buildActiveEntityKind = (declaration: {
   ...(declaration.lasting === undefined ? {} : { lasting: declaration.lasting }),
   ...(declaration.fields === undefined ? {} : { fields: declaration.fields }),
   ...(declaration.face === undefined ? {} : { face: declaration.face }),
+  ...(declaration.changeReview === undefined ? {} : { changeReview: declaration.changeReview }),
 });
 
 /** Returns the active kind that owns `ref`, or undefined when no active kind's `refPrefix` starts it. */

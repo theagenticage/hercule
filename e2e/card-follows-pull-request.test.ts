@@ -2,7 +2,8 @@
  * Tests that a card on the Work board follows its pull request (#1035): the
  * Thread's branch finds the pull request, the card moves to In review when
  * the pull request opens and to Landed when it merges, and a card the user
- * drags back stays where it was put.
+ * drags back stays where it was put. On the way, `hercule entity linked`
+ * lists the pull request the Task now links.
  *
  * The compiled controller runs against a stand-in for GitHub. The GitHub
  * plugin only sends requests to `https://api.github.com`, so the controller
@@ -448,6 +449,20 @@ describe("A card follows its pull request", () => {
       PULL_REQUEST_REF,
     ]);
     expect(linked.items.map((item) => item.id)).toEqual([task.id]);
+    // A thread's card reads the same link, as the full record of the pull request.
+    const card = await readJson<{ items: ReadonlyArray<Record<string, unknown>> }>([
+      "entity",
+      "linked",
+      task.id,
+    ]);
+    expect(card.items).toMatchObject([
+      {
+        ref: PULL_REQUEST_REF,
+        kind: "github/pull-request",
+        identifier: `#${String(PULL_REQUEST_NUMBER)}`,
+        access: "ok",
+      },
+    ]);
 
     await waitForRuns([IN_REVIEW_RUN]);
 

@@ -1587,6 +1587,19 @@ export const CLI = {
       },
     },
   },
+  "externalEntity.listForTask": {
+    command: "entity linked",
+    help: "Lists the things from other systems a Task links that open beside its threads. They are the pull requests, tickets and errors that Hercule holds a full record of, in the order they were linked, at most 64. A linked place such as a repository, and a thing Hercule knows only in part, are left out, so the list can be shorter than the links `hercule task details` shows. Each row says whether the thing is a change to review (`hasChangeReview`, true for a pull request while its plugin is active). Reads what Hercule holds, never the source. Needs the grant `task.read`. Fails with not_found for an unknown task.",
+    examples: [{ args: ["1f3a9c2e"] }],
+    fields: {
+      taskId: {
+        positional: true,
+        placeholder: "task-id",
+        help: "The task's id, or a tail of eight or more characters.",
+        resolves: "task.query",
+      },
+    },
+  },
   "externalEntity.readBlocks": {
     command: "entity blocks",
     help: "Reads the extra parts the Inbox pane draws for one thing, at most 8. They come from the source, as fields, a trend or code, and are read when you ask and are never stored. Prints them as text. A thing whose plugin offers none prints `no blocks`. Fails with invalid_state when the source could not be read. Needs the grants `task.read` and `signal.query`.",
