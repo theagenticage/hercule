@@ -5,12 +5,17 @@
  * draws of comments: their lines in words, the composer's chips, what
  * taking one off a message does, and the order the keys step through.
  */
-import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH, type ReviewComment } from "@hercule/contract";
+import {
+  MAX_REVIEW_COMMENT_BODY_LENGTH,
+  MAX_REVIEW_COMMENT_EXCERPT_LENGTH,
+  type ReviewComment,
+} from "@hercule/contract";
 import { describe, expect, it } from "vitest";
 import { cutExcerpt } from "./patch-lines";
 import {
   buildReviewContext,
   decideChipRemoval,
+  formatReviewThreadBody,
   describeCommentPlace,
   groupCommentsByPath,
   listCheckoutComments,
@@ -350,5 +355,32 @@ describe("groupCommentsByPath and listUnlistedComments", () => {
       ]),
     );
     expect(listUnlistedComments([a1, b, a2], ["a.ts"])).toEqual([b]);
+  });
+});
+
+describe("formatReviewThreadBody", () => {
+  const comment = (name: string, body: string) => ({
+    author: { name },
+    body,
+    createdAt: "2026-11-01T10:00:00Z",
+    url: "https://github.com/acme/shop/pull/87#discussion_r1",
+  });
+
+  it("writes each comment as its author's name and its text, in order", () => {
+    expect(
+      formatReviewThreadBody({
+        comments: [comment("marta-vos", "Round the total."), comment("octocat", "Done.")],
+      }),
+    ).toBe("marta-vos: Round the total.\n\noctocat: Done.");
+  });
+
+  it("cuts a long thread in the middle, keeping its first and last words", () => {
+    const body = formatReviewThreadBody({
+      comments: [comment("marta-vos", "x".repeat(5000)), comment("octocat", "The last word.")],
+    });
+    expect(body.length).toBe(MAX_REVIEW_COMMENT_BODY_LENGTH);
+    expect(body.startsWith("marta-vos: x")).toBe(true);
+    expect(body).toContain("\n…\n");
+    expect(body.endsWith("octocat: The last word.")).toBe(true);
   });
 });
