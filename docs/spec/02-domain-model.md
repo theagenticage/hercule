@@ -419,7 +419,7 @@ Fields:
 | `body` | the comment, 1 to 4,096 characters |
 | `origin` | optional; the outside review thread it quotes (below) |
 | `state` | `open`, `included`, `sent` or `dismissed` (below) |
-| `sentInputId` | set exactly when `state` is `sent`: the Queued Input that carried it |
+| `sentInputId`, `sentBy` | set exactly when `state` is `sent`: the Queued Input that carried it, and the Actor whose `session.input` sent it. `sentBy` stays the original sender when a later `input.update` makes another caller the row's actor |
 | `createdAt`, `createdBy`, `updatedAt` | `createdBy` is the Actor (`user` or `session:<id>`); the author |
 
 `anchor` is one of:
@@ -458,14 +458,14 @@ States and who moves them:
 - The body is edited by its author only. A session may edit, dismiss or delete its own comments. The user may delete any comment that is not `sent`. A `sent` comment is not edited, moved or deleted: it belongs to the message that carried it.
 - When the user removes the chip of a comment the user wrote, the comment is deleted.
 - **One active comment per outside thread.** At most one comment of a session in `open` or `included` has a given `(origin.entityId, origin.externalThreadId)`. A create that names a pair already active returns that comment unchanged. Moving a comment from `dismissed` to `open` fails `conflict` when another active comment of the session has its pair.
-- **Cancelling an input gives its comments back.** Every transition of a Queued Input row to `cancelled` reaches its comments in the same transaction, whatever the path: an explicit cancel, the Thread's exit, a permanent refusal by the runner, the boot sweep of stranded rows (`cancelStranded`), an archive, and the drop of rows a session can no longer resume (`dropUnresumableInputs`). The sessions domain declares the port `SessionInputObserver.inputsCancelled(inputs)`, called with each cancelled row's `id` and `actor`; the review comments domain answers it.
+- **Cancelling an input gives its comments back.** Every transition of a Queued Input row to `cancelled` reaches its comments in the same transaction, whatever the path: an explicit cancel, the Thread's exit, a permanent refusal by the runner, the boot sweep of stranded rows (`cancelStranded`), an archive, and the drop of rows a session can no longer resume (`dropUnresumableInputs`). The sessions domain declares the port `SessionInputObserver.inputsCancelled(inputIds)`, called with the cancelled rows' ids; the review comments domain answers it. Where a comment returns depends on its `sentBy`, the original sender, never on the row's current actor:
 
-  | The cancelled input's actor | Its `sent` comments go to |
+  | The comment's `sentBy` | It goes to |
   |---|---|
   | `user` | `included` |
   | `session:<id>` | `open` |
 
-  Each comment loses `sentInputId`. Comments are handled one by one, in order. When the session already has an active comment for the same `(origin.entityId, origin.externalThreadId)`, the returning comment goes to `dismissed` instead, so a cancel never breaks the rule above and the comment and the input's `context` stay readable.
+  Each comment loses `sentInputId` and `sentBy`. Comments are handled one by one, in order. When the session already has an active comment for the same `(origin.entityId, origin.externalThreadId)`, the returning comment goes to `dismissed` instead, so a cancel never breaks the rule above and the comment and the input's `context` stay readable.
 
 Retention: a Review Comment lives as long as its session, and an archived session keeps its comments. When an External Entity is pruned, `anchor.entityId` and `origin.entityId` keep the id with no record behind it; `path`, `excerpt`, `body` and `origin.url` stay readable. No diff, patch or outside review thread is stored with a comment.
 

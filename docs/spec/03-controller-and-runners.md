@@ -786,7 +786,7 @@ Only step 1 knows Git; the workspace's removal does not. Step 1 is where a later
 **Git that runs no repository code.** A repository's own config can make git run commands: `core.fsmonitor`, `filter.*.clean` and `filter.*.process` drivers (required filters run even under `git diff --no-index`), `diff.external`, `textconv`, `.git/info/attributes`, and `gpg.program` through `log.showSignature`. Flags that switch these off one by one do not stop them all. The changes are read for every Thread at every turn's end, so the runner reads them with an allow-list by construction, in the one read-only git helper of `apps/runner/src/workspaces/git.ts`:
 
 1. **Resolve first, with commands that read no content.** `rev-parse` (`HEAD`, `--git-dir`, `--git-common-dir`, the base ref), `merge-base` and `rev-list --count` run in the checkout with `--no-optional-locks -c core.fsmonitor=false` and the environment `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_TERMINAL_PROMPT=0`. They run no filter and no hook.
-   - **Confinement.** The resolved `gitDir` and `commonDir` must lie inside the runner's managed repositories (section 6.8) or inside the registered checkout. A `.git` file that points anywhere else is refused, and so is any path the runner cannot resolve. When confinement cannot be established, the read answers `failed` with a message that says why, and totals are `null`; git is never run against an unchecked directory.
+   - **Confinement.** The resolved `gitDir` and `commonDir` must belong to this checkout's registered Git storage (section 6.8): its own `.git` directory; for a worktree of managed storage, the runner's bare repository and this worktree's admin directory in it; for existing storage, the common Git directory the selected repository registered, and this worktree's admin directory in it, which may lie outside the visible worktree. Both are compared by real path with the expected storage before any of their metadata is trusted. A `.git` file that points anywhere else is refused, and so is any path the runner cannot resolve. The read fails closed: when confinement cannot be established, it answers `failed` with a message that says why, totals are `null`, and git is never run against an unchecked directory.
 2. **Read content through a shadow `GIT_DIR`.** Every command that reads file content or lists files (`diff`, `ls-files --others`, `log`) runs against a bare repository the runner owns, whose `objects/info/alternates` points at `<commonDir>/objects`, with this environment:
 
    | Variable | Value |
@@ -800,6 +800,7 @@ Only step 1 knows Git; the workspace's removal does not. Step 1 is where a later
    | `GIT_LITERAL_PATHSPECS` | `1` |
 
    The repository's config, its `info/attributes`, its hooks and the user's global config are never read, so no fsmonitor, filter, external diff, textconv or signing program the repository names can run.
+   - **An allow-listed environment, in both steps.** Each git child gets only the variables named here plus the few the process needs to run (`PATH`, `HOME`, `LANG`). Everything else the runner inherited is dropped, every other `GIT_*` variable included (`GIT_DIR`, `GIT_CONFIG_PARAMETERS`, `GIT_EXTERNAL_DIFF`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and the rest), so no inherited override reaches git.
 3. **Ignore rules stay.** Untracked files are listed with `--exclude-standard` and `-c core.excludesFile=<commonDir>/info/exclude` when that file exists, so the checkout's `.gitignore` files and `info/exclude` still apply. Both are glob patterns only and run nothing.
 4. **`git log` passes `--no-show-signature`.**
 5. **`checkout-edits.ts` is unchanged.** The Edit Watch keeps its own commands (`diff-index`, `ls-files`, `reflog`, `diff-tree`), which read no file content. It shares only the helper's flags and timeout.
@@ -807,8 +808,10 @@ Only step 1 knows Git; the workspace's removal does not. Step 1 is where a later
 **Paths.**
 
 - A requested path is refused when it is absolute or holds a `..` segment. Paths are always passed after `--`, as literal pathspecs.
-- An untracked file is opened only with `lstat` first and `O_NOFOLLOW`, and only when it is a regular file inside the checkout. A symbolic link is never followed: it is listed as a changed path and its patch is the link's target text, as git shows it. A FIFO, a socket and a device are listed and never opened, with `patch: null`. A file that cannot be checked this way is left out with its reason in the answer's message, never read.
-- Submodules are not entered: every content command passes `--ignore-submodules=all`, and a gitlink shows as one changed path whose patch is the commit change.
+- **Every content read stays inside the checkout, or fails closed.** Before the runner reads a path itself, it checks that the path's parent directories resolve inside the checkout root, and after opening it checks on the open descriptor that it is a regular file. A path that fails either check is not read. The exact mechanism (`lstat`, `O_NOFOLLOW`, `openat` from the root, `fstat`) is the implementer's choice.
+- A symbolic link is never followed: it is listed as a changed path and its patch is the link's target text, as git shows it.
+- A FIFO, a socket and a device are listed and never opened: `binary: true`, `patch: null`, `patchOmitted: "binary"`. `FileDiff` gains no other reason, and the answer carries no per-file skip message.
+- Submodules are not entered: the diff commands that accept it pass `--ignore-submodules=dirty`, so a gitlink whose recorded commit changed shows as one changed path whose patch is the commit change, and no submodule's working tree is read.
 
 **Caps.**
 
