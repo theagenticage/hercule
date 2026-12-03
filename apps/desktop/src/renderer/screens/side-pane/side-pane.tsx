@@ -24,13 +24,16 @@ import {
   keySidePaneTab,
   listSidePaneSurfaces,
   nameChangesCheckouts,
+  nameEntityTabs,
   type SidePaneSurface,
 } from "@hercule/client-core/side-pane-surfaces";
 import { pickWaitingComments } from "@hercule/client-core/thread-card";
+import type { EntityStatus, TaskLinkedEntity } from "@hercule/contract";
 import {
   resourcesQuery,
   reviewCommentsQuery,
   sessionQuery,
+  taskLinkedEntitiesQuery,
   workspacesQuery,
 } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
@@ -41,7 +44,7 @@ import { PlusIcon } from "../../icons/plus";
 import { useResizablePane } from "../desk/use-resizable-pane";
 import { SubagentsSurface } from "../subagents/subagents-surface";
 import { SurfaceChooser, findSurfaceForKey } from "./surface-chooser";
-import { SURFACE_ICONS } from "./surface-icons";
+import { renderTabIcon } from "./surface-icons";
 import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
 import "../thread/menus.css";
 import "./side-pane.css";
@@ -65,6 +68,18 @@ const ChangesSurface = lazy(() =>
   }),
 );
 
+/**
+ * The Entity surface, loaded the first time an Entity tab opens, so it is
+ * not in the first screen's chunk. Its Review mode loads the diff and its
+ * highlighter on its own, so Reference mode never loads them.
+ */
+const EntitySurface = lazy(() =>
+  import("../entity/entity-surface").then((module) => ({ default: module.EntitySurface })),
+);
+
+/** What a thread with no Task, or whose Task's links are not read yet, links. */
+const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
+
 /** Moves the focus to the tab `pane` shows. */
 const focusShownTab = (pane: HTMLElement): void => {
   pane.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
@@ -76,10 +91,13 @@ const focusShownTab = (pane: HTMLElement): void => {
  * or returns it to the split, and the shown tab's surface, or "Open a
  * surface" while it holds no tab. The "+" is left out while "Open a surface"
  * shows, because it would list the same entries. Both offer the open
- * thread's Changes, one per checkout of its workspace, when it has one. The dock pill of the header's right end,
+ * thread's Changes, one per checkout of its workspace, when it has one, and
+ * the entities its Thread Card promotes. An Entity tab reads as its entity's
+ * status icon and identifier. The dock pill of the header's right end,
  * which the split draws over the tab bar's right end, closes the pane.
- * `sessionId` is the open thread, whose subagents the Subagents surface
- * lists, and `openSubagentId` is the subagent whose page is open in the main
+ * `promoted` are the entities the thread's card promotes, which "Open a
+ * surface" and the "+" offer. `sessionId` is the open thread, whose subagents
+ * the Subagents surface lists, and `openSubagentId` is the subagent whose page is open in the main
  * pane, whose row the Subagents surface marks.
  *
  * The user resizes the pane by dragging its left edge, or with the arrow
@@ -101,28 +119,44 @@ export function SidePane({
   workKey,
   sessionId,
   openSubagentId,
+  promoted,
 }: {
   readonly workKey: string;
   readonly sessionId: string;
   readonly openSubagentId: string | undefined;
+  readonly promoted: readonly TaskLinkedEntity[];
 }): JSX.Element {
   const { controller } = useRouteContext({ from: "/_connected" });
-  const workspaceId = useSuspenseQuery({
+  const { workspaceId, taskId } = useSuspenseQuery({
     ...sessionQuery(controller.client, sessionId),
-    select: (session) => session.workspaceId,
+    select: (session) => ({ workspaceId: session.workspaceId, taskId: session.taskId }),
   }).data;
+  const visible = useWindowVisible();
   const workspaces = useSuspenseQuery(workspacesQuery(controller.client)).data;
   const resources = useSuspenseQuery(resourcesQuery(controller.client)).data;
   const workspace =
     workspaceId === null ? undefined : workspaces.find((each) => each.id === workspaceId);
-  const surfaces = listSidePaneSurfaces(workspace);
+  // Every entity the Task links can show in a tab; the promoted ones are offered as surfaces.
+  const linked =
+    useQuery({
+      ...taskLinkedEntitiesQuery(controller.client, taskId ?? ""),
+      enabled: taskId !== undefined,
+      subscribed: visible,
+    }).data ?? NO_ENTITIES;
+  const surfaces = listSidePaneSurfaces(workspace, promoted);
   // Only the comments that wait on the user, by checkout, so writing or sending one draws nothing.
   const waitingComments = useQuery({
     ...reviewCommentsQuery(controller.client, sessionId),
     select: pickWaitingComments,
-    subscribed: useWindowVisible(),
+    subscribed: visible,
   }).data;
   const checkoutNames = nameChangesCheckouts(workspace, resources);
+  const entityNames = nameEntityTabs(linked);
+  const entityStatuses = new Map(
+    linked.flatMap((entity): [string, EntityStatus][] =>
+      entity.status === undefined ? [] : [[entity.id, entity.status]],
+    ),
+  );
   const { layout, changeLayout } = useSidePaneLayout(workKey);
   const [storedWidth, storeWidth] = useSidePaneWidth();
   const paneRef = useRef<HTMLElement>(null);
@@ -205,14 +239,18 @@ export function SidePane({
             {layout.tabs.map((tab) => (
               <SurfaceTab
                 key={keySidePaneTab(tab)}
-                tab={tab}
-                name={nameSidePaneTab(tab, checkoutNames)}
+                name={nameSidePaneTab(tab, checkoutNames, entityNames)}
+                icon={renderTabIcon(tab, entityStatuses)}
                 waiting={
                   tab.kind === "changes"
                     ? (waitingComments ?? []).filter(
                         (comment) => comment.checkoutId === tab.checkoutId,
                       ).length
-                    : 0
+                    : tab.kind === "entity"
+                      ? (waitingComments ?? []).filter(
+                          (comment) => comment.entityId === tab.entityId,
+                        ).length
+                      : 0
                 }
                 selected={shown !== undefined && isSameSidePaneTab(tab, shown)}
                 panelId={panelId}
@@ -226,7 +264,13 @@ export function SidePane({
             ))}
           </div>
           {shown === undefined ? null : (
-            <SurfacePicker surfaces={surfaces} checkoutNames={checkoutNames} onPick={openTab} />
+            <SurfacePicker
+              surfaces={surfaces}
+              checkoutNames={checkoutNames}
+              entityNames={entityNames}
+              entityStatuses={entityStatuses}
+              onPick={openTab}
+            />
           )}
         </div>
         <button
@@ -248,6 +292,8 @@ export function SidePane({
           <SurfaceChooser
             surfaces={surfaces}
             checkoutNames={checkoutNames}
+            entityNames={entityNames}
+            entityStatuses={entityStatuses}
             onPick={openTabFromChooser}
           />
         </div>
@@ -255,7 +301,7 @@ export function SidePane({
         <div
           id={panelId}
           role="tabpanel"
-          aria-label={nameSidePaneTab(shown, checkoutNames)}
+          aria-label={nameSidePaneTab(shown, checkoutNames, entityNames)}
           className="side-pane-panel"
         >
           {shown.kind === "subagents" ? (
@@ -270,7 +316,16 @@ export function SidePane({
                 sessionId={sessionId}
               />
             </Suspense>
-          ) : null}
+          ) : (
+            <Suspense fallback={null}>
+              <EntitySurface
+                key={keySidePaneTab(shown)}
+                entityId={shown.entityId}
+                entity={linked.find((entity) => entity.id === shown.entityId)}
+                sessionId={sessionId}
+              />
+            </Suspense>
+          )}
         </div>
       )}
     </aside>
@@ -278,21 +333,21 @@ export function SidePane({
 }
 
 /**
- * Renders one tab: its icon and `name`, which show its surface, the amber
- * bubble of the `waiting` Review Comments on a Changes tab's diff, and its
- * close button.
+ * Renders one tab: its `icon` and `name`, which show its surface, the amber
+ * bubble of the `waiting` Review Comments on a Changes or an Entity tab's
+ * diff, and its close button.
  */
 function SurfaceTab({
-  tab,
   name,
+  icon,
   waiting,
   selected,
   panelId,
   onSelect,
   onClose,
 }: {
-  readonly tab: SidePaneTab;
   readonly name: string;
+  readonly icon: JSX.Element;
   readonly waiting: number;
   readonly selected: boolean;
   readonly panelId: string;
@@ -309,7 +364,7 @@ function SurfaceTab({
         title={name}
         onClick={onSelect}
       >
-        {SURFACE_ICONS[tab.kind]}
+        {icon}
         <span className="side-pane-tab-name">{name}</span>
         <CommentBubble count={waiting} />
       </button>
@@ -338,10 +393,14 @@ function SurfaceTab({
 function SurfacePicker({
   surfaces,
   checkoutNames,
+  entityNames,
+  entityStatuses,
   onPick,
 }: {
   readonly surfaces: readonly SidePaneSurface[];
   readonly checkoutNames: ReadonlyMap<string, string>;
+  readonly entityNames: ReadonlyMap<string, string>;
+  readonly entityStatuses: ReadonlyMap<string, EntityStatus>;
   readonly onPick: (tab: SidePaneTab) => void;
 }): JSX.Element {
   const menuId = useId();
@@ -386,8 +445,8 @@ function SurfacePicker({
               pick(each.tab);
             }}
           >
-            {SURFACE_ICONS[each.tab.kind]}
-            <span>{nameSidePaneTab(each.tab, checkoutNames)}</span>
+            {renderTabIcon(each.tab, entityStatuses)}
+            <span>{nameSidePaneTab(each.tab, checkoutNames, entityNames)}</span>
             {each.key === undefined ? null : <kbd>{each.key}</kbd>}
           </button>
         ))}

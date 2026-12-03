@@ -240,6 +240,54 @@ export interface FileReviewComments {
   readonly outdated: readonly ReviewComment[];
 }
 
+/** What places one item on a patch: the side its lines are on, the lines it quotes, and the hint. */
+export interface PatchQuote {
+  readonly side: ReviewCommentSide;
+  readonly excerpt: string;
+  readonly hint: PlacementHint;
+}
+
+/** Items of one file placed on its diff: those in the margin, by their last line, and the outdated ones. */
+export interface PlacedQuotes<Item> {
+  readonly placed: readonly {
+    readonly item: Item;
+    readonly startLine: number;
+    readonly endLine: number;
+  }[];
+  /** In their order given: their quote matches nowhere now, or they quote no lines. */
+  readonly outdated: readonly Item[];
+}
+
+/**
+ * Places each of `items`, the items of one file, on `patch`, the file's
+ * unified patch, at the lines `quoteOf` says it quotes
+ * (`placeReviewComment`); an item `quoteOf` gives no quote for is outdated.
+ * Each side of the patch is read once, however many items there are. The one
+ * engine that places Review Comments and outside review threads alike.
+ */
+export const placeFileQuotes = <Item>(
+  items: readonly Item[],
+  patch: string,
+  quoteOf: (item: Item) => PatchQuote | undefined,
+): PlacedQuotes<Item> => {
+  const placed: { item: Item; startLine: number; endLine: number }[] = [];
+  const outdated: Item[] = [];
+  const sides = new Map<ReviewCommentSide, readonly LineRun[]>();
+  for (const item of items) {
+    const quote = quoteOf(item);
+    if (quote === undefined) {
+      outdated.push(item);
+      continue;
+    }
+    const runs = sides.get(quote.side) ?? readRuns(patch, quote.side);
+    sides.set(quote.side, runs);
+    const place = placeOnRuns(runs, quote.excerpt, quote.hint);
+    if (place.kind === "outdated") outdated.push(item);
+    else placed.push({ item, startLine: place.startLine, endLine: place.endLine });
+  }
+  return { placed: placed.toSorted((a, b) => a.endLine - b.endLine), outdated };
+};
+
 /**
  * Places each of `comments`, the comments of one file, on `patch`, the
  * file's unified patch (`placeReviewComment`), with the comment's own first
@@ -250,16 +298,13 @@ export const placeFileComments = (
   comments: readonly ReviewComment[],
   patch: string,
 ): FileReviewComments => {
-  const placed: PlacedReviewComment[] = [];
-  const outdated: ReviewComment[] = [];
-  const sides = new Map<ReviewCommentSide, readonly LineRun[]>();
-  for (const comment of comments) {
-    const { side, excerpt, startLine, endLine } = comment.anchor;
-    const runs = sides.get(side) ?? readRuns(patch, side);
-    sides.set(side, runs);
-    const place = placeOnRuns(runs, excerpt, { line: startLine, span: endLine - startLine + 1 });
-    if (place.kind === "outdated") outdated.push(comment);
-    else placed.push({ comment, startLine: place.startLine, endLine: place.endLine });
-  }
-  return { placed: placed.toSorted((a, b) => a.endLine - b.endLine), outdated };
+  const { placed, outdated } = placeFileQuotes(comments, patch, ({ anchor }) => ({
+    side: anchor.side,
+    excerpt: anchor.excerpt,
+    hint: { line: anchor.startLine, span: anchor.endLine - anchor.startLine + 1 },
+  }));
+  return {
+    placed: placed.map(({ item, startLine, endLine }) => ({ comment: item, startLine, endLine })),
+    outdated,
+  };
 };

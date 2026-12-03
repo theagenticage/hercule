@@ -32,6 +32,7 @@ import { ChevronDownIcon } from "../../icons/chevron-down";
 import { ChevronRightIcon } from "../../icons/chevron-right";
 import { CrewIcon } from "../../icons/crew";
 import { DiffIcon } from "../../icons/diff";
+import { ExternalIcon } from "../../icons/external";
 import { LaptopIcon } from "../../icons/laptop";
 import { LinkIcon } from "../../icons/link";
 import { MoreIcon } from "../../icons/more";
@@ -93,16 +94,19 @@ function Unfold({
 
 /**
  * One line of the card: `press`, the element that takes its click, with
- * `unfold` beside it when the row unfolds rows of its own. `indent` steps it
- * in, for a row inside a fold.
+ * `unfold` beside it when the row unfolds rows of its own, and `out` over
+ * its end, a second target that shows while the pointer is on the row or it
+ * has the focus. `indent` steps it in, for a row inside a fold.
  */
 function Row({
   press,
   unfold,
+  out,
   indent,
 }: {
   readonly press: ReactNode;
   readonly unfold?: ReactNode;
+  readonly out?: ReactNode;
   readonly indent?: number | undefined;
 }): JSX.Element {
   const steps = indent ?? 0;
@@ -111,10 +115,12 @@ function Row({
       className="thread-card-row"
       data-indent={steps === 0 ? undefined : ""}
       data-unfolds={unfold === undefined ? undefined : ""}
+      data-out={out === undefined ? undefined : ""}
       style={steps === 0 ? undefined : { paddingLeft: steps * INDENT_STEP }}
     >
       {press}
       {unfold}
+      {out}
     </div>
   );
 }
@@ -174,8 +180,8 @@ function ChangesRow({
 
 /**
  * The row of a linked External Entity: its status icon, identifier and title.
- * It opens the entity at its source until the Entity surface can open it
- * beside the thread.
+ * It opens the entity's tab in the side pane, beside the thread; the link at
+ * its end, shown while the pointer is on the row, opens it at its source.
  */
 function EntityRow({
   row,
@@ -187,45 +193,49 @@ function EntityRow({
   readonly actions: CardActions;
 }): JSX.Element {
   const { entity } = row;
-  const content = (
-    <>
-      {entity.status === undefined ? (
-        <LinkIcon size={16} />
-      ) : (
-        <span className="thread-card-icon">
-          <EntityStatusIcon status={entity.status} size={14} />
-        </span>
-      )}
-      <Label>
-        <span className="thread-card-entity">
-          <span className="thread-card-dim">{entity.identifier}</span>
-          <span className="thread-card-entity-title">{entity.title}</span>
-        </span>
-      </Label>
-      <Signal row={row} />
-    </>
-  );
   return (
     <Row
       indent={indent}
       press={
+        <button
+          type="button"
+          className={PRESS}
+          title={describeCardRow(row)}
+          onClick={() => {
+            openTab(actions, { kind: "entity", entityId: entity.id });
+          }}
+        >
+          {entity.status === undefined ? (
+            <LinkIcon size={16} />
+          ) : (
+            <span className="thread-card-icon">
+              <EntityStatusIcon status={entity.status} size={14} />
+            </span>
+          )}
+          <Label>
+            <span className="thread-card-entity">
+              <span className="thread-card-dim">{entity.identifier}</span>
+              <span className="thread-card-entity-title">{entity.title}</span>
+            </span>
+          </Label>
+          <Signal row={row} />
+        </button>
+      }
+      out={
         // A plugin's url that is not a web address is never opened.
         isWebUrl(entity.url) ? (
           <a
-            className={PRESS}
+            className="thread-card-out"
             href={entity.url}
             target="_blank"
             rel="noreferrer"
-            title={describeCardRow(row)}
+            aria-label={`Open ${entity.identifier} at its source`}
+            title={`Open ${entity.identifier} at its source`}
             onClick={actions.onOpened}
           >
-            {content}
+            <ExternalIcon size={12} />
           </a>
-        ) : (
-          <span className={PRESS} title={describeCardRow(row)}>
-            {content}
-          </span>
-        )
+        ) : undefined
       }
     />
   );

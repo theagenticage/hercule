@@ -57,6 +57,9 @@ import type {
   Connection,
   ConversationMessage,
   DiffLayout,
+  EntityBlocks,
+  EntityChanges,
+  EntityReviewThreads,
   EventCountsByConnection,
   FileDiff,
   Harness,
@@ -315,6 +318,20 @@ export interface ThreadScreenRecords {
   readonly linkedEntities?: ReadonlyArray<TaskLinkedEntity>;
   /** The thread's Review Comments, oldest first. None when left out. */
   readonly reviewComments?: ReadonlyArray<ReviewComment>;
+  /** What the sources of the things the Task links answer, by entity id. None when left out. */
+  readonly entityReads?: ReadonlyMap<string, EntitySourceRecords>;
+}
+
+/**
+ * What a linked thing's source answers the Entity surface and the Changes
+ * overlay, which the specimen's fake controller answers: its blocks, its
+ * change's files (one page) and its review threads, or `rate-limited` for a
+ * source that asked Hercule to wait. A read left out is never answered.
+ */
+export interface EntitySourceRecords {
+  readonly blocks?: EntityBlocks | "rate-limited";
+  readonly changes?: EntityChanges;
+  readonly threads?: EntityReviewThreads;
 }
 
 /**
@@ -1639,12 +1656,47 @@ async function mountShellSpecimen(
           }
           return fetchWithInbox(url, init);
         };
+  // An Entity tab and the Changes overlay read what a linked thing's source shows.
+  const entityReads = screens.thread?.entityReads;
+  const fetchWithEntities: FetchLike =
+    entityReads === undefined
+      ? fetchWithChanges
+      : (url, init) => {
+          const read =
+            /\/api\/v1\/external-entities\/([^/]+)\/(blocks|changes|review-threads)$/.exec(
+              new URL(url).pathname,
+            );
+          const records = read === null ? undefined : entityReads.get(read[1]!);
+          const answer =
+            read === null || records === undefined
+              ? undefined
+              : read[2] === "blocks"
+                ? records.blocks
+                : read[2] === "changes"
+                  ? records.changes
+                  : records.threads;
+          if (answer === "rate-limited") {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  error: {
+                    code: "invalid_state",
+                    message: "Sentry asked to wait 40 seconds before it is read again.",
+                    details: { reason: "rate-limited" },
+                  },
+                }),
+                { status: 409, headers: { "content-type": "application/json" } },
+              ),
+            );
+          }
+          return answer === undefined ? fetchWithChanges(url, init) : answerJson(answer);
+        };
   const cleanupAnswers = screens.fleet?.cleanupAnswers;
   const cleanupSession =
     cleanupAnswers === undefined ? undefined : createCleanupSession(cleanupAnswers);
   const client = createClient({
     baseUrl: CONTROLLER_URL,
-    fetch: (url, init) => cleanupSession?.answer(url, init) ?? fetchWithChanges(url, init),
+    fetch: (url, init) => cleanupSession?.answer(url, init) ?? fetchWithEntities(url, init),
   });
   const queryClient = createQueryClient();
   seedQueryCache(queryClient, client, records, screens);

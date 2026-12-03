@@ -413,6 +413,11 @@ button.changes-scope:hover {
   cursor: auto;
   user-select: text;
 }
+/* A card brought into view in a file's diff stays clear of the file's
+   sticky 36px header (focus-card.ts). */
+.changes-file .changes-comment {
+  scroll-margin-top: 44px;
+}
 .changes-comment:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -550,4 +555,46 @@ button.changes-scope:hover {
   margin: 0 10px 8px;
   border: 1px solid var(--line-soft);
   border-radius: var(--r-md);
+}
+
+/* An outside review thread in the margin (review-thread-card.tsx): a card
+   like a comment's, headed by the source's mark and its first author, with
+   the entity it is of where a finding says "Finding". */
+.changes-thread-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-12);
+  font-weight: var(--w-bold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.changes-thread-author > .ic {
+  flex: none;
+  color: var(--muted);
+}
+.changes-thread-comment > b {
+  font-size: var(--t-12);
+}
+
+/* A file's open outside review threads (diff-file-card.tsx), counted from
+   the thread list alone: the bubble's shape, quiet, since they wait on
+   nobody until the user adds one to a message. */
+.changes-thread-count {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  color: var(--muted);
+  font-size: var(--t-12);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--w-medium);
+}
+
+/* Why an outside thread offers no "Add to message", in the action's place. */
+.changes-thread-why {
+  color: var(--faint);
+  font-size: var(--t-12);
 }

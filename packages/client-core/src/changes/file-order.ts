@@ -10,8 +10,9 @@ import type { ChangedFile } from "@hercule/contract";
  * diffs below it draw in this one order, so stepping with j and k follows
  * the list.
  */
-export const orderChangedFiles = (files: readonly ChangedFile[]): readonly ChangedFile[] =>
-  files.toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+export const orderChangedFiles = <File extends ChangedFile>(
+  files: readonly File[],
+): readonly File[] => files.toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
 /** The most changed lines a file may have and still start unfolded. */
 const MAX_UNFOLDED_LINES = 400;

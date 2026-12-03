@@ -12,9 +12,13 @@
  * each failure already waited up to 10 seconds on the runner and says why in
  * words.
  */
-import { queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { queryKeys, type HerculeClient } from "@hercule/client-core";
-import { buildChangesQuery, keyDiffScope } from "@hercule/client-core/changes";
+import {
+  buildChangesQuery,
+  decideNextChangesCursor,
+  keyDiffScope,
+} from "@hercule/client-core/changes";
 import type { DiffScope, FileDiff } from "@hercule/contract";
 
 /** The options both reads share: kept until the surface reads them again. */
@@ -167,3 +171,59 @@ export const isFileDiffBehind = (
   const revision = file.revision ?? null;
   return revision === null || (diff.revision ?? null) !== revision;
 };
+
+/**
+ * The options of a change review's reads from its source (a pull request's
+ * files and review threads): kept while a tab shows them, read again only on
+ * Refresh and on a push that names the entity (`useEntityReadsLive`), never
+ * on a timer, a focus or a reconnect. A failure says why at once: the source
+ * may have asked to wait, so trying again on its own would only add to it.
+ */
+const ENTITY_REVIEW_READ_OPTIONS = {
+  staleTime: Infinity,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+  retry: false,
+} as const;
+
+/**
+ * The prefix of every read of the change review of the entity `entityId`.
+ * Not under `queryKeys.externalEntity()`, so a push about any other entity
+ * never reads the source of this one again.
+ */
+export const entityReviewKey = (entityId: string) => ["entity-review", entityId] as const;
+
+/**
+ * Returns the query that reads the review threads of the entity `entityId`
+ * from its source (`externalEntity.readReviewThreads`). Its Review tab and
+ * the Changes surface of the checkout on its branch share it.
+ */
+export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string) =>
+  queryOptions({
+    queryKey: [...entityReviewKey(entityId), "threads"],
+    queryFn: ({ signal }) =>
+      client.externalEntity.readReviewThreads({ params: { id: entityId } }, { signal }),
+    ...ENTITY_REVIEW_READ_OPTIONS,
+  });
+
+/**
+ * Returns the query that reads the files of the change of the entity
+ * `entityId` from its source (`externalEntity.readChanges`), one page at a
+ * time: the first when the tab opens, the next when the user asks for more.
+ * A page whose `nextCursor` names a page already read ends the list
+ * (`decideNextChangesCursor`).
+ */
+export const entityChangesQuery = (client: HerculeClient, entityId: string) =>
+  infiniteQueryOptions({
+    queryKey: [...entityReviewKey(entityId), "changes"],
+    queryFn: ({ signal, pageParam }) =>
+      client.externalEntity.readChanges(
+        { params: { id: entityId }, query: pageParam === undefined ? {} : { cursor: pageParam } },
+        { signal },
+      ),
+    initialPageParam: undefined as string | undefined,
+    // A source that names a page already read would list the same files again and again.
+    getNextPageParam: (last, _pages, _lastCursor, cursors) =>
+      decideNextChangesCursor(last.nextCursor, cursors),
+    ...ENTITY_REVIEW_READ_OPTIONS,
+  });

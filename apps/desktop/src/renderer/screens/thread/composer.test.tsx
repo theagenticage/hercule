@@ -1634,6 +1634,47 @@ describe("the Review Comments in the composer", () => {
     });
   });
 
+  it("opens a pull request comment's tab from its chip on a thread with no workspace, and no checkout's", async () => {
+    const user = userEvent.setup();
+    const onPullRequest: ReviewComment = {
+      ...buildIncluded("01a23c00-0000-7000-8000-0000000000e3", 7),
+      anchor: {
+        kind: "entityDiff",
+        entityId: "01a06d02-7500-7000-8000-000000000002",
+        path: "src/fee.ts",
+        side: "new",
+        startLine: 7,
+        endLine: 7,
+        excerpt: "const fee = 2;",
+      },
+    };
+    const thread: ThreadRecords = {
+      ...IDLE,
+      session: { ...IDLE.session, workspaceId: null },
+      reviewComments: [OWN, onPullRequest],
+    };
+    await renderThreadPart(
+      ({ sessionId }) => (
+        <ThreadComposer
+          sessionId={sessionId}
+          shrunk={false}
+          onFocusChange={() => undefined}
+          scrollTranscriptToBottom={() => undefined}
+        />
+      ),
+      { thread, handlers: WITH_FIXTURE_ACCOUNT, inThreadSplit: true },
+    );
+
+    const chips = await screen.findByRole("group", { name: "Review comments in the next message" });
+    const chipOf = (place: string): HTMLButtonElement =>
+      within(chips).getByText(place).closest("button")!;
+    // A checkout's comment needs the thread's workspace; a pull request's needs none.
+    expect(chipOf("cart.ts:2").disabled).toBe(true);
+    expect(chipOf("fee.ts:7").disabled).toBe(false);
+    await user.click(chipOf("fee.ts:7"));
+    await screen.findByRole("tab", { name: "Entity" });
+  });
+
   it("sends nothing on a blank field with no comment included, and keeps no room for chips", async () => {
     await renderComposer(IDLE);
 

@@ -30,8 +30,8 @@ export interface SidePaneWorkspace {
 
 /**
  * The tabs "Open a surface" and the "+" menu offer for every thread, with
- * their keys. `listSidePaneSurfaces` puts a thread's Changes before them;
- * the promoted entities (P) join with the Entity surface.
+ * their keys. `listSidePaneSurfaces` puts a thread's Changes and the
+ * entities its Thread Card promotes before them.
  */
 export const SIDE_PANE_SURFACES: readonly {
   readonly tab: SidePaneTab;
@@ -49,13 +49,15 @@ const TAB_NAMES: Readonly<Record<SidePaneTab["kind"], string>> = {
 /**
  * Returns the name `tab` shows, such as "Subagents". A Changes tab adds its
  * checkout's name when `checkoutNames` holds one (`nameChangesCheckouts`),
- * as in "Changes · web". The Entity surface will name an entity's tab after
- * its identifier.
+ * as in "Changes · web". An Entity tab is its entity's identifier when
+ * `entityNames` holds it (`nameEntityTabs`), as in "#1291".
  */
 export const nameSidePaneTab = (
   tab: SidePaneTab,
   checkoutNames?: ReadonlyMap<string, string>,
+  entityNames?: ReadonlyMap<string, string>,
 ): string => {
+  if (tab.kind === "entity") return entityNames?.get(tab.entityId) ?? TAB_NAMES.entity;
   const checkoutName = tab.kind === "changes" ? checkoutNames?.get(tab.checkoutId) : undefined;
   return checkoutName === undefined
     ? TAB_NAMES[tab.kind]
