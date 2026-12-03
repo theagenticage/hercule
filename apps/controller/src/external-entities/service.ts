@@ -21,6 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import {
@@ -43,6 +44,8 @@ import {
   type EntityCard,
   type EntityCards,
   type EntityCardsQuery,
+  type TaskLinkedEntities,
+  type TaskLinkedEntity,
   type EntityLinkInput,
   type EntityProjectMatchInput,
   type EntityLinkResult,
@@ -85,7 +88,7 @@ import {
   type QualifiedEntityKindDeclaration,
 } from "@hercule/plugin-host";
 import { currentStamp, requireGrant, requireUserActor } from "../actor";
-import { nowIso, withTransaction } from "../db";
+import { nowIso, withReadSnapshot, withTransaction } from "../db";
 import {
   EntityLookups,
   listAskingKinds,
@@ -1101,6 +1104,62 @@ const make = Effect.gen(function* () {
           if (card !== undefined) cards.push(card);
         }
         return { cards };
+      }),
+
+    /**
+     * Returns the full work records the Task `taskId` links, for a thread's
+     * card: see `TaskLinkedEntities`. A merged Task's id reads the Task it
+     * was merged into, as `task.read` does. Fails with `NotFound` when there
+     * is no such live Task. Needs the grant `task.read` only, as `readCards`:
+     * it shows record data, never signals.
+     *
+     * Reads stored rows only, never a source, in one read snapshot: a merge
+     * that commits between finding the Task and reading its links cannot
+     * leave the reply empty. `lasting` and `hasChangeReview` come from the
+     * kinds of the active plugins, read before the snapshot, so both say
+     * nothing of a kind whose plugin is not active.
+     */
+    listForTask: (
+      taskId: string,
+    ): Effect.Effect<TaskLinkedEntities, Unauthenticated | Forbidden | NotFound | SqlError> =>
+      Effect.gen(function* () {
+        yield* requireGrant("task.read");
+        const environment = yield* readEnvironment;
+        const records = yield* withReadSnapshot(
+          sql,
+          Effect.gen(function* () {
+            const survivorId = yield* taskRows.resolveTaskId(taskId);
+            if (Option.isNone(yield* taskRows.readStage(survivorId)))
+              return yield* Effect.fail(createNotFoundError("no such task"));
+            return yield* entities.listTaskLinkedRecords(survivorId, environment.activePluginIds);
+          }),
+        );
+        const kinds = new Map(
+          (environment.activeEntityKinds ?? []).map((kind) => [kind.kind, kind] as const),
+        );
+        return {
+          items: records.map((record): TaskLinkedEntity => {
+            const kind = kinds.get(record.kind);
+            return {
+              ...Struct.pick(record, [
+                "id",
+                "ref",
+                "kind",
+                "noun",
+                "identifier",
+                "title",
+                "url",
+                "status",
+                "facts",
+                "pace",
+                "repository",
+                "access",
+              ]),
+              ...(kind?.lasting === undefined ? {} : { lasting: kind.lasting }),
+              hasChangeReview: kind?.changeReview === true,
+            };
+          }),
+        };
       }),
 
     /**

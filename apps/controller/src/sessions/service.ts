@@ -1509,10 +1509,16 @@ const make = Effect.gen(function* () {
    *
    * A visible change is announced on the `subagent` topic by its session's
    * id. Clearing the process's share of Token Usage is not announced,
-   * because the API does not show it. When a subagent that asked one of the
-   * session's open Requests gains a `description` or an `agentType`, the
-   * session is announced too: each such Request carries the subagent's
-   * name, so a client that reads only sessions shows the new name.
+   * because the API does not show it. The session is announced too, but only
+   * when its record changes:
+   *
+   * - a subagent starts, or leaves or re-enters `running`, which changes
+   *   `subagentCounts`. A subagent's activity alone never announces the
+   *   session, because that would redraw every client's thread on each step;
+   * - a subagent that asked one of the session's open Requests gains a
+   *   `description` or an `agentType`: each such Request carries the
+   *   subagent's name, so a client that reads only sessions shows the new
+   *   name.
    */
   const applySubagentEvent = (
     session: StoredSession,
@@ -1534,8 +1540,11 @@ const make = Effect.gen(function* () {
         yield* readSubagentEventFacts(sessionId, event, records),
       );
       let askerRenamed = false;
+      let countsChanged = false;
       for (const record of changed) {
         const before = records.get(record.id);
+        countsChanged ||=
+          before === undefined || (before.status === "running") !== (record.status === "running");
         askerRenamed ||=
           (before === undefined ||
             before.description !== record.description ||
@@ -1547,7 +1556,7 @@ const make = Effect.gen(function* () {
       if (changed.length > 0 && event._tag !== "session.started") {
         yield* announce({ _tag: "record", topic: "subagent", id: sessionId, kind: "updated" });
       }
-      if (askerRenamed) yield* announceSessionChange(session);
+      if (askerRenamed || countsChanged) yield* announceSessionChange(session);
       return records;
     });
 
@@ -1638,8 +1647,12 @@ const make = Effect.gen(function* () {
    * - For any other end, such as a lost runner or a stop, nothing is flushed,
    *   so only the text already written counts.
    */
-  const stopRunningSubagents = (sessionId: string, at: string): Effect.Effect<void, SqlError> =>
+  const stopRunningSubagents = (
+    session: Pick<StoredSession, "id" | "conversationId">,
+    at: string,
+  ): Effect.Effect<void, SqlError> =>
     Effect.gen(function* () {
+      const sessionId = session.id;
       const running = yield* subagents.listRunning(sessionId);
       for (const record of running) {
         const turnId = yield* readOpenTurnId(sql, sessionId, record.id);
@@ -1651,6 +1664,8 @@ const make = Effect.gen(function* () {
       }
       if (running.length > 0) {
         yield* announce({ _tag: "record", topic: "subagent", id: sessionId, kind: "updated" });
+        // The session's `subagentCounts` lost its running subagents.
+        yield* announceSessionChange(session);
       }
     });
 
@@ -1754,7 +1769,7 @@ const make = Effect.gen(function* () {
           WITHDRAW_REASON_SESSION_ENDED,
         );
         yield* stopRunningSubagents(
-          session.id,
+          session,
           Option.isSome(after) && after.value.exitedAt !== null
             ? after.value.exitedAt
             : yield* nowIso,

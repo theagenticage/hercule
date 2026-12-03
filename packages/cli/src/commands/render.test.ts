@@ -318,6 +318,24 @@ describe("hercule session read", () => {
 
     expect(lines).toEqual([`id      ${SESSION.slice(-8)}`, "status  idle"]);
   });
+
+  it("prints the subagents as one line, naming how many run only when some do", () => {
+    const render = (subagentCounts: { readonly total: number; readonly running: number }) =>
+      renderHuman(
+        { kind: "value", value: { id: SESSION, openRequests: [], subagentCounts } },
+        lookUpCommand("session", "read"),
+        CONTROLLER_URL,
+      );
+
+    expect(render({ total: 3, running: 1 })).toEqual([
+      `id         ${SESSION.slice(-8)}`,
+      "subagents  3 (1 running)",
+    ]);
+    expect(render({ total: 2, running: 0 })).toEqual([
+      `id         ${SESSION.slice(-8)}`,
+      "subagents  2",
+    ]);
+  });
 });
 
 describe("hercule session list", () => {
@@ -347,6 +365,53 @@ describe("hercule session list", () => {
       `${SESSION.slice(-8)}  busy      2             14         2900`,
       `${SESSION.slice(-8)}  starting  0             0`,
     ]);
+  });
+});
+
+describe("hercule entity linked", () => {
+  const ENTITY = "0199f0b7-0000-7000-8000-0000000000e1";
+
+  it("prints one row per linked thing, with its status label and whether it is a change to review", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          items: [
+            {
+              id: ENTITY,
+              ref: "github:pr:acme/webshop#87",
+              kind: "github/pull-request",
+              noun: "Pull request",
+              identifier: "#87",
+              title: "Add a refund button",
+              url: "https://github.com/acme/webshop/pull/87",
+              status: { shape: "fork", tone: "plain", label: "Open" },
+              facts: [],
+              pace: "fast",
+              access: "ok",
+              hasChangeReview: true,
+            },
+          ],
+        },
+      },
+      lookUpCommand("entity", "linked"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      "id        noun          identifier  status  access  review  title",
+      `${ENTITY.slice(-8)}  Pull request  #87         Open    ok      true    Add a refund button`,
+    ]);
+  });
+
+  it("says so when the Task links nothing that can be opened", () => {
+    expect(
+      renderHuman(
+        { kind: "value", value: { items: [] } },
+        lookUpCommand("entity", "linked"),
+        CONTROLLER_URL,
+      ),
+    ).toEqual(["no linked things"]);
   });
 });
 

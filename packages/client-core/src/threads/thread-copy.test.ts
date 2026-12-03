@@ -42,6 +42,7 @@ const SESSION: Session = {
   exitedAt: null,
   lastActivityAt: AT,
   unenforced: [],
+  subagentCounts: { total: 0, running: 0 },
   mcpServers: [],
 };
 

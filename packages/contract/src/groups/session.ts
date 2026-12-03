@@ -393,6 +393,17 @@ export const Session = Schema.Struct({
    * each subagent's `toolCalls`.
    */
   toolCalls: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /**
+   * How many subagents the session has, and how many of them are `running`.
+   * Counted from the subagent records every time the session is read, never
+   * stored. The session is announced when a subagent starts or settles, so a
+   * client that shows the counts needs no `subagent` subscription; a
+   * subagent's activity alone does not announce it.
+   */
+  subagentCounts: Schema.Struct({
+    total: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    running: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
   createdAt: Timestamp,
   startedAt: Schema.NullOr(Timestamp),
   /** The time of the last exit. Kept while the session is resumed, and overwritten when it exits again. */

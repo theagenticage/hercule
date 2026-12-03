@@ -300,6 +300,8 @@ describe("a repo, its main workspace and a thread's worktree, through the CLI", 
         additions: 1,
         deletions: 0,
         binary: false,
+        // Both modes and both blob ids: it moves with the file's content.
+        revision: expect.stringMatching(/^100644:[0-9a-f]{40}:100644:[0-9a-f]{40}$/) as string,
       },
       {
         path: "notes.txt",
@@ -308,6 +310,7 @@ describe("a repo, its main workspace and a thread's worktree, through the CLI", 
         additions: 1,
         deletions: 0,
         binary: false,
+        revision: expect.stringMatching(/^000000:0{40}:100644:[0-9a-f]{40}$/) as string,
       },
     ]);
 
@@ -315,6 +318,7 @@ describe("a repo, its main workspace and a thread's worktree, through the CLI", 
       await runLoggedInCli(["workspace", "diff", main.id, "--path", "README.md", "--json"]),
     );
     expect(diff.patch).toContain("+changed by the test");
+    expect(diff.revision).toBe(changes.files[0]!.revision);
     const printed = await runLoggedInCli(["workspace", "diff", main.id, "--path", "README.md"]);
     expect(printed.stdout).toContain("diff --git a/README.md b/README.md");
 

@@ -18,7 +18,7 @@
  *
  * The schema itself rejects unknown keys; `closedStruct` explains why.
  */
-import { PluginId } from "@hercule/plugin-host";
+import { PluginId, QualifiedContributionId } from "@hercule/plugin-host";
 import { Schema } from "effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -86,6 +86,11 @@ export const TimeOfDay = Schema.String.check(Schema.isPattern(/^([01]\d|2[0-3]):
 export const ThreadWorkspace = Schema.Literals(["primary", "ephemeral"]);
 
 export type ThreadWorkspace = Schema.Schema.Type<typeof ThreadWorkspace>;
+
+/** How a diff is drawn: old and new lines one under the other, or side by side. */
+export const DiffLayout = Schema.Literals(["stacked", "split"]);
+
+export type DiffLayout = Schema.Schema.Type<typeof DiffLayout>;
 
 /** How much a thread row in the sidebar shows. */
 export const ThreadRows = Schema.Literals(["meta", "plain"]);
@@ -242,6 +247,17 @@ export const SETTING_VALUES = {
     "github.defaultConnectionId": Schema.NullOr(Id),
     /** The density of a thread row in the sidebar: `meta` unless set otherwise. */
     "ui.threadRows": ThreadRows,
+    /**
+     * The entity kinds, by qualified id such as `github/issue`, that a
+     * thread's card never shows, promoted or under Linked. Unset means none.
+     */
+    "ui.threadCard.hiddenKinds": atMost(QualifiedContributionId, MAX_SETTING_LIST),
+    /** Hides the Linked group of a thread's card. Unset means `false`. */
+    "ui.threadCard.hideLinked": Schema.Boolean,
+    /** Starts the own-subagents row of a thread's card unfolded. Unset means `false`. */
+    "ui.threadCard.subagents": Schema.Boolean,
+    /** How a diff is drawn: `stacked` unless set otherwise. The diff's toolbar toggles it. */
+    "ui.diff.layout": DiffLayout,
     /**
      * The facet values the user pinned on the Inbox's rail, in the order
      * pinned: the value of the field `key` in `source`, optionally in one

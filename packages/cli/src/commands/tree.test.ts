@@ -396,6 +396,7 @@ describe("the placeholders a usage line shows", () => {
     "entity dismiss": "<id>...",
     "entity restore": "<id>...",
     "entity match-project": "<id>...",
+    "entity linked": "<task-id>",
     "secret set": "<owner-kind> <owner-id> <name>",
     "subscription create": "<target>",
     "permission request": "<grant>",

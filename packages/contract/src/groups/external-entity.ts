@@ -50,6 +50,7 @@ import {
   EntityPlace,
   EntityReason,
   EntityStatus,
+  MAX_CARD_CONTEXTS,
   MAX_GRAPH_EDGES,
 } from "./entity-context";
 import {
@@ -939,6 +940,45 @@ export const EntityCards = Schema.Struct({ cards: atMost(EntityCard, MAX_CONTEXT
 export type EntityCards = Schema.Schema.Type<typeof EntityCards>;
 
 /**
+ * One thing a Task links that a client can open beside a thread: a full work
+ * record, with the entity fields `read` and `readCards` give it, and two
+ * facts of its kind. `lasting` is the kind's, absent when the kind's plugin
+ * is not active. `hasChangeReview` is true exactly when the kind declares
+ * `changeReview` and its plugin is active, so a client opens a pull request
+ * with its files and review threads and an issue with its blocks, and never
+ * branches on a plugin or kind name.
+ */
+export const TaskLinkedEntity = Schema.Struct({
+  id: entityFields.id,
+  ref: entityFields.ref,
+  kind: entityFields.kind,
+  noun: entityFields.noun,
+  identifier: entityFields.identifier,
+  title: entityFields.title,
+  url: entityFields.url,
+  status: entityFields.status,
+  facts: entityFields.facts,
+  pace: entityFields.pace,
+  repository: entityFields.repository,
+  access: entityFields.access,
+  lasting: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 }))),
+  hasChangeReview: Schema.Boolean,
+});
+
+export type TaskLinkedEntity = Schema.Schema.Type<typeof TaskLinkedEntity>;
+
+/**
+ * What `listForTask` returns: the full work records the Task links, in link
+ * order (`linked_at`, then ref), at most `MAX_CARD_CONTEXTS`. A linked place,
+ * a partial record and a restricted thing are left out.
+ */
+export const TaskLinkedEntities = Schema.Struct({
+  items: atMost(TaskLinkedEntity, MAX_CARD_CONTEXTS),
+});
+
+export type TaskLinkedEntities = Schema.Schema.Type<typeof TaskLinkedEntities>;
+
+/**
  * One value of a facet, with how many things in the result hold it. `value`
  * is what a clause sends: the stored text, or the ref of a context record.
  * `label` is what the row shows: the record's title when the value is a
@@ -1737,6 +1777,16 @@ export const externalEntity = HttpApiGroup.make("externalEntity")
       payload: EntityCardsQuery,
       success: EntityCards,
       error: [Unauthenticated, Forbidden, Validation, Internal],
+    }),
+    /**
+     * Returns the full work records the Task links, for a thread's card: see
+     * `TaskLinkedEntities`. Reads stored rows only, never a source. Fails
+     * `NotFound` for an unknown Task.
+     */
+    HttpApiEndpoint.get("listForTask", "/tasks/:taskId/external-entities", {
+      params: { taskId: Id },
+      success: TaskLinkedEntities,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, Internal],
     }),
     HttpApiEndpoint.get("search", "/external-entities/search", {
       query: EntitySearchQuery,

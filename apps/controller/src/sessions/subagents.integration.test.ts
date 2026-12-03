@@ -289,7 +289,13 @@ describe("the one rule: the session reads only its own agent", () => {
         waitForSession(arranged, alone.id, (one) => one.status === "idle"),
         waitForSession(arranged, id, (one) => one.status === "idle"),
       ]);
-      expect(omitIdentity(helpedAfter)).toEqual(omitIdentity(aloneAfter));
+      // The one field that counts the subagents differs, as it must.
+      expect({ ...omitIdentity(helpedAfter), subagentCounts: undefined }).toEqual({
+        ...omitIdentity(aloneAfter),
+        subagentCounts: undefined,
+      });
+      expect(helpedAfter.subagentCounts).toEqual({ total: 1, running: 0 });
+      expect(aloneAfter.subagentCounts).toEqual({ total: 0, running: 0 });
       expect(helpedAfter.usage).toEqual({ inputTokens: 10, outputTokens: 2 });
     });
   });

@@ -255,6 +255,15 @@ export const ChangedFile = Schema.Struct({
   additions: LineCount,
   deletions: LineCount,
   binary: Schema.Boolean,
+  /**
+   * An opaque text that changes whenever the file's content or mode changes
+   * in this diff, and stays the same on a repeat read without edits; a
+   * client keys a per-file Viewed mark on it. Null when the runner left the
+   * file's content out (too large, a special file, or past the snapshot
+   * cap), because a change then cannot be seen. Optional so a runner that
+   * predates it still speaks version 21; absent reads as null.
+   */
+  revision: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isBetweenLength(1, 200)))),
 });
 
 export type ChangedFile = Schema.Schema.Type<typeof ChangedFile>;

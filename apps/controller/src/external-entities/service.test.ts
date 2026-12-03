@@ -85,6 +85,9 @@ const TICKET_KIND: EntityKindDeclaration = {
   face: { place: "team", fact: "size" },
   facts: [],
   reasons: {},
+  // Read by `listForTask`, which reports both for a kind whose plugin is active.
+  lasting: 1,
+  changeReview: true,
 };
 
 const PROJECT_KIND: EntityKindDeclaration = {
@@ -3025,5 +3028,233 @@ describe("readCards", () => {
         }),
       );
     expect(await count(24)).toBe(await count(4));
+  });
+});
+
+describe("listForTask", () => {
+  const MISSING_TASK = "0199f0b7-0000-7000-8000-00000000dead";
+
+  /** Creates a Task and links `refs` to it, each at its own `linked_at`, as `[ref, at]` pairs. */
+  const linkTask = (arranged: Arranged, links: ReadonlyArray<readonly [string, string]>) =>
+    Effect.gen(function* () {
+      const { sql, tasks } = arranged;
+      const task = yield* tasks.create({ title: "Ship the refund button", description: "" });
+      for (const [ref, linkedAt] of links) {
+        yield* withTransaction(
+          sql,
+          sql`INSERT INTO task_entity_links (task_id, ref, linked_at, linked_by)
+              VALUES (${uuidFromString(task.id)}, ${ref}, ${linkedAt}, 'user')`,
+        );
+      }
+      return task.id;
+    });
+
+  it("lists the full work records in link order, then by ref, and leaves out places, partial records and refs with no record", async () => {
+    const items = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, report, connectionId, reportPartial } = arranged;
+        yield* report(connectionId, [
+          buildObservation("1"),
+          buildObservation("2"),
+          buildObservation("3"),
+          {
+            kind: "project",
+            ref: projectRef("harbour"),
+            title: "Harbour",
+            fields: { key: "HARBOUR" },
+            concerns: [],
+            sourceUpdatedAt: "2026-03-01T00:00:00.000Z",
+          },
+        ]);
+        yield* reportPartial("4");
+        const taskId = yield* linkTask(arranged, [
+          [projectRef("harbour"), "2026-03-01T00:00:00.000Z"],
+          [ticketRef("3"), "2026-03-02T00:00:00.000Z"],
+          [ticketRef("4"), "2026-03-02T00:00:00.000Z"],
+          [ticketRef("2"), "2026-03-03T00:00:00.000Z"],
+          [ticketRef("1"), "2026-03-03T00:00:00.000Z"],
+          [ticketRef("unknown"), "2026-03-04T00:00:00.000Z"],
+        ]);
+        return (yield* service.listForTask(taskId)).items;
+      }),
+    );
+
+    expect(items.map((item) => item.ref)).toEqual([ticketRef("3"), ticketRef("1"), ticketRef("2")]);
+    expect(items[1]).toEqual({
+      id: expect.any(String) as string,
+      ref: ticketRef("1"),
+      kind: KIND,
+      noun: "Ticket",
+      identifier: "1",
+      title: "Ticket 1",
+      url: "https://tracker.example/1",
+      status: expect.objectContaining({ label: "Todo" }) as unknown,
+      facts: [],
+      pace: "fast",
+      access: "ok",
+      lasting: 1,
+      hasChangeReview: true,
+    });
+  });
+
+  it("keeps a record that lost access, and says so in its access", async () => {
+    const items = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, sql, report, connectionId } = arranged;
+        yield* report(connectionId, [buildObservation("1")]);
+        yield* withTransaction(
+          sql,
+          sql`UPDATE external_entity_observations SET access = 'inaccessible'`,
+        );
+        return (yield* service.listForTask(
+          yield* linkTask(arranged, [[ticketRef("1"), "2026-03-01T00:00:00.000Z"]]),
+        )).items;
+      }),
+    );
+
+    expect(items).toMatchObject([{ ref: ticketRef("1"), access: "inaccessible" }]);
+  });
+
+  it("lists at most 64, the first ones linked, and places never take a slot", async () => {
+    const items = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, report, connectionId } = arranged;
+        const keys = Array.from({ length: 70 }, (_, index) => String(index).padStart(2, "0"));
+        yield* report(
+          connectionId,
+          keys.map((key) => buildObservation(key)),
+        );
+        yield* report(connectionId, [
+          {
+            kind: "project",
+            ref: projectRef("harbour"),
+            title: "Harbour",
+            fields: { key: "HARBOUR" },
+            concerns: [],
+            sourceUpdatedAt: "2026-03-01T00:00:00.000Z",
+          },
+        ]);
+        const taskId = yield* linkTask(arranged, [
+          [projectRef("harbour"), "2026-02-01T00:00:00.000Z"],
+          ...keys.map((key) => [ticketRef(key), `2026-03-01T00:00:${key}.000Z`] as const),
+        ]);
+        return (yield* service.listForTask(taskId)).items;
+      }),
+    );
+
+    expect(items.map((item) => item.ref)).toEqual(
+      Array.from({ length: 64 }, (_, index) => ticketRef(String(index).padStart(2, "0"))),
+    );
+  });
+
+  it("says nothing of a kind whose plugin is not active: no lasting, and no change review", async () => {
+    const items = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, sql, report, connectionId } = arranged;
+        yield* report(connectionId, [buildObservation("1")]);
+        // A record whose kind no active plugin declares, as one of a plugin
+        // that was turned off keeps.
+        yield* withTransaction(sql, sql`UPDATE external_entities SET kind = 'gone/ticket'`);
+        return (yield* service.listForTask(
+          yield* linkTask(arranged, [[ticketRef("1"), "2026-03-01T00:00:00.000Z"]]),
+        )).items;
+      }),
+    );
+
+    expect(items).toHaveLength(1);
+    expect(items[0]!.kind).toBe("gone/ticket");
+    expect(items[0]!.hasChangeReview).toBe(false);
+    expect(items[0]).not.toHaveProperty("lasting");
+  });
+
+  it("reads the Task a merged id was merged into, and fails not_found for an unknown Task", async () => {
+    const result = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, sql, tasks, report, connectionId } = arranged;
+        yield* report(connectionId, [buildObservation("1")]);
+        const survivor = yield* linkTask(arranged, [[ticketRef("1"), "2026-03-01T00:00:00.000Z"]]);
+        const merged = (yield* tasks.create({ title: "A duplicate", description: "" })).id;
+        yield* withTransaction(
+          sql,
+          sql`UPDATE tasks SET merged_into_id = ${uuidFromString(survivor)}
+              WHERE id = ${uuidFromString(merged)}`,
+        );
+        return {
+          viaMerged: (yield* service.listForTask(merged)).items.map((item) => item.ref),
+          missing: yield* Effect.flip(service.listForTask(MISSING_TASK)),
+        };
+      }),
+    );
+
+    expect(result.viaMerged).toEqual([ticketRef("1")]);
+    expect(result.missing).toMatchObject({ error: { code: "not_found" } });
+  });
+
+  it("needs only task.read, so a session may call it, and refuses without it naming the grant", async () => {
+    const result = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, report, connectionId } = arranged;
+        yield* report(connectionId, [buildObservation("1")]);
+        const taskId = yield* linkTask(arranged, [[ticketRef("1"), "2026-03-01T00:00:00.000Z"]]);
+        const only = (grants: ReadonlyArray<string>) =>
+          Effect.provideService(service.listForTask(taskId), CurrentActor, {
+            ...A_SESSION,
+            grants,
+          } as unknown as Actor);
+        return { allowed: yield* only(["task.read"]), refused: yield* Effect.flip(only([])) };
+      }),
+    );
+
+    expect(result.allowed.items).toHaveLength(1);
+    expect(result.refused).toMatchObject({
+      error: { code: "forbidden", details: { grant: "task.read" } },
+    });
+  });
+
+  it("reads the Task, its links and their observations in one read snapshot, the links through their primary key and each record by its ref", async () => {
+    const { plan, order } = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, sql, report, connectionId } = arranged;
+        yield* report(connectionId, [buildObservation("1")]);
+        const taskId = yield* linkTask(arranged, [[ticketRef("1"), "2026-03-01T00:00:00.000Z"]]);
+        const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+        yield* service.listForTask(taskId).pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) =>
+            Effect.sync(() => {
+              statements.push(statement.compile());
+              return statement;
+            }),
+          ),
+        );
+        const [text, params] = statements.find(([text]) => text.includes("task_entity_links l"))!;
+        const steps = yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${text}`,
+          params,
+        );
+        return {
+          plan: steps.map((step) => step.detail),
+          order: statements.map(([text]) =>
+            text === "BEGIN" || text === "COMMIT"
+              ? text
+              : text.includes("merged_into_id")
+                ? "task"
+                : text.includes("task_entity_links l")
+                  ? "links"
+                  : text.includes("external_entity_observations")
+                    ? "observations"
+                    : "other",
+          ),
+        };
+      }),
+    );
+
+    expect(plan.some((step) => /^SEARCH l USING .*\(task_id=\?\)$/.test(step))).toBe(true);
+    expect(plan.some((step) => /^SEARCH e USING .*\(ref=\?\)$/.test(step))).toBe(true);
+    expect(plan.some((step) => step.startsWith("SCAN"))).toBe(false);
+    // A merge committing between the Task and its links cannot be seen.
+    const begin = order.indexOf("BEGIN");
+    expect(begin).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("task")).toBeGreaterThan(begin);
+    expect(order.indexOf("observations")).toBeLessThan(order.indexOf("COMMIT"));
   });
 });

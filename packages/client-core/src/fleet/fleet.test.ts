@@ -98,6 +98,7 @@ const buildSession = (runnerId: string, status: SessionStatus, kind: SessionKind
     exitedAt: null,
     lastActivityAt: "2026-11-02T09:00:00.000Z",
     unenforced: [],
+    subagentCounts: { total: 0, running: 0 },
     mcpServers: [],
   } satisfies Session;
 };

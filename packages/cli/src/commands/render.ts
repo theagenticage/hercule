@@ -68,6 +68,7 @@ import {
   type WikiPageWithRevisions,
   type Notification,
   type EntityBlocks,
+  type TaskLinkedEntities,
   type NotificationAction,
   type OpenRequest,
   type OperationId,
@@ -616,18 +617,36 @@ const summarizeOpenRequest = (request: SessionRequest): Record<string, unknown> 
  * by JSON objects. `session read` prints all three in full. The tool calls
  * sit beside the tokens, as they do in a row of `session subagent list`.
  */
+/**
+ * Describes a session's subagents in one cell, such as `3 (1 running)`, or
+ * `0`. A value that holds no counts prints no cell.
+ */
+const describeSubagentCounts = (
+  counts: Session["subagentCounts"] | undefined,
+): { readonly subagents?: string } =>
+  counts === undefined
+    ? {}
+    : {
+        subagents:
+          counts.running === 0
+            ? String(counts.total)
+            : `${String(counts.total)} (${String(counts.running)} running)`,
+      };
+
 const summarizeSession = ({
   openRequests,
   usage,
   usageReport,
   toolCalls,
   done,
+  subagentCounts,
   ...fields
 }: Session): Record<string, unknown> => ({
   ...fields,
   ...(done === undefined ? {} : { done: done.at }),
   openRequests: openRequests.length,
   toolCalls,
+  ...describeSubagentCounts(subagentCounts),
   tokens:
     usageReport !== undefined
       ? describeTokenUsage(usageReport)
@@ -646,9 +665,9 @@ const summarizeSession = ({
  * would otherwise be shortened to a tail.
  */
 const renderSession = (session: Session): ReadonlyArray<string> => {
-  const { openRequests, ...fields } = session;
+  const { openRequests, subagentCounts, ...fields } = session;
   return [
-    ...renderKeyValues(fields),
+    ...renderKeyValues({ ...fields, ...describeSubagentCounts(subagentCounts) }),
     ...(openRequests.length === 0
       ? []
       : [
@@ -1674,6 +1693,24 @@ const VALUE_RENDERERS: Partial<
   "notification.act": (value) =>
     renderNotificationDecided(value as Notification & { readonly resolution: Resolution }),
   "signal.read": (value) => renderSignal(value as Signal),
+  // The record's status by its label, and whether it is a change to review;
+  // the facts, repository and URL are left to `entity read` and `--json`.
+  "externalEntity.listForTask": (value) => {
+    const { items } = value as TaskLinkedEntities;
+    return items.length === 0
+      ? ["no linked things"]
+      : renderTable(
+          items.map((item) => ({
+            id: item.id,
+            noun: item.noun,
+            identifier: item.identifier,
+            status: item.status?.label,
+            access: item.access,
+            review: item.hasChangeReview,
+            title: item.title,
+          })),
+        );
+  },
   "externalEntity.readBlocks": (value) => {
     const { blocks } = value as EntityBlocks;
     return blocks.length === 0 ? ["no blocks"] : formatBlocksAsText(blocks).split("\n");

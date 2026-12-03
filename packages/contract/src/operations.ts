@@ -349,6 +349,13 @@ const TABLE = {
     method: "POST",
     path: "/api/v1/external-entities/cards",
   },
+  // Stored record data only, as `readCards`: no signal text, so `task.read`
+  // is the whole grant.
+  "externalEntity.listForTask": {
+    requires: "task.read",
+    method: "GET",
+    path: "/api/v1/tasks/:taskId/external-entities",
+  },
   "externalEntity.search": {
     requires: "task.read",
     method: "GET",

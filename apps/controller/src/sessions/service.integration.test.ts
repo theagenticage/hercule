@@ -3839,6 +3839,115 @@ describe("the card of a Task", () => {
   });
 });
 
+describe("the subagent counts of a session", () => {
+  /**
+   * Reports each of `events` in a transaction of its own, as ingest does,
+   * after a busy session is arranged, and returns, for each, whether its
+   * commit announced the session at the full pace, and the session's counts
+   * after the last. A tool call's `countsOnly` announcement, at the slow
+   * pace, does not count: it is how the session's own `toolCalls` moves.
+   */
+  const announcedPerEvent = (events: ReadonlyArray<object>) =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const sessions = yield* SessionService;
+        const runnerId = mintId();
+        const { sessionId } = yield* insertRunningSession(runnerId, "busy", 0);
+        const published: Array<Change> = [];
+        const announced: Array<boolean> = [];
+        for (const [index, event] of events.entries()) {
+          published.length = 0;
+          const harnessEvent = {
+            eventId: crypto.randomUUID(),
+            sessionId,
+            at,
+            ...event,
+          } as HarnessEvent;
+          const folded = yield* sessions.foldReport(runnerId, index + 1, harnessEvent);
+          yield* withTransaction(sql, sessions.applyReport(runnerId, harnessEvent, folded!)).pipe(
+            Effect.provide(
+              Layer.succeed(AfterCommit, {
+                publish: (changes: ReadonlyArray<Change>) =>
+                  Effect.sync(() => {
+                    published.push(...changes);
+                  }),
+              }),
+            ),
+          );
+          announced.push(
+            published.some(
+              (change) =>
+                change._tag === "record" &&
+                change.topic === "session" &&
+                change.id === sessionId &&
+                change.countsOnly !== true,
+            ),
+          );
+        }
+        const stored = yield* (yield* sessionRepository).read(sessionId);
+        return { announced, counts: Option.getOrThrow(stored).subagentCounts };
+      }),
+    );
+
+  const ownTurn = { _tag: "turn.started", turnId: "t1" };
+  const started = { _tag: "subagent.started", subagentId: "s1", agentType: "Explore" };
+  const subagentTurn = (turnId: string) => ({ _tag: "turn.started", subagentId: "s1", turnId });
+  const activity = (itemId: string) => ({
+    _tag: "item.started",
+    subagentId: "s1",
+    turnId: "s1-t1",
+    itemId,
+    kind: "command_execution",
+    detail: { command: "ls" },
+  });
+  const ended = {
+    _tag: "turn.completed",
+    subagentId: "s1",
+    turnId: "s1-t1",
+    state: "completed",
+  };
+
+  it("announces the session when a subagent starts and when it leaves running, and never for its activity", async () => {
+    const { announced, counts } = await announcedPerEvent([
+      ownTurn,
+      started,
+      subagentTurn("s1-t1"),
+      activity("i1"),
+      activity("i2"),
+      ended,
+    ]);
+
+    expect(announced.slice(1)).toEqual([true, false, false, false, true]);
+    expect(counts).toEqual({ total: 1, running: 0 });
+  });
+
+  it("announces the session when a settled subagent is given more work and runs again", async () => {
+    const { announced, counts } = await announcedPerEvent([
+      ownTurn,
+      started,
+      subagentTurn("s1-t1"),
+      ended,
+      subagentTurn("s1-t2"),
+    ]);
+
+    expect(announced.at(-1)).toBe(true);
+    expect(counts).toEqual({ total: 1, running: 1 });
+  });
+
+  it("stops the running subagents when the session ends, and its counts show none running", async () => {
+    const { announced, counts } = await announcedPerEvent([
+      ownTurn,
+      started,
+      subagentTurn("s1-t1"),
+      { _tag: "session.exited", reason: "stopped" },
+    ]);
+
+    expect(announced.at(-1)).toBe(true);
+    expect(counts).toEqual({ total: 1, running: 0 });
+  });
+});
+
 describe("SessionService.moveToTask", () => {
   /** A Thread on a Task, in an ephemeral workspace whose `task_workspaces` row names that Task. */
   const arrangeThread = Effect.gen(function* () {

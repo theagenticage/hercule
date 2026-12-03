@@ -369,6 +369,7 @@ const externalEntityRoutes = HttpApiBuilder.group(api, "externalEntity", (handle
       )
       .handle("matchProject", ({ payload }) => withApiErrors(entities.matchProject(payload)))
       .handle("readCards", ({ payload }) => withApiErrors(entities.readCards(payload)))
+      .handle("listForTask", ({ params }) => withApiErrors(entities.listForTask(params.taskId)))
       .handle("search", ({ query }) => withApiErrors(entities.search(query)))
       .handle("listSuggestions", ({ query }) => withApiErrors(entities.listSuggestions(query)))
       .handle("read", ({ params }) => withApiErrors(entities.read(params.id)))

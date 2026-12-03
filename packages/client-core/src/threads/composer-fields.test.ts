@@ -956,6 +956,7 @@ const buildThread = (id: string, title: string): Session => ({
   exitedAt: null,
   lastActivityAt: at,
   unenforced: [],
+  subagentCounts: { total: 0, running: 0 },
   mcpServers: [],
 });
 

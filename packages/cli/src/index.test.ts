@@ -1307,6 +1307,7 @@ describe("hercule session spawn --agent", () => {
     resumable: false,
     resumeHeld: false,
     toolCalls: 0,
+    subagentCounts: { total: 0, running: 0 },
     permissionProfileId: AGENT.permissionProfileId,
     agentId: AGENT.id,
     conversationId: null,
