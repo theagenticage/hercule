@@ -425,6 +425,7 @@ export const MenuCommand = Schema.Literals([
   "showOrchestrationFace",
   "toggleSidebar",
   "toggleSidePaneMaximized",
+  "toggleChanges",
 ]);
 export type MenuCommand = typeof MenuCommand.Type;
 

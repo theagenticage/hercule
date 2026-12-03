@@ -13,7 +13,7 @@
  * - **Controller reads.** The Work board's and the Inbox's speed tests, in their
  *   counts mode (apps/controller/src/db/speed-counts.testing.ts): the
  *   statements and the reply bytes of each read.
- * - **Screens.** The Inbox, Work and Settings > MCP servers, booted on a fake controller in one
+ * - **Screens.** The Inbox, Work, Settings > MCP servers and a thread's Changes tab, booted on a fake controller in one
  *   Chromium and driven step by step (scripts/perf-counts-screens.ts): the
  *   requests, elements restyled, React renders and elements of each step, and
  *   what stays pending while idle.
@@ -193,9 +193,13 @@ async function measureScreenCounts(): Promise<{ counts: Record<string, number>; 
         .slice(0, 5)
         .map(([name, count]) => `${name} ${String(count)}`)
         .join(", ");
+      const longestTask =
+        measured.longestTaskMs === undefined
+          ? ""
+          : ` Longest main-thread task: ${String(measured.longestTaskMs)} ms (budget 50 ms).`;
       notes.push(
         `- **${screen}, ${step}**: ${measured.requestList.length === 0 ? "no request" : measured.requestList.join(", ")}. ` +
-          `Rendered most: ${renders === "" ? "nothing" : renders}.`,
+          `Rendered most: ${renders === "" ? "nothing" : renders}.${longestTask}`,
       );
     }
     for (const [metric, value] of Object.entries(idle)) counts[`idle/${screen}/${metric}`] = value;

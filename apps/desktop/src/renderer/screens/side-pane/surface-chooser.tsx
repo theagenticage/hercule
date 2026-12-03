@@ -4,38 +4,48 @@
  * with the same keys.
  */
 import { useEffect, useId, type JSX } from "react";
-import { SIDE_PANE_SURFACES, nameSidePaneTab, type SidePaneTab } from "@hercule/client-core";
+import { nameSidePaneTab, type SidePaneTab } from "@hercule/client-core";
+import { keySidePaneTab, type SidePaneSurface } from "@hercule/client-core/side-pane-surfaces";
 import { isTextField } from "../../app/text-field";
 import { SURFACE_ICONS } from "./surface-icons";
 
 /**
- * Returns the tab whose key `event` presses, or undefined when it presses
- * none: a bare key, not held with ⌘, ⌃ or ⌥, which keep the meaning the
- * system and the menu give them, and not typed into a text field. The field
- * is judged by `composedPath()[0]`, so a field in a shadow root counts.
+ * Returns the tab of `surfaces` whose key `event` presses, or undefined when
+ * it presses none: a bare key, not held with ⌘, ⌃ or ⌥, which keep the
+ * meaning the system and the menu give them, and not typed into a text
+ * field. The field is judged by `composedPath()[0]`, so a field in a shadow
+ * root counts.
  */
-export const findSurfaceForKey = (event: KeyboardEvent): SidePaneTab | undefined => {
+export const findSurfaceForKey = (
+  event: KeyboardEvent,
+  surfaces: readonly SidePaneSurface[],
+): SidePaneTab | undefined => {
   if (event.metaKey || event.ctrlKey || event.altKey) return undefined;
   if (isTextField(event.composedPath()[0] ?? null)) return undefined;
-  return SIDE_PANE_SURFACES.find((each) => each.key === event.key.toUpperCase())?.tab;
+  return surfaces.find((each) => each.key === event.key.toUpperCase())?.tab;
 };
 
 /**
- * Renders "Open a surface": a plain centered list of the surfaces, each its
+ * Renders "Open a surface": a plain centered list of `surfaces`, each its
  * icon, its name and its key, at most 320px wide. A press of a row, or of its
  * key anywhere in the window while the list shows, calls `onPick` with the
- * row's tab.
+ * row's tab. `checkoutNames` names a Changes row's checkout when the work
+ * spans several (`nameChangesCheckouts`).
  */
 export function SurfaceChooser({
+  surfaces,
+  checkoutNames,
   onPick,
 }: {
+  readonly surfaces: readonly SidePaneSurface[];
+  readonly checkoutNames: ReadonlyMap<string, string>;
   readonly onPick: (tab: SidePaneTab) => void;
 }): JSX.Element {
   const headingId = useId();
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented) return;
-      const tab = findSurfaceForKey(event);
+      const tab = findSurfaceForKey(event, surfaces);
       if (tab === undefined) return;
       event.preventDefault();
       onPick(tab);
@@ -44,13 +54,13 @@ export function SurfaceChooser({
     return () => {
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onPick]);
+  }, [onPick, surfaces]);
   return (
     <section aria-labelledby={headingId} className="side-pane-chooser">
       <h3 id={headingId}>Open a surface</h3>
-      {SIDE_PANE_SURFACES.map((each) => (
+      {surfaces.map((each) => (
         <button
-          key={each.key}
+          key={keySidePaneTab(each.tab)}
           type="button"
           aria-keyshortcuts={each.key}
           onClick={() => {
@@ -58,8 +68,8 @@ export function SurfaceChooser({
           }}
         >
           {SURFACE_ICONS[each.tab.kind]}
-          <span>{nameSidePaneTab(each.tab)}</span>
-          <kbd>{each.key}</kbd>
+          <span>{nameSidePaneTab(each.tab, checkoutNames)}</span>
+          {each.key === undefined ? null : <kbd>{each.key}</kbd>}
         </button>
       ))}
     </section>

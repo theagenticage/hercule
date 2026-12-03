@@ -56,7 +56,9 @@ import type {
   Assistant,
   Connection,
   ConversationMessage,
+  DiffLayout,
   EventCountsByConnection,
+  FileDiff,
   Harness,
   InboxGroupQuery,
   InboxQuery,
@@ -83,6 +85,7 @@ import type {
   Task,
   TranscriptRow,
   Workspace,
+  WorkspaceChanges,
 } from "@hercule/contract";
 import { CORE_SAVED_QUERY_IDS } from "@hercule/contract";
 import {
@@ -298,6 +301,22 @@ export interface ThreadScreenRecords {
   readonly syncing?: boolean;
   /** The thread's subagents, oldest first. None when left out, as the Bureau book draws it. */
   readonly subagents?: ReadonlyArray<Subagent>;
+  /** What the Changes tab of the thread's workspace reads. None when left out. */
+  readonly changes?: ThreadChangesRecords;
+}
+
+/**
+ * What a Changes tab reads of one checkout, which the specimen's fake
+ * controller answers: its default scope's file list and each file's diff.
+ * The diff layout is saved in the user's settings.
+ */
+export interface ThreadChangesRecords {
+  readonly workspaceId: string;
+  readonly checkoutId: string;
+  readonly changes: WorkspaceChanges;
+  readonly diffs: ReadonlyArray<FileDiff>;
+  /** The saved `ui.diff.layout`; unset, which draws stacked, when left out. */
+  readonly layout?: DiffLayout;
 }
 
 /** What the draft screen reads of a Draft Thread in a project that joins no workspace. */
@@ -927,6 +946,13 @@ const seedQueryCache = (
     for (const sender of opened.senders ?? []) {
       queryClient.setQueryData(senderSessionQuery(client, sender.id).queryKey, sender.session);
     }
+    const layout = thread?.changes?.layout;
+    if (layout !== undefined) {
+      queryClient.setQueryData(settingsQuery(client).queryKey, {
+        controller: {},
+        user: { "ui.diff.layout": layout },
+      });
+    }
   }
 };
 
@@ -1541,12 +1567,29 @@ async function mountShellSpecimen(
             ? answerJson(detail)
             : fetchRecords(url, init);
         };
+  // A Changes tab reads its checkout's list each time it opens, and each file's diff, from the
+  // fake controller.
+  const changes = screens.thread?.changes;
+  const fetchWithChanges: FetchLike =
+    changes === undefined
+      ? fetchWithInbox
+      : (url, init) => {
+          const address = new URL(url);
+          const base = `/api/v1/workspaces/${changes.workspaceId}`;
+          if (address.pathname === `${base}/changes`) return answerJson(changes.changes);
+          if (address.pathname === `${base}/file-diff`) {
+            const path = address.searchParams.get("path");
+            const diff = changes.diffs.find((each) => each.path === path);
+            if (diff !== undefined) return answerJson(diff);
+          }
+          return fetchWithInbox(url, init);
+        };
   const cleanupAnswers = screens.fleet?.cleanupAnswers;
   const cleanupSession =
     cleanupAnswers === undefined ? undefined : createCleanupSession(cleanupAnswers);
   const client = createClient({
     baseUrl: CONTROLLER_URL,
-    fetch: (url, init) => cleanupSession?.answer(url, init) ?? fetchWithInbox(url, init),
+    fetch: (url, init) => cleanupSession?.answer(url, init) ?? fetchWithChanges(url, init),
   });
   const queryClient = createQueryClient();
   seedQueryCache(queryClient, client, records, screens);

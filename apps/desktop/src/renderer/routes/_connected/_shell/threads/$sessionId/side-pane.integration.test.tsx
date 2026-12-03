@@ -202,6 +202,9 @@ describe("the thread's side pane", () => {
     const pane = await findPane();
     const chooser = within(pane).getByRole("region", { name: "Open a surface" });
     expect(within(pane).queryAllByRole("tab")).toEqual([]);
+    // The "+" would list what the chooser lists, so it is left out while the chooser shows.
+    expect(within(pane).queryByRole("button", { name: "Open a surface" })).toBeNull();
+    expect(within(chooser).getByRole("button", { name: "Changes C" })).toBeTruthy();
     const row = within(chooser).getByRole("button", { name: "Subagents S" });
     expect(row.getAttribute("aria-keyshortcuts")).toBe("S");
 
@@ -230,21 +233,26 @@ describe("the thread's side pane", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Side pane" }));
   });
 
-  it("opens Subagents from the + menu's key, but not with a modifier held", async () => {
+  it("opens Changes from the + menu's key, but not with a modifier held", async () => {
     await openApp(`/threads/${SESSION_ID}`);
     await screen.findByRole("textbox");
-    await userEvent.click(screen.getByRole("button", { name: "Side pane" }));
+    openPane();
     const pane = await findPane();
     // The "+" menu is a closed popover, which the keys reach once the user opens it.
     const menu = pane.querySelector<HTMLElement>('[role="menu"][aria-label="Open a surface"]')!;
+    expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(
+      ["ChangesC", "SubagentsS"],
+    );
 
-    fireEvent.keyDown(menu, { key: "s", ctrlKey: true });
-    fireEvent.keyDown(menu, { key: "s", metaKey: true });
-    fireEvent.keyDown(menu, { key: "s", altKey: true });
-    expect(within(pane).queryAllByRole("tab")).toEqual([]);
-
-    fireEvent.keyDown(menu, { key: "s" });
+    fireEvent.keyDown(menu, { key: "c", ctrlKey: true });
+    fireEvent.keyDown(menu, { key: "c", metaKey: true });
+    fireEvent.keyDown(menu, { key: "c", altKey: true });
     expect(within(pane).getByRole("tab", { name: "Subagents" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+
+    fireEvent.keyDown(menu, { key: "c" });
+    expect(within(pane).getByRole("tab", { name: "Changes" }).getAttribute("aria-selected")).toBe(
       "true",
     );
   });

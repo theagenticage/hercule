@@ -6,6 +6,7 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./changes": "./src/changes/index.ts",
     "./cleanup": "./src/fleet/cleanup.ts",
     "./cleanup-progress": "./src/fleet/cleanup-progress.ts",
     "./desk": "./src/desk/index.ts",
@@ -31,6 +32,7 @@
     "./run-sessions": "./src/run-sessions.ts",
     "./run-page-rows": "./src/run-page-rows.ts",
     "./run-timeline": "./src/run-timeline.ts",
+    "./side-pane-surfaces": "./src/threads/side-pane-surfaces.ts",
     "./skill-folder": "./src/skill-folder.ts",
     "./software": "./src/fleet/software.ts",
     "./timeline-limit": "./src/timeline-limit.ts",
