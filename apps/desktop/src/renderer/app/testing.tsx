@@ -34,6 +34,7 @@ import {
   type ModelProfile,
   type MutableLiveTopic,
   type ProviderAccount,
+  type ReviewComment,
   type Session,
   type SessionSkill,
   type Subagent,
@@ -792,6 +793,8 @@ export interface ThreadRecords {
   readonly subagentTranscripts?: Readonly<Record<string, readonly TranscriptRow[]>>;
   /** The skills the session has, for the composer's `$` list; none when absent. */
   readonly skills?: readonly SessionSkill[];
+  /** The session's Review Comments the app draws, oldest first; none when absent. */
+  readonly reviewComments?: readonly ReviewComment[];
 }
 
 /** A harness event, as a transcript row holds it. */
@@ -1206,6 +1209,7 @@ export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<stri
     },
     [`GET ${path}/inputs`]: { body: { items: [...thread.inputs].reverse() } },
     [`GET ${path}/skills`]: { body: { items: thread.skills ?? [], skipped: [] } },
+    [`GET ${path}/review-comments`]: { body: { items: thread.reviewComments ?? [] } },
   };
 };
 
