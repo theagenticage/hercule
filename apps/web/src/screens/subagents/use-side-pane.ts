@@ -1,12 +1,12 @@
 /**
- * The state of the thread's side pane: whether it is open, which surfaces it
- * holds as tabs, which one it shows, and how wide it is.
+ * The state of the thread's side pane: whether it is open, which tabs it
+ * holds, which one it shows, and how wide it is.
  *
  * The pane, the tally pill and the header's toggle all read and change the
  * same state, but they sit in different parts of the React tree, so the state
  * lives in browser storage and every reader subscribes to it:
  *
- * - Open or closed and the surfaces are kept per browser tab, in
+ * - Open or closed and the tabs are kept per browser tab, in
  *   `sessionStorage`, so two tabs can show different things.
  * - The width is kept per browser, in `localStorage`, because it depends on
  *   the screen rather than on what the user is doing.
@@ -117,8 +117,8 @@ export function useSidePaneLayout(): {
 
 /**
  * Returns the width the user last dragged the side pane to in this browser,
- * and a function that stores a new one.
+ * or undefined before the first drag, and a function that stores a new one.
  */
-export function useSidePaneWidth(): readonly [number, (width: number) => void] {
+export function useSidePaneWidth(): readonly [number | undefined, (width: number) => void] {
   return [useStoredValue(storedWidth), storedWidth.write];
 }

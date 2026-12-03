@@ -1,11 +1,11 @@
 /**
  * Tests `useSidePaneLayout` and `useSidePaneWidth`: the layout is kept per
- * thread and shared by every reader, and the width is kept in
+ * work key and shared by every reader, and the width is kept in
  * `localStorage`.
  */
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CLOSED_SIDE_PANE, DEFAULT_SIDE_PANE_WIDTH, toggleSidePane } from "@hercule/client-core";
+import { CLOSED_SIDE_PANE, toggleSidePane } from "@hercule/client-core";
 import { forgetSidePaneLayouts, useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
 
 afterEach(() => {
@@ -15,15 +15,15 @@ afterEach(() => {
 
 describe("useSidePaneLayout", () => {
   it("starts closed", () => {
-    expect(renderHook(() => useSidePaneLayout("ses_1")).result.current.layout).toBe(
+    expect(renderHook(() => useSidePaneLayout("task_1")).result.current.layout).toBe(
       CLOSED_SIDE_PANE,
     );
   });
 
-  it("shows a change to every reader of the same thread, and to no other thread", () => {
-    const first = renderHook(() => useSidePaneLayout("ses_1"));
-    const second = renderHook(() => useSidePaneLayout("ses_1"));
-    const other = renderHook(() => useSidePaneLayout("ses_2"));
+  it("shows a change to every reader of the same work, and to no other work", () => {
+    const first = renderHook(() => useSidePaneLayout("task_1"));
+    const second = renderHook(() => useSidePaneLayout("task_1"));
+    const other = renderHook(() => useSidePaneLayout("task_2"));
     act(() => {
       first.result.current.changeLayout(toggleSidePane);
     });
@@ -33,9 +33,9 @@ describe("useSidePaneLayout", () => {
 });
 
 describe("useSidePaneWidth", () => {
-  it("reads the default width until one is stored, then the stored one", () => {
+  it("reads no width until one is stored, then the stored one", () => {
     const { result } = renderHook(() => useSidePaneWidth());
-    expect(result.current[0]).toBe(DEFAULT_SIDE_PANE_WIDTH);
+    expect(result.current[0]).toBeUndefined();
     act(() => {
       result.current[1](480);
     });
@@ -45,7 +45,7 @@ describe("useSidePaneWidth", () => {
 
   it("does not read the storage again when only the layout changes", () => {
     renderHook(() => useSidePaneWidth());
-    const layout = renderHook(() => useSidePaneLayout("ses_1"));
+    const layout = renderHook(() => useSidePaneLayout("task_1"));
     const getItem = vi.spyOn(Storage.prototype, "getItem");
     act(() => {
       layout.result.current.changeLayout(toggleSidePane);

@@ -9,7 +9,7 @@ import {
   isSubagentWaiting,
   listSubagentAncestors,
   nameSubagent,
-  toggleSidePane,
+  toggleSidePaneWithoutChooser,
   type HerculeClient,
   type ThreadTab,
 } from "@hercule/client-core";
@@ -329,7 +329,7 @@ function PaneToggle(): JSX.Element {
       title={label}
       aria-pressed={layout.open}
       onClick={() => {
-        changeLayout(toggleSidePane);
+        changeLayout(toggleSidePaneWithoutChooser);
       }}
       className={cn(
         ACTION,

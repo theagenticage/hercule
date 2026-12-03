@@ -183,9 +183,7 @@ import { DraftScreen } from "../screens/new-thread/draft-screen";
 import { preloadHighlighter } from "../screens/syntax/use-syntax-runs";
 import { useKeepRequestDrafts } from "../app/request-drafts";
 import { AgentPage } from "../screens/thread/agent-page";
-import { SidePane } from "../screens/subagents/side-pane";
-import { useSidePaneLayout } from "../screens/subagents/use-side-pane";
-import "../screens/subagents/side-pane-split.css";
+import { ThreadSplit } from "../screens/side-pane/thread-split";
 import { Route as SettingsRoute } from "../routes/_connected/_shell/settings/route";
 import { Route as AppearanceSettingsRoute } from "../routes/_connected/_shell/settings/appearance";
 import { Route as ConnectionsSettingsRoute } from "../routes/_connected/_shell/settings/connections";
@@ -961,23 +959,17 @@ function NewThreadScreen(): JSX.Element {
 }
 
 /**
- * Renders the thread's split, the thread's page with its side pane beside it
- * while that is open, and keeps the thread's Request drafts while it is
- * shown, as the app's thread layout route does. Without the drafts, an answer
- * typed in the dock or the composer is dropped. The side pane is imported
- * directly, where the route loads it lazily, so the page has no fallback to
- * wait out.
+ * Renders the thread's page in the thread's split, with the side pane of its
+ * work beside it while that is open, and keeps the thread's Request drafts
+ * while it is shown, as the app's thread layout route does. Without the
+ * drafts, an answer typed in the dock or the composer is dropped.
  */
 function ThreadSpecimenPage({ sessionId }: { readonly sessionId: string }): JSX.Element {
   useKeepRequestDrafts(sessionId);
-  const { layout } = useSidePaneLayout(sessionId);
   return (
-    <div className="thread-split">
-      <div className="thread-split-main">
-        <AgentPage sessionId={sessionId} subagentId={undefined} inThreadRoute />
-      </div>
-      {layout.open ? <SidePane sessionId={sessionId} openSubagentId={undefined} /> : null}
-    </div>
+    <ThreadSplit sessionId={sessionId}>
+      <AgentPage sessionId={sessionId} subagentId={undefined} inThreadRoute />
+    </ThreadSplit>
   );
 }
 

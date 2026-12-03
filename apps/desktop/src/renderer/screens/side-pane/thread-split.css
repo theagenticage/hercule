@@ -6,8 +6,12 @@
    The page's header and composer float over its transcript, placed against
    the nearest positioned box. The main pane is that box, so both shrink
    with it when the side pane opens. The split is drawn whether the side
-   pane is open or not, so opening the pane never mounts the page again. */
+   pane is open or not, so opening the pane never mounts the page again.
+
+   The split is positioned, so the maximized side pane can cover the main
+   pane. */
 .thread-split {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;

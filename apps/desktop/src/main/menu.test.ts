@@ -37,8 +37,8 @@ const findMenuItem = (menuBar: MenuTemplate, name: string, label: string) =>
 
 /**
  * Returns whether each item only a signed-in user can choose is enabled in
- * `menuBar`: Settings…, Sign Out, New Thread, View's Threads, Work and
- * Toggle Sidebar, Office, Inbox and Workflows, in that order.
+ * `menuBar`: Settings…, Sign Out, New Thread, View's Threads, Work, Toggle
+ * Sidebar and Maximize Side Pane, Office, Inbox and Workflows, in that order.
  */
 const readSignedInItemsEnabled = (menuBar: MenuTemplate): Array<boolean | undefined> =>
   [
@@ -48,6 +48,7 @@ const readSignedInItemsEnabled = (menuBar: MenuTemplate): Array<boolean | undefi
     findMenuItem(menuBar, "View", "Threads"),
     findMenuItem(menuBar, "View", "Work"),
     findMenuItem(menuBar, "View", "Toggle Sidebar"),
+    findMenuItem(menuBar, "View", "Maximize Side Pane"),
     findMenuItem(menuBar, "Go", "Office"),
     findMenuItem(menuBar, "Go", "Inbox"),
     findMenuItem(menuBar, "Go", "Workflows"),
@@ -191,22 +192,22 @@ describe("MainMenu", () => {
     [
       "enabled when a login token is stored",
       { controllerUrl: CONTROLLER_URL, token: "AAEC" },
-      [true, true, true, true, true, true, true, true, true],
+      [true, true, true, true, true, true, true, true, true, true],
     ],
     [
       "disabled when none is stored",
       null,
-      [false, false, false, false, false, false, false, false, false],
+      [false, false, false, false, false, false, false, false, false, false],
     ],
   ])(
-    "starts with Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar, Office, Inbox and Workflows %s",
+    "starts with Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar, Maximize Side Pane, Office, Inbox and Workflows %s",
     async (_case, settings, enabled) => {
       if (settings !== null) writeFileSync(settingsFile.path, JSON.stringify(settings));
       expect(readSignedInItemsEnabled(await readFirstMenuBar())).toEqual(enabled);
     },
   );
 
-  it("enables Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar, Office, Inbox and Workflows when the user signs in, and disables them when the user signs out", async () => {
+  it("enables Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar, Maximize Side Pane, Office, Inbox and Workflows when the user signs in, and disables them when the user signs out", async () => {
     const readEnabled = async (use: (menu: MainMenu["Service"]) => Effect.Effect<unknown>) =>
       readSignedInItemsEnabled((await runWithMenu(use)).menuBar);
     expect(await readEnabled((menu) => menu.setSignedIn(true))).toEqual([
@@ -219,10 +220,11 @@ describe("MainMenu", () => {
       true,
       true,
       true,
+      true,
     ]);
     expect(
       await readEnabled((menu) => Effect.all([menu.setSignedIn(true), menu.setSignedIn(false)])),
-    ).toEqual([false, false, false, false, false, false, false, false, false]);
+    ).toEqual([false, false, false, false, false, false, false, false, false, false]);
   });
 
   it("shows the window and sends the page signOut when Sign Out is chosen", async () => {
@@ -248,13 +250,14 @@ describe("MainMenu", () => {
     expect(window).toEqual(['showAndSend menu.command "newThread"']);
   });
 
-  it("has Threads with ⌥⌘1, Work with ⌥⌘2, then a separator and Toggle Sidebar with ⌘B, in View", async () => {
+  it("has Threads with ⌥⌘1, Work with ⌥⌘2, then a separator, Toggle Sidebar with ⌘B and Maximize Side Pane with ⌘⇧M, in View", async () => {
     const items = listMenuItems(await readFirstMenuBar(), "View");
     expect(items.map((item) => [item.label ?? item.role ?? item.type, item.accelerator])).toEqual([
       ["Threads", "Alt+CmdOrCtrl+1"],
       ["Work", "Alt+CmdOrCtrl+2"],
       ["separator", undefined],
       ["Toggle Sidebar", "CmdOrCtrl+B"],
+      ["Maximize Side Pane", "CmdOrCtrl+Shift+M"],
     ]);
   });
 
@@ -262,6 +265,7 @@ describe("MainMenu", () => {
     ["Threads", "showThreadsFace"],
     ["Work", "showOrchestrationFace"],
     ["Toggle Sidebar", "toggleSidebar"],
+    ["Maximize Side Pane", "toggleSidePaneMaximized"],
   ])(
     "shows the window and sends the page its command when %s is chosen",
     async (label, command) => {
@@ -426,6 +430,7 @@ describe("MainMenu", () => {
       "Work",
       "separator",
       "Toggle Sidebar",
+      "Maximize Side Pane",
       "separator",
       "reload",
       "toggleDevTools",

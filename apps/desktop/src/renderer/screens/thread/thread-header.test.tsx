@@ -35,7 +35,7 @@ import {
   type Handler,
 } from "../../app/testing";
 import { sessionQuery } from "../../app/queries";
-import { forgetSidePaneLayouts } from "../subagents/use-side-pane";
+import { forgetSidePaneLayouts } from "../side-pane/use-side-pane";
 import { renderThreadPart } from "./testing";
 import { ThreadHeader } from "./thread-header";
 

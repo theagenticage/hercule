@@ -1,0 +1,67 @@
+/**
+ * "Open a surface": what the side pane shows while it holds no tab, in its
+ * middle (spec 17 §Change views). It lists the surfaces the "+" menu lists,
+ * with the same keys.
+ */
+import { useEffect, useId, type JSX } from "react";
+import { SIDE_PANE_SURFACES, nameSidePaneTab, type SidePaneTab } from "@hercule/client-core";
+import { isTextField } from "../../app/text-field";
+import { SURFACE_ICONS } from "./surface-icons";
+
+/**
+ * Returns the tab whose key `event` presses, or undefined when it presses
+ * none: a bare key, not held with ⌘, ⌃ or ⌥, which keep the meaning the
+ * system and the menu give them, and not typed into a text field. The field
+ * is judged by `composedPath()[0]`, so a field in a shadow root counts.
+ */
+export const findSurfaceForKey = (event: KeyboardEvent): SidePaneTab | undefined => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return undefined;
+  if (isTextField(event.composedPath()[0] ?? null)) return undefined;
+  return SIDE_PANE_SURFACES.find((each) => each.key === event.key.toUpperCase())?.tab;
+};
+
+/**
+ * Renders "Open a surface": a plain centered list of the surfaces, each its
+ * icon, its name and its key, at most 320px wide. A press of a row, or of its
+ * key anywhere in the window while the list shows, calls `onPick` with the
+ * row's tab.
+ */
+export function SurfaceChooser({
+  onPick,
+}: {
+  readonly onPick: (tab: SidePaneTab) => void;
+}): JSX.Element {
+  const headingId = useId();
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return;
+      const tab = findSurfaceForKey(event);
+      if (tab === undefined) return;
+      event.preventDefault();
+      onPick(tab);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [onPick]);
+  return (
+    <section aria-labelledby={headingId} className="side-pane-chooser">
+      <h3 id={headingId}>Open a surface</h3>
+      {SIDE_PANE_SURFACES.map((each) => (
+        <button
+          key={each.key}
+          type="button"
+          aria-keyshortcuts={each.key}
+          onClick={() => {
+            onPick(each.tab);
+          }}
+        >
+          {SURFACE_ICONS[each.tab.kind]}
+          <span>{nameSidePaneTab(each.tab)}</span>
+          <kbd>{each.key}</kbd>
+        </button>
+      ))}
+    </section>
+  );
+}

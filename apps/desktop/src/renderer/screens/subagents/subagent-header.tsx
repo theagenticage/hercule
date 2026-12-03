@@ -7,6 +7,7 @@ import type { JSX } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   decideSubagentMark,
+  resolveWorkKey,
   isSubagentWaiting,
   listSubagentAncestors,
   nameSubagent,
@@ -108,7 +109,7 @@ export function SubagentHeader({
         </span>
       </nav>
       <TranscriptSyncMarker sessionId={session.id} subagentId={subagent.id} />
-      <SidePaneToggle sessionId={session.id} />
+      <SidePaneToggle workKey={resolveWorkKey(session)} />
     </header>
   );
 }

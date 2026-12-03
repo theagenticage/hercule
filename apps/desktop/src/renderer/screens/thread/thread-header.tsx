@@ -5,6 +5,7 @@ import {
   findGroupRow,
   isJoinable,
   listWorkspaceSessionTabs,
+  resolveWorkKey,
   toggleSidePane,
   type GroupRow,
 } from "@hercule/client-core";
@@ -23,7 +24,7 @@ import { CheckIcon } from "../../icons/check";
 import { SidebarIcon } from "../../icons/sidebar";
 import { UndoIcon } from "../../icons/undo";
 import { CopyLinkButton } from "../copy-link-button";
-import { useHasSidePane, useSidePaneLayout } from "../subagents/use-side-pane";
+import { useHasSidePane, useSidePaneLayout } from "../side-pane/use-side-pane";
 import { ArchivedPill, ThreadMorePill } from "./archive-pills";
 import { MorePill, ProjectCrumb, ThreadTabsPill } from "./header-pills";
 import { TranscriptSyncMarker } from "./transcript-sync-marker";
@@ -149,7 +150,7 @@ export const ThreadHeader = memo(function ThreadHeader({
       <span className="pill">
         <CopyLinkButton kind="session" target={session.id} label={row?.title ?? session.title} />
       </span>
-      <SidePaneToggle sessionId={session.id} />
+      <SidePaneToggle workKey={resolveWorkKey(session)} />
       {archived === undefined ? (
         <>
           {row === undefined ? null : <DonePill row={row} />}
@@ -194,17 +195,17 @@ function DonePill({ row }: { readonly row: GroupRow }): JSX.Element {
 }
 
 /**
- * Renders the toggle for the side pane of the thread `sessionId`, pressed
- * while the pane is open. The thread's header and a subagent's header both
+ * Renders the toggle for the side pane of the work `workKey`, pressed while
+ * the pane is open. The thread's header and a subagent's header both
  * draw it. The icon is the sidebar's, mirrored, because the
  * pane opens on the right.
  *
- * Renders nothing outside the thread's screen, such as in the Office's
+ * Renders nothing outside the thread's split, such as in the Office's
  * thread drawer, which has no side pane.
  */
-export function SidePaneToggle({ sessionId }: { readonly sessionId: string }): JSX.Element | null {
+export function SidePaneToggle({ workKey }: { readonly workKey: string }): JSX.Element | null {
   const hasSidePane = useHasSidePane();
-  const { layout, changeLayout } = useSidePaneLayout(sessionId);
+  const { layout, changeLayout } = useSidePaneLayout(workKey);
   if (!hasSidePane) return null;
   // One name, with the pressed state telling whether the pane is open. A name
   // that flipped as well would contradict the state: "Hide the side pane,

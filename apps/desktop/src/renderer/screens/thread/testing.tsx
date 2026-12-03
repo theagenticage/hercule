@@ -38,6 +38,7 @@ import {
   type LiveStub,
   type ThreadRecords,
 } from "../../app/testing";
+import { ThreadSplit } from "../side-pane/thread-split";
 import { ThreadServersProvider } from "./thread-servers";
 
 /**
@@ -99,8 +100,9 @@ export interface RenderedThreadPart {
  * it. The shell route offers the session presentation and the Done moves, as
  * the app's does. It starts at the thread, whose loader makes the reads the shell's and
  * the thread's loaders make. So, as in the app, nothing waits once this
- * returns. The thread's route keeps the thread's Request drafts, as the
- * thread's layout route does in the app.
+ * returns. The thread's route keeps the thread's Request drafts and draws
+ * the part in the thread's split, as the thread's layout route does in the
+ * app.
  */
 export const renderThreadPart = async (
   Part: ThreadPart,
@@ -166,12 +168,16 @@ export const renderThreadPart = async (
     component: function ThreadRoute() {
       useKeepRequestDrafts(sessionId);
       // The thread's page shares its servers with the composer's `+` and its lines.
-      return withoutServers ? (
-        <Part sessionId={sessionId} />
-      ) : (
-        <ProvideThreadServers sessionId={sessionId} client={client}>
-          <Part sessionId={sessionId} />
-        </ProvideThreadServers>
+      return (
+        <ThreadSplit sessionId={sessionId}>
+          {withoutServers ? (
+            <Part sessionId={sessionId} />
+          ) : (
+            <ProvideThreadServers sessionId={sessionId} client={client}>
+              <Part sessionId={sessionId} />
+            </ProvideThreadServers>
+          )}
+        </ThreadSplit>
       );
     },
   });

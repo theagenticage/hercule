@@ -1,5 +1,5 @@
 import type { JSX } from "react";
-import { describeSubagentTally, toggleSidePaneSurface } from "@hercule/client-core";
+import { SUBAGENTS_TAB, describeSubagentTally, toggleSidePaneTab } from "@hercule/client-core";
 import type { Session, Subagent } from "@hercule/contract";
 import { DecisionMark, DoneMark, WorkingMark, cn } from "@hercule/ui";
 import { useSidePaneLayout } from "./use-side-pane";
@@ -22,7 +22,7 @@ export function TallyPill({
   const { layout, changeLayout } = useSidePaneLayout();
   if (subagents.length === 0) return null;
   const tally = describeSubagentTally(subagents, session.openRequests);
-  const shown = layout.open && layout.shown === "subagents";
+  const shown = layout.open && layout.shown?.kind === "subagents";
   return (
     <div className="flex px-1">
       <button
@@ -30,7 +30,7 @@ export function TallyPill({
         aria-pressed={shown}
         title={shown ? "Hide the side pane" : "Show the subagents in the side pane"}
         onClick={() => {
-          changeLayout((current) => toggleSidePaneSurface(current, "subagents"));
+          changeLayout((current) => toggleSidePaneTab(current, SUBAGENTS_TAB));
         }}
         className={cn(
           "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-raised py-[3px] pr-[11px] pl-2 text-meta whitespace-nowrap hover:bg-line-soft hover:text-ink",

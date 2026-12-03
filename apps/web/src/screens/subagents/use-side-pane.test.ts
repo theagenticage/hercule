@@ -3,17 +3,18 @@ import { act, renderHook } from "@testing-library/react";
 import { createMemoryStorage } from "@hercule/ui/testing";
 import {
   CLOSED_SIDE_PANE,
-  DEFAULT_SIDE_PANE_WIDTH,
+  SUBAGENTS_TAB,
   parseSidePaneLayout,
-  toggleSidePane,
+  toggleSidePaneWithoutChooser,
   type SidePaneLayout,
 } from "@hercule/client-core";
 import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
 
 const OPEN_ON_SUBAGENTS: SidePaneLayout = {
   open: true,
-  surfaces: ["subagents"],
-  shown: "subagents",
+  tabs: [SUBAGENTS_TAB],
+  shown: SUBAGENTS_TAB,
+  maximized: false,
 };
 
 afterEach(() => {
@@ -28,7 +29,7 @@ describe("useSidePaneLayout", () => {
     expect(first.result.current.layout).toEqual(CLOSED_SIDE_PANE);
 
     act(() => {
-      first.result.current.changeLayout(toggleSidePane);
+      first.result.current.changeLayout(toggleSidePaneWithoutChooser);
     });
 
     expect(second.result.current.layout).toEqual(OPEN_ON_SUBAGENTS);
@@ -50,7 +51,7 @@ describe("useSidePaneLayout", () => {
     const { result } = renderHook(() => useSidePaneLayout());
 
     act(() => {
-      result.current.changeLayout(toggleSidePane);
+      result.current.changeLayout(toggleSidePaneWithoutChooser);
     });
 
     expect(result.current.layout).toEqual(OPEN_ON_SUBAGENTS);
@@ -58,10 +59,10 @@ describe("useSidePaneLayout", () => {
 });
 
 describe("useSidePaneWidth", () => {
-  it("keeps the width in localStorage", () => {
+  it("keeps the width in localStorage, and has none until one is stored", () => {
     vi.stubGlobal("localStorage", createMemoryStorage({}));
     const { result } = renderHook(() => useSidePaneWidth());
-    expect(result.current[0]).toBe(DEFAULT_SIDE_PANE_WIDTH);
+    expect(result.current[0]).toBeUndefined();
 
     act(() => {
       result.current[1](480);

@@ -1,5 +1,5 @@
-import { Suspense, lazy, type JSX } from "react";
-import { Outlet, createFileRoute, useMatch } from "@tanstack/react-router";
+import type { JSX } from "react";
+import { Outlet, createFileRoute } from "@tanstack/react-router";
 import { isNotFound } from "@hercule/client-core";
 import { throwScreenNotFound } from "../../../../../app/last-screen";
 import { useSubagentsLive } from "../../../../../app/live";
@@ -7,21 +7,9 @@ import { ensureThreadData, showThreadCopy, transcriptQuery } from "../../../../.
 import { useKeepRequestDrafts } from "../../../../../app/request-drafts";
 import { useKeepThreadCopy } from "../../../../../app/keep-thread-copy";
 import { useEntityAttention } from "../../../../../app/entity-attention";
-import { useSidePaneLayout } from "../../../../../screens/subagents/use-side-pane";
+import { ThreadSplit } from "../../../../../screens/side-pane/thread-split";
 import { ThreadNotFound } from "../../../../../screens/thread/not-found";
 import { ThreadOpening } from "../../../../../screens/thread/opening";
-import "../../../../../screens/subagents/side-pane-split.css";
-
-/**
- * The side pane, loaded the first time a thread's pane opens, so its code
- * and its surfaces' code stay out of the first screen's chunk (spec 17
- * §What subagents cost).
- */
-const SidePane = lazy(() =>
-  import("../../../../../screens/subagents/side-pane").then((module) => ({
-    default: module.SidePane,
-  })),
-);
 
 /**
  * The thread: the layout around the page of each of its agents, the
@@ -102,8 +90,9 @@ function ThreadPending(): JSX.Element {
  * Office's drawer subscribes it the same way while it shows a thread. The
  * shell already holds the `session` topic.
  *
- * The side pane stays as it was while the main pane moves between the
- * thread's pages, because it is drawn here and not by a page.
+ * The side pane of the thread's work stays as it was while the main pane
+ * moves between the thread's pages, and between the sibling threads of the
+ * work, because the split draws it and not a page (`ThreadSplit`).
  */
 function ThreadLayout(): JSX.Element {
   const { controller, queryClient } = Route.useRouteContext();
@@ -112,26 +101,9 @@ function ThreadLayout(): JSX.Element {
   useKeepRequestDrafts(sessionId);
   useKeepThreadCopy(controller, queryClient, sessionId);
   useEntityAttention(controller.client, { kind: "thread", id: sessionId });
-  const { layout } = useSidePaneLayout(sessionId);
-  // The subagent whose page is open, so the side pane can mark its row.
-  const subagentId = useMatch({
-    from: "/_connected/_shell/threads/$sessionId/subagents/$subagentId",
-    shouldThrow: false,
-  })?.params.subagentId;
-
   return (
-    // Keyed by the session, so nothing one thread's pages hold shows on
-    // another: the router keeps this layout when only the session id changes.
-    <div key={sessionId} className="thread-split">
-      <div className="thread-split-main">
-        <Outlet />
-      </div>
-      {layout.open ? (
-        // Nothing is drawn while the pane's code loads, which happens once.
-        <Suspense fallback={null}>
-          <SidePane sessionId={sessionId} openSubagentId={subagentId} />
-        </Suspense>
-      ) : null}
-    </div>
+    <ThreadSplit sessionId={sessionId}>
+      <Outlet />
+    </ThreadSplit>
   );
 }
