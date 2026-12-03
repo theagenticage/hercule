@@ -15,7 +15,7 @@ import type {
 import { readEntityPluginId } from "../desk/entity-words";
 import { buildRelationProgress, type RelationProgress } from "../desk/relation-rows";
 import { readPlaceName } from "./context-lanes";
-import { STAGE_NAMES } from "./card-words";
+import { nameTaskStage } from "./stage-names";
 import type { ScopeOption } from "./add-sources";
 
 /** The line under the search: where the search reaches, or why it reaches nowhere. */
@@ -389,14 +389,7 @@ export const decideAddList = ({
   }
 };
 
-const TASK_STAGE_NAMES: Readonly<Record<TaskStage, string>> = {
-  ...STAGE_NAMES,
-  done: "Done",
-  dropped: "Dropped",
-};
-
-/** Returns the name of a stage a Task can be at: the board's name, or "Done" or "Dropped". */
-export const nameTaskStage = (stage: TaskStage): string => TASK_STAGE_NAMES[stage];
+export { nameTaskStage };
 
 /**
  * Returns the line at the foot that reports an add: "Added to Exploring.

@@ -3,19 +3,13 @@
  * the second line a card shows (what broke, what a Thread asks, or the
  * Task's summary), and the name a screen reader reads for a card.
  */
-import type { BoardStage, WorkCard } from "@hercule/contract";
+import type { WorkCard } from "@hercule/contract";
 import { describeDeskAge } from "../desk/age";
 import { dropClosingFullStops } from "../text";
 import { describeCardBlockers } from "./card-state";
+import { STAGE_NAMES } from "./stage-names";
 
-/** The name of each stage as the board shows it. */
-export const STAGE_NAMES: Readonly<Record<BoardStage, string>> = {
-  exploring: "Exploring",
-  planned: "Planned",
-  building: "Building",
-  "in-review": "In review",
-  landed: "Landed",
-};
+export { STAGE_NAMES };
 
 /**
  * Returns the cause on one line, without a closing full stop (the line adds

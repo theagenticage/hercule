@@ -1,0 +1,742 @@
+/**
+ * The Thread Card (spec 17 §Change views): what sits beside a thread's
+ * transcript and answers where the work is, what is active, what else is
+ * linked and who works on it. `buildThreadCard` builds it from reads an app
+ * already holds and `externalEntity.listForTask`, and holds the whole
+ * promotion rule, so the rule can be tuned without the backend.
+ *
+ * It is the subpath `@hercule/client-core/thread-card`, not part of the
+ * library's index, so the first screen's chunk carries only what imports it.
+ *
+ * Three rules keep the card quiet:
+ *
+ * 1. A row is one line: an icon, a name, and at its end only a state that is
+ *    not the normal one (`signal`). The whole story is `describeCardRow`'s,
+ *    for the row's tooltip and accessible description.
+ * 2. A normal state says nothing: an online runner, a pushed branch and an
+ *    open pull request have no signal.
+ * 3. A group with no row is left out, and a card with no group is empty: the
+ *    app draws no card and disables its toggle.
+ */
+import type {
+  Checkout,
+  PluginDetail,
+  Resource,
+  Runner,
+  Session,
+  Subagent,
+  Task,
+  TaskLinkedEntity,
+  Workspace,
+} from "@hercule/contract";
+import { buildSubagentTree, type SubagentNode } from "../subagents/tree";
+import { nameTaskStage } from "../work/stage-names";
+import { labelWorkspaceSessions } from "./siblings";
+import { formatRepoName } from "./workspaces";
+
+/** What the card reads of a session: the fields it draws, so a push of any other field changes nothing. */
+export interface CardSession {
+  readonly id: string;
+  readonly kind: Session["kind"];
+  readonly taskId: string | undefined;
+  readonly workspaceId: string | null;
+  readonly role: string | null;
+  readonly title: string;
+  readonly stepId: string | null;
+  readonly createdAt: string;
+  readonly status: Session["status"];
+  /** What the session asks of the user, oldest first: a question, an approval, or nothing. */
+  readonly asks: "question" | "approval" | null;
+  readonly subagentCounts: Session["subagentCounts"];
+  readonly archived: boolean;
+}
+
+/**
+ * Returns the fields of `session` the card draws. A selector built on it
+ * returns an equal value while only the session's usage, tool calls or last
+ * activity change, so the once-a-second push of those draws nothing.
+ */
+export const pickCardSession = (session: Session): CardSession => {
+  const request = session.openRequests[0];
+  return {
+    id: session.id,
+    kind: session.kind,
+    taskId: session.taskId,
+    workspaceId: session.workspaceId,
+    role: session.role,
+    title: session.title,
+    stepId: session.stepId,
+    createdAt: session.createdAt,
+    status: session.status,
+    asks:
+      request !== undefined
+        ? request.kind === "question"
+          ? "question"
+          : "approval"
+        : session.openPermissionRequests.length > 0
+          ? "approval"
+          : null,
+    subagentCounts: session.subagentCounts,
+    archived: session.archived !== undefined,
+  };
+};
+
+/** What the card reads of the thread's workspace. */
+export interface CardWorkspace {
+  readonly id: string;
+  readonly runnerId: string;
+  readonly checkouts: readonly Pick<
+    Checkout,
+    "checkoutId" | "resourceId" | "branch" | "changeTotals"
+  >[];
+}
+
+/** Everything the card is built from. */
+export interface ThreadCardInputs {
+  /** The thread the card sits beside. */
+  readonly session: CardSession;
+  /** The sessions the app holds, the thread's own among them or not; the card keeps its work's. */
+  readonly sessions: readonly CardSession[];
+  /** The thread's workspace, or undefined when it has none. */
+  readonly workspace: CardWorkspace | undefined;
+  /** The workspace's runner, when the app holds it. */
+  readonly runner: Pick<Runner, "id" | "name" | "connectivity"> | undefined;
+  readonly resources: readonly Resource[];
+  /** The thread's Task, while it has one and its read has answered. */
+  readonly task: Pick<Task, "id" | "title" | "stage"> | undefined;
+  /** What the Task links, in link order (`externalEntity.listForTask`); empty with no Task. */
+  readonly entities: readonly TaskLinkedEntity[];
+}
+
+/** The user's choices for the card (`ui.threadCard.*`); they filter only what the card draws. */
+export interface ThreadCardSettings {
+  /** Qualified entity kinds the card never shows, promoted or under Linked. */
+  readonly hiddenKinds: readonly string[];
+  readonly hideLinked: boolean;
+  /** Whether the thread's own subagents start unfolded. */
+  readonly subagents: boolean;
+}
+
+/** The settings when the user has saved none. */
+export const DEFAULT_THREAD_CARD_SETTINGS: ThreadCardSettings = {
+  hiddenKinds: [],
+  hideLinked: false,
+  subagents: false,
+};
+
+/**
+ * What a row's end says, only when its state is not the normal one, in the
+ * tone of that state: `need` waits on the user (amber), `fail` failed (red),
+ * `live` is at work and `quiet` is a fact worth knowing (faint).
+ */
+export interface CardSignal {
+  readonly text: string;
+  readonly tone: "need" | "fail" | "live" | "quiet";
+}
+
+/** The machine the workspace is on. */
+export interface RunnerCardRow {
+  readonly kind: "runner";
+  readonly workspaceId: string;
+  readonly name: string;
+  readonly offline: boolean;
+}
+
+/** One checkout of the workspace: its branch, and its repository's name when there are several. */
+export interface CheckoutCardRow {
+  readonly kind: "checkout";
+  readonly workspaceId: string;
+  readonly checkoutId: string;
+  readonly branch: string | null;
+  /** Undefined while the workspace has one checkout. */
+  readonly repoName: string | undefined;
+  /** Commits not pushed yet; 0 when none or unknown. */
+  readonly unpushed: number;
+}
+
+/** The Changes of one checkout, with its Change Totals once known. */
+export interface ChangesCardRow {
+  readonly kind: "changes";
+  readonly workspaceId: string;
+  readonly checkoutId: string;
+  readonly repoName: string | undefined;
+  /** Undefined until the runner reported totals, and when the checkout has no change. */
+  readonly totals:
+    | { readonly additions: number; readonly deletions: number; readonly files: number }
+    | undefined;
+}
+
+/** One External Entity the Task links. */
+export interface EntityCardRow {
+  readonly kind: "entity";
+  readonly entity: TaskLinkedEntity;
+}
+
+/** The thread's Task and its stage. */
+export interface TaskCardRow {
+  readonly kind: "task";
+  readonly taskId: string;
+  readonly title: string;
+  readonly stage: string;
+}
+
+/** Another thread of the work. */
+export interface SiblingCardRow {
+  readonly kind: "sibling";
+  readonly sessionId: string;
+  /** Its name among the work's sessions (`labelWorkspaceSessions`). */
+  readonly label: string;
+  readonly state: "waiting" | "working" | "resting";
+  readonly asks: CardSession["asks"];
+  readonly subagentCounts: Session["subagentCounts"];
+}
+
+/** The thread's own subagents, as one row. */
+export interface SubagentsCardRow {
+  readonly kind: "subagents";
+  readonly sessionId: string;
+  readonly total: number;
+  readonly running: number;
+  /** Whether its rows start unfolded (`ui.threadCard.subagents`). */
+  readonly startsUnfolded: boolean;
+}
+
+export type ThreadCardRow =
+  | RunnerCardRow
+  | CheckoutCardRow
+  | ChangesCardRow
+  | EntityCardRow
+  | TaskCardRow
+  | SiblingCardRow
+  | SubagentsCardRow;
+
+/** The Linked fold: the Task, then the entities not promoted. */
+export interface LinkedGroup {
+  readonly task: TaskCardRow | undefined;
+  /** At most `LINKED_ROWS`. */
+  readonly entities: readonly EntityCardRow[];
+  /** How many more entities there are than it shows. */
+  readonly more: number;
+  /** Every row it folds: the Task and every entity not promoted. */
+  readonly count: number;
+}
+
+/** The agents of the work: the other threads by need, then the thread's own subagents. */
+export interface AgentsGroup {
+  /** At most `SIBLING_ROWS`, by need. */
+  readonly siblings: readonly SiblingCardRow[];
+  /** The threads past those, behind one row. */
+  readonly folded: readonly SiblingCardRow[];
+  /** The folded row's label, "3 at rest" when every folded thread rests and "3 more" otherwise; undefined with none folded. */
+  readonly foldedLabel: string | undefined;
+  readonly subagents: SubagentsCardRow | undefined;
+}
+
+/** The card: its four groups, each undefined or empty when it has no row. */
+export interface ThreadCard {
+  /** The runner and the checkouts; empty without a workspace. */
+  readonly where: readonly (RunnerCardRow | CheckoutCardRow)[];
+  /** The Changes per checkout, then the promoted entities. */
+  readonly active: readonly (ChangesCardRow | EntityCardRow)[];
+  readonly linked: LinkedGroup | undefined;
+  readonly agents: AgentsGroup | undefined;
+  /** The entities promoted into Active work, at most `PROMOTED_ENTITIES`, in their order. */
+  readonly promoted: readonly TaskLinkedEntity[];
+  /** True when the card has no group: the app draws no card. */
+  readonly isEmpty: boolean;
+}
+
+/** How many entities Active work promotes. */
+export const PROMOTED_ENTITIES = 3;
+
+/** How many entities the fallback promotes when none is on the workspace's branch. */
+const FALLBACK_ENTITIES = 2;
+
+/** How many entities Linked shows before "and N more". */
+export const LINKED_ROWS = 7;
+
+/** How many other threads have a row of their own before the rest fold. */
+export const SIBLING_ROWS = 5;
+
+/** How many of another thread's subagents its unfolded rows show before "and N more". */
+export const SIBLING_SUBAGENT_ROWS = 6;
+
+/**
+ * The room the inline card takes at the chat's right: its 14px from the
+ * edge, its 264px and the 32px the transcript keeps clear of it on either
+ * side of the column. The card is inline from the column's width plus this.
+ */
+export const THREAD_CARD_ROOM = 342;
+
+/** The transcript column's width, as transcript.css draws it. */
+export const TRANSCRIPT_COLUMN_WIDTH = 760;
+
+/**
+ * Checks whether a main pane `mainPaneWidth` wide has room for the card
+ * inline: the transcript column's width plus `THREAD_CARD_ROOM`, 1102px for
+ * the 760px column.
+ */
+export const hasThreadCardRoom = (mainPaneWidth: number): boolean =>
+  mainPaneWidth >= TRANSCRIPT_COLUMN_WIDTH + THREAD_CARD_ROOM;
+
+/**
+ * Returns where the card goes: `inline` beside the transcript when the main
+ * pane has room for it (`hasThreadCardRoom`) and the side pane is closed,
+ * and `floating` over the chat otherwise.
+ */
+export const decideThreadCardPlacement = (
+  hasRoom: boolean,
+  sidePaneOpen: boolean,
+): "inline" | "floating" => (hasRoom && !sidePaneOpen ? "inline" : "floating");
+
+/** Checks whether `entity`'s head is the branch of a checkout of `workspace`, on the same remote. */
+const isOnWorkspaceBranch = (
+  entity: TaskLinkedEntity,
+  workspace: CardWorkspace | undefined,
+  resources: readonly Resource[],
+): boolean => {
+  const head = entity.repository?.head;
+  if (head === undefined || workspace === undefined) return false;
+  return workspace.checkouts.some(
+    (checkout) =>
+      checkout.branch === head.branch &&
+      resources.find((resource) => resource.id === checkout.resourceId)?.canonicalRemote ===
+        head.remote,
+  );
+};
+
+/** Checks whether `entity`'s status asks for attention or says something went wrong. */
+const needsAttention = (entity: TaskLinkedEntity): boolean =>
+  entity.status?.tone === "attention" || entity.status?.tone === "bad";
+
+/**
+ * Returns the entities Active work promotes, from `entities` in link order,
+ * at most `PROMOTED_ENTITIES`:
+ *
+ * 1. each one whose repository head is a checkout's remote and branch;
+ * 2. each other one whose status tone is `attention` or `bad`;
+ * 3. only when rule 1 matched nothing, up to `FALLBACK_ENTITIES` more:
+ *    `pace: "fast"` first, then `lasting` ascending (none last), then link
+ *    order.
+ */
+export const promoteEntities = (
+  entities: readonly TaskLinkedEntity[],
+  workspace: CardWorkspace | undefined,
+  resources: readonly Resource[],
+): readonly TaskLinkedEntity[] => {
+  const onBranch = entities.filter((entity) => isOnWorkspaceBranch(entity, workspace, resources));
+  const attention = entities.filter(
+    (entity) => !onBranch.includes(entity) && needsAttention(entity),
+  );
+  const fallback =
+    onBranch.length > 0
+      ? []
+      : entities
+          .filter((entity) => !attention.includes(entity))
+          .toSorted(
+            (a, b) =>
+              Number(b.pace === "fast") - Number(a.pace === "fast") ||
+              (a.lasting ?? Infinity) - (b.lasting ?? Infinity),
+          )
+          .slice(0, FALLBACK_ENTITIES);
+  return [...onBranch, ...attention, ...fallback].slice(0, PROMOTED_ENTITIES);
+};
+
+/** The order of the other threads' rows: what needs the user comes first. */
+const STATE_RANKS: Readonly<Record<SiblingCardRow["state"], number>> = {
+  waiting: 0,
+  working: 1,
+  resting: 2,
+};
+
+/** Returns what `session` is doing, as its row orders and says it. */
+const decideSiblingState = (session: CardSession): SiblingCardRow["state"] =>
+  session.asks !== null
+    ? "waiting"
+    : session.status === "queued" || session.status === "starting" || session.status === "busy"
+      ? "working"
+      : "resting";
+
+/** The fields that tell which work a session belongs to. */
+type WorkOf = Pick<CardSession, "id" | "taskId" | "workspaceId">;
+
+/**
+ * Checks whether `other` is another session of the work of `session`: of its
+ * Task when it has one, else of its workspace. A thread with neither has no
+ * other session.
+ */
+const isOtherOfWork = (
+  session: WorkOf,
+  other: Pick<Session, "id" | "workspaceId"> & { readonly taskId?: string | undefined },
+): boolean =>
+  other.id !== session.id &&
+  (session.taskId !== undefined
+    ? other.taskId === session.taskId
+    : session.workspaceId !== null && other.workspaceId === session.workspaceId);
+
+/**
+ * Returns the card's fields of the other sessions of the work of `session`
+ * (`pickCardSession`), never an archived one. A selector built on it returns
+ * an equal value while no session of the work changes a field the card
+ * draws, so a push about another work's session, or about usage, draws
+ * nothing.
+ */
+export const selectWorkSessions = (
+  sessions: readonly Session[],
+  session: WorkOf,
+): readonly CardSession[] =>
+  sessions
+    .filter((each) => each.archived === undefined && isOtherOfWork(session, each))
+    .map(pickCardSession);
+
+/** Returns the fields of `workspace` the card draws (`CardWorkspace`). */
+export const pickCardWorkspace = (workspace: Workspace): CardWorkspace => ({
+  id: workspace.id,
+  runnerId: workspace.runnerId,
+  checkouts: workspace.checkouts.map(({ checkoutId, resourceId, branch, changeTotals }) => ({
+    checkoutId,
+    resourceId,
+    branch,
+    changeTotals,
+  })),
+});
+
+/** Returns the sessions of the thread's work, its own first, never an archived one. */
+const listWorkSessions = (
+  session: CardSession,
+  sessions: readonly CardSession[],
+): readonly CardSession[] => [
+  session,
+  ...sessions.filter((each) => !each.archived && isOtherOfWork(session, each)),
+];
+
+/** Builds the agents group, or undefined when the work has no other thread and the thread no subagent. */
+const buildAgents = (
+  session: CardSession,
+  sessions: readonly CardSession[],
+  settings: ThreadCardSettings,
+): AgentsGroup | undefined => {
+  const work = listWorkSessions(session, sessions);
+  const labels = labelWorkspaceSessions(work);
+  const siblings = work
+    .slice(1)
+    .map((each): SiblingCardRow => ({
+      kind: "sibling",
+      sessionId: each.id,
+      label: labels.get(each.id) ?? each.title,
+      state: decideSiblingState(each),
+      asks: each.asks,
+      subagentCounts: each.subagentCounts,
+    }))
+    .toSorted((a, b) => STATE_RANKS[a.state] - STATE_RANKS[b.state]);
+  const { total, running } = session.subagentCounts;
+  const subagents: SubagentsCardRow | undefined =
+    total === 0
+      ? undefined
+      : {
+          kind: "subagents",
+          sessionId: session.id,
+          total,
+          running,
+          startsUnfolded: settings.subagents,
+        };
+  if (siblings.length === 0 && subagents === undefined) return undefined;
+  const folded = siblings.slice(SIBLING_ROWS);
+  return {
+    siblings: siblings.slice(0, SIBLING_ROWS),
+    folded,
+    foldedLabel:
+      folded.length === 0
+        ? undefined
+        : `${String(folded.length)} ${folded.every((each) => each.state === "resting") ? "at rest" : "more"}`,
+    subagents,
+  };
+};
+
+/**
+ * Builds the card of the thread `inputs.session` (see the module's comment
+ * for its rules and spec 17 §Change views for its groups):
+ *
+ * - Where: the runner, then one row per checkout; left out without a workspace.
+ * - Active work: the Changes per checkout, then the promoted entities
+ *   (`promoteEntities`).
+ * - Linked: the Task and every entity not promoted; left out when
+ *   `hideLinked` is on, and when there is nothing to fold.
+ * - Agents: the work's other threads by need, then the thread's subagents.
+ *
+ * `hiddenKinds` hides its kinds from Active work and Linked alike.
+ */
+export const buildThreadCard = (
+  inputs: ThreadCardInputs,
+  settings: ThreadCardSettings,
+): ThreadCard => {
+  const { session, workspace, runner, resources, task } = inputs;
+  const checkouts = workspace?.checkouts ?? [];
+  const nameRepo = (resourceId: string): string | undefined =>
+    checkouts.length < 2
+      ? undefined
+      : formatRepoName(resources.find((resource) => resource.id === resourceId));
+
+  const where: (RunnerCardRow | CheckoutCardRow)[] = [];
+  const active: (ChangesCardRow | EntityCardRow)[] = [];
+  if (workspace !== undefined) {
+    where.push({
+      kind: "runner",
+      workspaceId: workspace.id,
+      name: runner?.name ?? "Unknown machine",
+      offline: runner !== undefined && runner.connectivity !== "online",
+    });
+    for (const checkout of checkouts) {
+      const repoName = nameRepo(checkout.resourceId);
+      const totals = checkout.changeTotals;
+      where.push({
+        kind: "checkout",
+        workspaceId: workspace.id,
+        checkoutId: checkout.checkoutId,
+        branch: checkout.branch,
+        repoName,
+        unpushed: totals?.unpushed ?? 0,
+      });
+      active.push({
+        kind: "changes",
+        workspaceId: workspace.id,
+        checkoutId: checkout.checkoutId,
+        repoName,
+        totals:
+          totals === null || totals.files === 0
+            ? undefined
+            : { additions: totals.additions, deletions: totals.deletions, files: totals.files },
+      });
+    }
+  }
+
+  const hidden = new Set(settings.hiddenKinds);
+  const shown = inputs.entities.filter((entity) => !hidden.has(entity.kind));
+  const promoted = promoteEntities(shown, workspace, resources);
+  for (const entity of promoted) active.push({ kind: "entity", entity });
+
+  const rest = shown.filter((entity) => !promoted.includes(entity));
+  const taskRow: TaskCardRow | undefined =
+    task === undefined
+      ? undefined
+      : { kind: "task", taskId: task.id, title: task.title, stage: nameTaskStage(task.stage) };
+  const linkedCount = (taskRow === undefined ? 0 : 1) + rest.length;
+  const linked: LinkedGroup | undefined =
+    settings.hideLinked || linkedCount === 0
+      ? undefined
+      : {
+          task: taskRow,
+          entities: rest.slice(0, LINKED_ROWS).map((entity) => ({ kind: "entity", entity })),
+          more: Math.max(0, rest.length - LINKED_ROWS),
+          count: linkedCount,
+        };
+
+  const agents = buildAgents(session, inputs.sessions, settings);
+  return {
+    where,
+    active,
+    linked,
+    agents,
+    promoted,
+    isEmpty:
+      where.length === 0 && active.length === 0 && linked === undefined && agents === undefined,
+  };
+};
+
+/** Returns "1 subagent" or "N subagents". */
+const countSubagents = (count: number): string =>
+  `${String(count)} ${count === 1 ? "subagent" : "subagents"}`;
+
+/** Returns "N lines" for a count of lines. */
+const countLines = (count: number): string => `${String(count)} ${count === 1 ? "line" : "lines"}`;
+
+/**
+ * Returns what an entity's row ends with: its status when that is not the
+ * kind's normal one, in the status's tone, and "last known" when Hercule
+ * cannot read the entity now, so a stale state never passes for a fresh one.
+ */
+const signalEntity = (entity: TaskLinkedEntity): CardSignal | undefined => {
+  const status =
+    entity.status !== undefined && entity.status.norm !== true ? entity.status : undefined;
+  const lastKnown = entity.access !== "ok";
+  if (status === undefined && !lastKnown) return undefined;
+  const text = [status?.label, lastKnown ? "last known" : undefined]
+    .filter((part) => part !== undefined)
+    .join(" · ");
+  const tone = status?.tone === "bad" ? "fail" : status?.tone === "attention" ? "need" : "quiet";
+  return { text, tone };
+};
+
+/** Returns what a row ends with, only when its state is not the normal one. */
+export const signalCardRow = (row: ThreadCardRow): CardSignal | undefined => {
+  switch (row.kind) {
+    case "runner":
+      return row.offline ? { text: "offline", tone: "fail" } : undefined;
+    case "checkout":
+      return row.unpushed > 0
+        ? { text: `${String(row.unpushed)} to push`, tone: "need" }
+        : undefined;
+    case "changes":
+    case "task":
+      return undefined;
+    case "entity":
+      return signalEntity(row.entity);
+    case "sibling":
+      return row.state === "waiting"
+        ? { text: row.asks === "question" ? "Question" : "Approval", tone: "need" }
+        : row.state === "working"
+          ? { text: "working", tone: "live" }
+          : undefined;
+    case "subagents":
+      return row.running > 0
+        ? { text: `${String(row.running)} working`, tone: "quiet" }
+        : undefined;
+  }
+};
+
+/** Returns `subagentCounts` in words, such as "4 subagents, 2 working". */
+const describeSubagents = ({ total, running }: Session["subagentCounts"]): string =>
+  `${countSubagents(total)}, ${running === 0 ? "none working" : `${String(running)} working`}`;
+
+/** Returns what Hercule knows of an entity it cannot read now. */
+const describeAccess = (access: TaskLinkedEntity["access"]): string =>
+  access === "deleted"
+    ? " It was deleted: this is how it last looked."
+    : access === "inaccessible"
+      ? " Hercule cannot read it now: this is how it last looked."
+      : "";
+
+/** Returns the whole story of a row, for its tooltip and accessible description. */
+export const describeCardRow = (row: ThreadCardRow): string => {
+  switch (row.kind) {
+    case "runner":
+      return `This thread works on ${row.name}, which is ${row.offline ? "offline" : "online"}.`;
+    case "checkout": {
+      const where = row.repoName === undefined ? "" : ` in ${row.repoName}`;
+      const branch =
+        row.branch === null
+          ? `No branch is known${where} yet.`
+          : `On branch ${row.branch}${where}.`;
+      return row.unpushed > 0
+        ? `${branch} ${String(row.unpushed)} ${row.unpushed === 1 ? "commit" : "commits"} not pushed yet.`
+        : branch;
+    }
+    case "changes": {
+      const of = row.repoName === undefined ? "" : ` in ${row.repoName}`;
+      return row.totals === undefined
+        ? `No changes known${of}.`
+        : `${String(row.totals.files)} ${row.totals.files === 1 ? "file" : "files"} changed${of}: ${countLines(row.totals.additions)} added, ${countLines(row.totals.deletions)} removed.`;
+    }
+    case "entity": {
+      const { entity } = row;
+      const status = entity.status === undefined ? "" : ` ${entity.status.label}.`;
+      return `${entity.noun} ${entity.identifier}: ${entity.title}.${status}${describeAccess(entity.access)}`;
+    }
+    case "task":
+      return `Task: ${row.title}. ${row.stage}.`;
+    case "sibling": {
+      const state =
+        row.state === "waiting"
+          ? `waits on you: ${row.asks === "question" ? "a question" : "an approval"}.`
+          : row.state === "working"
+            ? "is working."
+            : "is at rest.";
+      return row.subagentCounts.total === 0
+        ? `${row.label} ${state}`
+        : `${row.label} ${state} ${describeSubagents(row.subagentCounts)}.`;
+    }
+    case "subagents":
+      return `This thread has ${describeSubagents({ total: row.total, running: row.running })}.`;
+  }
+};
+
+/** One subagent row of an unfolded agent: the subagent and how many steps deep it is. */
+export interface NestedSubagent {
+  readonly subagent: Subagent;
+  readonly depth: number;
+}
+
+/**
+ * Returns the thread's own subagents in the order of their rows: each one
+ * followed by the ones it started, one step further in.
+ */
+export const nestSubagents = (subagents: readonly Subagent[]): readonly NestedSubagent[] => {
+  const walk = (nodes: readonly SubagentNode[], depth: number): readonly NestedSubagent[] =>
+    nodes.flatMap((node) => [
+      { subagent: node.subagent, depth },
+      ...walk(node.children, depth + 1),
+    ]);
+  return walk(buildSubagentTree(subagents), 0);
+};
+
+/**
+ * Returns the rows another thread's subagents unfold into: at most
+ * `SIBLING_SUBAGENT_ROWS`, the running ones first, each group in start
+ * order, and how many more it has.
+ */
+export const listSiblingSubagents = (
+  subagents: readonly Subagent[],
+): { readonly shown: readonly Subagent[]; readonly more: number } => {
+  const ordered = [
+    ...subagents.filter((each) => each.status === "running"),
+    ...subagents.filter((each) => each.status !== "running"),
+  ];
+  return {
+    shown: ordered.slice(0, SIBLING_SUBAGENT_ROWS),
+    more: Math.max(0, ordered.length - SIBLING_SUBAGENT_ROWS),
+  };
+};
+
+/** One entity kind a plugin declares, as Settings › Thread card lists it. */
+export interface CardKindChoice {
+  /** The qualified kind, such as `github/pull-request`. */
+  readonly kind: string;
+  /** Its name in the plural, capitalised, such as "Pull requests". */
+  readonly label: string;
+  /** Its name in the plural, as written in a sentence, such as "pull requests". */
+  readonly plural: string;
+}
+
+/** The kinds one plugin declares that a card can draw. */
+export interface CardKindOwner {
+  readonly pluginId: string;
+  readonly name: string;
+  readonly kinds: readonly CardKindChoice[];
+}
+
+/**
+ * Returns the owners Settings › Thread card lists, in the plugins' order:
+ * each active plugin with one choice per entity kind it declares that a card
+ * can draw. A place kind (`pace: "context"`), such as a repository, is never
+ * linked to a Task as work, so the card never draws it and it has no switch.
+ */
+export const listCardKindOwners = (
+  plugins: readonly Pick<PluginDetail, "id" | "displayName" | "status" | "entityKinds">[],
+): readonly CardKindOwner[] =>
+  plugins
+    .filter((plugin) => plugin.status._tag === "active")
+    .map((plugin) => ({
+      pluginId: plugin.id,
+      name: plugin.displayName,
+      kinds: plugin.entityKinds
+        .filter((kind) => kind.pace !== "context")
+        .map((kind) => {
+          const plural = kind.plural ?? `${kind.noun}s`;
+          return {
+            kind: kind.word,
+            label: `${plural.charAt(0).toUpperCase()}${plural.slice(1)}`,
+            plural,
+          };
+        }),
+    }))
+    .filter((owner) => owner.kinds.length > 0);
+
+/** Returns `hiddenKinds` with `kind` shown (taken out) or hidden (added once). */
+export const changeHiddenKinds = (
+  hiddenKinds: readonly string[],
+  kind: string,
+  shown: boolean,
+): readonly string[] => {
+  const without = hiddenKinds.filter((each) => each !== kind);
+  return shown ? without : [...without, kind];
+};

@@ -10,7 +10,7 @@ import {
   type WorkCard,
   type WorkCardBlocker,
 } from "@hercule/contract";
-import { nameTaskStage } from "./add-list";
+import { nameTaskStage } from "./stage-names";
 import { shortenTitle } from "./card-title";
 import { findCards } from "./find";
 
