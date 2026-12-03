@@ -1633,8 +1633,10 @@ describe("the Review Comments in the composer", () => {
     });
   });
 
-  it("sends nothing on a blank field with no comment included", async () => {
+  it("sends nothing on a blank field with no comment included, and keeps no room for chips", async () => {
     await renderComposer(IDLE);
+
+    expect(document.querySelector(".composer-above-field")).toBeNull();
 
     expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBe("true");
   });

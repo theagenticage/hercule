@@ -360,8 +360,9 @@ export function ThreadComposer({
       )}
       historyKey={answer?.historyKey ?? MESSAGE_HISTORY_KEY}
       aboveField={
-        // While the composer answers a question, the answer carries no comments.
-        answer === null ? (
+        // While the composer answers a question, the answer carries no comments. With no chip,
+        // nothing is passed, so the card keeps no room for a row it does not draw.
+        answer === null && included.length > 0 ? (
           <ReviewChips
             sessionId={sessionId}
             workKey={hasSidePane ? resolveWorkKey(session) : undefined}
