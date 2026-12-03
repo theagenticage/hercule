@@ -144,6 +144,7 @@ export function DiffFile({
       onCommentFocused={onCommentFocused}
       threads={threads}
       openThreads={openThreads}
+      focusThreadId={undefined}
     />
   );
 }

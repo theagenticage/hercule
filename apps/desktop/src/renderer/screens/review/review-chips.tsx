@@ -12,7 +12,7 @@ import {
   isOwnComment,
   listIncludedComments,
 } from "@hercule/client-core/changes";
-import { openSidePaneTab, readErrorMessage } from "@hercule/client-core";
+import { openSidePaneTab, readErrorMessage, type SidePaneTab } from "@hercule/client-core";
 import { MAX_REVIEW_COMMENTS_PER_INPUT, type ReviewComment } from "@hercule/contract";
 import { ChatIcon } from "../../icons/chat";
 import { CloseIcon } from "../../icons/close";
@@ -37,8 +37,10 @@ const describeChip = (comment: ReviewComment): string =>
  *
  * - pressing it opens the Changes of the comment's checkout in the side pane
  *   of the work `workKey` and shows the comment there, with its card
- *   focused, or, for a comment on an entity's diff, that entity's tab.
- *   Without a side pane (`workspaceId` undefined) it opens nothing;
+ *   focused, or, for a comment on an entity's diff, that entity's tab and
+ *   the comment there. Without a side pane (`workKey` undefined) it opens
+ *   nothing, nor does a comment on a checkout's diff of a thread with no
+ *   workspace (`workspaceId` undefined);
  * - its × takes the comment off the message: the user's own is deleted, and
  *   a session's goes back to the margin, `open` (`decideChipRemoval`).
  */
@@ -63,22 +65,24 @@ export function ReviewChips({
       </span>
       {included.map((comment) => {
         const { anchor } = comment;
+        // A comment on an entity's diff opens that entity's tab, which needs no workspace.
+        const tab: SidePaneTab | undefined =
+          workKey === undefined
+            ? undefined
+            : anchor.kind === "entityDiff"
+              ? { kind: "entity", entityId: anchor.entityId }
+              : workspaceId === undefined
+                ? undefined
+                : { kind: "changes", workspaceId, checkoutId: anchor.checkoutId };
         return (
           <span key={comment.id} className="review-chip" title={describeChip(comment)}>
             <button
               type="button"
               className="review-chip-open"
-              disabled={workKey === undefined || workspaceId === undefined}
+              disabled={tab === undefined}
               onClick={() => {
-                if (workKey === undefined || workspaceId === undefined) return;
-                changeSidePaneLayout(workKey, (layout) =>
-                  openSidePaneTab(
-                    layout,
-                    anchor.kind === "entityDiff"
-                      ? { kind: "entity", entityId: anchor.entityId }
-                      : { kind: "changes", workspaceId, checkoutId: anchor.checkoutId },
-                  ),
-                );
+                if (workKey === undefined || tab === undefined) return;
+                changeSidePaneLayout(workKey, (layout) => openSidePaneTab(layout, tab));
                 revealReviewComment(comment.id);
               }}
             >

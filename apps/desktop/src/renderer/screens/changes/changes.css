@@ -587,3 +587,9 @@ button.changes-scope:hover {
   font-variant-numeric: tabular-nums;
   font-weight: var(--w-medium);
 }
+
+/* Why an outside thread offers no "Add to message", in the action's place. */
+.changes-thread-why {
+  color: var(--faint);
+  font-size: var(--t-12);
+}

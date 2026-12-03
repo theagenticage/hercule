@@ -202,19 +202,99 @@ button.entity-fold-head:hover {
   color: var(--muted);
   font-size: var(--t-12);
 }
-.entity-toolbar > b {
-  font-weight: var(--w-medium);
-}
-.entity-file-count {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.entity-toolbar .btn.is-on {
-  background: color-mix(in oklab, var(--accent) 14%, transparent);
-  color: var(--accent-ink);
-}
 .entity-more {
   display: flex;
   justify-content: center;
   padding: 10px 0 4px;
+}
+
+/* The Review Threads (entity-threads.tsx): a fold's box with a head that
+   holds "Add all to message", then one row per open thread and the resolved
+   ones under their own fold. */
+.entity-threads-gap {
+  flex: 1;
+}
+.entity-threads-head > .btn {
+  flex: none;
+  margin-right: -4px;
+}
+.entity-threads-note {
+  margin: 0 10px 6px;
+  color: var(--muted);
+}
+.entity-threads-rows {
+  display: flex;
+  flex-direction: column;
+  padding: 0 6px 6px;
+}
+.entity-thread-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+}
+.entity-thread-show {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 4px;
+  border-radius: var(--r-xs);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+.entity-thread-show:hover {
+  background: var(--hover);
+}
+.entity-thread-place {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-11);
+}
+.entity-thread-author {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-weight: var(--w-medium);
+}
+.entity-thread-author > .ic {
+  color: var(--muted);
+}
+.entity-thread-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entity-thread-row > .changes-thread-why,
+.entity-thread-row > .changes-comment-tag {
+  flex: none;
+  margin-right: 4px;
+}
+.entity-thread-row > .icon-btn.is-on {
+  color: var(--accent);
+}
+.entity-threads-resolved {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  margin: 0 6px 6px;
+  padding: 0 4px;
+  border-radius: var(--r-xs);
+  color: var(--muted);
+  font: inherit;
+}
+.entity-threads-resolved:hover {
+  background: var(--hover);
+  color: var(--ink);
 }

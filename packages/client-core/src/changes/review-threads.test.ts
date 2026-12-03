@@ -5,7 +5,9 @@
  * comment "Add to message" creates.
  */
 import {
+  MAX_EXTERNAL_THREAD_ID_LENGTH,
   MAX_REVIEW_COMMENT_BODY_LENGTH,
+  MAX_REVIEW_COMMENTS_PER_INPUT,
   type ReviewComment,
   type ReviewThread,
 } from "@hercule/contract";
@@ -13,11 +15,14 @@ import { describe, expect, it } from "vitest";
 import {
   buildThreadCommentInput,
   countOpenThreadsByPath,
+  describeThreadPlace,
+  explainUnquotable,
   findThreadComment,
   formatReviewThreadBody,
   groupThreadsByPath,
   listEntityComments,
   placeReviewThreads,
+  planQuoteAll,
   readThreadExcerpt,
 } from "./review-threads";
 
@@ -231,9 +236,61 @@ describe("buildThreadCommentInput", () => {
     ).toBeUndefined();
   });
 
-  it("leaves out a thread id too long to send, rather than refusing the comment", () => {
-    const input = buildThreadCommentInput(entity, thread("x".repeat(201)));
-    expect(input?.origin).not.toHaveProperty("externalThreadId");
+  it("keeps a long thread id whole, and refuses to quote one past the bound rather than drop it", () => {
+    const long = "x".repeat(220);
+    expect(buildThreadCommentInput(entity, thread(long))?.origin?.externalThreadId).toBe(long);
+    const past = thread("x".repeat(MAX_EXTERNAL_THREAD_ID_LENGTH + 1));
+    expect(buildThreadCommentInput(entity, past)).toBeUndefined();
+    expect(explainUnquotable(past)).toBe("Its id is too long to quote");
+  });
+});
+
+describe("explainUnquotable", () => {
+  it("says why a thread offers no Add to message, and nothing for one that can be quoted", () => {
+    expect(explainUnquotable(thread("t"))).toBeUndefined();
+    expect(explainUnquotable(thread("t", { line: null, originalLine: null }))).toBe(
+      "About the whole file",
+    );
+    expect(explainUnquotable(thread("t", { diffHunk: "@@ -1 +1 @@\n+", line: 1 }))).toBe(
+      "Its lines are not in its diff",
+    );
+  });
+});
+
+describe("describeThreadPlace", () => {
+  it("names a thread's file and lines, or the file alone for one about the whole file", () => {
+    expect(describeThreadPlace(thread("t"))).toBe("cart.ts:12");
+    expect(describeThreadPlace(thread("t", { startLine: 11 }))).toBe("cart.ts:11–12");
+    expect(describeThreadPlace(thread("t", { line: null, originalLine: null }))).toBe("cart.ts");
+  });
+});
+
+describe("planQuoteAll", () => {
+  const entity = { id: "pr-87", ref: "github:pr:acme/shop#87" };
+
+  it("quotes each open thread that can be quoted and is not in the message, an open twin included", () => {
+    const plan = planQuoteAll(
+      entity,
+      [
+        thread("new"),
+        thread("twin"),
+        thread("in"),
+        thread("gone", { resolved: true }),
+        thread("whole", { line: null, originalLine: null }),
+      ],
+      [quoting("c1", "pr-87", "twin", "open"), quoting("c2", "pr-87", "in", "included")],
+    );
+    expect(plan.inputs.map((input) => input.origin?.externalThreadId)).toEqual(["new", "twin"]);
+    expect(plan.over).toBe(0);
+  });
+
+  it("stops at the most one message carries, and counts the threads left out", () => {
+    const included = Array.from({ length: MAX_REVIEW_COMMENTS_PER_INPUT - 1 }, (_, index) =>
+      quoting(`c${String(index)}`, "pr-87", `old${String(index)}`, "included"),
+    );
+    const plan = planQuoteAll(entity, [thread("a"), thread("b"), thread("c")], included);
+    expect(plan.inputs.map((input) => input.origin?.externalThreadId)).toEqual(["a"]);
+    expect(plan.over).toBe(2);
   });
 });
 

@@ -16,6 +16,7 @@ import { buildSenderLook, SenderChip, SenderChipPlaceholder } from "../session/s
 import { useSenderReading } from "../thread/use-sender-reading";
 import { useStableCallback } from "../../app/use-stable-callback";
 import { holdFormOpen } from "./draft-escape";
+import { focusCard } from "./focus-card";
 
 /** Keeps a press on a form's button from moving the focus, so the field never blurs before the press acts. */
 const keepFocus = (event: { preventDefault: () => void }): void => {
@@ -192,7 +193,7 @@ export function CommentCard({
   const [editing, setEditing] = useState(false);
   useEffect(() => {
     if (!takeFocus) return;
-    cardRef.current?.focus();
+    if (cardRef.current !== null) focusCard(cardRef.current);
     onFocusTaken();
   }, [takeFocus, onFocusTaken]);
 

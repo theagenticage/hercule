@@ -138,6 +138,17 @@ const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement
  * surface to show its comment (`revealReviewComment`): the surface unfolds
  * its file, scrolls to it and focuses its card.
  *
+ * When the thread's Task links a change review whose head is this
+ * checkout's branch (`findCheckoutChangeReviews`, the rule the Thread Card
+ * promotes by), such as the branch's pull request, and some Connection can
+ * read it, its open review threads are read from the source and drawn in
+ * the margin too, each placed by the lines its hunk ends with, never by its
+ * line number, since the working tree may be ahead of or behind the pull
+ * request. Each file's header counts its open threads before its diff is
+ * read. A thread already added to a message, from here or from its Review
+ * tab, shows its state rather than a second card. They are read again on
+ * Refresh and when a push names the pull request.
+ *
  * While the focus is in the surface, the keys j and k (or ] and [) step to
  * the next and the previous file, v marks the current file Viewed, n and p
  * step to the next and the previous comment not sent yet and focus its
@@ -205,8 +216,13 @@ export function ChangesSurface({
       subscribed: visible,
     }).data ?? NO_ENTITIES;
   const checkout = workspace?.checkouts.find((each) => each.checkoutId === checkoutId);
+  // A pull request no Connection can read is never read, and none of its threads shows.
   const reviews =
-    checkout === undefined ? [] : findCheckoutChangeReviews(linked, checkout, resources);
+    checkout === undefined
+      ? []
+      : findCheckoutChangeReviews(linked, checkout, resources).filter(
+          (entity) => entity.access === "ok",
+        );
   const threadReads = useQueries({
     queries: reviews.map((entity) => ({
       ...entityReviewThreadsQuery(client, entity.id),
@@ -238,7 +254,7 @@ export function ChangesSurface({
 
   const { layout, pickLayout, saveError } = useDiffLayout();
   const [wrap, setWrap] = useState(true);
-  const look = { layout, wrap, hideWhitespace: false };
+  const look = { layout, wrap };
 
   const [fileListOpen, setFileListOpen] = useState(false);
   const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -582,6 +598,8 @@ export function ChangesSurface({
               thread={each.thread}
               comment={each.comment}
               quoted
+              takeFocus={false}
+              onFocusTaken={clearCommentFocus}
             />
           ))}
         </div>

@@ -11,8 +11,10 @@
  * open review thread on `src/greeting.ts` line 2 and a resolved one.
  *
  * - The Thread Card's row of #7 opens its tab in Review mode: the compact
- *   Checks name the failed check, and the open thread sits under its line.
- *   "Add to message" on it makes a composer chip, and Send carries it.
+ *   Checks name the failed check, the toolbar's "2 files" lists the files,
+ *   the Review Threads list the open thread and fold the resolved one, and
+ *   the open thread sits under its line. "Add all to message" makes a
+ *   composer chip, which the thread's card shows too, and Send carries it.
  * - The Changes tab of the checkout on #7's branch overlays the same open
  *   thread under the same line, by its text, and shows it as sent.
  * - The row of #5 opens Reference mode: while GitHub asks to wait, the tab
@@ -446,9 +448,25 @@ it("opens a pull request and an issue from the Thread Card, adds a review thread
   await resolved.getByText("Resolved").waitFor();
   expect(await resolved.getByText("Use the ink token.").count()).toBe(0);
 
-  // Add to message makes a chip, and Send carries the thread with the message.
-  await reviewThread.getByRole("button", { name: "Add to message" }).click();
+  // The toolbar's "2 files" shows the list of the change's files.
+  await review.getByRole("button", { name: "2 files, show the list" }).click();
+  await review
+    .getByRole("navigation", { name: "Changed files" })
+    .getByText("greeting.css")
+    .waitFor();
+  await review.getByRole("button", { name: "2 files, hide the list" }).click();
+
+  // The Review Threads list the open thread, and fold the resolved one. "Add all to message"
+  // makes a chip, the thread's card in the diff says so too, and Send carries the thread.
+  const section = review.getByRole("region", { name: "Review threads" });
+  await section.getByText("1 open").waitFor();
+  await section.locator('[data-thread-row="PRRT_open"]').getByText("Why only once?").waitFor();
+  await section.getByRole("button", { name: "1 resolved" }).waitFor();
+  await section.getByRole("button", { name: "Add all to message" }).click();
   await reviewThread.getByRole("button", { name: "In next message" }).waitFor();
+  await section
+    .getByRole("button", { name: "Take the thread on greeting.ts:2 out of the next message" })
+    .waitFor();
   const chips = page.getByRole("group", { name: "Review comments in the next message" });
   await chips.getByText("greeting.ts:2").waitFor();
   await locateComposer(page).send.click();

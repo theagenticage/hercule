@@ -45,8 +45,12 @@ export const MAX_REVIEW_COMMENT_BODY_LENGTH = 4096;
  */
 export const MAX_REVIEW_COMMENT_EXCERPT_LENGTH = 4096;
 
-/** The longest id of an outside review thread a comment quotes. */
-export const MAX_EXTERNAL_THREAD_ID_LENGTH = 200;
+/**
+ * The longest id of an outside review thread a comment quotes: the longest a
+ * `ReviewThread`'s id may be, so every thread a source answers can be quoted
+ * and matched again.
+ */
+export const MAX_EXTERNAL_THREAD_ID_LENGTH = 256;
 
 /** The longest address of an outside review thread a comment quotes. */
 export const MAX_REVIEW_THREAD_URL_LENGTH = 2048;

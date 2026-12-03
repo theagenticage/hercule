@@ -34,6 +34,7 @@ import {
 } from "../../app/testing";
 import { ChangesSurface } from "../changes/changes-surface";
 import type { DiffNote } from "../changes/diff-view";
+import { revealReviewComment } from "../review/reveal-comment";
 import { renderThreadPart } from "../thread/testing";
 import { EntitySurface } from "./entity-surface";
 
@@ -347,75 +348,89 @@ describe("Reference mode", () => {
   });
 });
 
-describe("the Changes surface's pull request overlay", () => {
-  it("overlays the branch's pull request's open threads by their text, and shows one already in the message", async () => {
-    stubElementSize(800, 2000);
-    const included: ReviewComment = {
-      id: "01a23c00-0000-7000-8000-0000000000e2",
-      sessionId: THREAD.session.id,
-      anchor: {
-        kind: "entityDiff",
-        entityId: PULL_REQUEST.id,
-        path: PATH,
-        side: "new",
-        startLine: 9,
-        endLine: 9,
-        excerpt: "const tax = 3;",
-      },
-      body: "marta-vos: About tax.",
-      origin: {
-        entityId: PULL_REQUEST.id,
-        entityRef: PULL_REQUEST.ref,
-        externalThreadId: "tax",
-        author: { name: "marta-vos" },
-        url: "https://github.com/acme/webshop/pull/87#discussion_tax",
-      },
-      state: "included",
-      createdAt: "2026-09-10T09:10:00.000Z",
-      createdBy: "user",
-      updatedAt: "2026-09-10T09:10:00.000Z",
-    };
-    const changes: WorkspaceChanges = {
-      checkoutId: CHECKOUT_ID,
-      scope: { kind: "uncommitted" },
-      base: null,
-      head: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
-      files: [
-        {
-          path: PATH,
-          previousPath: null,
-          change: "modified",
-          additions: 2,
-          deletions: 1,
-          binary: false,
-          revision: "r1",
-        },
-      ],
+/** The checkout's own read: the one file the pull request changes too. */
+const CHECKOUT_CHANGES: WorkspaceChanges = {
+  checkoutId: CHECKOUT_ID,
+  scope: { kind: "uncommitted" },
+  base: null,
+  head: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+  files: [
+    {
+      path: PATH,
+      previousPath: null,
+      change: "modified",
       additions: 2,
       deletions: 1,
-      truncated: false,
-      commits: [],
-    };
-    await renderThreadPart(
-      ({ sessionId }) => (
-        <Suspense fallback={null}>
-          <ChangesSurface
-            workspaceId={WORKSPACE.id}
-            checkoutId={CHECKOUT_ID}
-            sessionId={sessionId}
-          />
-        </Suspense>
-      ),
-      {
-        thread: THREAD,
-        handlers: {
-          ...buildSourceHandlers(),
-          ...buildReviewCommentHandlers(THREAD.session.id, [included]),
-          [`GET /api/v1/workspaces/${WORKSPACE.id}/changes`]: { body: changes },
-          [`GET /api/v1/workspaces/${WORKSPACE.id}/file-diff`]: { body: DIFF },
-        },
+      binary: false,
+      revision: "r1",
+    },
+  ],
+  additions: 2,
+  deletions: 1,
+  truncated: false,
+  commits: [],
+};
+
+const QUOTE_ID = "01a23c00-0000-7000-8000-0000000000e2";
+const LATER_ID = "01a23c00-0000-7000-8000-0000000000e3";
+
+/** Returns the session's comment, in `state`, that quotes the thread `threadId` of the pull request. */
+const buildQuote = (
+  id: string,
+  threadId: string,
+  state: ReviewComment["state"],
+  path = PATH,
+): ReviewComment => ({
+  id,
+  sessionId: THREAD.session.id,
+  anchor: {
+    kind: "entityDiff",
+    entityId: PULL_REQUEST.id,
+    path,
+    side: "new",
+    startLine: 9,
+    endLine: 9,
+    excerpt: "const tax = 3;",
+  },
+  body: `marta-vos: About ${threadId}.`,
+  origin: {
+    entityId: PULL_REQUEST.id,
+    entityRef: PULL_REQUEST.ref,
+    externalThreadId: threadId,
+    author: { name: "marta-vos" },
+    url: `https://github.com/acme/webshop/pull/87#discussion_${threadId}`,
+  },
+  state,
+  createdAt: "2026-09-10T09:10:00.000Z",
+  createdBy: "user",
+  updatedAt: "2026-09-10T09:10:00.000Z",
+});
+
+/** Renders the Changes surface of the thread's checkout, whose Task links `linked`. */
+const renderOverlay = (linked: readonly TaskLinkedEntity[], comments: ReviewComment[]) => {
+  stubElementSize(800, 2000);
+  return renderThreadPart(
+    ({ sessionId }) => (
+      <Suspense fallback={null}>
+        <ChangesSurface workspaceId={WORKSPACE.id} checkoutId={CHECKOUT_ID} sessionId={sessionId} />
+      </Suspense>
+    ),
+    {
+      thread: THREAD,
+      handlers: {
+        ...buildSourceHandlers(),
+        [`GET /api/v1/tasks/${TASK_ID}/external-entities`]: { body: { items: linked } },
+        ...buildReviewCommentHandlers(THREAD.session.id, comments),
+        [`GET /api/v1/workspaces/${WORKSPACE.id}/changes`]: { body: CHECKOUT_CHANGES },
+        [`GET /api/v1/workspaces/${WORKSPACE.id}/file-diff`]: { body: DIFF },
       },
-    );
+    },
+  );
+};
+
+describe("the Changes surface's pull request overlay", () => {
+  it("overlays the branch's pull request's open threads by their text, and shows one already in the message", async () => {
+    await renderOverlay([PULL_REQUEST, ERROR], [buildQuote(QUOTE_ID, "tax", "included")]);
 
     const tax = await waitFor(() => {
       const card = document.querySelector<HTMLElement>(
@@ -429,5 +444,163 @@ describe("the Changes surface's pull request overlay", () => {
     expect(document.querySelector('[data-thread-id="done"]')).toBeNull();
     expect(screen.queryByText("marta-vos: About tax.")).toBeNull();
     expect(screen.getByRole("img", { name: "2 open review threads" })).not.toBeNull();
+  });
+
+  it("reads nothing of a pull request no Connection can read, and draws none of its threads", async () => {
+    const { calls } = await renderOverlay([{ ...PULL_REQUEST, access: "inaccessible" }], []);
+
+    await waitFor(() => {
+      expect(document.querySelector(".stub-diff")).not.toBeNull();
+    });
+    expect(calls.filter((call) => call.path.startsWith(SOURCE))).toEqual([]);
+    expect(document.querySelector("[data-thread-id]")).toBeNull();
+    expect(screen.queryByRole("img", { name: /open review thread/ })).toBeNull();
+  });
+});
+
+describe("Review mode's Review Threads", () => {
+  it("lists the open threads, adds all that are not in the message yet, and folds the resolved", async () => {
+    const user = userEvent.setup();
+    // The thread about the whole file can be listed, never quoted.
+    const whole = thread("whole", 1, [], { line: null, originalLine: null });
+    const twin = buildQuote(QUOTE_ID, "gone", "open");
+    const { calls } = await renderEntity(PULL_REQUEST, [twin], {
+      [`GET ${SOURCE}/review-threads`]: {
+        body: { threads: [TAX, GONE, whole, DONE], truncated: false },
+      },
+    });
+
+    const section = await screen.findByRole("region", { name: "Review threads" });
+    await within(section).findByText("3 open");
+    expect(
+      [...section.querySelectorAll("[data-thread-row]")].map((row) => row.textContent),
+    ).toEqual([
+      "cart.ts:9marta-vosAbout tax.",
+      "cart.ts:2marta-vosAbout gone.",
+      "cart.tsmarta-vosAbout whole.About the whole file",
+    ]);
+    expect(within(section).queryByText("About done.")).toBeNull();
+
+    await user.click(within(section).getByRole("button", { name: "Add all to message" }));
+    // One create per thread to add; the open twin's create answers the twin, which is included.
+    await waitFor(() => {
+      expect(
+        readCalls(calls, "POST", COMMENTS_PATH).map(
+          (call) => (call.body as ReviewComment).origin?.externalThreadId,
+        ),
+      ).toEqual(["tax", "gone"]);
+    });
+    await waitFor(() => {
+      expect(readCalls(calls, "PATCH", `/api/v1/review-comments/${QUOTE_ID}`)).toHaveLength(1);
+    });
+    // The rows and the margin's cards say the same, and nothing is left to add.
+    await within(section).findByRole("button", {
+      name: "Take the thread on cart.ts:9 out of the next message",
+    });
+    await within(document.querySelector<HTMLElement>('[data-thread-id="tax"]')!).findByRole(
+      "button",
+      { name: "In next message" },
+    );
+    expect(within(section).queryByRole("button", { name: "Add all to message" })).toBeNull();
+
+    await user.click(within(section).getByRole("button", { name: "1 resolved" }));
+    expect(within(section).getByText("About done.")).not.toBeNull();
+  });
+
+  it("shows a thread's card from its row, in the outdated strip of its file", async () => {
+    const user = userEvent.setup();
+    await renderEntity(PULL_REQUEST, []);
+
+    const section = await screen.findByRole("region", { name: "Review threads" });
+    const row = await waitFor(() => {
+      const found = section.querySelector<HTMLElement>('[data-thread-row="gone"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await user.click(within(row).getByRole("button", { name: /About gone/ }));
+    await waitFor(() => {
+      expect(
+        (document.activeElement as HTMLElement | null)
+          ?.closest("[data-thread-id]")
+          ?.getAttribute("data-thread-id"),
+      ).toBe("gone");
+    });
+    expect(
+      document.activeElement?.closest('[aria-label="Outdated review threads"]'),
+    ).not.toBeNull();
+  });
+});
+
+describe("Review mode's files", () => {
+  it("shows and hides the list of files from the toolbar's N files", async () => {
+    const user = userEvent.setup();
+    await renderEntity(PULL_REQUEST, []);
+
+    const toggle = await screen.findByRole("button", { name: "1 file, show the list" });
+    await user.click(toggle);
+    const list = screen.getByRole("navigation", { name: "Changed files" });
+    expect(within(list).getByText("cart.ts")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "1 file, hide the list" }));
+    expect(screen.queryByRole("navigation", { name: "Changed files" })).toBeNull();
+  });
+
+  it("offers more files after a page that lists none, and stops at a page the source already gave", async () => {
+    const user = userEvent.setup();
+    const pages: Readonly<Record<string, EntityChanges>> = {
+      first: { ...ENTITY_CHANGES, files: [], nextCursor: "2" },
+      "2": { ...ENTITY_CHANGES, nextCursor: "3" },
+      // The third page names the second again.
+      "3": {
+        ...ENTITY_CHANGES,
+        files: [{ ...DIFF, path: "src/tax.ts" }],
+        nextCursor: "2",
+      },
+    };
+    const { calls } = await renderEntity(PULL_REQUEST, [], {
+      [`GET ${SOURCE}/changes`]: (call) => ({
+        body: pages[new URLSearchParams(call.search).get("cursor") ?? "first"],
+      }),
+    });
+
+    await screen.findByText("The pages read so far list no file.");
+    expect(screen.queryByText("No changes")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show more files" }));
+    await screen.findByRole("button", { name: "1 file, show the list" });
+    await user.click(screen.getByRole("button", { name: "Show more files" }));
+    await screen.findByText(/named a page of files it had already given/);
+    expect(screen.queryByRole("button", { name: "Show more files" })).toBeNull();
+    expect(readCalls(calls, "GET", `${SOURCE}/changes`)).toHaveLength(3);
+    expect(
+      [...document.querySelectorAll("[data-file-path]")].map((each) =>
+        each.getAttribute("data-file-path"),
+      ),
+    ).toEqual([PATH, "src/tax.ts"]);
+  });
+
+  it("shows a chip's comment on a file not listed yet in the strip above the files", async () => {
+    // The user's own comment on a file of a page not read yet, in the next message.
+    const later: ReviewComment = {
+      id: LATER_ID,
+      sessionId: THREAD.session.id,
+      anchor: { ...buildQuote(LATER_ID, "none", "included", "src/later.ts").anchor },
+      body: "Check this file too.",
+      state: "included",
+      createdAt: "2026-09-10T09:10:00.000Z",
+      createdBy: "user",
+      updatedAt: "2026-09-10T09:10:00.000Z",
+    };
+    revealReviewComment(later.id);
+    await renderEntity(PULL_REQUEST, [later], {
+      [`GET ${SOURCE}/changes`]: { body: { ...ENTITY_CHANGES, nextCursor: "2" } },
+    });
+
+    await waitFor(() => {
+      expect((document.activeElement as HTMLElement | null)?.getAttribute("data-comment-id")).toBe(
+        later.id,
+      );
+    });
+    expect(
+      document.activeElement?.closest('[aria-label="Comments on files not listed"]')?.textContent,
+    ).toContain("on files not read yet");
   });
 });

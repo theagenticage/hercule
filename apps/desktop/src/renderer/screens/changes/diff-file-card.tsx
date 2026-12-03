@@ -24,10 +24,10 @@ import type {
   ReviewCommentAnchor,
   ReviewThread,
 } from "@hercule/contract";
-import { ChatIcon } from "../../icons/chat";
 import { CheckIcon } from "../../icons/check";
 import { ChevronDownIcon } from "../../icons/chevron-down";
 import { ChevronRightIcon } from "../../icons/chevron-right";
+import { ExternalIcon } from "../../icons/external";
 import { useReviewCommentActions } from "../review/use-review-comments";
 import { ChangeCounts, ChangeMark } from "./change-counts";
 import { CommentBubble } from "./comment-bubble";
@@ -144,7 +144,10 @@ export interface ViewedControl {
  * they quote with the same engine (`quoteReviewThread`), never by their line
  * numbers; one that matches nowhere goes to the outdated strip. The header
  * counts `openThreads`, the file's open threads from the thread list alone,
- * so a folded file, or one not read yet, shows them too.
+ * so a folded file, or one not read yet, shows them too, beside the source's
+ * mark the thread cards carry, so it never reads as the amber count of the
+ * comments that wait on the user. The thread `focusThreadId`'s card takes
+ * the focus once drawn, and `onCommentFocused` is called.
  */
 export function DiffFileCard({
   sectionRef,
@@ -166,6 +169,7 @@ export function DiffFileCard({
   onCommentFocused,
   threads,
   openThreads,
+  focusThreadId,
 }: {
   readonly sectionRef?: Ref<HTMLElement>;
   readonly file: ChangedFile;
@@ -186,6 +190,7 @@ export function DiffFileCard({
   readonly onCommentFocused: () => void;
   readonly threads: readonly FileThread[];
   readonly openThreads: number;
+  readonly focusThreadId: string | undefined;
 }): JSX.Element {
   const foldRef = useRef<HTMLButtonElement>(null);
   const shown = diff ?? file;
@@ -248,6 +253,8 @@ export function DiffFileCard({
       thread={each.thread}
       comment={each.comment}
       quoted={quoted}
+      takeFocus={focusThreadId === each.thread.id}
+      onFocusTaken={onCommentFocused}
     />
   );
   const renderCard = (comment: ReviewComment, quoted: boolean): JSX.Element => (
@@ -395,7 +402,7 @@ export function DiffFileCard({
             aria-label={`${String(openThreads)} open review ${openThreads === 1 ? "thread" : "threads"}`}
             title={`${String(openThreads)} open review ${openThreads === 1 ? "thread" : "threads"}`}
           >
-            <ChatIcon size={12} />
+            <ExternalIcon size={12} />
             {openThreads}
           </span>
         )}

@@ -5,8 +5,11 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../errors";
 import {
+  decideNextChangesCursor,
   explainEntityReadFailure,
   explainUnreadableEntity,
+  isRepeatedCursor,
+  mergeChangesPages,
   splitReviewBlocks,
   summarizeDetails,
 } from "./entity-reads";
@@ -77,5 +80,25 @@ describe("summarizeDetails", () => {
       title: "Details",
       line: "",
     });
+  });
+});
+
+describe("decideNextChangesCursor", () => {
+  it("reads the page the source names next, and stops at one it already gave", () => {
+    expect(decideNextChangesCursor("2", [undefined])).toBe("2");
+    expect(decideNextChangesCursor(undefined, [undefined, "2"])).toBeUndefined();
+    expect(decideNextChangesCursor("2", [undefined, "2", "3"])).toBeUndefined();
+    expect(isRepeatedCursor("2", [undefined, "2", "3"])).toBe(true);
+    expect(isRepeatedCursor(undefined, [undefined])).toBe(false);
+  });
+});
+
+describe("mergeChangesPages", () => {
+  it("lists each file once, where it was first listed, across pages, an empty one among them", () => {
+    const a = { path: "a.ts", revision: 1 };
+    const b = { path: "b.ts", revision: 1 };
+    expect(
+      mergeChangesPages([{ files: [a] }, { files: [] }, { files: [{ ...a, revision: 2 }, b] }]),
+    ).toEqual([a, b]);
   });
 });

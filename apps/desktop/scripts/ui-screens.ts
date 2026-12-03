@@ -247,17 +247,19 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     ],
     reducedMotion: true,
   },
-  // A pull request in the Entity surface's Review mode: compact Checks, its files and threads.
+  // A pull request in the Entity surface's Review mode: compact Checks, the Review Threads, and
+  // its files with the thread in the next message shown in the margin.
   {
     name: "thread-entity-review",
     path: "thread-entity.html",
-    contentSelector: ".entity .changes-thread",
+    contentSelector: ".entity [data-thread-row]",
     nonTextParts: [
       { selector: ".side-pane-tab svg", kind: "mark" },
       { selector: ".entity-status svg", kind: "mark" },
       { selector: ".entity-check-dot", kind: "mark" },
       { selector: ".changes-layout", kind: "boundary" },
       { selector: ".changes-mark", kind: "mark" },
+      { selector: ".entity-thread-author svg", kind: "mark" },
       { selector: ".changes-thread-author svg", kind: "mark" },
     ],
     reducedMotion: true,

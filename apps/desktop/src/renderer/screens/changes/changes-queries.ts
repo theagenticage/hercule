@@ -14,7 +14,11 @@
  */
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { queryKeys, type HerculeClient } from "@hercule/client-core";
-import { buildChangesQuery, keyDiffScope } from "@hercule/client-core/changes";
+import {
+  buildChangesQuery,
+  decideNextChangesCursor,
+  keyDiffScope,
+} from "@hercule/client-core/changes";
 import type { DiffScope, FileDiff } from "@hercule/contract";
 
 /** The options both reads share: kept until the surface reads them again. */
@@ -206,6 +210,8 @@ export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string
  * Returns the query that reads the files of the change of the entity
  * `entityId` from its source (`externalEntity.readChanges`), one page at a
  * time: the first when the tab opens, the next when the user asks for more.
+ * A page whose `nextCursor` names a page already read ends the list
+ * (`decideNextChangesCursor`).
  */
 export const entityChangesQuery = (client: HerculeClient, entityId: string) =>
   infiniteQueryOptions({
@@ -216,6 +222,8 @@ export const entityChangesQuery = (client: HerculeClient, entityId: string) =>
         { signal },
       ),
     initialPageParam: undefined as string | undefined,
-    getNextPageParam: (last) => last.nextCursor,
+    // A source that names a page already read would list the same files again and again.
+    getNextPageParam: (last, _pages, _lastCursor, cursors) =>
+      decideNextChangesCursor(last.nextCursor, cursors),
     ...ENTITY_REVIEW_READ_OPTIONS,
   });

@@ -16,4 +16,3 @@ export * from "./review-placement";
 export * from "./review-threads";
 export * from "./scope";
 export * from "./viewed-files";
-export * from "./whitespace";

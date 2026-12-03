@@ -19,6 +19,7 @@ import type {
 import {
   MAX_EXTERNAL_THREAD_ID_LENGTH,
   MAX_REVIEW_COMMENT_BODY_LENGTH,
+  MAX_REVIEW_COMMENTS_PER_INPUT,
   isReviewThreadUrl,
 } from "@hercule/contract";
 import { cutExcerpt, cutInMiddle } from "./patch-lines";
@@ -181,24 +182,38 @@ export const listEntityComments = (
 };
 
 /**
+ * Returns why `thread` cannot be quoted in a message, in words a card shows
+ * where "Add to message" would be, or undefined when it can be: it is about
+ * the whole file, so it quotes no lines; its hunk does not hold the lines it
+ * is about, or they are one empty line; or its address or its id is one a
+ * Review Comment cannot carry, so it could never be matched again.
+ */
+export const explainUnquotable = (thread: ReviewThread): string | undefined => {
+  if (readThreadLines(thread) === undefined) return "About the whole file";
+  const excerpt = readThreadExcerpt(thread);
+  if (excerpt === undefined || excerpt === "") return "Its lines are not in its diff";
+  if (!isReviewThreadUrl(thread.comments[0]!.url)) return "Its address cannot be quoted";
+  if (thread.id.length > MAX_EXTERNAL_THREAD_ID_LENGTH) return "Its id is too long to quote";
+  return undefined;
+};
+
+/**
  * Returns what `reviewComment.create` takes to quote `thread`, a review
  * thread of `entity`, in the user's next message: the lines it quotes on the
  * entity's diff, with the thread's own numbers (`entityDiff`), its comments
  * as the body (`formatReviewThreadBody`), and its origin, whose
  * `externalThreadId` lets the controller and both surfaces match it again.
- * Undefined when the thread quotes no lines (one about the whole file, or a
- * hunk too short), quotes only an empty line, or has an address the
- * contract refuses, so it offers no "Add to message".
+ * Undefined when the thread cannot be quoted (`explainUnquotable`): a quote
+ * never leaves out its thread's id, which would make a second comment the
+ * surfaces could not match.
  */
 export const buildThreadCommentInput = (
   entity: Pick<TaskLinkedEntity, "id" | "ref">,
   thread: ReviewThread,
 ): ReviewCommentCreateInput | undefined => {
-  const lines = readThreadLines(thread);
-  const excerpt = readThreadExcerpt(thread);
+  if (explainUnquotable(thread) !== undefined) return undefined;
+  const lines = readThreadLines(thread)!;
   const first = thread.comments[0]!;
-  if (lines === undefined || excerpt === undefined || excerpt === "") return undefined;
-  if (!isReviewThreadUrl(first.url)) return undefined;
   return {
     anchor: {
       kind: "entityDiff",
@@ -206,15 +221,67 @@ export const buildThreadCommentInput = (
       path: thread.path,
       side: thread.side,
       ...lines,
-      excerpt: cutExcerpt(excerpt),
+      excerpt: cutExcerpt(readThreadExcerpt(thread)!),
     },
     body: formatReviewThreadBody(thread),
     origin: {
       entityId: entity.id,
       entityRef: entity.ref,
-      ...(thread.id.length <= MAX_EXTERNAL_THREAD_ID_LENGTH ? { externalThreadId: thread.id } : {}),
+      externalThreadId: thread.id,
       author: first.author,
       url: first.url,
     },
   };
+};
+
+/**
+ * Returns where `thread` is, short: its file's name and its lines, such as
+ * `cart.ts:12–14`, or the file's name alone for a thread about the whole
+ * file.
+ */
+export const describeThreadPlace = (
+  thread: Pick<ReviewThread, "path" | "startLine" | "line" | "originalLine">,
+): string => {
+  const name = thread.path.slice(thread.path.lastIndexOf("/") + 1);
+  const lines = readThreadLines(thread);
+  if (lines === undefined) return name;
+  return lines.startLine === lines.endLine
+    ? `${name}:${String(lines.endLine)}`
+    : `${name}:${String(lines.startLine)}–${String(lines.endLine)}`;
+};
+
+/** What "Add all to message" sends, and how many it leaves out. */
+export interface QuoteAllPlan {
+  /** One create per thread, in the threads' order. */
+  readonly inputs: readonly ReviewCommentCreateInput[];
+  /** How many threads it would add past the most one message carries, left out. */
+  readonly over: number;
+}
+
+/**
+ * Returns what "Add all to message" sends for `threads`, the review threads
+ * of `entity`, given `comments`, the session's Review Comments: a create for
+ * each open thread that can be quoted and is not in the next message yet,
+ * in order. A thread whose quoting comment is `open` is created again, which
+ * answers that comment, and the caller includes it. No more are sent than
+ * leave the message at `MAX_REVIEW_COMMENTS_PER_INPUT` included comments;
+ * `over` counts the threads left out.
+ */
+export const planQuoteAll = (
+  entity: Pick<TaskLinkedEntity, "id" | "ref">,
+  threads: readonly ReviewThread[],
+  comments: readonly ReviewComment[],
+): QuoteAllPlan => {
+  const wanted = threads.flatMap((thread) => {
+    if (thread.resolved) return [];
+    const quoting = findThreadComment(comments, entity.id, thread.id);
+    if (quoting?.state === "included" || quoting?.state === "sent") return [];
+    const input = buildThreadCommentInput(entity, thread);
+    return input === undefined ? [] : [input];
+  });
+  const room = Math.max(
+    0,
+    MAX_REVIEW_COMMENTS_PER_INPUT - comments.filter((each) => each.state === "included").length,
+  );
+  return { inputs: wanted.slice(0, room), over: Math.max(0, wanted.length - room) };
 };

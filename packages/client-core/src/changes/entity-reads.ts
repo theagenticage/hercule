@@ -102,3 +102,41 @@ export const summarizeDetails = (
       .find((each) => each !== "") ?? "";
   return { title: first.title ?? "Details", line };
 };
+
+/**
+ * Returns the cursor of the page of a change's files to read after the
+ * pages read with `usedCursors` (the first page's is undefined), from
+ * `nextCursor`, the last page's: undefined when the last page is the last,
+ * and when the source names a page already read, so a source whose cursors
+ * loop stops instead of listing the same files again (`isRepeatedCursor`
+ * says so).
+ */
+export const decideNextChangesCursor = (
+  nextCursor: string | undefined,
+  usedCursors: readonly unknown[],
+): string | undefined =>
+  nextCursor === undefined || isRepeatedCursor(nextCursor, usedCursors) ? undefined : nextCursor;
+
+/** Checks whether `nextCursor` names a page of a change's files already read with `usedCursors`. */
+export const isRepeatedCursor = (
+  nextCursor: string | undefined,
+  usedCursors: readonly unknown[],
+): boolean => nextCursor !== undefined && usedCursors.includes(nextCursor);
+
+/**
+ * Returns the files of `pages`, the pages of a change's files read so far,
+ * in their order, each path once: a source that lists a file on two pages
+ * shows it once, where it first listed it.
+ */
+export const mergeChangesPages = <File extends { readonly path: string }>(
+  pages: readonly { readonly files: readonly File[] }[],
+): readonly File[] => {
+  const seen = new Set<string>();
+  return pages.flatMap((page) =>
+    page.files.filter((file) => {
+      if (seen.has(file.path)) return false;
+      seen.add(file.path);
+      return true;
+    }),
+  );
+};

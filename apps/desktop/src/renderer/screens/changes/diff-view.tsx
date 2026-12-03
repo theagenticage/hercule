@@ -21,7 +21,6 @@ import {
   type FileDiffOptions,
   type SelectedLineRange,
 } from "@pierre/diffs/react";
-import { hideWhitespaceChanges } from "@hercule/client-core/changes";
 import type { DiffLayout, ReviewCommentSide } from "@hercule/contract";
 import { useStableCallback } from "../../app/use-stable-callback";
 import { PlusIcon } from "../../icons/plus";
@@ -144,14 +143,10 @@ const markLineIndents = (host: HTMLElement): void => {
   }
 };
 
-/**
- * How a diff is drawn: its layout, whether long lines wrap, and whether a
- * change of whitespace alone is drawn as unchanged lines.
- */
+/** How a diff is drawn: its layout, and whether long lines wrap. */
 export interface DiffLook {
   readonly layout: DiffLayout;
   readonly wrap: boolean;
-  readonly hideWhitespace: boolean;
 }
 
 /** What a diff the user can comment on reports of the lines the user picks. */
@@ -178,7 +173,7 @@ export interface DiffSelectionHandlers {
  * nothing that does nothing.
  */
 export const buildDiffOptions = (
-  look: Omit<DiffLook, "hideWhitespace">,
+  look: DiffLook,
   selection?: DiffSelectionHandlers,
 ): FileDiffOptions<DiffNote, undefined> => ({
   theme: DIFF_THEME,
@@ -306,10 +301,6 @@ const toLibraryRange = (lines: DiffLines): SelectedLineRange => ({
  * lines comments on them at once. While a comment is being written, its
  * lines stay picked and the "+" is hidden.
  *
- * With `look.hideWhitespace`, a change of whitespace alone is drawn as
- * unchanged lines (`hideWhitespaceChanges`); every line keeps its numbers,
- * so notes and picks sit where they would.
- *
  * The patch is parsed with `parsePatchFiles`, never drawn with the
  * library's `PatchDiff`, which fails on a patch it reads as several files.
  */
@@ -351,8 +342,7 @@ export function DiffView({
   const onLineSelectionEnd = useStableCallback((range: SelectedLineRange | null) => {
     if (range !== null && opensFormOnDragEnd(range)) comment(readPickedLines(range));
   });
-  const drawn = look.hideWhitespace ? hideWhitespaceChanges(patch) : patch;
-  const file = parsePatchFiles(drawn).flatMap((parsed) => parsed.files)[0];
+  const file = parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0];
   if (file === undefined || file.hunks.length === 0) return emptyNotice;
   const draft = commenting?.draft;
   // While a comment is being written, its lines stay picked and nothing else can be.

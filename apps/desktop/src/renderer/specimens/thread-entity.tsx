@@ -6,10 +6,10 @@
  * measures them:
  *
  * - no state: pull request #1291 in Review mode: its head, the compact
- *   Checks, the folded description, and its files with its review threads
- *   in the margin. The composer's chip of the thread in the next message is
- *   pressed, so the list shows that thread's file, where its card says "In
- *   next message";
+ *   Checks, the Review Threads with "Add all to message", the folded
+ *   description, and its files with its review threads in the margin. The
+ *   composer's chip of the thread in the next message is pressed, so the
+ *   list shows that thread's file, where its card says "In next message";
  * - `?state=reference`: the Sentry error in Reference mode, its source's
  *   blocks under its head;
  * - `?state=rate-limited`: the same error while Sentry asks Hercule to wait,
@@ -66,6 +66,7 @@ if (state === null) {
     return bodies.length > 0 && drawn ? bodies : null;
   });
   await waitFor("the checks", () => document.querySelector(".entity .entity-check"));
+  await waitFor("the Review Threads", () => document.querySelector(".entity [data-thread-row]"));
   // The chip of the thread in the next message shows its file in the tab.
   (
     await waitFor("the composer's chip", () =>

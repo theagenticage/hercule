@@ -7,8 +7,9 @@
  *   branch's own diffs; its checks, one failed and one still running; its
  *   description; and four review threads, as GitHub reads them: one open on
  *   the 3-D Secure check, which the user already added to the next message,
- *   one open on two lines by a deleted account (`ghost`), one outdated on a
- *   line the branch has since changed, and one resolved;
+ *   one open on two lines by a deleted account (`ghost`), one about a whole
+ *   file, which cannot be quoted, one outdated on a line the branch has
+ *   since changed, and one resolved;
  * - the Sentry error WEBSHOP-9F2: its stack, its counts and when it was
  *   first seen, or, for the rate-limited state, Sentry asking to wait.
  *
@@ -132,6 +133,20 @@ const OUTDATED_THREAD: ReviewThread = {
   comments: [remark("marta-vos", "`translate` throws on an unknown code.", 70, 4)],
 };
 
+/** A thread about the whole module, which quotes no lines, so it can be read but not quoted. */
+const WHOLE_FILE_THREAD: ReviewThread = {
+  id: "PRRT_kwDOwhole",
+  path: "src/checkout/three-ds.ts",
+  side: "new",
+  startLine: null,
+  line: null,
+  originalLine: null,
+  resolved: false,
+  outdated: false,
+  diffHunk: "",
+  comments: [remark("dev-sam", "Could this module live under payments/?", 30, 7)],
+};
+
 /** A resolved thread on the stylesheet, folded. */
 const RESOLVED_THREAD: ReviewThread = {
   id: "PRRT_kwDOresolved",
@@ -151,6 +166,7 @@ const RESOLVED_THREAD: ReviewThread = {
 
 /** The pull request's threads, as GitHub answers them: the open ones, newest first, then the resolved. */
 const PULL_REQUEST_THREADS: readonly ReviewThread[] = [
+  WHOLE_FILE_THREAD,
   COUNTRIES_THREAD,
   CHECK_THREAD,
   OUTDATED_THREAD,
