@@ -3,8 +3,9 @@
  * §Change views, Review Comments): the Changes margin, the composer's chips,
  * the queued inputs and the Thread Card all read the same live list.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
+import type { HerculeClient } from "@hercule/client-core";
 import { putReviewComment } from "@hercule/client-core/changes";
 import type {
   ReviewComment,
@@ -38,6 +39,54 @@ export function useReviewComments(sessionId: string): readonly ReviewComment[] {
  */
 export const reviewCommentMutationKey = (sessionId: string) =>
   ["review-comment-write", sessionId] as const;
+
+/**
+ * Creates the user's comment `payload` for the thread `owner`, and includes
+ * it when the controller answers with an open one, such as the active
+ * comment that already quotes the same outside thread. Resolves with the
+ * comment as the controller has it.
+ */
+export const createIncludedComment = async (
+  client: HerculeClient,
+  owner: string,
+  payload: ReviewCommentCreateInput,
+): Promise<ReviewComment> => {
+  const created = await client.reviewComment.create({ params: { id: owner }, payload });
+  return created.state === "open"
+    ? client.reviewComment.update({ params: { id: created.id }, payload: { state: "included" } })
+    : created;
+};
+
+/**
+ * Writes `comment`, an answer of the controller, into the list of its own
+ * thread, unless the list holds a newer one (`putReviewComment`).
+ */
+export const putIntoComments = (
+  queryClient: QueryClient,
+  client: HerculeClient,
+  comment: ReviewComment,
+): void => {
+  queryClient.setQueryData(reviewCommentsQuery(client, comment.sessionId).queryKey, (comments) =>
+    comments === undefined ? undefined : putReviewComment(comments, comment),
+  );
+};
+
+/**
+ * Reads the list of the thread `owner` again; a write that settles waits
+ * for the read. A read on its way is cancelled first: Query sends a new
+ * read in its place only when the list holds data, so the first read of a
+ * list, sent before the write, would otherwise answer for it, without the
+ * write.
+ */
+export const settleComments = async (
+  queryClient: QueryClient,
+  client: HerculeClient,
+  owner: string,
+): Promise<void> => {
+  const { queryKey } = reviewCommentsQuery(client, owner);
+  await queryClient.cancelQueries({ queryKey });
+  await queryClient.invalidateQueries({ queryKey });
+};
 
 /** One change to a comment: its new fields, or its deletion. */
 type CommentChange =
@@ -86,39 +135,14 @@ export interface ReviewCommentActions {
 export function useReviewCommentActions(sessionId: string): ReviewCommentActions {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   const queryClient = useQueryClient();
-  const listKey = (owner: string) => reviewCommentsQuery(client, owner).queryKey;
   const put = (comment: ReviewComment): void => {
-    queryClient.setQueryData(listKey(comment.sessionId), (comments) =>
-      comments === undefined ? undefined : putReviewComment(comments, comment),
-    );
+    putIntoComments(queryClient, client, comment);
   };
-  /**
-   * Reads the thread's list again; the write that settles waits for the read.
-   * A read on its way is cancelled first: Query sends a new read in its place
-   * only when the list holds data, so the first read of a list, sent before
-   * the write, would otherwise answer for it, without the write.
-   */
-  const settle = async (owner: string): Promise<void> => {
-    await queryClient.cancelQueries({ queryKey: listKey(owner) });
-    await queryClient.invalidateQueries({ queryKey: listKey(owner) });
-  };
+  const settle = (owner: string): Promise<void> => settleComments(queryClient, client, owner);
   const create = useMutation({
     mutationKey: reviewCommentMutationKey(sessionId),
-    mutationFn: async ({
-      owner,
-      payload,
-    }: {
-      owner: string;
-      payload: ReviewCommentCreateInput;
-    }) => {
-      const created = await client.reviewComment.create({ params: { id: owner }, payload });
-      return created.state === "open"
-        ? client.reviewComment.update({
-            params: { id: created.id },
-            payload: { state: "included" },
-          })
-        : created;
-    },
+    mutationFn: ({ owner, payload }: { owner: string; payload: ReviewCommentCreateInput }) =>
+      createIncludedComment(client, owner, payload),
     onSuccess: put,
     onSettled: (_comment, _error, { owner }) => settle(owner),
   });
@@ -137,8 +161,9 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
         put(changed);
         return;
       }
-      queryClient.setQueryData(listKey(next.comment.sessionId), (comments) =>
-        comments?.filter((each) => each.id !== next.comment.id),
+      queryClient.setQueryData(
+        reviewCommentsQuery(client, next.comment.sessionId).queryKey,
+        (comments) => comments?.filter((each) => each.id !== next.comment.id),
       );
     },
     onSettled: (_changed, _error, next) => settle(next.comment.sessionId),

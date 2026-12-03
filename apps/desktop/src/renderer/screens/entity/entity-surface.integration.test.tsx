@@ -11,19 +11,21 @@
  * jsdom draws no shadow root the diff library could fill, so the adapter
  * (`DiffView`) is replaced by a stand-in that draws the notes it is given.
  */
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type {
-  EntityChanges,
-  FileDiff,
-  ReviewComment,
-  ReviewThread,
-  TaskLinkedEntity,
-  WorkspaceChanges,
+import {
+  MAX_REVIEW_COMMENTS_PER_INPUT,
+  type EntityChanges,
+  type FileDiff,
+  type ReviewComment,
+  type ReviewThread,
+  type TaskLinkedEntity,
+  type WorkspaceChanges,
 } from "@hercule/contract";
 import {
+  buildErrorBody,
   buildReviewCommentHandlers,
   SIDEBAR_FIXTURE,
   THREAD_FIXTURES,
@@ -35,6 +37,7 @@ import {
 import { ChangesSurface } from "../changes/changes-surface";
 import type { DiffNote } from "../changes/diff-view";
 import { revealReviewComment } from "../review/reveal-comment";
+import { reviewCommentMutationKey } from "../review/use-review-comments";
 import { renderThreadPart } from "../thread/testing";
 import { EntitySurface } from "./entity-surface";
 
@@ -528,6 +531,220 @@ describe("Review mode's Review Threads", () => {
     expect(
       document.activeElement?.closest('[aria-label="Outdated review threads"]'),
     ).not.toBeNull();
+  });
+});
+
+/** Returns a gate a stubbed answer waits behind, and the function that opens it inside `act`. */
+const buildGate = (): { readonly passed: Promise<void>; readonly open: () => Promise<void> } => {
+  let open!: () => void;
+  const passed = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return {
+    passed,
+    open: async () => {
+      await act(async () => {
+        open();
+        await passed;
+      });
+    },
+  };
+};
+
+/** Returns `handler` answering only once `gate` has passed. */
+const behind =
+  (gate: Promise<void>, handler: Handler): Handler =>
+  async (call) => {
+    await gate;
+    return typeof handler === "function" ? handler(call) : handler;
+  };
+
+/** Returns `count` included comments of the session, each quoting a thread the change does not list. */
+const buildIncluded = (count: number): ReviewComment[] =>
+  Array.from({ length: count }, (_, index) =>
+    buildQuote(
+      `01a23c00-0000-7000-8000-${String(1000 + index).padStart(12, "0")}`,
+      `elsewhere-${String(index)}`,
+      "included",
+    ),
+  );
+
+describe("Review mode's Add all to message", () => {
+  it("keeps every toggle waiting while it writes, so the message never passes 50", async () => {
+    const user = userEvent.setup();
+    // 49 in the message: Add all has room for one of the two threads.
+    const store = buildIncluded(MAX_REVIEW_COMMENTS_PER_INPUT - 1);
+    const handlers = buildReviewCommentHandlers(THREAD.session.id, store);
+    const gate = buildGate();
+    const { calls } = await renderEntity(PULL_REQUEST, [], {
+      ...handlers,
+      [`POST ${COMMENTS_PATH}`]: behind(gate.passed, handlers[`POST ${COMMENTS_PATH}`]!),
+    });
+
+    const section = await screen.findByRole("region", { name: "Review threads" });
+    await within(section).findByText(
+      "1 thread more does not fit: a message carries at most 50 comments.",
+    );
+    await user.click(within(section).getByRole("button", { name: "Add all to message" }));
+    await waitFor(() => {
+      expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(1);
+    });
+    // While the write waits, the other thread's toggle waits too.
+    const other = within(section).getByRole("button", {
+      name: "Add the thread on cart.ts:2 to the next message",
+    });
+    expect(other.getAttribute("aria-disabled")).toBe("true");
+    await user.click(other);
+    await gate.open();
+    await waitFor(() => {
+      expect(store.filter((comment) => comment.state === "included")).toHaveLength(
+        MAX_REVIEW_COMMENTS_PER_INPUT,
+      );
+    });
+    expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(1);
+  });
+
+  it("waits until the thread's comments are read before it plans", async () => {
+    const user = userEvent.setup();
+    const store = [buildQuote(QUOTE_ID, "tax", "included")];
+    const handlers = buildReviewCommentHandlers(THREAD.session.id, store);
+    const gate = buildGate();
+    const { calls } = await renderEntity(PULL_REQUEST, [], {
+      ...handlers,
+      [`GET ${COMMENTS_PATH}`]: behind(gate.passed, handlers[`GET ${COMMENTS_PATH}`]!),
+    });
+
+    const section = await screen.findByRole("region", { name: "Review threads" });
+    const addAll = await within(section).findByRole("button", { name: "Add all to message" });
+    expect(addAll.getAttribute("aria-disabled")).toBe("true");
+    await user.click(addAll);
+    expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(0);
+
+    // Once read, the thread already in the message is not quoted again.
+    await gate.open();
+    await waitFor(() => {
+      expect(
+        within(section)
+          .getByRole("button", { name: "Add all to message" })
+          .getAttribute("aria-disabled"),
+      ).toBeNull();
+    });
+    await user.click(within(section).getByRole("button", { name: "Add all to message" }));
+    await waitFor(() => {
+      expect(
+        readCalls(calls, "POST", COMMENTS_PATH).map(
+          (call) => (call.body as ReviewComment).origin?.externalThreadId,
+        ),
+      ).toEqual(["gone"]);
+    });
+  });
+
+  it("finishes for the thread it began for when the pane moves to a sibling", async () => {
+    const user = userEvent.setup();
+    stubElementSize(800, 2000);
+    const sibling = {
+      ...THREAD.session,
+      id: "01a06d02-7400-7000-8000-0000000000aa",
+      title: "Sibling",
+    };
+    const store: ReviewComment[] = [];
+    const handlers = buildReviewCommentHandlers(THREAD.session.id, store);
+    const gate = buildGate();
+    const rendered = await renderThreadPart(
+      function MovableEntity({ sessionId }) {
+        const [shown, setShown] = useState(sessionId);
+        return (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setShown(sibling.id);
+              }}
+            >
+              Open the sibling
+            </button>
+            <Suspense fallback={null}>
+              <EntitySurface entityId={PULL_REQUEST.id} entity={PULL_REQUEST} sessionId={shown} />
+            </Suspense>
+          </>
+        );
+      },
+      {
+        thread: THREAD,
+        handlers: {
+          ...buildSourceHandlers(),
+          ...handlers,
+          [`POST ${COMMENTS_PATH}`]: behind(gate.passed, handlers[`POST ${COMMENTS_PATH}`]!),
+          [`GET /api/v1/sessions/${sibling.id}`]: { body: sibling },
+          [`GET /api/v1/sessions/${sibling.id}/review-comments`]: { body: { items: [] } },
+        },
+      },
+    );
+    const { queryClient, calls } = rendered;
+    // The key of every write to a thread's comments, as it starts.
+    const writeKeys: unknown[] = [];
+    queryClient.getMutationCache().subscribe((event) => {
+      if (event.type === "added") writeKeys.push(event.mutation.options.mutationKey);
+    });
+
+    const section = await screen.findByRole("region", { name: "Review threads" });
+    await user.click(await within(section).findByRole("button", { name: "Add all to message" }));
+    await waitFor(() => {
+      expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(1);
+    });
+    await user.click(screen.getByRole("button", { name: "Open the sibling" }));
+
+    // The sibling's list is its own: nothing of the write waits under its key.
+    const siblingSection = await screen.findByRole("region", { name: "Review threads" });
+    await waitFor(() => {
+      expect(
+        within(siblingSection)
+          .getByRole("button", { name: "Add all to message" })
+          .getAttribute("aria-disabled"),
+      ).toBeNull();
+    });
+    expect(queryClient.isMutating({ mutationKey: reviewCommentMutationKey(sibling.id) })).toBe(0);
+    expect(
+      queryClient.isMutating({ mutationKey: reviewCommentMutationKey(THREAD.session.id) }),
+    ).toBe(1);
+
+    await gate.open();
+    await waitFor(() => {
+      expect(store.map((comment) => comment.origin?.externalThreadId)).toEqual(["tax", "gone"]);
+    });
+    expect(
+      calls.filter(
+        (call) =>
+          call.path === `/api/v1/sessions/${sibling.id}/review-comments` && call.method === "POST",
+      ),
+    ).toEqual([]);
+    await waitFor(() => {
+      expect(
+        queryClient.isMutating({ mutationKey: reviewCommentMutationKey(THREAD.session.id) }),
+      ).toBe(0);
+    });
+    // Every write of the batch ran under the first thread's key, so its Send waited for all.
+    expect(writeKeys).toEqual([reviewCommentMutationKey(THREAD.session.id)]);
+  });
+
+  it("says why a row's write was refused, on that row", async () => {
+    const user = userEvent.setup();
+    await renderEntity(PULL_REQUEST, [], {
+      [`POST ${COMMENTS_PATH}`]: {
+        status: 404,
+        body: buildErrorBody("not_found", "The thread is gone."),
+      },
+    });
+
+    const section = await screen.findByRole("region", { name: "Review threads" });
+    await user.click(
+      await within(section).findByRole("button", {
+        name: "Add the thread on cart.ts:9 to the next message",
+      }),
+    );
+    const alert = await within(section).findByRole("alert");
+    expect(alert.textContent).toBe("The thread is gone.");
+    expect(alert.previousElementSibling?.getAttribute("data-thread-row")).toBe("tax");
   });
 });
 

@@ -381,6 +381,8 @@ export function EntityReview({
           <>
             <ChecksFold checks={checks} totals={change?.checks} />
             <EntityThreads
+              // A write "Add all" began stays its thread's when the pane moves to a sibling.
+              key={sessionId}
               sessionId={sessionId}
               entity={entity}
               threads={threads}

@@ -6,21 +6,29 @@
  * Comments, so a thread added from one shows as added in the other.
  */
 import { useState, type JSX } from "react";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
 import { describeThreadPlace, findThreadComment, planQuoteAll } from "@hercule/client-core/changes";
 import {
   MAX_REVIEW_COMMENTS_PER_INPUT,
   type ReviewComment,
-  type ReviewCommentCreateInput,
   type ReviewThread,
 } from "@hercule/contract";
+import { reviewCommentsQuery } from "../../app/queries";
+import { useWindowVisible } from "../../app/window-visibility";
 import { CheckIcon } from "../../icons/check";
 import { ChevronDownIcon } from "../../icons/chevron-down";
 import { ChevronRightIcon } from "../../icons/chevron-right";
 import { ExternalIcon } from "../../icons/external";
 import { PlusIcon } from "../../icons/plus";
 import { useThreadQuote, type ThreadEntity } from "../changes/review-thread-card";
-import { useReviewCommentActions } from "../review/use-review-comments";
+import {
+  createIncludedComment,
+  putIntoComments,
+  reviewCommentMutationKey,
+  settleComments,
+} from "../review/use-review-comments";
 
 /** Returns "1 thread" or "N threads". */
 const countThreads = (count: number): string =>
@@ -34,7 +42,13 @@ const countThreads = (count: number): string =>
  * - a head with how many are open and "Add all to message", which quotes
  *   every open thread that can be quoted and is not in the next message
  *   yet, as many as the message has room for (`planQuoteAll`), and says how
- *   many did not fit;
+ *   many did not fit. It is one write of the thread `sessionId`, under that
+ *   thread's key, planned again against the thread's comments when it
+ *   starts; it waits until those comments are read, and while any write to
+ *   them is on its way, and so do the rows' toggles, so no two writes can
+ *   pass the most a message carries. The caller keys the list by
+ *   `sessionId`, so a write begun for one thread stays that thread's when
+ *   the pane moves to a sibling;
  * - one row per open thread: its file and lines, the source's mark and its
  *   first author, and the start of its text, which shows the thread's card
  *   in the diff (`onShow`), and a quiet `+` that adds it to the next message,
@@ -57,15 +71,25 @@ export function EntityThreads({
   readonly comments: readonly ReviewComment[];
   readonly onShow: (thread: ReviewThread) => void;
 }): JSX.Element | null {
-  const actions = useReviewCommentActions(sessionId);
+  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const queryClient = useQueryClient();
   const [resolvedOpen, setResolvedOpen] = useState(false);
-  /** Quotes `inputs` one after another; a failure stops there and shows in `actions.error`. */
-  const addAll = (inputs: readonly ReviewCommentCreateInput[]): void => {
-    const quoteEach = async (): Promise<void> => {
-      for (const input of inputs) await actions.create(sessionId, input);
-    };
-    quoteEach().catch(() => undefined);
-  };
+  // Planning against a list not read yet would plan against no comment at all.
+  const read = useQuery({
+    ...reviewCommentsQuery(client, sessionId),
+    subscribed: useWindowVisible(),
+  }).isSuccess;
+  const writing = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId) }) > 0;
+  const addAll = useMutation({
+    mutationKey: reviewCommentMutationKey(sessionId),
+    mutationFn: async ({ owner }: { readonly owner: string }) => {
+      const held = await queryClient.ensureQueryData(reviewCommentsQuery(client, owner));
+      for (const payload of planQuoteAll(entity, threads, held).inputs) {
+        putIntoComments(queryClient, client, await createIncludedComment(client, owner, payload));
+      }
+    },
+    onSettled: (_done, _error, { owner }) => settleComments(queryClient, client, owner),
+  });
   if (threads.length === 0) return null;
   const open = threads.filter((thread) => !thread.resolved);
   const resolved = threads.filter((thread) => thread.resolved);
@@ -90,9 +114,9 @@ export function EntityThreads({
           <button
             type="button"
             className="btn btn--sm"
-            aria-disabled={actions.pending || undefined}
+            aria-disabled={!read || writing || undefined}
             onClick={() => {
-              if (!actions.pending) addAll(plan.inputs);
+              if (read && !writing) addAll.mutate({ owner: sessionId });
             }}
           >
             <PlusIcon size={12} />
@@ -106,9 +130,9 @@ export function EntityThreads({
           carries at most {MAX_REVIEW_COMMENTS_PER_INPUT} comments.
         </p>
       )}
-      {actions.error === null ? null : (
+      {addAll.error === null ? null : (
         <p className="entity-threads-note changes-comment-error" role="alert">
-          {readErrorMessage(actions.error)}
+          {readErrorMessage(addAll.error)}
         </p>
       )}
       {open.length === 0 ? null : <div className="entity-threads-rows">{open.map(renderRow)}</div>}
@@ -155,43 +179,50 @@ function ThreadRow({
   const first = thread.comments[0]!;
   const place = describeThreadPlace(thread);
   return (
-    <div className="entity-thread-row" data-thread-row={thread.id}>
-      <button
-        type="button"
-        className="entity-thread-show"
-        title={`Show the thread on ${thread.path}`}
-        onClick={() => {
-          onShow(thread);
-        }}
-      >
-        <code className="entity-thread-place">{place}</code>
-        <span className="entity-thread-author">
-          <ExternalIcon size={12} />
-          {first.author.name}
-        </span>
-        <span className="entity-thread-text">{first.body}</span>
-      </button>
-      {quote.state === "sent" ? (
-        <span className="changes-comment-tag">Sent</span>
-      ) : quote.state === "none" ? (
-        <span className="changes-thread-why">{quote.unquotable}</span>
-      ) : (
+    <>
+      <div className="entity-thread-row" data-thread-row={thread.id}>
         <button
           type="button"
-          className={quote.state === "included" ? "icon-btn is-on" : "icon-btn"}
-          aria-pressed={quote.state === "included"}
-          aria-disabled={quote.busy || undefined}
-          aria-label={
-            quote.state === "included"
-              ? `Take the thread on ${place} out of the next message`
-              : `Add the thread on ${place} to the next message`
-          }
-          title={quote.state === "included" ? "In next message" : "Add to message"}
-          onClick={quote.toggle}
+          className="entity-thread-show"
+          title={`Show the thread on ${thread.path}`}
+          onClick={() => {
+            onShow(thread);
+          }}
         >
-          {quote.state === "included" ? <CheckIcon size={14} /> : <PlusIcon size={14} />}
+          <code className="entity-thread-place">{place}</code>
+          <span className="entity-thread-author">
+            <ExternalIcon size={12} />
+            {first.author.name}
+          </span>
+          <span className="entity-thread-text">{first.body}</span>
         </button>
+        {quote.state === "sent" ? (
+          <span className="changes-comment-tag">Sent</span>
+        ) : quote.state === "none" ? (
+          <span className="changes-thread-why">{quote.unquotable}</span>
+        ) : (
+          <button
+            type="button"
+            className={quote.state === "included" ? "icon-btn is-on" : "icon-btn"}
+            aria-pressed={quote.state === "included"}
+            aria-disabled={quote.busy || undefined}
+            aria-label={
+              quote.state === "included"
+                ? `Take the thread on ${place} out of the next message`
+                : `Add the thread on ${place} to the next message`
+            }
+            title={quote.state === "included" ? "In next message" : "Add to message"}
+            onClick={quote.toggle}
+          >
+            {quote.state === "included" ? <CheckIcon size={14} /> : <PlusIcon size={14} />}
+          </button>
+        )}
+      </div>
+      {quote.error === null ? null : (
+        <p className="entity-threads-note changes-comment-error" role="alert">
+          {readErrorMessage(quote.error)}
+        </p>
       )}
-    </div>
+    </>
   );
 }

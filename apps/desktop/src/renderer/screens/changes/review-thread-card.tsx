@@ -6,6 +6,7 @@
  * when the user adds it to the next message.
  */
 import { useEffect, useRef, useState, type JSX } from "react";
+import { useIsMutating } from "@tanstack/react-query";
 import { readErrorMessage } from "@hercule/client-core";
 import {
   buildThreadCommentInput,
@@ -20,7 +21,7 @@ import { ChevronRightIcon } from "../../icons/chevron-right";
 import { ExternalIcon } from "../../icons/external";
 import { PlusIcon } from "../../icons/plus";
 import { Excerpt } from "../review/excerpt";
-import { useReviewCommentActions } from "../review/use-review-comments";
+import { reviewCommentMutationKey, useReviewCommentActions } from "../review/use-review-comments";
 import { focusCard } from "./focus-card";
 
 /** The entity whose thread a card shows: what the card names and what a quote of it points at. */
@@ -35,7 +36,11 @@ export interface ThreadQuote {
   readonly state: "add" | "included" | "sent" | "none";
   /** Why it cannot be quoted, when `state` is `none` (`explainUnquotable`). */
   readonly unquotable: string | undefined;
-  /** Whether a write to the thread's comments is on its way, so the toggle waits. */
+  /**
+   * Whether any write to the session's comments is on its way, this
+   * toggle's or another's, such as "Add all to message", so the toggle
+   * waits and no two writes can pass the most a message carries.
+   */
   readonly busy: boolean;
   /** Adds it to the next message, or takes it out; does nothing while `busy`, sent or `none`. */
   readonly toggle: () => void;
@@ -58,6 +63,7 @@ export function useThreadQuote(
   comment: ReviewComment | undefined,
 ): ThreadQuote {
   const actions = useReviewCommentActions(sessionId);
+  const writing = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId) }) > 0;
   const input = buildThreadCommentInput(entity, thread);
   const state =
     comment?.state === "sent"
@@ -70,9 +76,9 @@ export function useThreadQuote(
   return {
     state,
     unquotable: state === "none" ? explainUnquotable(thread) : undefined,
-    busy: actions.pending,
+    busy: writing,
     toggle: () => {
-      if (actions.pending || state === "sent" || state === "none") return;
+      if (writing || state === "sent" || state === "none") return;
       // A failure shows in `error`; nothing else waits on the write.
       if (comment === undefined) actions.create(sessionId, input!).catch(() => undefined);
       else
