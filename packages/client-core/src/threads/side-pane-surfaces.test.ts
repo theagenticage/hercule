@@ -1,6 +1,7 @@
 /**
  * Tests what only the side pane draws: `listSidePaneSurfaces`,
- * `nameChangesCheckouts` with the Changes tab's name, and `keySidePaneTab`.
+ * `nameChangesCheckouts` and `nameEntityTabs` with the tabs' names, and
+ * `keySidePaneTab`.
  */
 import { describe, expect, it } from "vitest";
 import type { Resource } from "@hercule/contract";
@@ -10,7 +11,12 @@ import {
   type SidePaneTab,
   type SidePaneWorkspace,
 } from "./side-pane";
-import { keySidePaneTab, listSidePaneSurfaces, nameChangesCheckouts } from "./side-pane-surfaces";
+import {
+  keySidePaneTab,
+  listSidePaneSurfaces,
+  nameChangesCheckouts,
+  nameEntityTabs,
+} from "./side-pane-surfaces";
 
 const CHANGES_TAB: SidePaneTab = { kind: "changes", workspaceId: "ws_1", checkoutId: "co_1" };
 
@@ -50,17 +56,27 @@ describe("nameChangesCheckouts", () => {
   });
 });
 
+describe("nameEntityTabs", () => {
+  it("names an Entity tab after its entity's identifier, and Entity while it is not known", () => {
+    const names = nameEntityTabs([{ id: "ent_1", identifier: "#1291" }]);
+    expect(nameSidePaneTab({ kind: "entity", entityId: "ent_1" }, undefined, names)).toBe("#1291");
+    expect(nameSidePaneTab({ kind: "entity", entityId: "ent_2" }, undefined, names)).toBe("Entity");
+  });
+});
+
 describe("listSidePaneSurfaces", () => {
-  it("offers Changes per checkout, the first on C, before Subagents", () => {
-    expect(listSidePaneSurfaces(TWO_CHECKOUTS)).toEqual([
+  it("offers Changes per checkout, the first on C, then the promoted entities, the first on P, before Subagents", () => {
+    expect(listSidePaneSurfaces(TWO_CHECKOUTS, [{ id: "ent_1" }, { id: "ent_2" }])).toEqual([
       { tab: CHANGES_TAB, key: "C" },
       { tab: { ...CHANGES_TAB, checkoutId: "co_2" }, key: undefined },
+      { tab: { kind: "entity", entityId: "ent_1" }, key: "P" },
+      { tab: { kind: "entity", entityId: "ent_2" }, key: undefined },
       { tab: SUBAGENTS_TAB, key: "S" },
     ]);
   });
 
   it("offers no Changes to a thread without a workspace", () => {
-    expect(listSidePaneSurfaces(undefined)).toEqual([{ tab: SUBAGENTS_TAB, key: "S" }]);
+    expect(listSidePaneSurfaces(undefined, [])).toEqual([{ tab: SUBAGENTS_TAB, key: "S" }]);
   });
 });
 

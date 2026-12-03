@@ -449,6 +449,7 @@ export {
   ReviewCommentStateFilter,
   ReviewCommentUpdateInput,
   WorkspaceDiffAnchor,
+  isReviewThreadUrl,
 } from "./groups/review-comment";
 export {
   Attachment,

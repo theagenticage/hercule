@@ -83,13 +83,16 @@ export const pickCardSession = (session: Session): CardSession => {
 };
 
 /**
- * A Review Comment of the thread that waits on the user, as the card counts
- * it: who wrote it, and the checkout whose diff it is on.
+ * A Review Comment of the thread that waits on the user, as the card and the
+ * side pane's tabs count it: who wrote it, and the checkout or the External
+ * Entity whose diff it is on.
  */
 export interface CardWaitingComment {
   readonly createdBy: string;
   /** Undefined for a comment on an External Entity's diff. */
   readonly checkoutId: string | undefined;
+  /** Undefined for a comment on a checkout's diff. */
+  readonly entityId: string | undefined;
 }
 
 /**
@@ -106,6 +109,7 @@ export const pickWaitingComments = (
     .map((comment) => ({
       createdBy: comment.createdBy,
       checkoutId: comment.anchor.kind === "workspaceDiff" ? comment.anchor.checkoutId : undefined,
+      entityId: comment.anchor.kind === "entityDiff" ? comment.anchor.entityId : undefined,
     }));
 
 /** What the card reads of the thread's workspace. */
@@ -324,21 +328,47 @@ export const decideThreadCardPlacement = (
   sidePaneOpen: boolean,
 ): "inline" | "floating" => (hasRoom && !sidePaneOpen ? "inline" : "floating");
 
+/**
+ * Checks whether `entity`'s head is the branch of `checkout`, on the same
+ * remote: the pull request of the work in that checkout. The one rule both
+ * the card's promotion and the Changes surface's overlay of review threads
+ * (`findCheckoutChangeReviews`) use.
+ */
+export const isOnCheckoutBranch = (
+  entity: Pick<TaskLinkedEntity, "repository">,
+  checkout: Pick<Checkout, "resourceId" | "branch">,
+  resources: readonly Pick<Resource, "id" | "canonicalRemote">[],
+): boolean => {
+  const head = entity.repository?.head;
+  return (
+    head !== undefined &&
+    checkout.branch === head.branch &&
+    resources.find((resource) => resource.id === checkout.resourceId)?.canonicalRemote ===
+      head.remote
+  );
+};
+
 /** Checks whether `entity`'s head is the branch of a checkout of `workspace`, on the same remote. */
 const isOnWorkspaceBranch = (
   entity: TaskLinkedEntity,
   workspace: CardWorkspace | undefined,
   resources: readonly Resource[],
-): boolean => {
-  const head = entity.repository?.head;
-  if (head === undefined || workspace === undefined) return false;
-  return workspace.checkouts.some(
-    (checkout) =>
-      checkout.branch === head.branch &&
-      resources.find((resource) => resource.id === checkout.resourceId)?.canonicalRemote ===
-        head.remote,
+): boolean =>
+  workspace?.checkouts.some((checkout) => isOnCheckoutBranch(entity, checkout, resources)) === true;
+
+/**
+ * Returns the entities of `entities` with a change review whose head is the
+ * branch of `checkout` (`isOnCheckoutBranch`): the pull requests whose
+ * review threads the checkout's Changes surface overlays on its diff.
+ */
+export const findCheckoutChangeReviews = (
+  entities: readonly TaskLinkedEntity[],
+  checkout: Pick<Checkout, "resourceId" | "branch">,
+  resources: readonly Pick<Resource, "id" | "canonicalRemote">[],
+): readonly TaskLinkedEntity[] =>
+  entities.filter(
+    (entity) => entity.hasChangeReview && isOnCheckoutBranch(entity, checkout, resources),
   );
-};
 
 /** Checks whether `entity`'s status asks for attention or says something went wrong. */
 const needsAttention = (entity: TaskLinkedEntity): boolean =>

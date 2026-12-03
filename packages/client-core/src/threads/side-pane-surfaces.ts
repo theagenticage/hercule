@@ -6,7 +6,7 @@
  * the pane loads with `import()`: the first screen's chunk stays without it.
  * The pane's layout and its changes are in `side-pane.ts`.
  */
-import type { Resource } from "@hercule/contract";
+import type { Resource, TaskLinkedEntity } from "@hercule/contract";
 import { SIDE_PANE_SURFACES, type SidePaneTab, type SidePaneWorkspace } from "./side-pane";
 import { formatRepoName } from "./workspaces";
 
@@ -20,18 +20,32 @@ export interface SidePaneSurface {
 /**
  * Returns the entries of "Open a surface" and the "+" menu for a thread in
  * `workspace`, in their order: one Changes tab per checkout, the first with
- * the key C, then `SIDE_PANE_SURFACES`. A thread with no workspace has no
- * Changes.
+ * the key C, then one Entity tab per entity of `promoted`, the entities the
+ * Thread Card promotes, the first with the key P, then
+ * `SIDE_PANE_SURFACES`. A thread with no workspace has no Changes.
  */
 export const listSidePaneSurfaces = (
   workspace: SidePaneWorkspace | undefined,
+  promoted: readonly Pick<TaskLinkedEntity, "id">[],
 ): readonly SidePaneSurface[] => [
   ...(workspace?.checkouts ?? []).map((checkout, index) => ({
     tab: { kind: "changes" as const, workspaceId: workspace!.id, checkoutId: checkout.checkoutId },
     key: index === 0 ? "C" : undefined,
   })),
+  ...promoted.map((entity, index) => ({
+    tab: { kind: "entity" as const, entityId: entity.id },
+    key: index === 0 ? "P" : undefined,
+  })),
   ...SIDE_PANE_SURFACES,
 ];
+
+/**
+ * Returns the name of each entity of `entities` by its id, its identifier,
+ * such as `#1291` or `SHOP-142`, which an Entity tab reads as.
+ */
+export const nameEntityTabs = (
+  entities: readonly Pick<TaskLinkedEntity, "id" | "identifier">[],
+): ReadonlyMap<string, string> => new Map(entities.map((entity) => [entity.id, entity.identifier]));
 
 /**
  * Returns the name of each checkout of `workspace` by its id, its repo's

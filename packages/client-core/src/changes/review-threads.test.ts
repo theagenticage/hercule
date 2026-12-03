@@ -1,0 +1,233 @@
+/**
+ * Tests what a client draws of a change's outside review threads: the lines
+ * a thread quotes from its hunk, where it sits on a diff whose lines moved,
+ * the counts per file, the Review Comment that already quotes it, and the
+ * comment "Add to message" creates.
+ */
+import type { ReviewComment, ReviewThread } from "@hercule/contract";
+import { describe, expect, it } from "vitest";
+import {
+  buildThreadCommentInput,
+  countOpenThreadsByPath,
+  findThreadComment,
+  groupThreadsByPath,
+  listEntityComments,
+  placeReviewThreads,
+  readThreadExcerpt,
+} from "./review-threads";
+
+/** The hunk GitHub gives a comment on line 12 of the new side: from its header to that line. */
+const HUNK = [
+  "@@ -10,5 +10,6 @@ export const total = (items) => {",
+  "   const sum = items.reduce(add, 0);",
+  "-  return sum;",
+  "+  const delivery = deliveryCost(items);",
+  "+  return sum + delivery;",
+].join("\n");
+
+/** Builds a thread of `src/cart.ts` on the new side, about line 12, as GitHub reads it. */
+const thread = (id: string, over: Partial<ReviewThread> = {}): ReviewThread => ({
+  id,
+  path: "src/cart.ts",
+  side: "new",
+  startLine: null,
+  line: 12,
+  originalLine: 12,
+  resolved: false,
+  outdated: false,
+  diffHunk: HUNK,
+  comments: [
+    {
+      author: { name: "marta-vos" },
+      body: "Round the delivery cost.",
+      createdAt: "2026-11-01T10:00:00Z",
+      url: "https://github.com/acme/shop/pull/87#discussion_r1",
+    },
+    {
+      author: { name: "octocat" },
+      body: "Done.",
+      createdAt: "2026-11-01T11:00:00Z",
+      url: "https://github.com/acme/shop/pull/87#discussion_r2",
+    },
+  ],
+  ...over,
+});
+
+/** A checkout's patch of the same file, two lines further down: the working tree moved on. */
+const MOVED_PATCH = [
+  "diff --git a/src/cart.ts b/src/cart.ts",
+  "--- a/src/cart.ts",
+  "+++ b/src/cart.ts",
+  "@@ -10,5 +10,8 @@ export const total = (items) => {",
+  "   const sum = items.reduce(add, 0);",
+  "+  // Delivery is per order, not per item.",
+  "+  // See SHOP-142.",
+  "-  return sum;",
+  "+  const delivery = deliveryCost(items);",
+  "+  return sum + delivery;",
+  " }",
+].join("\n");
+
+describe("readThreadExcerpt", () => {
+  it("quotes the last line of its side its hunk ends with, without the diff marker", () => {
+    expect(readThreadExcerpt(thread("t"))).toBe("  return sum + delivery;");
+  });
+
+  it("quotes as many lines as a thread about several lines spans, on its own side", () => {
+    expect(readThreadExcerpt(thread("t", { startLine: 11, line: 12 }))).toBe(
+      "  const delivery = deliveryCost(items);\n  return sum + delivery;",
+    );
+    expect(readThreadExcerpt(thread("t", { side: "old", line: 11, originalLine: 11 }))).toBe(
+      "  return sum;",
+    );
+  });
+
+  it("quotes an outdated thread by its original line, and nothing for one about the whole file", () => {
+    expect(readThreadExcerpt(thread("t", { line: null, outdated: true }))).toBe(
+      "  return sum + delivery;",
+    );
+    expect(readThreadExcerpt(thread("t", { line: null, originalLine: null }))).toBeUndefined();
+    // A hunk with fewer lines than the thread is about quotes nothing.
+    expect(readThreadExcerpt(thread("t", { startLine: 2, line: 12 }))).toBeUndefined();
+  });
+});
+
+describe("placeReviewThreads", () => {
+  it("places a thread by its lines' text where the diff moved them, never by its line number", () => {
+    const moved = thread("t1");
+    const gone = thread("t2", { diffHunk: "@@ -1 +1 @@\n+const removed = true;", line: 1 });
+    const whole = thread("t3", { line: null, originalLine: null });
+    expect(placeReviewThreads([moved, gone, whole], MOVED_PATCH)).toEqual({
+      placed: [{ item: moved, startLine: 14, endLine: 14 }],
+      outdated: [gone, whole],
+    });
+  });
+});
+
+describe("groupThreadsByPath", () => {
+  it("groups items by their thread's file, in the order given", () => {
+    const [a, b, c] = [thread("a"), thread("b", { path: "README.md" }), thread("c")];
+    expect([...groupThreadsByPath([{ thread: a }, { thread: b }, { thread: c }])]).toEqual([
+      ["src/cart.ts", [{ thread: a }, { thread: c }]],
+      ["README.md", [{ thread: b }]],
+    ]);
+  });
+});
+
+describe("countOpenThreadsByPath", () => {
+  it("counts each file's open threads from the list alone, leaving the resolved out", () => {
+    const counts = countOpenThreadsByPath([
+      thread("a"),
+      thread("b"),
+      thread("c", { resolved: true }),
+      thread("d", { path: "README.md" }),
+      thread("e", { path: "docs/a.md", resolved: true }),
+    ]);
+    expect([...counts]).toEqual([
+      ["src/cart.ts", 2],
+      ["README.md", 1],
+    ]);
+  });
+});
+
+/** Builds a comment of the session that quotes the thread `threadId` of `entityId`, in `state`. */
+const quoting = (
+  id: string,
+  entityId: string,
+  threadId: string | undefined,
+  state: ReviewComment["state"],
+): ReviewComment => ({
+  id,
+  sessionId: "s-1",
+  anchor: {
+    kind: "entityDiff",
+    entityId,
+    path: "src/cart.ts",
+    side: "new",
+    startLine: 12,
+    endLine: 12,
+    excerpt: "  return sum + delivery;",
+  },
+  body: "marta-vos: Round the delivery cost.",
+  ...(threadId === undefined
+    ? {}
+    : {
+        origin: {
+          entityId,
+          entityRef: "github:pr:acme/shop#87",
+          externalThreadId: threadId,
+          author: { name: "marta-vos" },
+          url: "https://github.com/acme/shop/pull/87#discussion_r1",
+        },
+      }),
+  state,
+  createdAt: "2026-12-03T10:00:00.000Z",
+  createdBy: "user",
+  updatedAt: "2026-12-03T10:00:00.000Z",
+});
+
+describe("findThreadComment", () => {
+  it("matches by entity and thread, the active comment before a sent one", () => {
+    const sent = quoting("c1", "pr-87", "t1", "sent");
+    const included = quoting("c2", "pr-87", "t1", "included");
+    const otherEntity = quoting("c3", "pr-88", "t1", "included");
+    expect(findThreadComment([sent, included, otherEntity], "pr-87", "t1")).toBe(included);
+    expect(findThreadComment([sent, otherEntity], "pr-87", "t1")).toBe(sent);
+    expect(findThreadComment([otherEntity], "pr-87", "t1")).toBeUndefined();
+  });
+});
+
+describe("listEntityComments", () => {
+  it("lists the entity's comments, leaving out those a shown thread's card stands for", () => {
+    const own = quoting("c1", "pr-87", undefined, "included");
+    const ofShownThread = quoting("c2", "pr-87", "t1", "included");
+    const ofThreadNotShown = quoting("c3", "pr-87", "t9", "sent");
+    const otherEntity = quoting("c4", "pr-88", undefined, "included");
+    const dismissed = quoting("c5", "pr-87", undefined, "dismissed");
+    expect(
+      listEntityComments([own, ofShownThread, ofThreadNotShown, otherEntity, dismissed], "pr-87", [
+        thread("t1"),
+      ]),
+    ).toEqual([own, ofThreadNotShown]);
+  });
+});
+
+describe("buildThreadCommentInput", () => {
+  const entity = { id: "pr-87", ref: "github:pr:acme/shop#87" };
+
+  it("quotes the thread's lines on the entity's diff, with its comments and where it came from", () => {
+    expect(buildThreadCommentInput(entity, thread("t1", { startLine: 11 }))).toEqual({
+      anchor: {
+        kind: "entityDiff",
+        entityId: "pr-87",
+        path: "src/cart.ts",
+        side: "new",
+        startLine: 11,
+        endLine: 12,
+        excerpt: "  const delivery = deliveryCost(items);\n  return sum + delivery;",
+      },
+      body: "marta-vos: Round the delivery cost.\n\noctocat: Done.",
+      origin: {
+        entityId: "pr-87",
+        entityRef: "github:pr:acme/shop#87",
+        externalThreadId: "t1",
+        author: { name: "marta-vos" },
+        url: "https://github.com/acme/shop/pull/87#discussion_r1",
+      },
+    });
+  });
+
+  it("builds nothing for a thread that quotes no lines, or only an empty one", () => {
+    expect(
+      buildThreadCommentInput(entity, thread("t1", { line: null, originalLine: null })),
+    ).toBeUndefined();
+    expect(
+      buildThreadCommentInput(entity, thread("t1", { diffHunk: "@@ -1 +1 @@\n+", line: 1 })),
+    ).toBeUndefined();
+  });
+
+  it("leaves out a thread id too long to send, rather than refusing the comment", () => {
+    const input = buildThreadCommentInput(entity, thread("x".repeat(201)));
+    expect(input?.origin).not.toHaveProperty("externalThreadId");
+  });
+});
