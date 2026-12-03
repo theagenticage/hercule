@@ -3,11 +3,20 @@
  * the side pane of the thread's work beside it while that is open (spec 17
  * §Change views).
  */
-import { Suspense, lazy, useEffect, type JSX, type ReactNode } from "react";
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type JSX,
+  type ReactNode,
+} from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useMatch, useRouteContext } from "@tanstack/react-router";
 import { resolveWorkKey, toggleSidePaneMaximized } from "@hercule/client-core";
 import { sessionQuery } from "../../app/queries";
+import { HeaderEnd } from "../thread/header-end";
 import { SidePaneHostContext, changeSidePaneLayout, useSidePaneLayout } from "./use-side-pane";
 import "./thread-split.css";
 
@@ -30,8 +39,14 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
 
 /**
  * Renders the split of the thread `sessionId`: `children`, the open agent's
- * page, in the main pane, and the side pane of the thread's work beside it
- * while that is open.
+ * page, in the main pane, the side pane of the thread's work beside it
+ * while that is open, and the header's right end at the split's top right
+ * (`HeaderEnd`, spec 17 §The header's right end).
+ *
+ * The right end is drawn here, once, over the page's header while the pane
+ * is closed and over the pane's tab bar while it is open; each keeps room
+ * for it. It never moves between the two, so opening or closing the pane
+ * keeps the keyboard's focus on its toggle and moves no control.
  *
  * The main pane is keyed by the session, so nothing one thread's pages hold
  * shows on another. The side pane is not: it belongs to the work
@@ -92,7 +107,15 @@ export function ThreadSplit({
 
   return (
     <SidePaneHostContext value>
-      <div className={maximized ? "thread-split is-maximized" : "thread-split"}>
+      <div
+        className={
+          maximized
+            ? "thread-split is-pane-open is-maximized"
+            : layout.open
+              ? "thread-split is-pane-open"
+              : "thread-split"
+        }
+      >
         <div key={sessionId} className="thread-split-main" inert={maximized}>
           {children}
         </div>
@@ -102,7 +125,42 @@ export function ThreadSplit({
             <SidePane workKey={workKey} sessionId={sessionId} openSubagentId={subagentId} />
           </Suspense>
         ) : null}
+        <SplitHeaderEnd sessionId={sessionId} />
       </div>
     </SidePaneHostContext>
   );
+}
+
+/**
+ * Renders the header's right end of the thread `sessionId`, with the dock
+ * pill, and keeps its width in the split's `--header-end-room`, which the
+ * page's header and the pane's tab bar keep free for it (thread-split.css,
+ * side-pane.css). The width is written straight into the split's style,
+ * with no React render, before the first paint and whenever it changes,
+ * such as when the thread is archived, and never otherwise, because the
+ * write restyles the whole split.
+ */
+function SplitHeaderEnd({ sessionId }: { readonly sessionId: string }): JSX.Element {
+  const { controller } = useRouteContext({ from: "/_connected" });
+  const session = useSuspenseQuery(sessionQuery(controller.client, sessionId)).data;
+  const endRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const end = endRef.current!;
+    const split = end.parentElement!;
+    let room: number | undefined;
+    // Every element of the split inherits the property, so a write restyles them all: only a
+    // width that changed is written.
+    const measure = (): void => {
+      if (end.offsetWidth === room) return;
+      room = end.offsetWidth;
+      split.style.setProperty("--header-end-room", `${String(room)}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(end);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+  return <HeaderEnd ref={endRef} session={session} docked />;
 }

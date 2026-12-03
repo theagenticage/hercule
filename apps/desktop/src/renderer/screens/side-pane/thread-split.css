@@ -23,3 +23,13 @@
   display: flex;
   flex-direction: column;
 }
+
+/* While the side pane is closed, the page's header keeps room at its right
+   end for the header's right end, which the split draws over it
+   (header-end.css): its measured width (`--header-end-room`, set by
+   `ThreadSplit`) and the header's 8px gap. While the pane is open, the
+   right end sits over the pane's tab bar instead (side-pane.css), and the
+   page's header takes its whole width. */
+.thread-split:not(.is-pane-open) > .thread-split-main > .top {
+  padding-right: calc(var(--header-end-room, 0px) + 8px);
+}

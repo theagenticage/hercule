@@ -2,7 +2,10 @@
  * The thread's side pane specimen: the app's real shell with the Fix thread
  * open in the thread's split, drawn from the records in thread-fixture.ts,
  * with the side pane open on the Subagents surface, as the tally pill opens
- * it. `capture:ui` captures it and `ui:metrics` measures it.
+ * it. With `?state=chooser`, the pane is opened from the dock pill instead
+ * and holds no tab, so it shows "Open a surface". With `?state=maximized`,
+ * the pane on Subagents is maximized from its button. `capture:ui` captures
+ * all three and `ui:metrics` measures them.
  *
  * The page takes its theme from `?theme=whitehaven` or `?theme=orient-express`.
  */
@@ -29,7 +32,17 @@ async function waitForElement(selector: string): Promise<HTMLElement> {
   }
 }
 
+const state = new URLSearchParams(location.search).get("state");
 await mountThreadSpecimen(THREAD_PAGE_RECORDS, FIX_THREAD_WITH_SUBAGENTS);
-(await waitForElement(".tally-pill-button")).click();
-await waitForElement(".side-pane .subagent-row");
+if (state === "chooser") {
+  (await waitForElement('.header-end button[aria-label="Side pane"]')).click();
+  await waitForElement(".side-pane-chooser");
+} else {
+  (await waitForElement(".tally-pill-button")).click();
+  await waitForElement(".side-pane .subagent-row");
+  if (state === "maximized") {
+    (await waitForElement('.side-pane-head button[aria-label="Maximize the side pane"]')).click();
+    await waitForElement(".side-pane.is-maximized");
+  }
+}
 await markSheetReady();

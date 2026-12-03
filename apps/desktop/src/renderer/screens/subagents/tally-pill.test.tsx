@@ -29,7 +29,7 @@ const renderPill = (thread: ThreadRecords = THREAD) =>
         </>
       );
     },
-    { thread },
+    { thread, inThreadSplit: true },
   );
 
 describe("the tally pill", () => {

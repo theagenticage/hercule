@@ -55,13 +55,16 @@
   background: var(--accent);
 }
 /* 10px from the pane's top and 36px tall, as the thread header's pills, so
-   the tabs sit on the title's line across the split. */
+   the tabs sit on the title's line across the split. On the right it keeps
+   room for the header's right end, which the split draws over it 14px from
+   the pane's edge (header-end.css): its measured width
+   (`--header-end-room`) and the header's 8px gap. */
 .side-pane-head {
   display: flex;
   align-items: center;
   gap: 6px;
   height: 36px;
-  margin: 10px 10px 6px 10px;
+  margin: 10px calc(14px + var(--header-end-room, 0px) + 8px) 6px 10px;
   -webkit-app-region: no-drag;
 }
 .side-pane-tabs {

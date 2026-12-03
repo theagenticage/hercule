@@ -189,7 +189,8 @@ describe("the thread's side pane", () => {
     // The subagent the fixture subagent started sits under it.
     expect(rows[2]!.closest("ul")?.classList.contains("subagents-tree--nested")).toBe(true);
 
-    await userEvent.click(within(pane).getByRole("button", { name: "Close the side pane" }));
+    // The dock pill, which the split draws over the pane's tab bar, closes the pane.
+    await userEvent.click(screen.getByRole("button", { name: "Side pane" }));
     expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
   });
 
@@ -262,6 +263,23 @@ describe("the thread's side pane", () => {
     expect(pane.closest(".thread-split")?.classList.contains("is-maximized")).toBe(false);
     expect(main.hasAttribute("inert")).toBe(false);
     expect(within(pane).getByRole("separator", { name: "Resize the side pane" })).toBeTruthy();
+  });
+
+  it("maximizes from its button, pressed while maximized, and returns to the split from it", async () => {
+    await openApp(`/threads/${SESSION_ID}`);
+    await screen.findByRole("textbox");
+    openPane();
+    const pane = await findPane();
+    const maximize = within(pane).getByRole("button", { name: "Maximize the side pane" });
+    expect(maximize.getAttribute("aria-pressed")).toBe("false");
+
+    await userEvent.click(maximize);
+    expect(pane.classList.contains("is-maximized")).toBe(true);
+    expect(maximize.getAttribute("aria-pressed")).toBe("true");
+    expect(maximize.title).toBe("Return to the split");
+
+    await userEvent.click(maximize);
+    expect(pane.classList.contains("is-maximized")).toBe(false);
   });
 
   it("keeps the layout per work across the thread's pages", async () => {

@@ -128,9 +128,33 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     contentSelector: ".side-pane .subagent-row",
     nonTextParts: [
       { selector: COMPOSER_SELECTOR, kind: "boundary" },
-      { selector: "header.top .icon-btn svg", kind: "mark" },
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
       { selector: ".tally-pill .mark", kind: "mark" },
       { selector: ".side-pane-tab svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The side pane opened from the dock pill with no tab: "Open a surface".
+  {
+    name: "thread-pane-chooser",
+    path: "thread-pane.html?state=chooser",
+    contentSelector: ".side-pane-chooser button",
+    nonTextParts: [
+      { selector: COMPOSER_SELECTOR, kind: "boundary" },
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".side-pane-chooser svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The side pane on Subagents, maximized over the whole main area.
+  {
+    name: "thread-pane-maximized",
+    path: "thread-pane.html?state=maximized",
+    contentSelector: ".side-pane.is-maximized .subagent-row",
+    nonTextParts: [
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".side-pane-head .icon-btn svg", kind: "mark" },
     ],
     reducedMotion: true,
   },

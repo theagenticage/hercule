@@ -1,0 +1,30 @@
+/* The right end of a thread's header: Copy link, the dock pill and More
+   (header-end.tsx). Its pills are spaced as the header's own, 8px apart.
+
+   In the Office's drawer and on the screen shown while a thread opens, it
+   is the last part of the floating header (`.top`), whose 8px gap puts it
+   after the tabs. In the thread's split it floats on its own at the split's
+   top right, over the main pane's header or, while the side pane is open,
+   over the pane's tab bar: each keeps room for it (thread-split.css,
+   side-pane.css). The split's header is at layer 5 and a maximized pane at
+   10, so the end sits above both. */
+.header-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.thread-split > .header-end {
+  position: absolute;
+  z-index: 11;
+  top: 10px;
+  right: 14px;
+}
+/* Only the pills take clicks, so the wheel and the pointer reach what is
+   under the gaps. The pills sit inside the shell's drag strip, the top 52px
+   of the window, so each one opts out of it. */
+.header-end > .pill {
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}

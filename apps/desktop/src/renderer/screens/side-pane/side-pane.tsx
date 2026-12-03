@@ -10,15 +10,16 @@ import {
   MIN_MAIN_PANE_WIDTH,
   MIN_SIDE_PANE_WIDTH,
   SIDE_PANE_SURFACES,
-  closeSidePane,
   closeSidePaneTab,
   findDefaultSidePaneWidth,
   isSameSidePaneTab,
   nameSidePaneTab,
   openSidePaneTab,
+  toggleSidePaneMaximized,
   type SidePaneTab,
 } from "@hercule/client-core";
 import { CloseIcon } from "../../icons/close";
+import { MaximizeIcon } from "../../icons/maximize";
 import { PlusIcon } from "../../icons/plus";
 import { useResizablePane } from "../desk/use-resizable-pane";
 import { SubagentsSurface } from "../subagents/subagents-surface";
@@ -49,8 +50,10 @@ const keyTab = (tab: SidePaneTab): string => {
 
 /**
  * Renders the side pane of the work `workKey` while its layout is open: the
- * tabs it holds, a "+" that opens another, a button that closes the pane,
- * and the shown tab's surface, or "Open a surface" while it holds no tab.
+ * tabs it holds, a "+" that opens another, a button that maximizes the pane
+ * or returns it to the split, and the shown tab's surface, or "Open a
+ * surface" while it holds no tab. The dock pill of the header's right end,
+ * which the split draws over the tab bar's right end, closes the pane.
  * `sessionId` is the open thread, whose subagents the Subagents surface
  * lists, and `openSubagentId` is the subagent whose page is open in the main
  * pane, whose row the Subagents surface marks.
@@ -147,14 +150,16 @@ export function SidePane({
         </div>
         <button
           type="button"
-          className="icon-btn icon-btn--sm"
-          aria-label="Close the side pane"
-          title="Close the side pane"
+          className={layout.maximized ? "icon-btn icon-btn--sm is-on" : "icon-btn icon-btn--sm"}
+          aria-label="Maximize the side pane"
+          aria-pressed={layout.maximized}
+          aria-keyshortcuts="Control+Shift+M Meta+Shift+M"
+          title={layout.maximized ? "Return to the split" : "Maximize the side pane"}
           onClick={() => {
-            changeLayout(closeSidePane);
+            changeLayout(toggleSidePaneMaximized);
           }}
         >
-          <CloseIcon size={14} />
+          <MaximizeIcon size={14} />
         </button>
       </header>
       {shown === undefined ? (
