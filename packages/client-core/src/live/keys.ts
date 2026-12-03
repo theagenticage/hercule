@@ -157,6 +157,26 @@ export const queryKeys = {
         : ["memory", assistantId, name],
   workspaces: (): LiveQueryKey => ["workspaces"],
   workspace: (id?: string): LiveQueryKey => (id === undefined ? ["workspace"] : ["workspace", id]),
+  /**
+   * A checkout's Changed Files under one Diff Scope (`keyDiffScope`, or
+   * `default` for the checkout's default scope), read from its runner on
+   * demand. It sits outside the `workspace` prefix on purpose: a workspace
+   * push never reads it again. The Changes surface reads it again after the
+   * thread edits a file, and on Refresh (spec 17 §Change views).
+   */
+  workspaceChanges: (workspaceId: string, checkoutId: string, scopeKey: string): LiveQueryKey => [
+    "workspace-changes",
+    workspaceId,
+    checkoutId,
+    scopeKey,
+  ],
+  /** One Changed File's File Diff, kept like `workspaceChanges` and outside its key. */
+  workspaceFileDiff: (
+    workspaceId: string,
+    checkoutId: string,
+    scopeKey: string,
+    path: string,
+  ): LiveQueryKey => ["workspace-file-diff", workspaceId, checkoutId, scopeKey, path],
   connections: (): LiveQueryKey => ["connections"],
   /**
    * The Ignore Rules, with what each caught. Not a live topic: Settings >

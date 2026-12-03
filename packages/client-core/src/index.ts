@@ -952,8 +952,10 @@ export {
   toggleSidePaneMaximized,
   toggleSidePaneTab,
   toggleSidePaneWithoutChooser,
+  toggleChangesTab,
   type SidePaneLayout,
   type SidePaneTab,
+  type SidePaneWorkspace,
 } from "./threads/side-pane";
 export { buildProjectPickerRows, type ProjectPickerRow } from "./threads/projects";
 export { pickProjectHue, type ProjectTone } from "./threads/tone";

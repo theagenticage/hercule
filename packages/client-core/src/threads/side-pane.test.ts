@@ -17,12 +17,14 @@ import {
   parseSidePaneLayout,
   parseSidePaneWidth,
   resolveWorkKey,
+  toggleChangesTab,
   toggleSidePane,
   toggleSidePaneMaximized,
   toggleSidePaneTab,
   toggleSidePaneWithoutChooser,
   type SidePaneLayout,
   type SidePaneTab,
+  type SidePaneWorkspace,
 } from "./side-pane";
 
 const OPEN_ON_SUBAGENTS: SidePaneLayout = {
@@ -36,6 +38,19 @@ const CHANGES_TAB: SidePaneTab = { kind: "changes", workspaceId: "ws_1", checkou
 const PULL_REQUEST_TAB: SidePaneTab = { kind: "entity", entityId: "ent_1291" };
 const ISSUE_TAB: SidePaneTab = { kind: "entity", entityId: "ent_142" };
 
+const ONE_CHECKOUT: SidePaneWorkspace = {
+  id: "ws_1",
+  checkouts: [{ checkoutId: "co_1", resourceId: "res_web" }],
+};
+
+const TWO_CHECKOUTS: SidePaneWorkspace = {
+  id: "ws_1",
+  checkouts: [
+    { checkoutId: "co_1", resourceId: "res_web" },
+    { checkoutId: "co_2", resourceId: "res_api" },
+  ],
+};
+
 describe("resolveWorkKey", () => {
   it("keys a session by its Task, else its workspace, else itself", () => {
     expect(resolveWorkKey({ id: "ses_1", taskId: "task_1", workspaceId: "ws_1" })).toBe("task_1");
@@ -46,11 +61,35 @@ describe("resolveWorkKey", () => {
 
 describe("nameSidePaneTab", () => {
   it("names a tab by its kind", () => {
-    expect([SUBAGENTS_TAB, CHANGES_TAB, PULL_REQUEST_TAB].map(nameSidePaneTab)).toEqual([
-      "Subagents",
-      "Changes",
-      "Entity",
-    ]);
+    expect(
+      [SUBAGENTS_TAB, CHANGES_TAB, PULL_REQUEST_TAB].map((tab) => nameSidePaneTab(tab)),
+    ).toEqual(["Subagents", "Changes", "Entity"]);
+  });
+});
+
+describe("toggleChangesTab", () => {
+  it("opens the first checkout's Changes, and closes the pane when it already shows them", () => {
+    const opened = toggleChangesTab(CLOSED_SIDE_PANE, ONE_CHECKOUT);
+    expect(opened).toEqual({
+      open: true,
+      tabs: [CHANGES_TAB],
+      shown: CHANGES_TAB,
+      maximized: false,
+    });
+    expect(toggleChangesTab(opened, ONE_CHECKOUT).open).toBe(false);
+  });
+
+  it("shows the workspace's Changes tab the pane already holds, whichever checkout it is", () => {
+    const second: SidePaneTab = { ...CHANGES_TAB, checkoutId: "co_2" };
+    const held = openSidePaneTab(openSidePaneTab(CLOSED_SIDE_PANE, second), SUBAGENTS_TAB);
+    expect(toggleChangesTab(held, TWO_CHECKOUTS).shown).toEqual(second);
+  });
+
+  it("changes nothing for a thread without a workspace or a workspace without a checkout", () => {
+    expect(toggleChangesTab(OPEN_ON_SUBAGENTS, undefined)).toBe(OPEN_ON_SUBAGENTS);
+    expect(toggleChangesTab(OPEN_ON_SUBAGENTS, { id: "ws_1", checkouts: [] })).toBe(
+      OPEN_ON_SUBAGENTS,
+    );
   });
 });
 

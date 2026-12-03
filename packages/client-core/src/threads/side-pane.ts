@@ -8,7 +8,7 @@
  * The desktop app keeps one layout per work key (`resolveWorkKey`), so the
  * sibling threads of one piece of work share one pane (spec 17 §Change views).
  */
-import type { Id, Session } from "@hercule/contract";
+import type { Checkout, Id, Session } from "@hercule/contract";
 
 /**
  * One tab of the side pane: the thread's subagents, the changes of one
@@ -22,10 +22,16 @@ export type SidePaneTab =
 /** The Subagents tab, the only one of its kind a pane holds. */
 export const SUBAGENTS_TAB: SidePaneTab = { kind: "subagents" };
 
+/** What the side pane reads of a thread's workspace: its id and its checkouts. */
+export interface SidePaneWorkspace {
+  readonly id: Id;
+  readonly checkouts: readonly Pick<Checkout, "checkoutId" | "resourceId">[];
+}
+
 /**
- * The tabs "Open a surface" and the "+" menu offer, in their order, with
- * their keys. Changes (C) and the promoted entities (P) join them with the
- * surfaces that draw them.
+ * The tabs "Open a surface" and the "+" menu offer for every thread, with
+ * their keys. `listSidePaneSurfaces` puts a thread's Changes before them;
+ * the promoted entities (P) join with the Entity surface.
  */
 export const SIDE_PANE_SURFACES: readonly {
   readonly tab: SidePaneTab;
@@ -41,12 +47,20 @@ const TAB_NAMES: Readonly<Record<SidePaneTab["kind"], string>> = {
 };
 
 /**
- * Returns the name `tab` shows, such as "Subagents". Only the Subagents tab
- * can be opened so far; the surfaces that draw the others name a Changes tab
- * after its checkout when the work spans several, and an entity's tab after
+ * Returns the name `tab` shows, such as "Subagents". A Changes tab adds its
+ * checkout's name when `checkoutNames` holds one (`nameChangesCheckouts`),
+ * as in "Changes · web". The Entity surface will name an entity's tab after
  * its identifier.
  */
-export const nameSidePaneTab = (tab: SidePaneTab): string => TAB_NAMES[tab.kind];
+export const nameSidePaneTab = (
+  tab: SidePaneTab,
+  checkoutNames?: ReadonlyMap<string, string>,
+): string => {
+  const checkoutName = tab.kind === "changes" ? checkoutNames?.get(tab.checkoutId) : undefined;
+  return checkoutName === undefined
+    ? TAB_NAMES[tab.kind]
+    : `${TAB_NAMES[tab.kind]} · ${checkoutName}`;
+};
 
 /** Whether the side pane is open and maximized, the tabs it holds, and the one it shows. */
 export interface SidePaneLayout {
@@ -152,6 +166,34 @@ export const toggleSidePaneTab = (layout: SidePaneLayout, tab: SidePaneTab): Sid
   layout.open && layout.shown !== undefined && isSameSidePaneTab(layout.shown, tab)
     ? closeSidePane(layout)
     : openSidePaneTab(layout, tab);
+
+/**
+ * Returns `layout` with the pane closed if it shows a Changes tab of
+ * `workspace`, and otherwise open on one: the Changes tab of `workspace` it
+ * already holds, else the one of the workspace's first checkout. View ›
+ * Toggle Changes (⌘⇧D) toggles it this way. Returns `layout` unchanged when
+ * there is no workspace or it has no checkout.
+ */
+export const toggleChangesTab = (
+  layout: SidePaneLayout,
+  workspace: SidePaneWorkspace | undefined,
+): SidePaneLayout => {
+  const first = workspace?.checkouts[0];
+  if (workspace === undefined || first === undefined) return layout;
+  const isOwnChanges = (tab: SidePaneTab): boolean =>
+    tab.kind === "changes" && tab.workspaceId === workspace.id;
+  if (layout.open && layout.shown !== undefined && isOwnChanges(layout.shown)) {
+    return closeSidePane(layout);
+  }
+  return openSidePaneTab(
+    layout,
+    layout.tabs.find(isOwnChanges) ?? {
+      kind: "changes",
+      workspaceId: workspace.id,
+      checkoutId: first.checkoutId,
+    },
+  );
+};
 
 /**
  * Returns `layout` maximized if it was in the split, and back in the split if
