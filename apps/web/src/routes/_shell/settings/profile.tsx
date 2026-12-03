@@ -10,7 +10,8 @@ import {
 import { Button, FormCard, Row, Select } from "@hercule/ui";
 import { LOGIN_PATH } from "../../../app/entry-guard";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
-import { connectionsQuery, settingsQuery } from "../../../app/queries";
+import { settingsQuery } from "../../../app/queries";
+import { connectionsQuery } from "../../../app/screen-queries";
 import { TimezoneField } from "../../../screens/timezone-field";
 import { SaveStatus } from "../../../screens/save-status";
 import { useSaveSettings } from "./-form";

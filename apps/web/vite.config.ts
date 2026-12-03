@@ -20,14 +20,21 @@ export default defineConfig(({ command }) => {
   return {
     plugins: [
       // The router plugin rewrites route files, so it runs before React's.
-      // `autoCodeSplitting` puts every route's component in its own chunk: the
-      // generated tree keeps only the route definitions, and the component is
-      // fetched when the route is first visited.
+      // `autoCodeSplitting` puts every route's loader and component in a chunk
+      // of their own: the generated tree keeps only the route definitions, and
+      // the chunk is fetched when the route is first visited or preloaded. The
+      // plugin's default keeps the loader in the entry chunk, and with it every
+      // read a loader makes; splitting it too keeps the first paint to what
+      // the root route's entry guard reads. Loader and component share one
+      // chunk, so a route costs one fetch, as before.
       // Tests sit beside the route files they test, and the plugin would
       // otherwise report a file with no `Route` export as an unreadable route.
       tanstackRouter({
         target: "react",
         autoCodeSplitting: true,
+        codeSplittingOptions: {
+          defaultBehavior: [["loader", "component"], ["errorComponent"], ["notFoundComponent"]],
+        },
         routeFileIgnorePattern: "\\.test\\.tsx?$",
       }),
       react(),

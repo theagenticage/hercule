@@ -12,7 +12,7 @@ import {
 } from "@hercule/client-core/mcp-servers";
 import { Button, Field, Input } from "@hercule/ui";
 import { useUrlServerAttempt } from "../../app/mcp-url-server-flow";
-import { connectionsQuery, pluginsQuery } from "../../app/queries";
+import { connectionsQuery, pluginsQuery } from "../../app/screen-queries";
 import { ModalDialog } from "../modal-dialog";
 import { TextParts } from "../text-parts";
 import { RefusalNote } from "./refusal-note";

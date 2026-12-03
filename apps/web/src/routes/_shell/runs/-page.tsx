@@ -23,7 +23,7 @@ import {
   useElementWidth,
   useTickingClock,
 } from "@hercule/ui";
-import { runsQuery } from "../../../app/queries";
+import { runsQuery } from "../../../app/screen-queries";
 import { InPlaceQuestion } from "../../../screens/in-place-question";
 import { RunGraphView } from "../../../screens/runs/run-graph-view";
 import { RunHeader } from "../../../screens/runs/run-header";

@@ -10,7 +10,7 @@ import {
 } from "@hercule/client-core";
 import type { RunInputs } from "@hercule/contract";
 import { Drawer, Field, Select } from "@hercule/ui";
-import { connectionsQuery, workflowQuery, workflowsQuery } from "../../app/queries";
+import { connectionsQuery, workflowQuery, workflowsQuery } from "../../app/screen-queries";
 import { RunFormButtons, RunFormFields, RunFormSummary } from "./run-form";
 
 /**

@@ -10,7 +10,8 @@ import {
 } from "@hercule/client-core";
 import type { Trigger, Workflow } from "@hercule/contract";
 import { Button, FailedMark, PausedMark, cn } from "@hercule/ui";
-import { settingsQuery, triggersQuery, workflowQuery } from "../../../app/queries";
+import { settingsQuery } from "../../../app/queries";
+import { triggersQuery, workflowQuery } from "../../../app/screen-queries";
 import { DiscardHeldEvents } from "../../../screens/discard-held-events";
 import { SaveStatus } from "../../../screens/save-status";
 import { useResumeTrigger } from "../../../screens/use-resume-trigger";

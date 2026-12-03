@@ -8,7 +8,12 @@ import {
 } from "@hercule/client-core";
 import { cn } from "@hercule/ui";
 import { ProjectDot } from "./project-dot";
-import { projectsQuery, resourcesQuery, sessionsQuery, workspacesQuery } from "../app/queries";
+import {
+  projectsQuery,
+  resourcesQuery,
+  sessionsQuery,
+  workspacesQuery,
+} from "../app/screen-queries";
 
 /**
  * Renders the project picker. The user picks a project before the draft

@@ -17,7 +17,7 @@ import {
   providersQuery,
   runnersQuery,
   sessionsQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { CreateThreadLink } from "../../../screens/create-thread-link";
 import { ThreadRowView } from "../../../screens/thread-row";
 import { StepSessionsFold } from "./-step-sessions-fold";

@@ -22,6 +22,7 @@ import {
   type StartRecord,
 } from "@hercule/client-core/mcp-servers";
 import { readListedProject } from "./start-record";
+import { settingsQuery } from "./queries";
 import {
   connectionsQuery,
   mcpServersQuery,
@@ -29,8 +30,7 @@ import {
   projectQuery,
   projectsQuery,
   sessionQuery,
-  settingsQuery,
-} from "./queries";
+} from "./screen-queries";
 
 /**
  * Returns what the cache holds of a query as a start record: the same rule

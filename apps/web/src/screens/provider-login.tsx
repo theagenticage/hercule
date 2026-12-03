@@ -14,7 +14,7 @@ import {
   type CredentialFieldOffer,
   readErrorMessage,
 } from "@hercule/client-core";
-import { providerAccountsQuery } from "../app/queries";
+import { providerAccountsQuery } from "../app/screen-queries";
 import { copyText } from "./clipboard";
 import { DeviceCode } from "./device-code";
 

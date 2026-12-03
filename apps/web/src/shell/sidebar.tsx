@@ -17,7 +17,8 @@ import {
   cn,
 } from "@hercule/ui";
 import { useLiveInvalidation } from "../app/live-invalidation";
-import { settingsQuery, unseenNotificationsQuery } from "../app/queries";
+import { settingsQuery } from "../app/queries";
+import { unseenNotificationsQuery } from "../app/screen-queries";
 import { ORCHESTRATION_NAV, SEPARATOR, chooseFaceForPath, type Face, type NavItem } from "./nav";
 import { Pulse } from "./pulse";
 import { ThreadsFace } from "./threads-face";

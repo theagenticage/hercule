@@ -13,7 +13,7 @@ import {
 } from "@hercule/client-core";
 import type { FailureReason, StepError } from "@hercule/contract";
 import { WorkStateMark, cn } from "@hercule/ui";
-import { runSessionsQuery, runnerQuery } from "../../app/queries";
+import { runSessionsQuery, runnerQuery } from "../../app/screen-queries";
 import { INLINE_LINK } from "../actor-link";
 
 /** The words in place of an action on a line that is not an action step's. */

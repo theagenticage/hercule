@@ -4,7 +4,7 @@ import { isNotFound, type HerculeClient } from "@hercule/client-core";
 import type { Project, Task, TaskUpdateInput } from "@hercule/contract";
 import { Drawer } from "@hercule/ui";
 import { useEntityAttention } from "../../../app/entity-attention";
-import { taskQuery } from "../../../app/queries";
+import { taskQuery } from "../../../app/screen-queries";
 import { TaskDetail } from "./-detail";
 
 /**

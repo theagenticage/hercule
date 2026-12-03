@@ -18,6 +18,7 @@ import {
 } from "@hercule/client-core";
 import { resolveDraftMcpServerIds } from "@hercule/client-core/mcp-servers";
 import { cn, ImageLightbox } from "@hercule/ui";
+import { settingsQuery } from "../../app/queries";
 import {
   harnessesQuery,
   localRunnerQuery,
@@ -29,9 +30,8 @@ import {
   resourcesQuery,
   runnersQuery,
   sessionsQuery,
-  settingsQuery,
   workspacesQuery,
-} from "../../app/queries";
+} from "../../app/screen-queries";
 import { AccessModeSelector } from "./access-mode-selector";
 import { AttachmentShelf, DropOverlay } from "./attachment-shelf";
 import { ComposerCard } from "./composer-card";

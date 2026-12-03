@@ -7,7 +7,8 @@ import {
   type TriggerReading,
 } from "@hercule/client-core";
 import { cn } from "@hercule/ui";
-import { heldEventsQuery, settingsQuery } from "../../../app/queries";
+import { settingsQuery } from "../../../app/queries";
+import { heldEventsQuery } from "../../../app/screen-queries";
 
 /**
  * Renders the events a start trigger holds, below its row: how many it holds

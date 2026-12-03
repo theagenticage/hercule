@@ -4,7 +4,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { isNotFound, isPausedWithHeldEvents } from "@hercule/client-core";
 import { EmptyState } from "@hercule/ui";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
-import { heldEventsQuery, triggersQuery, workflowQuery } from "../../../app/queries";
+import { heldEventsQuery, triggersQuery, workflowQuery } from "../../../app/screen-queries";
 import { prefetchWorkflowCatalog } from "./-catalog";
 import { WorkflowEditorPage } from "./-page";
 import { validateWorkflowViewSearch } from "./-view";

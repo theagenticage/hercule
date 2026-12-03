@@ -12,7 +12,7 @@ import {
 } from "@hercule/client-core";
 import { MEMORY_CORE } from "@hercule/contract";
 import { Button, Group, LaneLabel, ListRow } from "@hercule/ui";
-import { memoryIndexQuery } from "../../../app/queries";
+import { memoryIndexQuery } from "../../../app/screen-queries";
 import { ASSISTANT_MUTATION_KEY } from "./-assistant-form";
 import { MemoryDocumentCard } from "./-memory-document";
 import { NewTopicCard } from "./-new-topic";

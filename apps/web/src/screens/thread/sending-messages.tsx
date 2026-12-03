@@ -12,7 +12,7 @@ import {
   type SentText,
 } from "@hercule/client-core";
 import type { Input } from "@hercule/contract";
-import { inputsQuery, sessionQuery, transcriptQuery } from "../../app/queries";
+import { inputsQuery, sessionQuery, transcriptQuery } from "../../app/screen-queries";
 import { MessageBubble } from "../bubble";
 import { useAttachmentImages } from "../use-attachment-images";
 import { AgentSentMessage } from "./agent-sent-message";

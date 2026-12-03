@@ -27,7 +27,12 @@ import {
   type Live,
   type RuntimeNote,
 } from "@hercule/client-core";
-import { inputsQuery, sessionQuery, subagentsQuery, transcriptQuery } from "../../app/queries";
+import {
+  inputsQuery,
+  sessionQuery,
+  subagentsQuery,
+  transcriptQuery,
+} from "../../app/screen-queries";
 import { Composer } from "../composer/composer";
 import { ThreadServersProvider } from "../thread-servers";
 import { ContentColumn } from "../content-column";

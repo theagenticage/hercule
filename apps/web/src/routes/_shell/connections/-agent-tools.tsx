@@ -9,7 +9,7 @@ import {
   describeUnavailableAgentToolsNote,
 } from "@hercule/client-core/mcp-servers";
 import { cn } from "@hercule/ui";
-import { mcpServersQuery, pluginsQuery } from "../../../app/queries";
+import { mcpServersQuery, pluginsQuery } from "../../../app/screen-queries";
 
 /**
  * The note on a Connection whose plugin offers an MCP server. It says whether
