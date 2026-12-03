@@ -205,7 +205,7 @@ describe("the config", () => {
   });
 });
 
-/** The start of the message of the fence around the desktop app's syntax highlighter. */
+/** The start of the message of the fence around the syntax highlighter. */
 const highlightsFenceMessage = "@pierre/highlights is imported only in";
 
 /** Lints `code` as the file at `filePath` and returns the line of each report of the highlighter's fence. */
@@ -217,25 +217,25 @@ const lintHighlightsFenceLines = async (code: string, filePath: string): Promise
     .map((message) => message.line);
 };
 
-describe("the fence around the desktop app's syntax highlighter", () => {
+describe("the fence around the syntax highlighter", () => {
   const code = [
     'import { codeToTokens } from "@pierre/highlights";',
     'import type { Theme } from "@pierre/highlights/core";',
     'export const load = () => import("@pierre/highlights");',
   ].join("\n");
 
-  it("refuses every import of the library in any other renderer file", async () => {
-    expect(
-      await lintHighlightsFenceLines(code, "apps/desktop/src/renderer/screens/session/x.tsx"),
-    ).toEqual([1, 2, 3]);
+  it.each([
+    "apps/desktop/src/renderer/screens/session/x.tsx",
+    "apps/web/src/screens/x.tsx",
+    "packages/ui/src/x.tsx",
+    "packages/client-core/src/syntax/index.ts",
+  ])("refuses every import of the library in %s", async (filePath) => {
+    expect(await lintHighlightsFenceLines(code, filePath)).toEqual([1, 2, 3]);
   });
 
   it("allows the facade a static import, and still refuses its import()", async () => {
     expect(
-      await lintHighlightsFenceLines(
-        code,
-        "apps/desktop/src/renderer/screens/syntax/highlighter.ts",
-      ),
+      await lintHighlightsFenceLines(code, "packages/client-core/src/syntax/highlighter.ts"),
     ).toEqual([3]);
   });
 
@@ -243,7 +243,7 @@ describe("the fence around the desktop app's syntax highlighter", () => {
     const results = await eslint.lintText(
       'import * as highlights from "@pierre/highlights";\nexport const lexer = highlights;',
       {
-        filePath: `${root}apps/desktop/src/renderer/screens/syntax/highlighter.ts`,
+        filePath: `${root}packages/client-core/src/syntax/highlighter.ts`,
       },
     );
     const messages = results.flatMap((result) => result.messages).map((message) => message.message);

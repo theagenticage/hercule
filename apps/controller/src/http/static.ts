@@ -66,8 +66,8 @@ const IDENTITY_PORTS = Array.from(
  *
  * The bearer token is stored in `localStorage`, and agent-written text is
  * rendered all over the app, so any script that runs could read the token.
- * The key protection is `script-src 'self'` with no inline scripts, because it
- * stops such a script from running. A policy cannot control where a page
+ * The key protection is `script-src 'self'` with no inline scripts and no
+ * `eval`, because it stops such a script from running. A policy cannot control where a page
  * navigates, so a script that did run could still send the token away in the
  * address bar. The other directives close every other silent channel (a
  * fetch, a font, a frame). The addresses outside this origin left open are:
@@ -80,7 +80,11 @@ const IDENTITY_PORTS = Array.from(
  */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self'",
+  // Code blocks are coloured by `@pierre/highlights`, whose tokenizer is
+  // WebAssembly compiled from bytes in its own chunk. `'wasm-unsafe-eval'`
+  // allows compiling WebAssembly and nothing else: no `eval`, no inline
+  // script, nothing fetched (spec 14).
+  "script-src 'self' 'wasm-unsafe-eval'",
   `connect-src 'self' ${IDENTITY_PORTS}`,
   "img-src 'self' data: blob: https:",
   "font-src 'self'",

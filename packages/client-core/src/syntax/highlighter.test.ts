@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { tokenNames } from "@pierre/highlights";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import sessionServiceSource from "../../../../../controller/src/sessions/service.ts?raw";
 import { SCOPES_BY_COLOR, tokenizeCode, type SyntaxRun } from "./highlighter";
 
 /** Spies on every console method, so a test can check that nothing was logged. */
@@ -83,7 +84,10 @@ describe("tokenizeCode", () => {
   it("tokenizes the controller's 4,600-line session service in under 20 ms, warm", () => {
     // A block over 2,000 lines stays plain, so the file is tokenized in blocks of 1,500 lines. The
     // fastest of five runs is kept, so a busy machine does not fail the test.
-    const lines = sessionServiceSource.split("\n");
+    const lines = readFileSync(
+      join(import.meta.dirname, "../../../../apps/controller/src/sessions/service.ts"),
+      "utf8",
+    ).split("\n");
     expect(lines.length).toBeGreaterThan(4_000);
     const blocks = [0, 1_500, 3_000, 4_500].map((start) =>
       lines.slice(start, start + 1_500).join("\n"),

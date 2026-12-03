@@ -174,9 +174,6 @@ importers:
       '@pierre/diffs':
         specifier: 1.7.2
         version: 1.7.2(@shikijs/themes@4.6.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
-      '@pierre/highlights':
-        specifier: 0.6.0
-        version: 0.6.0
       '@rolldown/plugin-babel':
         specifier: 0.2.3
         version: 0.2.3(@babel/core@8.0.1)(@babel/runtime@7.29.7)(rolldown@1.2.7)(vite@8.2.2(@types/node@24.19.0)(jiti@2.7.0)(yaml@2.9.1))
@@ -423,6 +420,9 @@ importers:
       '@hercule/contract':
         specifier: workspace:*
         version: link:../contract
+      '@pierre/highlights':
+        specifier: 0.6.0
+        version: 0.6.0
       '@tanstack/query-core':
         specifier: 5.102.8
         version: 5.102.8

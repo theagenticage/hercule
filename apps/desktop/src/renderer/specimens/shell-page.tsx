@@ -191,7 +191,7 @@ import { DoneMovesProvider } from "../app/done-moves";
 import { SessionPresentationProvider } from "../app/session-presentation";
 import { AssistantScreen } from "../screens/assistant/assistant-screen";
 import { DraftScreen } from "../screens/new-thread/draft-screen";
-import { preloadHighlighter } from "../screens/syntax/use-syntax-runs";
+import { preloadHighlighter } from "@hercule/client-core/syntax";
 import { useKeepRequestDrafts } from "../app/request-drafts";
 import { AgentPage } from "../screens/thread/agent-page";
 import { ThreadSplit } from "../screens/side-pane/thread-split";

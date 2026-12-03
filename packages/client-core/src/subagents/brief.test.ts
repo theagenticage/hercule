@@ -15,6 +15,7 @@ const buildTurn = (turnId: string, text: string): ThreadTurn => ({
   userMessages: [{ itemId: `u-${turnId}`, text, attachments: [], skills: [], steered: false }],
   items: [],
   assistantText: "",
+  hasOpenMessage: false,
   startedAt: "2026-10-05T09:00:00.000Z",
   duration: null,
   endState: null,
