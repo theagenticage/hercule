@@ -17,11 +17,10 @@ import {
   listIncludedComments,
   listUnlistedComments,
   orderSteppedComments,
-  placeFileComments,
-  placeReviewComment,
   putReviewComment,
   waitsOnUser,
 } from "./review-comments";
+import { placeFileComments, placeReviewComment } from "./review-placement";
 
 const PATCH = [
   "diff --git a/src/cart.ts b/src/cart.ts",
