@@ -358,17 +358,18 @@ Fields: `sessionId`, `content` (text; for subscription deliveries also the struc
 
 *(Amended 2026-09-08, [#152](https://github.com/theagenticage/hercule/issues/152).)* The row carries no model: the model is Session state, not an input's payload (see [06-providers.md](./06-providers.md) section 4). The row is `{ id, sessionId, source, actor, text, status, delivery, createdAt, deliveredAt, sentAt, reason }`, with `delivery` and `deliveredAt` null until delivered, and two fields replacing the old in-memory bookkeeping: `sentAt`, set while the row is out on the wire and unanswered, null otherwise; and `reason`, why a delivery did not go through, on a row still `queued` or ended by one, null otherwise. A row refused by the runner or left unanswered goes back to `queued` with `sentAt` null and `reason` set, rather than being cancelled; only the user, the session's exit, or a controller restart ends a row for good, and see [06-providers.md](./06-providers.md) section 5 for exactly which rows each of those three reaches. *(Amended 2026-10-05, [#83](https://github.com/theagenticage/hercule/issues/83).)* An agent step's prompt left unanswered is the exception: it moves to the status `sent` rather than back to `queued`, so it is never sent twice, and it keeps `sentAt` as the record that it left the controller. `sent` means the prompt left the controller and the runner never confirmed it, so the runner may have run it. It is final, except that a confirmation that arrives later still moves it to `delivered`. A refusal that arrives later leaves it `sent`. Either way, the controller asks the runner for the step's result as soon as the prompt goes unanswered, and the runner's answer settles the step ([06-providers.md](./06-providers.md) section 5). The status axis becomes `queued` -> `sent` | `delivered` | `cancelled`, and `sent` -> `delivered`. A run's end is a fourth thing that ends a row for good: it cancels the step prompts still waiting on the run's sessions, and a step prompt of an ended run that the runner refuses, or that never left the controller, is cancelled rather than put back to `queued` ([07-workflows.md](./07-workflows.md) section 4.2).
 
-*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* **Review context is stored apart from the words.** The row gains `context` and `renderedContext` (`session_inputs.context`, `session_inputs.rendered_context`), both null unless `session.input` named Review Comments:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* **Review context is stored apart from the words.** The row gains `context` and `renderedContext` (`session_inputs.context`, `session_inputs.rendered_context`). `context` is null when the input was sent with none; `renderedContext` is null unless `session.input` named Review Comments.
 
 | Field | Notes |
 |---|---|
-| `context` | the `ContextReference[]` the input was sent with, as the caller gave them: for `session.input`, `{ kind: "reviewComment", commentId }` entries, at most 50 |
+| `context` | the `ContextReference[]` the input was sent with, as the caller gave them: a `session.spawn`'s first input holds its `{ kind: "entity", entityId }` references; a `session.input` holds its `{ kind: "reviewComment", commentId }` references, at most 50 |
 | `renderedContext` | the framed review block the controller wrote from those comments when it accepted the input ([11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md) section 2, `session.input`) |
 
-- `text` stays the user's words only. What the harness receives is the words, one blank line, and `renderedContext`; the two together are at most `MAX_PROMPT_LENGTH` (65,536 characters).
-- `input.update` rewrites `text` only and checks the composed length again. It never changes `context` or `renderedContext`, and the edit box never shows the review block.
-- A `session.spawn`'s entity context is unchanged: its block is written into `text` ([11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md) section 2, `session.spawn`), and `context` lists the entity references.
-- Every path that cancels a waiting or claimed row, or that refuses it for good, tells the Review Comments it carried in the same transaction (Review Comment, below).
+- `text` stays the words the caller wrote, except for a spawn: its entity block stays in `text`, as before, and its `renderedContext` is null ([11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md) section 2, `session.spawn`).
+- Rows stored before this change keep `context` null. Nothing is backfilled.
+- **The prompt is frozen.** What the harness receives is `composePrompt(text, renderedContext)`: the words, one blank line, and the block. It is at most `MAX_PROMPT_LENGTH` (65,536 UTF-16 code units, `prompt.length`). The same composed prompt is sent on the first dispatch, a queued dispatch, a resume and a steer; nothing renders the block again.
+- `input.update` rewrites `text` only, checks the composed length again, and stamps the caller as the row's actor (the #511 rule, [11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md) section 2). It never changes `context` or `renderedContext`, and the edit box never shows the review block.
+- Every transition of a row to `cancelled`, by any path, gives back the Review Comments it carried in the same transaction (Review Comment, below).
 
 #### Session Binding
 
@@ -413,7 +414,7 @@ Fields:
 | Field | Notes |
 |---|---|
 | `id` | UUIDv7 |
-| `sessionId` | the session the comment is for: it travels with that session's input and shows on its Thread. Not a foreign key: the session is history |
+| `sessionId` | the session the comment is for: it travels with that session's input and shows on its Thread. Not a foreign key: the session is history. A session caller of any `reviewComment.*` operation needs `session.read` as well as its `review` grant ([13-security.md](./13-security.md) section 6.1) |
 | `anchor` | where the comment points, one of two kinds (below) |
 | `body` | the comment, 1 to 4,096 characters |
 | `origin` | optional; the outside review thread it quotes (below) |
@@ -425,13 +426,16 @@ Fields:
 
 | `kind` | Fields | Points at |
 |---|---|---|
-| `workspaceDiff` | `checkoutId`, `path`, `side`, `startLine`, `endLine`, `excerpt` | lines of a Checkout's diff ([03-controller-and-runners.md](./03-controller-and-runners.md) section 6.10) |
+| `workspaceDiff` | `checkoutId`, `path`, `side`, `startLine`, `endLine`, `excerpt` | lines of a Checkout's diff ([03-controller-and-runners.md](./03-controller-and-runners.md) section 6.10). `checkoutId` must be a checkout of the session's workspace, else `validation` at `["anchor", "checkoutId"]`; a session with no workspace takes no `workspaceDiff` comment |
 | `entityDiff` | `entityId`, `path`, `side`, `startLine`, `endLine`, `excerpt` | lines of an External Entity's diff, such as a pull request's ([20-external-entities.md](./20-external-entities.md)) |
 
 - `path` is relative and POSIX, 1 to 4,096 characters, with no leading `/` and no `..` segment. `side` is `old` or `new`. `startLine` is at least 1 and `endLine` at least `startLine`, numbered as in the diff the author saw.
 - `excerpt` is the quoted lines, 1 to 4,096 characters, cut in the middle when longer. It is what places the comment again after the file changed, and what the agent reads.
 
 `origin` is `{ entityId, entityRef, externalThreadId?, author, url }`: the External Entity and its External Ref, the source's id of the review thread, its author as an `EntityPerson` (`{ name }`), and its address. **A comment with `origin` has an `entityDiff` anchor, and `origin.entityId` equals `anchor.entityId`.** The contract refuses any other comment with `origin`.
+
+- **Only the user creates a comment with `origin`.** A session that sends one is refused `forbidden`, so no session can pass its text off as an outside reviewer's.
+- `origin.entityId` must name a stored External Entity (`not_found`), and `origin.entityRef` must equal that entity's ref (`validation`).
 
 All lengths are in characters (`string.length`, as `MAX_PROMPT_LENGTH` counts).
 
@@ -446,13 +450,22 @@ States and who moves them:
 | `open` | `dismissed` | the user or the author | `reviewComment.update` |
 | `dismissed` | `open` | the user or the author | `reviewComment.update` |
 | `open`, `included` | `sent` | the caller of `session.input` | `session.input` with `context` naming it; never `reviewComment.update` |
-| `sent` | `included` | the controller | the input that carried it is cancelled or refused for good (below) |
+| `sent` | `included` | the controller | the user's input that carried it is cancelled (below) |
+| `sent` | `open` | the controller | a session's input that carried it is cancelled (below) |
+| `sent` | `dismissed` | the controller | its input is cancelled while the session already has an active comment for the same outside thread (below) |
 
-- Only the user moves a comment to `included`, so a session can never put a chip in the user's composer.
+- Only the user moves a comment to `included`, so a session can never put a chip in the user's composer. A cancelled input returns its comments to `included` only when its actor is the user.
 - The body is edited by its author only. A session may edit, dismiss or delete its own comments. The user may delete any comment that is not `sent`. A `sent` comment is not edited, moved or deleted: it belongs to the message that carried it.
 - When the user removes the chip of a comment the user wrote, the comment is deleted.
-- **One active comment per outside thread.** At most one comment of a session in `open` or `included` has a given `(origin.entityId, origin.externalThreadId)`. A create that names a pair already active returns that comment unchanged.
-- **Cancelling an input gives its comments back.** Whenever a Queued Input that carried comments is cancelled or refused for good, by any path, its `sent` comments go back to `included` and lose `sentInputId`, in the transaction that ends the input. One exception: when the session already has an active comment for the same `(origin.entityId, origin.externalThreadId)`, the returning comment is deleted in that transaction instead, so a cancel never fails on the rule above.
+- **One active comment per outside thread.** At most one comment of a session in `open` or `included` has a given `(origin.entityId, origin.externalThreadId)`. A create that names a pair already active returns that comment unchanged. Moving a comment from `dismissed` to `open` fails `conflict` when another active comment of the session has its pair.
+- **Cancelling an input gives its comments back.** Every transition of a Queued Input row to `cancelled` reaches its comments in the same transaction, whatever the path: an explicit cancel, the Thread's exit, a permanent refusal by the runner, the boot sweep of stranded rows (`cancelStranded`), an archive, and the drop of rows a session can no longer resume (`dropUnresumableInputs`). The sessions domain declares the port `SessionInputObserver.inputsCancelled(inputs)`, called with each cancelled row's `id` and `actor`; the review comments domain answers it.
+
+  | The cancelled input's actor | Its `sent` comments go to |
+  |---|---|
+  | `user` | `included` |
+  | `session:<id>` | `open` |
+
+  Each comment loses `sentInputId`. Comments are handled one by one, in order. When the session already has an active comment for the same `(origin.entityId, origin.externalThreadId)`, the returning comment goes to `dismissed` instead, so a cancel never breaks the rule above and the comment and the input's `context` stay readable.
 
 Retention: a Review Comment lives as long as its session, and an archived session keeps its comments. When an External Entity is pruned, `anchor.entityId` and `origin.entityId` keep the id with no record behind it; `path`, `excerpt`, `body` and `origin.url` stay readable. No diff, patch or outside review thread is stored with a comment.
 
@@ -1073,7 +1086,7 @@ Resolved 2026-09-01, [Domain model residue](https://github.com/theagenticage/her
 | Session | `queued`, `starting`, `idle`, `busy`, `exited` (+ derived `resumable`) | ~~`exited`~~ `exited` only where `resumable` is false *(amended 2026-09-12, [#162](https://github.com/theagenticage/hercule/issues/162))* | 06 |
 | Turn | `completed`, `failed`, `interrupted` | all | 06 |
 | Queued Input | ~~`queued`, `delivered`, `cancelled`~~ `queued`, `sent`, `delivered`, `cancelled` *(amended 2026-10-05, [#83](https://github.com/theagenticage/hercule/issues/83))* | `delivered`, `cancelled`, and `sent` except for a late confirmation, which moves it to `delivered` | this document |
-| Review Comment *(added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390))* | `open`, `included`, `sent`, `dismissed` | none: `sent` returns to `included` when its input is cancelled | this document |
+| Review Comment *(added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390))* | `open`, `included`, `sent`, `dismissed` | none: `sent` returns to `included` (a user's input) or `open` (a session's), or to `dismissed` on a collision, when its input is cancelled | this document |
 | Subscription | `live`, `ended` | `ended` | this document |
 | Reminder | `pending`, `fired`, `cancelled` | `fired`, `cancelled` | this document |
 | Trigger (start) | `active`, `paused` | none | 07 |

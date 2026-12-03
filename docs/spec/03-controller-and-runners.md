@@ -267,11 +267,18 @@ Versions are still not compared, and section 2.4 is unchanged: the only hard ref
 | `workspaceFileDiffRequest` | controller to runner | `requestId`, `workspaceId`, `checkoutId`, `scope: DiffScope \| null`, `path` |
 | `workspaceFileDiffReport` | runner to controller | `requestId`, `result`: `{ _tag: "read", file: FileDiff }` or `{ _tag: "failed", message }` |
 
-- **The shapes are the contract's.** `DiffScope`, `WorkspaceChanges`, `ChangedFile`, `FileDiff` and `ChangeTotals` are defined once in `@hercule/contract` ([./02-domain-model.md](./02-domain-model.md), [GLOSSARY](../../GLOSSARY.md) Diff Scope) and the protocol reuses them. `scope: null` asks for the checkout's default Diff Scope; the runner answers with the scope it used in `changes.scope`. `path` is relative to the checkout, in POSIX form.
-- **`CheckoutReport` gains `changeTotals`**, `optionalKey(NullOr(ChangeTotals))`, with the same rule as `headCommit`: absent leaves what the controller stored, `null` clears it, and a value replaces it. `ChangeTotals` is `{ files, additions, deletions, unpushed: number | null }`. It is computed on the checkout's default Diff Scope; `unpushed` is the count of commits on `HEAD` that its upstream does not have, or `null` when the branch has no upstream.
-- **When totals are computed.** Inside the observation behind every `workspaceReport` and `workspaceInspection`: at session start, at turn completion, at exit and on `workspace.inspect`. There is no timer and no frame of their own. The calculation has its own deadline of 2 seconds. A calculation that fails or runs out of time sends `changeTotals: null`, and never fails or delays the report.
-- **Request and answer.** An answer is matched to its request by `requestId`. The controller waits 10 seconds, outside any transaction. The runner bounds its whole read at 9 seconds, so its own `failed` message arrives before the controller stops waiting. An unanswered request is not retried, and no frame is replayed (section 2.3): the answer is written straight to the socket. The runner handles these requests at the same time as other frames, as for `repositorySkillsInspect`. A `failed` `message` is written for the user: the workspace is not held, a checkout is unknown, the scope is unavailable, git failed, or the read took longer than 9 seconds.
-- **Every answer fits one frame.** The runner measures the serialized UTF-8 JSON of the whole envelope in bytes, never in characters, and keeps it safely below `MAX_FRAME_BYTES` (2 MiB). A patch over 1 MiB in UTF-8 bytes is left out with `patchOmitted: "tooLarge"`. A changes list that would not fit is cut by path, the same way every time, and marked `truncated: true`. A frame over the limit would make the controller close the socket, which ends every session on the runner.
+- **The shapes are the protocol's.** `DiffScope`, `ChangedFile`, `FileDiff`, `CommitSummary`, `WorkspaceChanges` and `ChangeTotals` are defined once in `@hercule/protocol` (`workspaces.ts`, beside `CheckoutReport`), and `@hercule/contract` reuses them, because the contract depends on the protocol and never the reverse ([./02-domain-model.md](./02-domain-model.md), [GLOSSARY](../../GLOSSARY.md) Diff Scope). `scope: null` asks for the checkout's default Diff Scope; the runner answers with the scope it used in `changes.scope`. `path` is relative to the checkout, in POSIX form.
+- **`CheckoutReport` gains `changeTotals`**, `optionalKey(NullOr(ChangeTotals))`, with the same rule as `headCommit`: absent leaves what the controller stored, `null` clears it, and a value replaces it. A runner on 21 always sends it, a value or `null`, so stored totals never sit under a newer `observedAt` than the observation they came from. `ChangeTotals` is `{ files, additions, deletions, unpushed: number | null }`. It is computed on the checkout's default Diff Scope; `unpushed` is the count of commits on `HEAD` that its upstream does not have, or `null` when the branch has no upstream.
+- **When totals are computed.** Inside the observation behind every `workspaceReport` and `workspaceInspection`: at session start, at turn completion, at exit and on `workspace.inspect`. There is no timer and no frame of their own. The totals of all the workspace's checkouts are computed at the same time, under one deadline of 2 seconds, so they delay a report by at most 2 seconds. A checkout whose calculation fails or runs out of time is sent with `changeTotals: null`; the report itself never fails because of it.
+- **Request and answer.** An answer is matched to its request by `requestId`. The controller waits 10 seconds, outside any transaction. The runner bounds its whole read at 9 seconds, so its own `failed` message arrives before the controller stops waiting. An unanswered request is not retried, and no frame is replayed (section 2.3): the answer is written straight to the socket. The runner handles these requests at the same time as other frames, as for `repositorySkillsInspect`, and runs at most 4 diff reads at once (`MAX_DIFF_READS`); a request that waits for a turn counts the wait toward its 9 seconds. A `failed` `message` is written for the user: the workspace is not held, a checkout is unknown, the scope is unavailable, git failed, or the read took longer than 9 seconds.
+- **Every answer fits one frame.** A frame over `MAX_FRAME_BYTES` (2 MiB) would make the controller close the socket, which ends every session on the runner. So the runner bounds what it reads before it builds an answer, then measures the whole envelope as serialized UTF-8 JSON, in bytes, never in characters, and keeps it safely below the limit:
+
+  | Answer | Bound |
+  |---|---|
+  | git's output | read up to its cap (section 6.10) and no further; the process is stopped past it |
+  | `workspaceFileDiffReport` | the patch is left out with `patch: null`, `patchOmitted: "tooLarge"` when the raw patch is over 1 MiB, or when the encoded envelope would pass the budget |
+  | `workspaceChangesReport` | a file whose path passes its cap is left out, and a commit subject and the message are cut to theirs (section 6.10); then files and commits are dropped from the end, in path order and newest-first order, the same way every time, until it fits, with `truncated: true` |
+  | either, when even its metadata cannot fit | a short `{ _tag: "failed", message }` in its place |
 - **`PROTOCOL_VERSION` is 21.** `CheckoutReport` changes shape and the four frames are new, so no capability is needed: a runner on 20 and a controller on 21 refuse each other at hello (section 2.4), and a runner on 20 stays offline until it is upgraded. The same raise renames `watermarkReport` on the wire (above).
 
 ### 2.3 Sequencing, acks and the outbox
@@ -778,7 +785,8 @@ Only step 1 knows Git; the workspace's removal does not. Step 1 is where a later
 
 **Git that runs no repository code.** A repository's own config can make git run commands: `core.fsmonitor`, `filter.*.clean` and `filter.*.process` drivers (required filters run even under `git diff --no-index`), `diff.external`, `textconv`, `.git/info/attributes`, and `gpg.program` through `log.showSignature`. Flags that switch these off one by one do not stop them all. The changes are read for every Thread at every turn's end, so the runner reads them with an allow-list by construction, in the one read-only git helper of `apps/runner/src/workspaces/git.ts`:
 
-1. **Resolve first, with commands that read no content.** `rev-parse` (`HEAD`, `--git-dir`, `--git-common-dir`, the base ref), `merge-base` and `rev-list --count` run in the checkout with `--no-optional-locks -c core.fsmonitor=false`. They run no filter and no hook.
+1. **Resolve first, with commands that read no content.** `rev-parse` (`HEAD`, `--git-dir`, `--git-common-dir`, the base ref), `merge-base` and `rev-list --count` run in the checkout with `--no-optional-locks -c core.fsmonitor=false` and the environment `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_TERMINAL_PROMPT=0`. They run no filter and no hook.
+   - **Confinement.** The resolved `gitDir` and `commonDir` must lie inside the runner's managed repositories (section 6.8) or inside the registered checkout. A `.git` file that points anywhere else is refused, and so is any path the runner cannot resolve. When confinement cannot be established, the read answers `failed` with a message that says why, and totals are `null`; git is never run against an unchecked directory.
 2. **Read content through a shadow `GIT_DIR`.** Every command that reads file content or lists files (`diff`, `ls-files --others`, `log`) runs against a bare repository the runner owns, whose `objects/info/alternates` points at `<commonDir>/objects`, with this environment:
 
    | Variable | Value |
@@ -796,19 +804,28 @@ Only step 1 knows Git; the workspace's removal does not. Step 1 is where a later
 4. **`git log` passes `--no-show-signature`.**
 5. **`checkout-edits.ts` is unchanged.** The Edit Watch keeps its own commands (`diff-index`, `ls-files`, `reflog`, `diff-tree`), which read no file content. It shares only the helper's flags and timeout.
 
-**Paths.** A requested path is refused when it is absolute or holds a `..` segment. Paths are always passed after `--`, as literal pathspecs. An untracked file is read only when it is a regular file whose real path stays inside the checkout: a symbolic link that leaves the checkout, a FIFO and a device are refused. Submodules are not entered; a submodule shows as one changed path.
+**Paths.**
+
+- A requested path is refused when it is absolute or holds a `..` segment. Paths are always passed after `--`, as literal pathspecs.
+- An untracked file is opened only with `lstat` first and `O_NOFOLLOW`, and only when it is a regular file inside the checkout. A symbolic link is never followed: it is listed as a changed path and its patch is the link's target text, as git shows it. A FIFO, a socket and a device are listed and never opened, with `patch: null`. A file that cannot be checked this way is left out with its reason in the answer's message, never read.
+- Submodules are not entered: every content command passes `--ignore-submodules=all`, and a gitlink shows as one changed path whose patch is the commit change.
 
 **Caps.**
 
 | What | Cap | Past it |
 |---|---|---|
-| One request (`workspaceChangesRequest`, `workspaceFileDiffRequest`) | 9 seconds | each git process is killed with its process group; the answer is `failed` with a message that says so |
-| Totals in a report | 2 seconds | `changeTotals: null` |
+| One request (`workspaceChangesRequest`, `workspaceFileDiffRequest`) | 9 seconds, the wait for a turn included | each git process is killed with its process group; the answer is `failed` with a message that says so |
+| Diff reads at once, per runner (`MAX_DIFF_READS`) | 4 | the next request waits for a turn |
+| Totals in a report | 2 seconds, all checkouts at once | `changeTotals: null` for each checkout not done |
 | Files in one changes answer | 500, by path | `truncated: true`; over 10,000 changed files the runner stops counting and answers the first 500 |
 | Untracked file counted for lines | 1 MiB, and text in its first 8 KiB | counted as a file with no line counts (`binary: true` when the first 8 KiB hold a NUL byte) |
+| git's captured output | 1 MiB for one patch, 4 MiB for a file list or a log | the process is stopped; a patch is `tooLarge`, a list is cut and `truncated: true` |
 | One patch | 1 MiB of UTF-8 | `patch: null`, `patchOmitted: "tooLarge"` |
+| One path in an answer | 4,096 bytes of UTF-8 | the file is left out and the list is `truncated: true` |
+| One commit subject | 512 bytes of UTF-8 | cut at a character boundary |
+| A `failed` message | 1,024 bytes of UTF-8 | cut at a character boundary |
 | A binary file | - | `patch: null`, `patchOmitted: "binary"` |
-| One answer frame | safely below `MAX_FRAME_BYTES` (2 MiB), measured as serialized UTF-8 JSON | the list is cut by path and marked `truncated: true` (section 2.2) |
+| One answer frame | safely below `MAX_FRAME_BYTES` (2 MiB), measured as serialized UTF-8 JSON | the patch is `tooLarge`, or the list is cut and `truncated: true`, or a short `failed` when even the metadata cannot fit (section 2.2) |
 
 **The trade-off of running no filters.** A file kept through a clean or smudge filter, such as one tracked by git-lfs, nbstripout or git-crypt, is compared as its raw working-tree bytes against the form stored in the repository, so its diff shows the whole file changed, or a pointer replaced by content. This is accepted: running the repository's filters is what the shadow `GIT_DIR` exists to prevent.
 
