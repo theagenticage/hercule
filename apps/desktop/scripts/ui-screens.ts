@@ -121,6 +121,19 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       { selector: ".dock-choice", kind: "boundary" },
     ],
   },
+  // The thread's split with the side pane open on the Subagents surface, as the tally pill opens it.
+  {
+    name: "thread-pane-subagents",
+    path: "thread-pane.html",
+    contentSelector: ".side-pane .subagent-row",
+    nonTextParts: [
+      { selector: COMPOSER_SELECTOR, kind: "boundary" },
+      { selector: "header.top .icon-btn svg", kind: "mark" },
+      { selector: ".tally-pill .mark", kind: "mark" },
+      { selector: ".side-pane-tab svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
   {
     name: "draft",
     path: "draft.html",

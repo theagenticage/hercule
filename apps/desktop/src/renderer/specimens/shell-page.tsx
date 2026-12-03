@@ -79,6 +79,7 @@ import type {
   SkillDetail,
   SkillRevisionDiff,
   SkillsPreviewFilter,
+  Subagent,
   Task,
   TranscriptRow,
   Workspace,
@@ -182,6 +183,9 @@ import { DraftScreen } from "../screens/new-thread/draft-screen";
 import { preloadHighlighter } from "../screens/syntax/use-syntax-runs";
 import { useKeepRequestDrafts } from "../app/request-drafts";
 import { AgentPage } from "../screens/thread/agent-page";
+import { SidePane } from "../screens/subagents/side-pane";
+import { useSidePaneLayout } from "../screens/subagents/use-side-pane";
+import "../screens/subagents/side-pane-split.css";
 import { Route as SettingsRoute } from "../routes/_connected/_shell/settings/route";
 import { Route as AppearanceSettingsRoute } from "../routes/_connected/_shell/settings/appearance";
 import { Route as ConnectionsSettingsRoute } from "../routes/_connected/_shell/settings/connections";
@@ -294,6 +298,8 @@ export interface ThreadScreenRecords {
    * says "Syncing…". False when left out.
    */
   readonly syncing?: boolean;
+  /** The thread's subagents, oldest first. None when left out, as the Bureau book draws it. */
+  readonly subagents?: ReadonlyArray<Subagent>;
 }
 
 /** What the draft screen reads of a Draft Thread in a project that joins no workspace. */
@@ -890,7 +896,7 @@ const seedQueryCache = (
     queryClient.setQueryData(transcriptQuery(client, sessionId).queryKey, opened.transcript);
     queryClient.setQueryData(queuedInputsQuery(client, sessionId).queryKey, opened.queuedInputs);
     // The Bureau book draws a thread with no subagents.
-    queryClient.setQueryData(subagentsQuery(client, sessionId).queryKey, []);
+    queryClient.setQueryData(subagentsQuery(client, sessionId).queryKey, opened.subagents ?? []);
     // The Bureau book draws no skill chip, so the thread has no skills.
     queryClient.setQueryData(sessionSkillsQuery(client, sessionId).queryKey, {
       items: [],
@@ -955,13 +961,24 @@ function NewThreadScreen(): JSX.Element {
 }
 
 /**
- * Renders the thread's page and keeps the thread's Request drafts while it is
- * shown, as the app's thread layout route does. Without it, an answer typed
- * in the dock or the composer is dropped.
+ * Renders the thread's split, the thread's page with its side pane beside it
+ * while that is open, and keeps the thread's Request drafts while it is
+ * shown, as the app's thread layout route does. Without the drafts, an answer
+ * typed in the dock or the composer is dropped. The side pane is imported
+ * directly, where the route loads it lazily, so the page has no fallback to
+ * wait out.
  */
 function ThreadSpecimenPage({ sessionId }: { readonly sessionId: string }): JSX.Element {
   useKeepRequestDrafts(sessionId);
-  return <AgentPage sessionId={sessionId} subagentId={undefined} inThreadRoute />;
+  const { layout } = useSidePaneLayout(sessionId);
+  return (
+    <div className="thread-split">
+      <div className="thread-split-main">
+        <AgentPage sessionId={sessionId} subagentId={undefined} inThreadRoute />
+      </div>
+      {layout.open ? <SidePane sessionId={sessionId} openSubagentId={undefined} /> : null}
+    </div>
+  );
 }
 
 /** Renders the page of the assistant the address names, as the app's assistant route does. */
