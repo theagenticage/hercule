@@ -45,9 +45,9 @@ import {
   READ_ONLY_GIT_OPTIONS,
   buildExcludesOptions,
   buildListingEnv,
+  describeReadFailure,
   extractFirstLine,
-  makeShadowGitDir,
-  resolveRepository,
+  openRepository,
 } from "../workspaces/changes/read-only-git";
 import type { SessionCheckout } from "./edited-files";
 
@@ -155,8 +155,10 @@ const splitPaths = (output: string): ReadonlyArray<string> =>
  * ignored. Paths are relative to the checkout directory. Fails with git's
  * error output, also on a checkout with no commit.
  *
- * Both commands run against a shadow repository (see the top of this file),
- * so the repository's config, filters and fsmonitor are never used.
+ * The checkout's storage is checked against its registered record first,
+ * and both commands run against a shadow repository under `storageDir` (see
+ * the top of this file), so the repository's config, filters, fsmonitor and
+ * promisor are never used.
  * `diff-index` does not refresh the index. A file that was only touched, with
  * the same contents, can be listed because its modification time no longer
  * matches the index. Comparing file states with the previous listing filters
@@ -165,17 +167,17 @@ const splitPaths = (output: string): ReadonlyArray<string> =>
  */
 const listDifferingFiles = (
   checkout: SessionCheckout,
+  storageDir: string,
 ): Effect.Effect<ReadonlyArray<string>, string> =>
   Effect.scoped(
     Effect.gen(function* () {
-      const repository = yield* resolveRepository(checkout.path);
+      const repository = yield* openRepository(checkout.registered, storageDir);
       if (repository.head === null)
         return yield* Effect.fail(new Error("the checkout has no commit yet"));
-      const shadow = yield* makeShadowGitDir(repository);
       const list = (args: ReadonlyArray<string>) =>
         runBoundedGit([...READ_ONLY_GIT_OPTIONS, ...args], {
           cwd: checkout.path,
-          env: buildListingEnv(shadow, repository),
+          env: buildListingEnv(repository.shadow, repository),
           maxOutputBytes: MAX_LISTING_BYTES,
         }).pipe(
           Effect.flatMap((outcome) =>
@@ -204,7 +206,9 @@ const listDifferingFiles = (
       ]);
       return [...new Set([...tracked, ...untracked])];
     }),
-  ).pipe(Effect.mapError((error) => `git failed in ${checkout.path}: ${error.message}`));
+  ).pipe(
+    Effect.mapError((error) => `git failed in ${checkout.path}: ${describeReadFailure(error)}`),
+  );
 
 /** Returns the subjects of HEAD's reflog entries, newest first, each with its commit. */
 const readReflog = (
@@ -364,6 +368,7 @@ export const takeInitialState = (
   checkouts: ReadonlyArray<SessionCheckout>,
   env: GitEnv,
   clock: FileClock,
+  storageDir: string,
 ): Effect.Effect<InitialState> =>
   failAfterGitTimeout(
     Effect.gen(function* () {
@@ -372,7 +377,7 @@ export const takeInitialState = (
       const taken = yield* Effect.forEach(checkouts, (checkout) =>
         Effect.gen(function* () {
           yield* probeFileClock(checkout, clock);
-          const files = yield* listDifferingFiles(checkout);
+          const files = yield* listDifferingFiles(checkout, storageDir);
           if (files.length > MAX_INITIAL_FILES) {
             return yield* Effect.fail(
               `${checkout.path} had more than ${String(MAX_INITIAL_FILES)} changed files when observation started, too many to tell later edits from them`,
@@ -410,6 +415,7 @@ export const takeInitialState = (
 const listCheckoutChanges = (
   previous: CheckoutState,
   env: GitEnv,
+  storageDir: string,
 ): Effect.Effect<
   {
     readonly files: ReadonlyArray<{ readonly path: string; readonly ctimeNs: FileCtime }>;
@@ -419,7 +425,7 @@ const listCheckoutChanges = (
 > =>
   Effect.gen(function* () {
     const { checkout } = previous;
-    const differing = yield* listDifferingFiles(checkout);
+    const differing = yield* listDifferingFiles(checkout, storageDir);
     const reflog = yield* readReflog(checkout, env);
     // A reflog that got shorter was trimmed by git, so nothing is new.
     const newEntries = reflog.slice(0, Math.max(0, reflog.length - previous.reflogLength));
@@ -461,6 +467,7 @@ const listCheckoutChanges = (
 export const listChangesSince = (
   previous: ReadonlyArray<CheckoutState>,
   env: GitEnv,
+  storageDir: string,
 ): Effect.Effect<
   {
     readonly files: ReadonlyArray<ChangedFile>;
@@ -468,7 +475,9 @@ export const listChangesSince = (
   },
   string
 > =>
-  failAfterGitTimeout(Effect.forEach(previous, (state) => listCheckoutChanges(state, env))).pipe(
+  failAfterGitTimeout(
+    Effect.forEach(previous, (state) => listCheckoutChanges(state, env, storageDir)),
+  ).pipe(
     Effect.flatMap((listed) =>
       Effect.gen(function* () {
         const files: Array<ChangedFile> = [];

@@ -27,9 +27,18 @@ import * as Scope from "effect/Scope";
 import { createSessionMarksDir, openFileClock } from "../edit-marks";
 import { writeStartMark } from "../edit-marks/testing";
 import { buildSubstrateEnv } from "../workspaces";
-import { cleanTemporaries, createTemporaryDir, runGitOrThrow } from "../workspaces/testing";
+import {
+  cleanTemporaries,
+  createTemporaryDir,
+  registerTestCheckout,
+  runGitOrThrow,
+} from "../workspaces/testing";
+import { buildSessionCheckouts } from "./edited-files";
 import { takeInitialState, type InitialState } from "./checkout-edits";
 import { startEditWatch, type AttachedConnection, type EditWatchConnection } from "./edit-watch";
+
+/** The runner storage the listings make their shadow Git directories in. */
+const STORAGE_DIR = createTemporaryDir("hercule-edit-watch-storage-");
 
 const watchScopes: Array<Scope.Closeable> = [];
 
@@ -49,7 +58,10 @@ const makeRepository = () => {
   writeFileSync(join(dir, "kept.txt"), "kept\n");
   runGitOrThrow(dir, "add", ".");
   commit({ dir }, "-m", "first");
-  return { dir, checkout: { resourceId: "r-1", path: dir } };
+  return {
+    dir,
+    checkout: buildSessionCheckouts([registerTestCheckout(dir, { resourceId: "r-1" })])[0]!,
+  };
 };
 
 type Repository = ReturnType<typeof makeRepository>;
@@ -104,7 +116,7 @@ const makeConnection = (
   const frames: Array<RunnerToController> = [];
   const state = { writing: 0, failing: false };
   const connection: EditWatchConnection = {
-    machine: { baseEnv },
+    machine: { baseEnv, storageDir: STORAGE_DIR },
     send: (frame) =>
       Effect.gen(function* () {
         state.writing += 1;
@@ -193,7 +205,7 @@ const start = async (
   const initialState =
     options.initialState ??
     (await Effect.runPromise(
-      takeInitialState([repository.checkout], buildSubstrateEnv(BASE_ENV), clock),
+      takeInitialState([repository.checkout], buildSubstrateEnv(BASE_ENV), clock, STORAGE_DIR),
     ));
   const logs: Array<string> = [];
   const warnLogs: Array<string> = [];

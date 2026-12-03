@@ -2657,6 +2657,42 @@ describe("hercule provider-account list", () => {
 describe("hercule workspace changes and workspace diff", () => {
   const sha = "4a2878026ad8bffbd127b61136665ef3bd97d669";
 
+  it("prints a path holding a tab, a line break or an arrow as a JSON string, so it reads back exactly", () => {
+    const file = (path: string) => ({
+      path,
+      previousPath: null,
+      change: "added",
+      additions: 1,
+      deletions: 0,
+      binary: false,
+    });
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          checkoutId: "0199e0e7-1111-7000-8000-000000000011",
+          scope: { kind: "uncommitted" },
+          base: sha,
+          head: sha,
+          files: [file("a\tb.txt"), file("new\nline.txt"), file("x -> y.txt"), file("plain.txt")],
+          additions: 4,
+          deletions: 0,
+          truncated: false,
+          commits: [],
+        },
+      },
+      lookUpCommand("workspace", "changes"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines.slice(4)).toEqual([
+      'added   "a\\tb.txt"       1      0',
+      'added   "new\\nline.txt"  1      0',
+      'added   "x -> y.txt"     1      0',
+      "added   plain.txt        1      0",
+    ]);
+  });
+
   it("prints the scope, the totals, a table of the files and the branch's commits", () => {
     const lines = renderHuman(
       {

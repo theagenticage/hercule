@@ -281,6 +281,6 @@ export const observeCheckoutsAfterFailedRemoval = (
 ) =>
   Effect.gen(function* () {
     if (entry === undefined) return { available: false };
-    const observation = yield* observeWorkspace(entry, substrate.gitEnv);
+    const observation = yield* observeWorkspace(entry, substrate.gitEnv, substrate.storageDir);
     return { ...observation, available: observation.available === true };
   });

@@ -167,6 +167,32 @@ describe("workspace.readChanges", () => {
     });
   });
 
+  it("does not pass on an answer about another checkout than the one asked for", async () => {
+    await withFleet(async (arranged) => {
+      const workspace = await makeReadyPrimary(arranged);
+
+      const response = readChanges(arranged, workspace.id);
+      const request = await waitForRequest<WorkspaceChangesRequest>(
+        arranged,
+        "workspaceChangesRequest",
+        1,
+      );
+      arranged.wire.send({
+        _tag: "workspaceChangesReport",
+        requestId: request.requestId,
+        result: {
+          _tag: "read",
+          changes: { checkoutId: "0199e0e7-0000-7000-8000-0000000000ff", ...CHANGES },
+        },
+      });
+
+      const answered = await response;
+      const body = (await answered.json()) as { error: { code: string; message: string } };
+      expect(body.error.code).toBe("invalid_state");
+      expect(body.error.message).toMatch(/^The workspace's runner answered about another checkout/);
+    });
+  });
+
   it("refuses, sending no frame, every query it cannot read", async () => {
     await withFleet(async (arranged) => {
       const primary = await makeReadyPrimary(arranged);
@@ -321,6 +347,43 @@ describe("a checkout's Change Totals", () => {
       expect(await report()).toEqual(totals);
       expect(await report({ ...totals, unpushed: null })).toEqual({ ...totals, unpushed: null });
       expect(await report(null)).toBeNull();
+    });
+  });
+
+  it("are cleared by a fresh observation that finds the workspace unavailable and lists no checkout", async () => {
+    await withFleet(async (arranged) => {
+      const workspace = await makeReadyPrimary(arranged);
+      const checkoutId = workspace.checkouts[0]!.checkoutId;
+      const totals = { files: 4, additions: 40, deletions: 2, unpushed: 1 };
+      const checkout = { checkoutId, branch: "main", branches: ["main"], defaultBranch: "main" };
+      arranged.wire.send({
+        _tag: "workspaceReport",
+        workspaceId: workspace.id,
+        status: "ready",
+        observedAt: "2026-12-03T10:20:00.000Z",
+        available: true,
+        checkouts: [{ ...checkout, changeTotals: totals }],
+      });
+      await waitUntil("stored the totals", async () =>
+        (await readWorkspace(arranged, workspace.id)).checkouts[0]!.changeTotals === null
+          ? undefined
+          : true,
+      );
+
+      arranged.wire.send({
+        _tag: "workspaceReport",
+        workspaceId: workspace.id,
+        status: "failed",
+        observedAt: "2026-12-03T10:21:00.000Z",
+        available: false,
+        checkouts: [],
+        message: "The recorded workspace checkout or Git repository is unavailable.",
+      });
+      const after = await waitUntil("recorded the unavailable observation", async () => {
+        const one = await readWorkspace(arranged, workspace.id);
+        return one.observedAt === "2026-12-03T10:21:00.000Z" ? one : undefined;
+      });
+      expect(after.checkouts[0]!.changeTotals).toBeNull();
     });
   });
 });

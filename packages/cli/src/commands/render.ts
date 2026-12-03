@@ -1537,11 +1537,24 @@ const renderSkillRevisionDiff = ({
 };
 
 /**
+ * Returns a path as the CLI prints it: as it is, or as a JSON string when it
+ * holds a control character, a quote, a backslash or ` -> `. Git allows a tab
+ * or a line break in a file name, and printed raw it would break the table
+ * or read as two files; the JSON form can be read back exactly, as git's own
+ * quoted paths can.
+ */
+const formatPathForTerminal = (path: string): string =>
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u001f\u007f"\\]| -> /.test(path) ? JSON.stringify(path) : path;
+
+/**
  * Returns the text of a Changed File's path: `old -> new` for a rename, else
- * the path.
+ * the path, each written by `formatPathForTerminal`.
  */
 const formatChangedPath = (file: ChangedFile): string =>
-  file.previousPath === null ? file.path : `${file.previousPath} -> ${file.path}`;
+  file.previousPath === null
+    ? formatPathForTerminal(file.path)
+    : `${formatPathForTerminal(file.previousPath)} -> ${formatPathForTerminal(file.path)}`;
 
 /**
  * Returns a checkout's changes as `workspace changes` prints them: a line
@@ -1565,7 +1578,12 @@ const renderWorkspaceChanges = (changes: WorkspaceChanges): ReadonlyArray<string
     ...(files.length === 0 ? ["no changed files"] : renderTable(files, String)),
     ...(changes.commits.length === 0
       ? []
-      : ["", ...changes.commits.map((commit) => `${commit.sha.slice(0, 12)}  ${commit.subject}`)]),
+      : [
+          "",
+          ...changes.commits.map(
+            (commit) => `${commit.sha.slice(0, 12)}  ${keepOnOneLine(commit.subject)}`,
+          ),
+        ]),
     ...(changes.truncated
       ? ["", "the list is cut: the runner left some files or commits out"]
       : []),

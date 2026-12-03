@@ -29,6 +29,7 @@ import type { WorkspaceLifecycleObserver } from "../disk-usage";
 import { attachWorkspace, reserveManagedRepositories } from "./attachment";
 import { hasExpectedCheckoutIdentity } from "./identity";
 import { readChanges, readFileDiff } from "./changes/read";
+import { removeLeftoverShadows } from "./changes/read-only-git";
 import { disposeWorkspace, detachWorkspace, hasSameRemovalIntent } from "./dispose";
 import { observeWorkspace, provisionWorkspace, reprovision } from "./provision";
 import {
@@ -49,6 +50,7 @@ export { switchBranch, type GitOutcome, type GitEnv } from "./git";
 export { buildTailMessage, drainTail } from "./output";
 export { buildSubstrateEnv } from "./substrate";
 export { cutToBytes } from "./changes/read";
+export { describeReadFailure } from "./changes/read-only-git";
 export { DIFF_READ_DEADLINE, MAX_DIFF_READS, MAX_FAILURE_BYTES } from "./changes/limits";
 export { ensureRootBoundary } from "./root-boundary";
 
@@ -181,6 +183,10 @@ export const makeWorkspaces = (options: {
       setupDeadlineMs: options.setupDeadlineMs ?? SETUP_DEADLINE_MS,
       deleteArchivedSessionFiles: options.deleteArchivedSessionFiles,
     };
+    // A shadow git directory lives for one read; any left here was left by a
+    // runner that stopped mid-read. The folder itself stays, so the storage
+    // keeps the same shape across restarts.
+    removeLeftoverShadows(options.storageDir);
 
     /**
      * Coalesces duplicate delivery while preparation is active. A second request
@@ -251,14 +257,30 @@ export const makeWorkspaces = (options: {
     /**
      * Returns the checkout a diff read names, in a workspace this runner holds
      * ready. Fails with a message for the user otherwise.
+     *
+     * It does not run `hasExpectedCheckoutIdentity`, which spawns git
+     * synchronously and would block the runner inside a read's deadline. The
+     * read checks the checkout's storage itself, with bounded git, before it
+     * reads anything (`openRepository`).
      */
     const findDiffCheckout = (
       workspaceId: string,
       checkoutId: string,
     ): Effect.Effect<RegisteredCheckout, Error> =>
       Effect.gen(function* () {
-        const entry = yield* findStandingWorkspace(workspaceId);
-        if (entry === undefined)
+        const entry = removalsInFlight.has(workspaceId)
+          ? undefined
+          : yield* substrate.registry
+              .held(workspaceId)
+              .pipe(Effect.catch(() => Effect.succeed(undefined)));
+        if (
+          entry === undefined ||
+          !(
+            entry.preparation === undefined ||
+            (entry.preparation.phase === "terminal" && entry.preparation.report.status === "ready")
+          ) ||
+          !isStillOnDisk(entry)
+        )
           return yield* Effect.fail(
             new Error(
               "This runner does not hold the workspace ready: it is unknown here, being removed, or its files are gone.",
@@ -286,7 +308,7 @@ export const makeWorkspaces = (options: {
                   "This runner has no record of the workspace. Restore its registry before continuing.",
                 ),
               );
-            let report = yield* observeWorkspace(entry, substrate.gitEnv);
+            let report = yield* observeWorkspace(entry, substrate.gitEnv, substrate.storageDir);
             const source =
               entry.kind === "primary" && entry.ownership === "adopted"
                 ? entry.checkouts[0]
@@ -471,7 +493,7 @@ export const makeWorkspaces = (options: {
                           : entry,
                       ),
                     );
-                    return yield* observeWorkspace(held, substrate.gitEnv);
+                    return yield* observeWorkspace(held, substrate.gitEnv, substrate.storageDir);
                   }
                   return failureReport(frame.workspaceId, error);
                 }),
@@ -521,11 +543,11 @@ export const makeWorkspaces = (options: {
       inspect,
       readChanges: (request) =>
         Effect.flatMap(findDiffCheckout(request.workspaceId, request.checkoutId), (checkout) =>
-          readChanges(checkout, request.scope),
+          readChanges(substrate.storageDir, checkout, request.scope),
         ),
       readFileDiff: (request) =>
         Effect.flatMap(findDiffCheckout(request.workspaceId, request.checkoutId), (checkout) =>
-          readFileDiff(checkout, request.scope, request.path),
+          readFileDiff(substrate.storageDir, checkout, request.scope, request.path),
         ),
       reportAfterSession: (workspaceId) =>
         Effect.gen(function* () {

@@ -32,9 +32,18 @@ export type WorkingFile =
       readonly kind: "omitted";
       readonly reason: "binary" | "tooLarge";
       readonly binary: boolean;
-    };
+      /** How many bytes were read to tell whether it is binary: at most `BINARY_SNIFF_BYTES`. */
+      readonly readBytes: number;
+    }
+  /** The file grew while it was read, so the bytes read are not one version of it. */
+  | { readonly kind: "changed" };
 
-const OMITTED_BINARY: WorkingFile = { kind: "omitted", reason: "binary", binary: true };
+const OMITTED_BINARY: WorkingFile = {
+  kind: "omitted",
+  reason: "binary",
+  binary: true,
+  readBytes: 0,
+};
 
 const isGone = (error: unknown): boolean => {
   const code = (error as NodeJS.ErrnoException).code;
@@ -59,9 +68,10 @@ const isDescriptorAt = async (
 
 /**
  * Reads the working file at `relativePath` under `root`, which must be a real
- * path. A regular file over `maxBytes` is `tooLarge`; only its first bytes
- * are read, to tell whether it is binary. Never fails: a file that cannot be
- * read safely is `omitted` as binary.
+ * path. A regular file over `maxBytes` is `tooLarge`; only its first
+ * `BINARY_SNIFF_BYTES` (at most `maxBytes`) are read, to tell whether it is
+ * binary. Never fails: a file that cannot be read safely is `omitted` as
+ * binary, and one that grew while it was read is `changed`.
  */
 export const readWorkingFile = async (
   root: string,
@@ -95,17 +105,25 @@ export const readWorkingFile = async (
   try {
     const opened = await handle.stat();
     if (!opened.isFile() || !(await isDescriptorAt(handle.fd, path, opened))) return OMITTED_BINARY;
-    const buffer = Buffer.alloc(Math.min(opened.size, maxBytes) + 1);
+    const oversized = opened.size > maxBytes;
+    // One byte past the size shows a file that grew while it was read.
+    const buffer = Buffer.alloc(
+      oversized ? Math.min(BINARY_SNIFF_BYTES, maxBytes) : opened.size + 1,
+    );
     let filled = 0;
     while (filled < buffer.length) {
       const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled);
       if (bytesRead === 0) break;
       filled += bytesRead;
     }
-    if (filled > maxBytes || opened.size > maxBytes) {
-      const start = buffer.subarray(0, Math.min(filled, BINARY_SNIFF_BYTES));
-      return { kind: "omitted", reason: "tooLarge", binary: start.includes(0) };
-    }
+    if (oversized)
+      return {
+        kind: "omitted",
+        reason: "tooLarge",
+        binary: buffer.subarray(0, filled).includes(0),
+        readBytes: filled,
+      };
+    if (filled > opened.size) return { kind: "changed" };
     // Git keeps only the owner's execute bit.
     return {
       kind: "file",

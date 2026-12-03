@@ -392,6 +392,7 @@ const makeWorkingCopies = (
         ownership: "managed",
       },
       env,
+      substrate.storageDir,
     );
     return { ...report, ...(warnings.length === 0 ? {} : { warnings }) };
   });
@@ -426,7 +427,7 @@ export const reprovision = (
       isStillOnDisk(entry) &&
       (yield* hasExpectedCheckoutIdentity(entry, substrate.gitEnv))
     ) {
-      return yield* observeWorkspace(entry, substrate.gitEnv);
+      return yield* observeWorkspace(entry, substrate.gitEnv, substrate.storageDir);
     }
     return buildFailedReport(
       entry.workspaceId,

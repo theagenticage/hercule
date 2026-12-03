@@ -215,17 +215,19 @@ export const CommitSha = Schema.String.check(
 export type CommitSha = Schema.Schema.Type<typeof CommitSha>;
 
 /**
- * A file's path inside a checkout, relative and in POSIX form: no leading
- * `/`, no `..` segment and no NUL. Git paths never hold any of these, so a
- * path that fails is a request that tries to leave the checkout.
+ * A file's path inside a checkout, relative and in POSIX form: segments
+ * joined by `/`, none of them empty, `.` or `..`, and no NUL anywhere. So it
+ * has no leading or trailing `/`. Git paths never break these rules, so a
+ * path that does is a request that tries to leave the checkout.
  */
 export const DiffPath = Schema.String.check(
   Schema.isBetweenLength(1, MAX_DIFF_PATH_LENGTH),
-  // eslint-disable-next-line no-control-regex
-  Schema.isPattern(/^(?!\/)(?!(?:.*\/)?\.\.(?:\/|$))[^\u0000]+$/, {
-    title: "path",
-    description: "a relative path inside the checkout, with no leading / and no .. segment",
-  }),
+  Schema.makeFilter<string>((path) =>
+    !path.includes("\0") &&
+    path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..")
+      ? undefined
+      : "a relative path inside the checkout: no empty, . or .. segment, no leading or trailing /, no NUL",
+  ),
 );
 
 /**

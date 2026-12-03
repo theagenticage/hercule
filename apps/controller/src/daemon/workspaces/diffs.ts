@@ -44,6 +44,14 @@ import { WorkspaceService } from "../../workspaces";
  */
 const ANSWER_DEADLINE = Duration.seconds(10);
 
+/**
+ * The message when a runner answers about another checkout or file than the
+ * one asked for, which only a bug in the runner causes. The answer is not
+ * passed on, so a client never shows one file's diff under another's name.
+ */
+const MISMATCHED_ANSWER =
+  "The workspace's runner answered about another checkout or file than the one asked for. Read the changes again, and update the runner if this repeats.";
+
 type ReadError = Unauthenticated | Forbidden | Validation | NotFound | InvalidState | SqlError;
 
 /** What both reads send: the runner, the checkout and the Diff Scope, or null for the default. */
@@ -182,6 +190,8 @@ const make = Effect.gen(function* () {
         );
         if (answer.result._tag === "failed")
           return yield* Effect.fail(createInvalidStateError(answer.result.message));
+        if (answer.result.changes.checkoutId !== target.checkoutId)
+          return yield* Effect.fail(createInvalidStateError(MISMATCHED_ANSWER));
         return answer.result.changes;
       }),
 
@@ -208,6 +218,8 @@ const make = Effect.gen(function* () {
         );
         if (answer.result._tag === "failed")
           return yield* Effect.fail(createInvalidStateError(answer.result.message));
+        if (answer.result.file.path !== input.path)
+          return yield* Effect.fail(createInvalidStateError(MISMATCHED_ANSWER));
         return answer.result.file;
       }),
   };

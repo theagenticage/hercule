@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
  */
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { runBoundedGit, switchBranch } from "./git";
 import {
   addBranch,
@@ -108,7 +108,20 @@ describe("running git with a bounded output", () => {
 
     expect(outcome._tag).toBe("None");
     expect(existsSync(pids)).toBe(true);
-    for (const pid of readFileSync(pids, "utf8").trim().split("\n").map(Number))
-      expect(() => process.kill(pid, 0)).toThrow();
+    // A killed child whose parent died waits a moment to be reaped, and until
+    // then it is a zombie: it runs no more, so it counts as gone.
+    const isRunning = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+      const stat = existsSync(`/proc/${String(pid)}/stat`)
+        ? readFileSync(`/proc/${String(pid)}/stat`, "utf8")
+        : "";
+      return !/\) Z /.test(stat);
+    };
+    const started = readFileSync(pids, "utf8").trim().split("\n").map(Number);
+    await vi.waitFor(() => expect(started.filter(isRunning)).toEqual([]));
   });
 });

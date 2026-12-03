@@ -30,18 +30,26 @@ import {
 } from "@hercule/protocol";
 import { runBoundedGit } from "../git";
 import type { RegisteredCheckout } from "../registry";
-import { MAX_LISTING_BYTES, MAX_PATCH_BYTES, MAX_PATH_BYTES, MAX_SUBJECT_BYTES } from "./limits";
+import {
+  MAX_LISTED_PATHS,
+  MAX_LISTING_BYTES,
+  MAX_PATCH_BYTES,
+  MAX_PATH_BYTES,
+  MAX_SUBJECT_BYTES,
+} from "./limits";
 import {
   EMPTY_TREE,
   buildTreeEnv,
   extractFirstLine,
-  findConfinementProblem,
-  makeShadowGitDir,
-  resolveRepository,
-  runResolvingGit,
-  type ResolvedRepository,
+  failWithDetail,
+  openRepository,
+  readCommit,
+  readRef,
+  readShadowText,
+  readSymbolicRef,
+  type OpenRepository,
 } from "./read-only-git";
-import { listWorkingChanges, writeSnapshot, type OmittedContent } from "./snapshot";
+import { comparePaths, listWorkingChanges, writeSnapshot, type OmittedFile } from "./snapshot";
 
 /** The two trees a diff compares, and what the answer says about them. */
 interface DiffEnds {
@@ -57,7 +65,7 @@ interface DiffEnds {
 /** Every Changed File of a diff, before the answer's caps, with why some content was left out. */
 interface TreeDiff {
   readonly files: ReadonlyArray<ChangedFile>;
-  readonly omitted: ReadonlyMap<string, OmittedContent>;
+  readonly omitted: ReadonlyMap<string, OmittedFile>;
   readonly truncated: boolean;
   readonly ends: DiffEnds;
   /** The tree-ish the diff ended at, for a patch read afterwards. */
@@ -66,7 +74,7 @@ interface TreeDiff {
 
 const isDiffPath = Schema.is(DiffPath);
 
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** Cuts `text` to at most `maxBytes` of UTF-8, at a character boundary. */
 export const cutToBytes = (text: string, maxBytes: number): string => {
@@ -86,22 +94,16 @@ export const cutToBytes = (text: string, maxBytes: number): string => {
 const isAnswerablePath = (path: string): boolean =>
   Buffer.byteLength(path, "utf8") <= MAX_PATH_BYTES && isDiffPath(path);
 
-const runResolvingText = (
-  repository: ResolvedRepository,
-  args: ReadonlyArray<string>,
-): Effect.Effect<string | undefined, Error> =>
-  Effect.map(runResolvingGit(repository.workTree, args), (outcome) =>
-    outcome.exitCode === 0 ? decoder.decode(outcome.stdout).trim() : undefined,
-  );
-
 /**
  * Returns the base commit of the `branch` scope, or undefined when none
  * resolves: the merge base of HEAD and the local remote-tracking ref of the
  * branch the checkout started from (else the remote's default branch), and
- * else the checkout's recorded base commit. Never fetches.
+ * else the checkout's recorded base commit. Never fetches. Only the refs are
+ * read in the checkout; the merge base and the commits are read in the
+ * shadow repository.
  */
 const resolveBranchBase = (
-  repository: ResolvedRepository,
+  repository: OpenRepository,
   checkout: RegisteredCheckout,
 ): Effect.Effect<string | undefined, Error> =>
   Effect.gen(function* () {
@@ -111,26 +113,20 @@ const resolveBranchBase = (
       checkout.startingRevision?.kind === "remote" ? checkout.startingRevision.branch : undefined;
     const branch =
       started ??
-      (yield* runResolvingText(repository, [
-        "symbolic-ref",
-        "--quiet",
-        `refs/remotes/${remote}/HEAD`,
-      ]))?.replace(`refs/remotes/${remote}/`, "");
+      (yield* readSymbolicRef(repository, `refs/remotes/${remote}/HEAD`))?.replace(
+        `refs/remotes/${remote}/`,
+        "",
+      );
     if (branch !== undefined && branch !== "") {
-      const mergeBase = yield* runResolvingText(repository, [
-        "merge-base",
-        repository.head,
-        `refs/remotes/${remote}/${branch}`,
-      ]);
+      const tracking = yield* readRef(repository, `refs/remotes/${remote}/${branch}`);
+      const mergeBase =
+        tracking === undefined
+          ? undefined
+          : yield* readShadowText(repository.shadow, ["merge-base", repository.head, tracking]);
       if (mergeBase !== undefined && mergeBase !== "") return mergeBase;
     }
     if (checkout.baseCommit === undefined || checkout.baseCommit === null) return undefined;
-    return yield* runResolvingText(repository, [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      `${checkout.baseCommit}^{commit}`,
-    ]);
+    return yield* readCommit(repository.shadow, checkout.baseCommit);
   });
 
 /**
@@ -139,28 +135,18 @@ const resolveBranchBase = (
  * for the user when the scope is unavailable.
  */
 const resolveDiffEnds = (
-  repository: ResolvedRepository,
+  repository: OpenRepository,
   checkout: RegisteredCheckout,
   scope: DiffScope | null,
 ): Effect.Effect<DiffEnds, Error> =>
   Effect.gen(function* () {
     if (scope?.kind === "commit") {
-      const commit = yield* runResolvingText(repository, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        `${scope.sha}^{commit}`,
-      ]);
+      const commit = yield* readCommit(repository.shadow, scope.sha);
       if (commit === undefined)
         return yield* Effect.fail(
           new Error(`The commit ${scope.sha} is not in this checkout's repository.`),
         );
-      const parent = yield* runResolvingText(repository, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        `${commit}^1`,
-      ]);
+      const parent = yield* readCommit(repository.shadow, `${commit}^1`);
       return {
         scope,
         base: parent ?? null,
@@ -186,7 +172,7 @@ const resolveDiffEnds = (
     };
   });
 
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** Git's NUL-separated output, split into tokens. */
 interface Tokens {
@@ -223,10 +209,11 @@ const CHANGE_KINDS: Readonly<Record<string, ChangedFile["change"]>> = {
 };
 
 /**
- * Parses `git diff --raw --numstat -z` into Changed Files. The raw records
- * come first, each a `:<modes> <ids> <status>` token and one path, or two for
- * a rename; then one numstat record per file, `<added>\t<removed>\t<path>`,
- * whose path is empty and followed by two tokens for a rename.
+ * Parses `git diff --raw --numstat -z` into at most `MAX_LISTED_PATHS`
+ * Changed Files. The raw records come first, each a `:<modes> <ids> <status>`
+ * token and one path, or two for a rename; then one numstat record per file,
+ * `<added>\t<removed>\t<path>`, whose path is empty and followed by two
+ * tokens for a rename. Only the first two tabs separate: a path may hold one.
  */
 const parseTreeDiff = ({
   texts,
@@ -247,7 +234,8 @@ const parseTreeDiff = ({
       invalid.has(index + 1) ||
       invalid.has(index + pathCount) ||
       !isAnswerablePath(path) ||
-      (previousPath !== null && !isAnswerablePath(previousPath))
+      (previousPath !== null && !isAnswerablePath(previousPath)) ||
+      raw.length >= MAX_LISTED_PATHS
     )
       dropped = true;
     else raw.push({ path, previousPath, change });
@@ -255,8 +243,12 @@ const parseTreeDiff = ({
   }
   const counts = new Map<string, { additions: number; deletions: number; binary: boolean }>();
   while (index < texts.length) {
-    const [added, removed, path] = texts[index]!.split("\t");
-    let target = path ?? "";
+    const record = texts[index]!;
+    const first = record.indexOf("\t");
+    const second = record.indexOf("\t", first + 1);
+    const added = record.slice(0, first);
+    const removed = record.slice(first + 1, second);
+    let target = record.slice(second + 1);
     if (target === "") {
       target = texts[index + 2] ?? "";
       index += 3;
@@ -276,41 +268,41 @@ const parseTreeDiff = ({
 };
 
 /**
- * Runs `use` with the checkout's resolved repository and a fresh shadow git
- * directory, deleted afterwards. Fails with a message for the user when the
- * checkout is not a git checkout or its storage is not the registered one.
+ * Runs `use` with the checkout open for one read (`openRepository`); the
+ * shadow git directory is deleted afterwards. Fails with a message for the
+ * user when the checkout cannot be read or its storage is not the registered
+ * one.
  */
 const withRepository = <A>(
+  storageDir: string,
   checkout: RegisteredCheckout,
-  use: (repository: ResolvedRepository, shadow: string) => Effect.Effect<A, Error>,
+  use: (repository: OpenRepository) => Effect.Effect<A, Error>,
 ): Effect.Effect<A, Error> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const repository = yield* resolveRepository(checkout.path);
-      const problem = findConfinementProblem(repository, checkout);
-      if (problem !== undefined)
-        return yield* Effect.fail(
-          new Error(
-            `The checkout's Git storage is not the one this runner registered: ${problem}.`,
-          ),
-        );
-      return yield* use(repository, yield* makeShadowGitDir(repository));
-    }),
-  );
+  Effect.scoped(Effect.flatMap(openRepository(checkout, storageDir), use));
 
-/** Compares the two trees of `scope`, snapshotting the working tree when the scope ends there. */
+/**
+ * Compares the two trees of `scope`, snapshotting the working tree when the
+ * scope ends there. With `onlyPath`, only that path's content is read (see
+ * `writeSnapshot`), so the result is exact for that path alone. Files whose
+ * content was left out are listed from the snapshot's record, never from git.
+ */
 const readTreeDiff = (
-  repository: ResolvedRepository,
-  shadow: string,
+  repository: OpenRepository,
   checkout: RegisteredCheckout,
   scope: DiffScope | null,
+  onlyPath?: string,
 ): Effect.Effect<TreeDiff, Error> =>
   Effect.gen(function* () {
     const ends = yield* resolveDiffEnds(repository, checkout, scope);
     const snapshot =
       ends.to === null
-        ? yield* writeSnapshot(shadow, repository, yield* listWorkingChanges(shadow, repository))
-        : { tree: ends.to, omitted: new Map<string, OmittedContent>(), truncated: false };
+        ? yield* writeSnapshot(
+            repository,
+            yield* listWorkingChanges(repository),
+            ends.from,
+            onlyPath,
+          )
+        : { tree: ends.to, omitted: new Map<string, OmittedFile>(), truncated: false };
     const compared = yield* runBoundedGit(
       [
         "diff",
@@ -326,23 +318,26 @@ const readTreeDiff = (
         snapshot.tree,
         "--",
       ],
-      { env: buildTreeEnv(shadow), maxOutputBytes: MAX_LISTING_BYTES },
+      { env: buildTreeEnv(repository.shadow), maxOutputBytes: MAX_LISTING_BYTES },
     );
     if (compared.exitCode !== 0 && !compared.overflowed)
-      return yield* Effect.fail(
-        new Error(`git could not compare the changes: ${extractFirstLine(compared.stderr)}`),
+      return yield* failWithDetail(
+        "git could not compare the changes. The runner's log has git's message.",
+        extractFirstLine(compared.stderr),
       );
     const parsed = parseTreeDiff(splitTokens(compared.stdout));
-    const files = parsed.files
-      .map((file) => {
-        const omitted = snapshot.omitted.get(file.path);
-        return omitted === undefined
-          ? file
-          : { ...file, additions: 0, deletions: 0, binary: omitted.binary };
-      })
-      .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+    const omittedFiles = [...snapshot.omitted].map(([path, file]): ChangedFile => ({
+      path,
+      previousPath: null,
+      change: file.inBase ? "modified" : "added",
+      additions: 0,
+      deletions: 0,
+      binary: file.binary,
+    }));
     return {
-      files,
+      files: [...parsed.files, ...omittedFiles].sort((left, right) =>
+        comparePaths(left.path, right.path),
+      ),
       omitted: snapshot.omitted,
       truncated: snapshot.truncated || compared.overflowed || parsed.dropped,
       ends,
@@ -374,8 +369,9 @@ const readCommits = (
       { env: buildTreeEnv(shadow), maxOutputBytes: MAX_LISTING_BYTES },
     );
     if (logged.exitCode !== 0 && !logged.overflowed)
-      return yield* Effect.fail(
-        new Error(`git could not list the branch's commits: ${extractFirstLine(logged.stderr)}`),
+      return yield* failWithDetail(
+        "git could not list the branch's commits. The runner's log has git's message.",
+        extractFirstLine(logged.stderr),
       );
     const fields = decoder.decode(logged.stdout).split("\0");
     const commits: Array<CommitSummary> = [];
@@ -397,19 +393,22 @@ const readCommits = (
 /**
  * Reads the Changed Files of `checkout` under `scope`, or under its default
  * scope when `scope` is null. Lists at most `MAX_CHANGED_FILES`, by path, and
- * for `branch` the commits since the base. Fails with a message for the user.
+ * for `branch` the commits since the base. `storageDir` is the runner's
+ * storage, where the shadow git directory is made. Fails with a message for
+ * the user.
  */
 export const readChanges = (
+  storageDir: string,
   checkout: RegisteredCheckout,
   scope: DiffScope | null,
 ): Effect.Effect<WorkspaceChanges, Error> =>
-  withRepository(checkout, (repository, shadow) =>
+  withRepository(storageDir, checkout, (repository) =>
     Effect.gen(function* () {
-      const diff = yield* readTreeDiff(repository, shadow, checkout, scope);
+      const diff = yield* readTreeDiff(repository, checkout, scope);
       const listed = diff.files.slice(0, MAX_CHANGED_FILES);
       const commits =
         diff.ends.scope.kind === "branch" && diff.ends.base !== null && repository.head !== null
-          ? yield* readCommits(shadow, diff.ends.base, repository.head)
+          ? yield* readCommits(repository.shadow, diff.ends.base, repository.head)
           : { commits: [], truncated: false };
       return {
         checkoutId: checkout.checkoutId,
@@ -426,19 +425,42 @@ export const readChanges = (
   );
 
 /**
+ * Builds the pathspecs that name exactly `path`, and `previousPath` for a
+ * rename, and never a file below either: git's pathspec `dir` also matches
+ * `dir/file`, which matters where a file and a folder swapped places.
+ */
+const buildExactPathspecs = (
+  path: string,
+  previousPath: string | null,
+  files: ReadonlyArray<ChangedFile>,
+): Array<string> =>
+  [...(previousPath === null ? [] : [previousPath]), path].flatMap((one) => [
+    `:(literal)${one}`,
+    // Only where a changed file sits below the path: the exclusion would also
+    // hide a submodule, which git treats as a folder.
+    ...(files.some(
+      (file) => file.path.startsWith(`${one}/`) || file.previousPath?.startsWith(`${one}/`),
+    )
+      ? [`:(exclude,literal)${one}/`]
+      : []),
+  ]);
+
+/**
  * Reads the File Diff of `path` in `checkout` under `scope` (the default
- * scope when null). The patch is left out of a binary file, a file whose
- * content was left out, and a patch over `MAX_PATCH_BYTES`. Fails with a
- * message for the user, also when the path did not change in the scope.
+ * scope when null). Reads the content of `path` alone. The patch is left out
+ * of a binary file, a file whose content was left out, and a patch over
+ * `MAX_PATCH_BYTES`. Fails with a message for the user, also when the path
+ * did not change in the scope.
  */
 export const readFileDiff = (
+  storageDir: string,
   checkout: RegisteredCheckout,
   scope: DiffScope | null,
   path: string,
 ): Effect.Effect<FileDiff, Error> =>
-  withRepository(checkout, (repository, shadow) =>
+  withRepository(storageDir, checkout, (repository) =>
     Effect.gen(function* () {
-      const diff = yield* readTreeDiff(repository, shadow, checkout, scope);
+      const diff = yield* readTreeDiff(repository, checkout, scope, path);
       const file = diff.files.find((candidate) => candidate.path === path);
       if (file === undefined)
         return yield* Effect.fail(new Error(`${path} did not change in this scope.`));
@@ -459,46 +481,62 @@ export const readFileDiff = (
           diff.ends.from,
           diff.to,
           "--",
-          ...(file.previousPath === null ? [] : [file.previousPath]),
-          path,
+          ...buildExactPathspecs(path, file.previousPath, diff.files),
         ],
-        { env: buildTreeEnv(shadow), maxOutputBytes: MAX_PATCH_BYTES },
+        { env: buildTreeEnv(repository.shadow, true), maxOutputBytes: MAX_PATCH_BYTES },
       );
       if (patched.overflowed) return { ...file, patch: null, patchOmitted: "tooLarge" };
       if (patched.exitCode !== 0)
-        return yield* Effect.fail(
-          new Error(`git could not read the patch: ${extractFirstLine(patched.stderr)}`),
+        return yield* failWithDetail(
+          "git could not read the patch. The runner's log has git's message.",
+          extractFirstLine(patched.stderr),
         );
       return { ...file, patch: decoder.decode(patched.stdout) };
     }),
   );
 
 /**
+ * Returns how many commits HEAD has that its upstream lacks, or null when
+ * the branch has no upstream. The upstream is read as a ref in the checkout;
+ * the commits are counted in the shadow repository.
+ */
+const readUnpushedCount = (repository: OpenRepository): Effect.Effect<number | null, Error> =>
+  Effect.gen(function* () {
+    if (repository.head === null) return null;
+    const upstream = yield* readRef(repository, "@{upstream}");
+    if (upstream === undefined) return null;
+    const counted = yield* readShadowText(repository.shadow, [
+      "rev-list",
+      "--count",
+      `${upstream}..${repository.head}`,
+    ]);
+    const count = Number(counted);
+    return counted !== undefined && Number.isInteger(count) && count >= 0 ? count : null;
+  });
+
+/**
  * Reads the Change Totals of `checkout` under its default scope: every
- * changed file the runner listed, the lines added and removed in them, and
- * the commits on HEAD its upstream lacks (null without an upstream). Fails
- * with a message when the read fails.
+ * changed file, the lines added and removed in them, and the commits on HEAD
+ * its upstream lacks (null without an upstream). Returns null when the
+ * runner could not count every file, because partial counts would read as
+ * exact. Fails with a message when the read fails.
  */
 export const readChangeTotals = (
+  storageDir: string,
   checkout: RegisteredCheckout,
-): Effect.Effect<ChangeTotals, Error> =>
-  withRepository(checkout, (repository, shadow) =>
+): Effect.Effect<ChangeTotals | null, Error> =>
+  withRepository(storageDir, checkout, (repository) =>
     Effect.gen(function* () {
       const [diff, unpushed] = yield* Effect.all(
-        [
-          readTreeDiff(repository, shadow, checkout, null),
-          repository.head === null
-            ? Effect.succeed(undefined)
-            : runResolvingText(repository, ["rev-list", "--count", "@{upstream}..HEAD"]),
-        ],
+        [readTreeDiff(repository, checkout, null), readUnpushedCount(repository)],
         { concurrency: "unbounded" },
       );
-      const count = unpushed === undefined ? Number.NaN : Number(unpushed);
+      if (diff.truncated) return null;
       return {
         files: diff.files.length,
         additions: diff.files.reduce((sum, file) => sum + file.additions, 0),
         deletions: diff.files.reduce((sum, file) => sum + file.deletions, 0),
-        unpushed: Number.isInteger(count) && count >= 0 ? count : null,
+        unpushed,
       };
     }),
   );

@@ -629,21 +629,30 @@ describe("a checkout's changes on the wire", () => {
     expect(answer({ patch: "x", patchOmitted: "binary" })._tag).toBe("Failure");
   });
 
-  it.each(["/etc/passwd", "../outside", "a/../../b", "a/..", "", "a\u0000b"])(
-    "refuses the path %j in a request",
-    (path) => {
-      expect(
-        decodeFromController({
-          _tag: "workspaceFileDiffRequest",
-          requestId: REQUEST_ID,
-          workspaceId: WORKSPACE_ID,
-          checkoutId: CHECKOUT_ID,
-          scope: null,
-          path,
-        })._tag,
-      ).toBe("Failure");
-    },
-  );
+  it.each([
+    "/etc/passwd",
+    "../outside",
+    "a/../../b",
+    "a/..",
+    "",
+    "a\u0000b",
+    "dir/",
+    "a//b",
+    "./a",
+    "a/./b",
+    "new\nline/../../outside",
+  ])("refuses the path %j in a request", (path) => {
+    expect(
+      decodeFromController({
+        _tag: "workspaceFileDiffRequest",
+        requestId: REQUEST_ID,
+        workspaceId: WORKSPACE_ID,
+        checkoutId: CHECKOUT_ID,
+        scope: null,
+        path,
+      })._tag,
+    ).toBe("Failure");
+  });
 
   it.each(["a..b", "..hidden", "dir/..x/file", "with space/ünïcode", "new\nline", '"quoted'])(
     "accepts the path %j, which stays inside the checkout",

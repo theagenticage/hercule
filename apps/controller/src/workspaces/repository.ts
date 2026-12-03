@@ -927,6 +927,17 @@ const make = Effect.gen(function* () {
             changed_unpushed = CASE WHEN ${keepTotals} THEN changed_unpushed ELSE ${totals?.unpushed ?? null} END
             WHERE id = ${uuidFromString(checkout.checkoutId)} AND workspace_id = ${uuidFromString(id)}`;
         }
+        // A checkout the fresh observation does not report, as when the
+        // workspace became unavailable and the report lists none, loses its
+        // totals: they belong to an older observation than the workspace's
+        // new `observed_at`.
+        const reported = (report.checkouts ?? []).map((checkout) =>
+          uuidFromString(checkout.checkoutId),
+        );
+        yield* sql`UPDATE checkouts SET changed_files = NULL, changed_additions = NULL,
+            changed_deletions = NULL, changed_unpushed = NULL
+          WHERE workspace_id = ${uuidFromString(id)}
+            AND ${reported.length === 0 ? sql`1 = 1` : sql`id NOT IN ${sql.in(reported)}`}`;
         yield* announceChange(id);
         return true;
       }),

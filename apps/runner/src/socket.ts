@@ -108,6 +108,7 @@ import {
   MAX_DIFF_READS,
   MAX_FAILURE_BYTES,
   cutToBytes,
+  describeReadFailure,
   type Workspaces,
 } from "./workspaces";
 
@@ -631,7 +632,7 @@ export const connect = (
           }),
           Effect.map((value) => ({ _tag: "read" as const, value })),
           Effect.catch((error) =>
-            Effect.succeed({
+            Effect.as(Effect.logWarning(`A diff read failed: ${describeReadFailure(error)}`), {
               _tag: "failed" as const,
               message: cutToBytes(error.message, MAX_FAILURE_BYTES),
             }),

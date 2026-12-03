@@ -581,7 +581,7 @@ describe("a session that has a workspace", () => {
     );
 
     expect(outcome._tag === "Success" ? outcome.success.checkouts : undefined).toEqual([
-      { resourceId, path: realpathSync(folder) },
+      expect.objectContaining({ resourceId, path: realpathSync(folder) }),
     ]);
   });
 
