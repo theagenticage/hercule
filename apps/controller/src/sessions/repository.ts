@@ -157,8 +157,6 @@ export interface StoredSession {
    * opened shows on the next read, and nothing stale is stored.
    */
   readonly subagentNames: ReadonlyMap<SubagentId, string>;
-  /** How many subagents the session has, and how many are `running`. Counted on read, never stored. */
-  readonly subagentCounts: { readonly total: number; readonly running: number };
   /** The Permission Requests the session waits on the user's decision for, oldest first. */
   readonly openPermissionRequests: ReadonlyArray<PermissionRequest>;
   /** The session's Token Usage over its whole life; `undefined` until a harness reports some. */
@@ -212,6 +210,17 @@ export interface StoredSession {
   readonly disallowedTools: ReadonlyArray<DisallowedTool>;
   /** The session's own list of MCP Servers, in list order. Empty for a session that has none. */
   readonly mcpServers: ReadonlyArray<SessionMcpServer>;
+}
+
+/**
+ * A stored session as a public read takes it: with `subagentCounts`, how many
+ * subagents the session has and how many of them are `running`, counted on
+ * read and never stored. Only the reads that build a `Session` record count
+ * them (`sessionRecordComposer`), so the reads ingest makes on every harness
+ * event never touch `session_subagents`.
+ */
+export interface ReadSession extends StoredSession {
+  readonly subagentCounts: { readonly total: number; readonly running: number };
 }
 
 export interface NewSession {
@@ -326,8 +335,6 @@ interface SessionRow {
    * its name, or `null` when it has none.
    */
   readonly subagent_names: string;
-  /** A JSON object `{ total, running }`: the session's subagents, and how many of them run. */
-  readonly subagent_counts: string;
   /** A JSON array of the open Permission Requests; see `parseOpenPermissionRequests`. */
   readonly open_permission_requests: string;
   readonly usage: string | null;
@@ -378,10 +385,6 @@ const buildColumnList = (): string =>
   "FROM session_subagents WHERE session_subagents.session_id = sessions.id " +
   "AND subagent_id IN (SELECT json_extract(value, '$.subagentId') " +
   "FROM json_each(sessions.open_requests))) AS subagent_names, " +
-  // One range of `session_subagents_started` per session, so a page of
-  // sessions still costs one query and no session reads all subagent rows.
-  "(SELECT json_object('total', count(*), 'running', count(*) FILTER (WHERE status = 'running')) " +
-  "FROM session_subagents WHERE session_subagents.session_id = sessions.id) AS subagent_counts, " +
   `${buildOpenPermissionRequestsColumn("sessions")} AS open_permission_requests, ` +
   // The list is one subquery on the primary key, so a page of sessions costs one query.
   "(SELECT json_group_array(json_object('id', hex(mcp_server_id), 'name', name, " +
@@ -429,7 +432,6 @@ const toSession = (row: SessionRow): StoredSession => ({
         name === null ? [] : [[subagentId, name]],
     ),
   ),
-  subagentCounts: JSON.parse(row.subagent_counts) as StoredSession["subagentCounts"],
   openPermissionRequests: parseOpenPermissionRequests(row.open_permission_requests),
   usage: parseUsage(row.usage),
   usageProcess: parseUsage(row.usage_process),
@@ -464,6 +466,26 @@ const toSession = (row: SessionRow): StoredSession => ({
     name: entry.name,
     leftOut: entry.leftOut,
   })),
+});
+
+/**
+ * The column a public read adds to the column list: the session's subagent
+ * counts as a JSON object `{ total, running }`. One range of
+ * `session_subagents_started` per session, so a page of sessions still costs
+ * one statement and no session reads another's subagent rows.
+ */
+const SUBAGENT_COUNTS_COLUMN =
+  "(SELECT json_object('total', count(*), 'running', count(*) FILTER (WHERE status = 'running')) " +
+  "FROM session_subagents WHERE session_subagents.session_id = sessions.id) AS subagent_counts";
+
+/** A session row read with `SUBAGENT_COUNTS_COLUMN`. */
+interface ReadSessionRow extends SessionRow {
+  readonly subagent_counts: string;
+}
+
+const toReadSession = (row: ReadSessionRow): ReadSession => ({
+  ...toSession(row),
+  subagentCounts: JSON.parse(row.subagent_counts) as ReadSession["subagentCounts"],
 });
 
 const buildCursorScope = (direction: SortDirection): CursorScope => ({
@@ -621,6 +643,8 @@ export interface BoardSession {
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const COLUMNS = buildColumnList();
+  /** The columns of a read that builds a `Session` record: `COLUMNS` and the subagent counts. */
+  const READ_COLUMNS = `${COLUMNS}, ${SUBAGENT_COUNTS_COLUMN}`;
 
   /**
    * Builds the status filter: `=` for one status, `IN` for several (the
@@ -777,6 +801,19 @@ const make = Effect.gen(function* () {
       ),
 
     /**
+     * Returns the session as a public read takes it, with its subagent
+     * counts, or none. `one` reads the same row without them, for the reads
+     * that build no `Session` record, such as ingest's on every event.
+     */
+    read: (id: string): Effect.Effect<Option.Option<ReadSession>, SqlError> =>
+      Effect.map(
+        sql<ReadSessionRow>`
+          SELECT ${sql.literal(READ_COLUMNS)} FROM sessions WHERE id = ${uuidFromString(id)}
+        `,
+        (rows) => Option.map(Option.fromNullishOr(rows[0]), toReadSession),
+      ),
+
+    /**
      * Returns every session of one conversation that has not exited, oldest
      * first. The newest answers the conversation; an older one that has not
      * exited yet is still running, for example while it is being stopped.
@@ -875,9 +912,7 @@ const make = Effect.gen(function* () {
             (rows) => rows.map((row) => uuidToString(row.id)),
           ),
 
-    list: (
-      request: SessionPageRequest,
-    ): Effect.Effect<Page<StoredSession>, CursorError | SqlError> =>
+    list: (request: SessionPageRequest): Effect.Effect<Page<ReadSession>, CursorError | SqlError> =>
       Effect.gen(function* () {
         const scope = buildCursorScope(request.direction);
         const after =
@@ -941,14 +976,14 @@ const make = Effect.gen(function* () {
           request.activeSince === undefined
             ? sql`sessions`
             : buildActiveSessionsSource(request.activeSince);
-        const rows = yield* sql<SessionRow>`
-          SELECT ${sql.literal(COLUMNS)} FROM ${source}
+        const rows = yield* sql<ReadSessionRow>`
+          SELECT ${sql.literal(READ_COLUMNS)} FROM ${source}
           WHERE ${sql.and(clauses)} ${order} LIMIT ${request.limit + 1}
         `;
         return yield* buildPage(
           rows,
           request.limit,
-          (found) => Effect.succeed(found.map(toSession)),
+          (found) => Effect.succeed(found.map(toReadSession)),
           (last) => encodeCursor(scope, [last.createdAt], last.id),
         );
       }),
@@ -2130,15 +2165,16 @@ const describeNoSuchSession = (id: string): string =>
   `no session has the id ${id}; check the id, then try again`;
 
 /**
- * Returns a function that reads one session by id from the given repository.
- * It fails with `NotFound` when there is no such session, with a message that
- * names the id, the same wherever it is used.
+ * Returns a function that reads one session by id from the given repository,
+ * with its subagent counts (`read`), for an operation that answers with the
+ * session's record. It fails with `NotFound` when there is no such session,
+ * with a message that names the id, the same wherever it is used.
  */
 export const readSessionOrFail =
   (rows: SessionRows) =>
-  (id: string): Effect.Effect<StoredSession, NotFound | SqlError> =>
+  (id: string): Effect.Effect<ReadSession, NotFound | SqlError> =>
     Effect.flatMap(
-      rows.one(id),
+      rows.read(id),
       Option.match({
         onNone: () => Effect.fail(createNotFoundError(describeNoSuchSession(id))),
         onSome: Effect.succeed,

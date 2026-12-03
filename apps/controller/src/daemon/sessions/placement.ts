@@ -1090,7 +1090,7 @@ const make = Effect.gen(function* () {
    */
   const readSessionRecord = (sessionId: string): Effect.Effect<Session, SqlError> =>
     Effect.gen(function* () {
-      const stored = yield* rows.one(sessionId);
+      const stored = yield* rows.read(sessionId);
       if (Option.isNone(stored)) {
         return yield* Effect.die(`session ${sessionId} does not exist`);
       }

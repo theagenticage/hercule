@@ -3211,8 +3211,8 @@ describe("listForTask", () => {
     });
   });
 
-  it("reads the links through their primary key and each record by its ref", async () => {
-    const plan = await run((arranged) =>
+  it("reads the Task, its links and their observations in one read snapshot, the links through their primary key and each record by its ref", async () => {
+    const { plan, order } = await run((arranged) =>
       Effect.gen(function* () {
         const { service, sql, report, connectionId } = arranged;
         yield* report(connectionId, [buildObservation("1")]);
@@ -3231,12 +3231,30 @@ describe("listForTask", () => {
           `EXPLAIN QUERY PLAN ${text}`,
           params,
         );
-        return steps.map((step) => step.detail);
+        return {
+          plan: steps.map((step) => step.detail),
+          order: statements.map(([text]) =>
+            text === "BEGIN" || text === "COMMIT"
+              ? text
+              : text.includes("merged_into_id")
+                ? "task"
+                : text.includes("task_entity_links l")
+                  ? "links"
+                  : text.includes("external_entity_observations")
+                    ? "observations"
+                    : "other",
+          ),
+        };
       }),
     );
 
     expect(plan.some((step) => /^SEARCH l USING .*\(task_id=\?\)$/.test(step))).toBe(true);
     expect(plan.some((step) => /^SEARCH e USING .*\(ref=\?\)$/.test(step))).toBe(true);
     expect(plan.some((step) => step.startsWith("SCAN"))).toBe(false);
+    // A merge committing between the Task and its links cannot be seen.
+    const begin = order.indexOf("BEGIN");
+    expect(begin).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("task")).toBeGreaterThan(begin);
+    expect(order.indexOf("observations")).toBeLessThan(order.indexOf("COMMIT"));
   });
 });

@@ -88,7 +88,7 @@ import {
   type QualifiedEntityKindDeclaration,
 } from "@hercule/plugin-host";
 import { currentStamp, requireGrant, requireUserActor } from "../actor";
-import { nowIso, withTransaction } from "../db";
+import { nowIso, withReadSnapshot, withTransaction } from "../db";
 import {
   EntityLookups,
   listAskingKinds,
@@ -1113,21 +1113,26 @@ const make = Effect.gen(function* () {
      * is no such live Task. Needs the grant `task.read` only, as `readCards`:
      * it shows record data, never signals.
      *
-     * Reads stored rows only, never a source. `lasting` and `hasChangeReview`
-     * come from the kinds of the active plugins, so both say nothing of a
-     * kind whose plugin is not active.
+     * Reads stored rows only, never a source, in one read snapshot: a merge
+     * that commits between finding the Task and reading its links cannot
+     * leave the reply empty. `lasting` and `hasChangeReview` come from the
+     * kinds of the active plugins, read before the snapshot, so both say
+     * nothing of a kind whose plugin is not active.
      */
     listForTask: (
       taskId: string,
     ): Effect.Effect<TaskLinkedEntities, Unauthenticated | Forbidden | NotFound | SqlError> =>
       Effect.gen(function* () {
         yield* requireGrant("task.read");
-        const task = yield* taskRows.readLiveOrSurvivor(taskId);
-        if (Option.isNone(task)) return yield* Effect.fail(createNotFoundError("no such task"));
         const environment = yield* readEnvironment;
-        const records = yield* entities.listTaskLinkedRecords(
-          task.value.id,
-          environment.activePluginIds,
+        const records = yield* withReadSnapshot(
+          sql,
+          Effect.gen(function* () {
+            const survivorId = yield* taskRows.resolveTaskId(taskId);
+            if (Option.isNone(yield* taskRows.readStage(survivorId)))
+              return yield* Effect.fail(createNotFoundError("no such task"));
+            return yield* entities.listTaskLinkedRecords(survivorId, environment.activePluginIds);
+          }),
         );
         const kinds = new Map(
           (environment.activeEntityKinds ?? []).map((kind) => [kind.kind, kind] as const),

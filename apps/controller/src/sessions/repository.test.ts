@@ -1522,4 +1522,26 @@ describe("the subagent counts of a session", () => {
     ).toBe(true);
     expect(plan.some((step) => step.startsWith("SCAN session_subagents"))).toBe(false);
   });
+
+  it("reads them for a record with `read`, and leaves them out of `one`, which ingest calls on every event", async () => {
+    const { read, statements } = await run(
+      Effect.gen(function* () {
+        const sessions = yield* sessionRepository;
+        const id = yield* insertSession(mintId());
+        yield* insertSubagent(id, "a", "running");
+        const statements: Array<string> = [];
+        yield* sessions.one(id).pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile()[0]);
+            return Effect.succeed(statement);
+          }),
+        );
+        return { read: Option.getOrThrow(yield* sessions.read(id)), statements };
+      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+    );
+
+    expect(read.subagentCounts).toEqual({ total: 1, running: 1 });
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).not.toContain("subagent_counts");
+  });
 });

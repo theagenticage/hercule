@@ -3885,7 +3885,7 @@ describe("the subagent counts of a session", () => {
             ),
           );
         }
-        const stored = yield* (yield* sessionRepository).one(sessionId);
+        const stored = yield* (yield* sessionRepository).read(sessionId);
         return { announced, counts: Option.getOrThrow(stored).subagentCounts };
       }),
     );

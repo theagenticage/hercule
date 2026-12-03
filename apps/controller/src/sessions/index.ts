@@ -40,6 +40,7 @@ export {
   type BoardSessionTotals,
   type SessionAccess,
   type SessionRows,
+  type ReadSession,
   type StoredSession,
 } from "./repository";
 export {
