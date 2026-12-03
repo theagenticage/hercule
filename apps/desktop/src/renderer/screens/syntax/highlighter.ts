@@ -1,4 +1,9 @@
-import { codeToTokens, isSupportedLanguage, type Theme } from "@pierre/highlights";
+import {
+  codeToTokens,
+  isSupportedLanguage,
+  type Theme,
+  type ThemedToken,
+} from "@pierre/highlights";
 
 /**
  * The syntax highlighter of the desktop app's code blocks: `@pierre/highlights`,
@@ -151,8 +156,21 @@ const PLAIN_COLOR = "var(--syn-foreground)";
 /** The most lines a block may have and still be coloured. */
 const MAX_LINES = 2_000;
 
-/** The most UTF-8 bytes a block may have and still be coloured. */
-const MAX_BYTES = 200 * 1024;
+/**
+ * The most UTF-8 bytes a block may have and still be coloured. The hook reads
+ * it too, to keep a longer block out of its cache.
+ */
+export const MAX_HIGHLIGHTED_BYTES = 200 * 1024;
+
+/**
+ * The most runs a block may turn into and still be coloured, so a block of
+ * short tokens, such as a long table of numbers, cannot turn into tens of
+ * thousands of elements.
+ */
+const MAX_RUNS = 20_000;
+
+/** Counts UTF-8 bytes; one encoder serves every block. */
+const encoder = new TextEncoder();
 
 /**
  * A line at least this long becomes one plain token, so a minified line
@@ -167,8 +185,11 @@ const MAX_TOKENIZED_LINE_LENGTH = 1_000;
  *
  * - `language` is undefined, unknown to the highlighter, or `ansi` (terminal
  *   output, whose escape codes the highlighter strips from the text);
- * - the block has more than 2,000 lines or more than 200 KiB;
+ * - the block has more than 2,000 lines or more than 200 KiB, or would turn
+ *   into more than 20,000 runs;
  * - nothing in it is coloured;
+ * - the highlighter fails on it. A code block is never worth failing a
+ *   message's render for, so the error is dropped and the block shows plain;
  * - the runs would not join back to `text` exactly, such as a block with a
  *   carriage return, which the highlighter treats as a line break. The block
  *   then shows its text as written rather than a coloured copy that differs.
@@ -182,15 +203,24 @@ export function tokenizeCode(
 ): ReadonlyArray<SyntaxRun> | null {
   if (language === undefined || language.toLowerCase() === "ansi") return null;
   if (!isSupportedLanguage(language)) return null;
-  // A UTF-8 byte count is at least the UTF-16 length, so a text this long is too big uncounted.
-  if (text.length > MAX_BYTES || new TextEncoder().encode(text).byteLength > MAX_BYTES) return null;
+  // A UTF-16 code unit takes 1 to 3 UTF-8 bytes, so the bytes are counted only when the length
+  // alone cannot tell.
+  if (text.length > MAX_HIGHLIGHTED_BYTES) return null;
+  if (text.length * 3 > MAX_HIGHLIGHTED_BYTES) {
+    if (encoder.encode(text).byteLength > MAX_HIGHLIGHTED_BYTES) return null;
+  }
   if (text.split("\n", MAX_LINES + 1).length > MAX_LINES) return null;
 
-  const { tokens } = codeToTokens(text, {
-    lang: language,
-    theme: SYNTAX_THEME,
-    tokenizeMaxLineLength: MAX_TOKENIZED_LINE_LENGTH,
-  });
+  let tokens: ThemedToken[][];
+  try {
+    ({ tokens } = codeToTokens(text, {
+      lang: language,
+      theme: SYNTAX_THEME,
+      tokenizeMaxLineLength: MAX_TOKENIZED_LINE_LENGTH,
+    }));
+  } catch {
+    return null;
+  }
   const runs: { text: string; color: string | undefined }[] = [];
   const appendRun = (part: string, color: string | undefined) => {
     const last = runs.at(-1);
@@ -203,7 +233,7 @@ export function tokenizeCode(
       appendRun(token.content, token.color === PLAIN_COLOR ? undefined : token.color);
     }
   });
-  if (!runs.some((run) => run.color !== undefined)) return null;
+  if (runs.length > MAX_RUNS || !runs.some((run) => run.color !== undefined)) return null;
   if (runs.map((run) => run.text).join("") !== text) return null;
   return runs;
 }

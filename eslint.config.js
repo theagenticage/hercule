@@ -199,6 +199,17 @@ const highlightsFence = {
   calls: buildImportCalls("/^@pierre\\x2Fhighlights(\\x2F|$)/", highlightsFenceMessage),
 };
 
+/**
+ * The facade imports the library by name: a namespace import keeps every
+ * export, the bundled colour themes among them, in the highlighter's chunk.
+ */
+const highlightsNamespaceImport = {
+  selector:
+    "ImportDeclaration[source.value=/^@pierre\\x2Fhighlights(\\x2F|$)/] > ImportNamespaceSpecifier",
+  message:
+    "Import what you use from @pierre/highlights by name: a namespace import keeps the library's bundled colour themes in the highlighter's chunk.",
+};
+
 const libraryFences = [codeMirrorFence, reactFlowFence, dagreFence, acpFence, highlightsFence];
 const libraryPatterns = libraryFences.map((fence) => fence.pattern);
 const libraryCalls = libraryFences.flatMap((fence) => fence.calls);
@@ -484,12 +495,16 @@ export default tseslint.config(
   },
   {
     // The syntax highlighter's facade, and its test, which checks the facade
-    // against the library's list of scopes. Their `import()` stays refused.
+    // against the library's list of scopes. Their `import()` and a namespace
+    // import stay refused.
     files: [syntaxHighlighter, syntaxHighlighter.replace(/\.ts$/, ".test.ts")],
     rules: {
       "no-restricted-imports": browserImports({
         allowed: highlightsFence,
         more: [specimensPattern, iconListPattern],
+      }),
+      "no-restricted-syntax": browserSyntax({
+        more: [...desktopRendererSyntax, ...markupSyntax, highlightsNamespaceImport],
       }),
     },
   },

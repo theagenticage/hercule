@@ -7,7 +7,7 @@ import type { SyntaxRun } from "./highlighter";
  * with `import()` the first time a block with a language mounts, never with
  * the first screen. Until it has loaded, every block draws plain; once it has,
  * every block redraws coloured, and later blocks are coloured in their first
- * render.
+ * render. Once it has loaded, no block subscribes to anything.
  */
 
 type HighlighterModule = typeof import("./highlighter");
@@ -19,20 +19,33 @@ const listeners = new Set<() => void>();
 
 /**
  * Loads the highlighter, once, and redraws every block that waits for it.
- * Returns a promise that resolves when it has loaded. A page that must draw
- * its blocks coloured in their first render, such as a specimen whose pixels
- * are compared, awaits it before rendering.
+ * Returns a promise that resolves when it has loaded, or has failed to load.
+ * A page that must draw its blocks coloured in their first render, such as a
+ * specimen whose pixels are compared, awaits it before rendering.
+ *
+ * A failed load is not tried again, and every block stays plain, as a block
+ * in a language the highlighter does not know does. The promise never
+ * rejects, so no failure goes unhandled.
  */
 export function preloadHighlighter(): Promise<void> {
-  loading ??= import("./highlighter").then((loaded) => {
-    highlighter = loaded;
-    for (const listener of listeners) listener();
-  });
+  loading ??= import("./highlighter").then(
+    (loaded) => {
+      highlighter = loaded;
+      for (const listener of listeners) listener();
+      listeners.clear();
+    },
+    () => undefined,
+  );
   return loading;
 }
 
-/** Subscribes a block with a language, and starts loading the highlighter. */
+/**
+ * Subscribes a block with a language, and starts loading the highlighter.
+ * Once the highlighter has loaded, the block's value can no longer change,
+ * so a block that mounts after that subscribes to nothing.
+ */
 const subscribeToLoad = (listener: () => void): (() => void) => {
+  if (highlighter !== undefined) return () => undefined;
   listeners.add(listener);
   void preloadHighlighter();
   return () => listeners.delete(listener);
@@ -47,29 +60,29 @@ const readHighlighter = (): HighlighterModule | undefined => highlighter;
 const CACHE_SIZE = 200;
 
 /**
- * The runs of the blocks tokenized last, keyed by the block's text, least
- * recently used first. The key is the text itself, not a string built from
- * it, so a cached block holds no second copy of its text. A block with the
- * same text in another language is tokenized again and replaces the entry.
+ * The runs of the blocks tokenized last, keyed by the block's language and
+ * text, least recently used first. A block the highlighter left plain is
+ * kept too, as null, so it is not tokenized again.
  */
-const cache = new Map<
-  string,
-  { readonly language: string; readonly runs: ReadonlyArray<SyntaxRun> | null }
->();
+const cache = new Map<string, ReadonlyArray<SyntaxRun> | null>();
 
-/** Returns the runs of a block, from the cache or by tokenizing it, and marks it used. */
+/**
+ * Returns the runs of a block, from the cache or by tokenizing it, and marks
+ * it used. A block too long to colour is never tokenized or cached, so a long
+ * pasted log neither stays in memory as a key nor pushes real blocks out.
+ */
 const readRuns = (
   loaded: HighlighterModule,
   text: string,
   language: string,
 ): ReadonlyArray<SyntaxRun> | null => {
-  const cached = cache.get(text);
-  cache.delete(text);
-  const runs =
-    cached !== undefined && cached.language === language
-      ? cached.runs
-      : loaded.tokenizeCode(text, language);
-  cache.set(text, { language, runs });
+  if (text.length > loaded.MAX_HIGHLIGHTED_BYTES) return null;
+  const key = `${language}\0${text}`;
+  // An entry is never undefined, so undefined means the block is not cached.
+  const cached = cache.get(key);
+  const runs = cached === undefined ? loaded.tokenizeCode(text, language) : cached;
+  cache.delete(key);
+  cache.set(key, runs);
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
   return runs;
 };

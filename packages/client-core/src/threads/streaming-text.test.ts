@@ -39,6 +39,21 @@ describe("splitStreamingText", () => {
     });
   });
 
+  it("keeps a block-quoted code block open while the quote goes on", () => {
+    // A quoted line with nothing after its `>` is not blank, so nothing ends the block.
+    expect(splitStreamingText("> ```ts\n> const a = 1;\n>\n> const b")).toEqual({
+      settled: "",
+      open: "> ```ts\n> const a = 1;\n>\n> const b",
+    });
+  });
+
+  it("splits at a blank line after a block-quoted code block, which ends the quote and its fence", () => {
+    expect(splitStreamingText("> ```ts\n> const a = 1;\n\nThen")).toEqual({
+      settled: "> ```ts\n> const a = 1;\n\n",
+      open: "Then",
+    });
+  });
+
   it("closes a fence only with a bare marker of the same character, at least as long", () => {
     const text = "````md\n```\n\n~~~~\n\n```ts\n\n````\n\nDone";
     expect(splitStreamingText(text)).toEqual({ settled: text.slice(0, -4), open: "Done" });

@@ -66,6 +66,16 @@ describe("tokenizeCode", () => {
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   });
 
+  it("returns null, and logs nothing, for a block of more than 20,000 runs, and colours one just under", () => {
+    // Each `1` is a constant and each comma punctuation, so a line of 15 is 30 runs.
+    const line = `${"1,".repeat(15)}\n`;
+    const spies = spyOnConsole();
+
+    expect(tokenizeCode(line.repeat(700), "json")).toBeNull();
+    expect(tokenizeCode(line.repeat(600), "json")).not.toBeNull();
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+
   it("colours a block of exactly 2,000 lines", () => {
     expect(tokenizeCode("let a = 1;\n".repeat(1_999) + "let a = 1;", "ts")).not.toBeNull();
   });
@@ -90,5 +100,24 @@ describe("tokenizeCode", () => {
     });
 
     expect(Math.min(...times)).toBeLessThan(20);
+  });
+});
+
+describe("tokenizeCode, when the highlighter fails", () => {
+  it("returns null, so the block shows plain, and logs nothing", async () => {
+    vi.resetModules();
+    vi.doMock("@pierre/highlights", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("@pierre/highlights")>()),
+      codeToTokens: () => {
+        throw new Error("The tokenizer failed.");
+      },
+    }));
+    const { tokenizeCode: tokenizeWithFailure } = await import("./highlighter");
+    const spies = spyOnConsole();
+
+    expect(tokenizeWithFailure("const a = 1;", "ts")).toBeNull();
+
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    vi.doUnmock("@pierre/highlights");
   });
 });

@@ -44,6 +44,11 @@ const isClosingFence = (line: string, opening: string): boolean => {
  * fence does not end a paragraph, so a code block still being written stays
  * whole in `open` rather than rendering half as code and half as prose.
  *
+ * Only fences at the top level are tracked. A fence inside a block quote
+ * (`> ```ts`) is not, which is safe: a quoted line is never blank, and a
+ * blank line ends the block quote, which in markdown closes the quote's fence
+ * too, so the settled part renders as the whole message will.
+ *
  * `from` is the `settled` part of an earlier split of the same message. While
  * `text` starts with it, the scan starts after it rather than at the start of
  * the message, which is scanned again each time the message grows. A settled

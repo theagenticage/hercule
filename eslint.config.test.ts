@@ -238,4 +238,15 @@ describe("the fence around the desktop app's syntax highlighter", () => {
       ),
     ).toEqual([3]);
   });
+
+  it("refuses the facade a namespace import, which would keep the bundled themes", async () => {
+    const results = await eslint.lintText(
+      'import * as highlights from "@pierre/highlights";\nexport const lexer = highlights;',
+      {
+        filePath: `${root}apps/desktop/src/renderer/screens/syntax/highlighter.ts`,
+      },
+    );
+    const messages = results.flatMap((result) => result.messages).map((message) => message.message);
+    expect(messages).toEqual([expect.stringContaining("a namespace import keeps")]);
+  });
 });

@@ -39,6 +39,17 @@ class StreamingTextTest {
     }
 
     @Test
+    fun `keeps a block-quoted code block open while the quote goes on`() {
+        // A quoted line with nothing after its `>` is not blank, so nothing ends the block.
+        assertEquals(StreamingText(settled = "", open = "> ```ts\n> const a = 1;\n>\n> const b"), splitStreamingText("> ```ts\n> const a = 1;\n>\n> const b"))
+    }
+
+    @Test
+    fun `splits at a blank line after a block-quoted code block, which ends the quote and its fence`() {
+        assertEquals(StreamingText(settled = "> ```ts\n> const a = 1;\n\n", open = "Then"), splitStreamingText("> ```ts\n> const a = 1;\n\nThen"))
+    }
+
+    @Test
     fun `closes a fence only with a bare marker of the same character, at least as long`() {
         val text = "````md\n```\n\n~~~~\n\n```ts\n\n````\n\nDone"
         assertEquals(StreamingText(settled = text.dropLast(4), open = "Done"), splitStreamingText(text))
