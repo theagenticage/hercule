@@ -78,6 +78,7 @@ describe("the menu bar", () => {
       { label: "Work", accelerator: "Alt+CmdOrCtrl+2", enabled: false },
       { label: "Toggle Sidebar", accelerator: "CmdOrCtrl+B", enabled: false },
       { label: "Maximize Side Pane", accelerator: "CmdOrCtrl+Shift+M", enabled: false },
+      { label: "Toggle Changes", accelerator: "CmdOrCtrl+Shift+D", enabled: false },
     ]);
     expect(await readMenuItems(app, "Go")).toEqual([
       { label: "Office", accelerator: "CmdOrCtrl+Shift+O", enabled: false },
