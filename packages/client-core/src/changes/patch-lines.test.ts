@@ -5,7 +5,7 @@
  */
 import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH } from "@hercule/contract";
 import { describe, expect, it } from "vitest";
-import { cutExcerpt, extractPatchLines, readFirstSection } from "./patch-lines";
+import { cutExcerpt, extractPatchLines, readFirstSection, splitCutExcerpt } from "./patch-lines";
 
 const PATCH = [
   "diff --git a/src/cart.ts b/src/cart.ts",
@@ -137,5 +137,30 @@ describe("readFirstSection", () => {
     expect(readFirstSection(`${first}${second}`)).toBe(first);
     expect(readFirstSection(first)).toBe(first);
     expect(readFirstSection(PATCH)).toBe(PATCH);
+  });
+
+  it("starts a section only at a line feed, never at a carriage return or a Unicode line separator", () => {
+    const section = [
+      "diff --git a/notes.txt b/notes.txt",
+      "--- a/notes.txt",
+      "+++ b/notes.txt",
+      "@@ -1 +1,3 @@",
+      "-old",
+      "+one\rdiff --git a/x b/x",
+      "+two\u2028diff --git a/y b/y",
+      "+three\u2029diff --git a/z b/z",
+      "",
+    ].join("\n");
+    expect(readFirstSection(section)).toBe(section);
+  });
+});
+
+describe("splitCutExcerpt", () => {
+  it("returns the head and the tail a cut kept, and nothing for an excerpt that was not cut", () => {
+    const long = `${"a".repeat(3000)}\n${"b".repeat(3000)}`;
+    const parts = splitCutExcerpt(cutExcerpt(long))!;
+    expect(parts.head).toBe("a".repeat(2047));
+    expect(`${parts.head}\n…\n${parts.tail}`).toBe(cutExcerpt(long));
+    expect(splitCutExcerpt("a\n…\nb")).toBeUndefined();
   });
 });

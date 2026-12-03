@@ -68,8 +68,11 @@ export interface ReviewCommentActions {
  * for, the comment's own session, never the thread shown when it answers, so
  * a card or a chip changes without waiting for the push that follows. An
  * answer older than what the list holds changes nothing (`putReviewComment`).
- * When the last write of a thread settles, its list is read again, so it
- * ends as the controller has it.
+ * When a write settles, its thread's list is read again, and the write ends
+ * only once that read has answered, so the composer's Send, which waits for
+ * every write of the thread, opens on the list as the controller has it. A
+ * read already on its way when another write settles is sent again, so the
+ * list never ends on a read older than the last write.
  *
  * The user's comment is created `included`. When the controller answers with
  * a comment that is `open`, such as an active comment on the same outside
@@ -84,11 +87,9 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
       comments === undefined ? undefined : putReviewComment(comments, comment),
     );
   };
-  /** Reads the thread's list again once no other write of the thread runs; this one still counts. */
-  const settle = (owner: string): void => {
-    if (queryClient.isMutating({ mutationKey: reviewCommentMutationKey(owner) }) > 1) return;
-    void queryClient.invalidateQueries({ queryKey: listKey(owner) });
-  };
+  /** Reads the thread's list again; the write that settles waits for the read. */
+  const settle = (owner: string): Promise<void> =>
+    queryClient.invalidateQueries({ queryKey: listKey(owner) });
   const create = useMutation({
     mutationKey: reviewCommentMutationKey(sessionId),
     mutationFn: async ({
@@ -112,9 +113,7 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
         : created;
     },
     onSuccess: put,
-    onSettled: (_comment, _error, { owner }) => {
-      settle(owner);
-    },
+    onSettled: (_comment, _error, { owner }) => settle(owner),
   });
   const change = useMutation({
     mutationKey: reviewCommentMutationKey(sessionId),
@@ -135,9 +134,7 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
         comments?.filter((each) => each.id !== next.comment.id),
       );
     },
-    onSettled: (_changed, _error, next) => {
-      settle(next.comment.sessionId);
-    },
+    onSettled: (_changed, _error, next) => settle(next.comment.sessionId),
   });
   return {
     create: async (owner, anchor, body) => {

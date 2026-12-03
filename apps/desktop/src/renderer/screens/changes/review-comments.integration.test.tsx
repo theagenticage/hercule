@@ -360,9 +360,9 @@ describe("the Changes surface's Review Comments", () => {
 
       expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
       // Neither the floating card nor the maximized pane, both of which listen higher up,
-      // hears it; and a popover's own close request is cancelled.
+      // hears it: the page takes it before it reaches the field.
       expect(heard).toEqual([]);
-      expect(escape?.defaultPrevented).toBe(true);
+      expect(escape).toBeUndefined();
     } finally {
       document.removeEventListener("keydown", listen);
     }
@@ -468,6 +468,41 @@ describe("the Changes surface's Review Comments", () => {
     }
   });
 
+  it("closes an open form on Esc pressed anywhere, before the maximized pane or the floating card", async () => {
+    const user = userEvent.setup();
+    await renderSurface({ comments: [] });
+    // Stands for the thread's split, which leaves maximize on an Esc nothing took first.
+    const heard: KeyboardEvent[] = [];
+    const listen = (event: KeyboardEvent): void => {
+      heard.push(event);
+    };
+    document.addEventListener("keydown", listen);
+    try {
+      await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
+      await user.type(screen.getByRole("textbox", { name: "Comment" }), "Half written");
+      // The focus moves to the toolbar, outside the form.
+      act(() => {
+        screen.getByRole("button", { name: /Refresh/ }).focus();
+      });
+      heard.length = 0;
+      let escape: KeyboardEvent | undefined;
+      document.activeElement!.addEventListener("keydown", (event) => {
+        escape = event as KeyboardEvent;
+      });
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
+      expect(heard).toEqual([]);
+      // Taken before it reached the toolbar: a popover's close request is cancelled too.
+      expect(escape).toBeUndefined();
+      // With no form open, Esc goes on to the rest of the page again.
+      await user.keyboard("{Escape}");
+      expect(heard).toHaveLength(1);
+    } finally {
+      document.removeEventListener("keydown", listen);
+    }
+  });
+
   it("closes a form when the pane moves to another thread or to one that cannot comment here", async () => {
     const user = userEvent.setup();
     await renderSurface({ comments: [] });
@@ -562,6 +597,52 @@ describe("the Changes surface's Review Comments", () => {
     });
     expect(readState()).toBe("sent");
     expect(screen.getByText("Sent")).not.toBeNull();
+  });
+
+  it("reads the list again when two writes settle together, and ends as the controller has it", async () => {
+    const user = userEvent.setup();
+    const store = [FINDING, OUTDATED];
+    const base = buildReviewCommentHandlers(THREAD.session.id, store);
+    // Both updates answer at once, in one task, once the test opens the gate.
+    let openGate = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    const gated =
+      (key: string): Handler =>
+      async (call) => {
+        await gate;
+        const handler = base[key]!;
+        return typeof handler === "function" ? handler(call) : handler;
+      };
+    const findingKey = `PATCH /api/v1/review-comments/${FINDING.id}`;
+    const outdatedKey = `PATCH /api/v1/review-comments/${OUTDATED.id}`;
+    const { calls, queryClient, client } = await renderSurface({
+      comments: [],
+      handlers: { ...base, [findingKey]: gated(findingKey), [outdatedKey]: gated(outdatedKey) },
+    });
+    const reads = (): number =>
+      calls.filter((call) => call.method === "GET" && call.path === COMMENTS_PATH).length;
+
+    await user.click(await screen.findByRole("button", { name: "Add to message" }));
+    await user.click(screen.getByRole("button", { name: "In next message" }));
+    const readsBefore = reads();
+    // The controller also changed the finding's text meanwhile, which no answer carries.
+    store[0] = { ...store[0]!, body: "Read the rate from the settings, per country." };
+    await act(async () => {
+      openGate();
+      await gate;
+    });
+
+    await waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+    });
+    expect(reads()).toBeGreaterThan(readsBefore);
+    const list = queryClient.getQueryData(reviewCommentsQuery(client, THREAD.session.id).queryKey);
+    expect(list?.map((each) => [each.id, each.state, each.body])).toEqual([
+      [FINDING.id, "included", "Read the rate from the settings, per country."],
+      [OUTDATED.id, "open", OUTDATED.body],
+    ]);
   });
 
   it("lists the comments of a file the list calls binary, which is never read, in its strip", async () => {

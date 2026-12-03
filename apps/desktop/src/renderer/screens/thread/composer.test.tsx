@@ -1702,6 +1702,40 @@ describe("the Review Comments in the composer", () => {
     });
   });
 
+  it("keeps Send waiting until the list read after a chip's write has answered", async () => {
+    const user = userEvent.setup();
+    const store = [OWN, FOUND];
+    const base = buildReviewCommentHandlers(IDLE.session.id, store);
+    const listKey = `GET /api/v1/sessions/${IDLE.session.id}/review-comments`;
+    const heldRead = holdAnswer();
+    let holdReads = false;
+    await renderComposer(WITH_COMMENTS, {
+      handlers: {
+        ...base,
+        [listKey]: (call) => {
+          if (holdReads) return heldRead.handler();
+          const handler = base[listKey]!;
+          return typeof handler === "function" ? handler(call) : handler;
+        },
+      },
+    });
+    const send = screen.getByRole("button", { name: "Send" });
+
+    holdReads = true;
+    await user.click(await screen.findByRole("button", { name: "Take cart.ts:4 off the message" }));
+    // The update has answered, but the list read after it has not.
+    await waitFor(() => {
+      expect(store[1]!.state).toBe("open");
+    });
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+
+    holdReads = false;
+    heldRead.answer({ body: { items: store } });
+    await waitFor(() => {
+      expect(send.getAttribute("aria-disabled")).toBeNull();
+    });
+  });
+
   it("says a message carries at most 50 comments, and does not send more", async () => {
     const many = Array.from({ length: 52 }, (_, index) =>
       buildIncluded(`01a23c00-0000-7000-8000-${String(index + 1).padStart(12, "0")}`, 2),

@@ -11,7 +11,7 @@ import {
   type ReviewComment,
   type ReviewCommentSide,
 } from "@hercule/contract";
-import { cutExcerpt, readPatchSide } from "./patch-lines";
+import { cutExcerpt, readPatchSide, splitCutExcerpt } from "./patch-lines";
 
 /** Where a comment's excerpt is on a diff: the lines it matches, or nowhere (`outdated`). */
 export type ReviewCommentPlace =
@@ -57,53 +57,75 @@ interface Match {
 }
 
 /**
- * Returns every place in `runs` whose lines are exactly `excerptLines`,
- * compared line by line, so a long run of equal lines costs one pass per
- * start, never a search through the whole text.
+ * Returns every index of `lines` where `pattern` starts, its lines equal one
+ * by one, in order, by Knuth-Morris-Pratt over whole lines: each line of
+ * `lines` is compared a bounded number of times, so a long run of repeated
+ * lines costs one pass. An empty pattern starts at every index.
  */
-const findWhole = (runs: readonly LineRun[], excerptLines: readonly string[]): readonly Match[] =>
-  runs.flatMap((run) => {
-    const found: Match[] = [];
-    const count = excerptLines.length;
-    for (let start = 0; start + count <= run.lines.length; start++) {
-      let equal = true;
-      for (let offset = 0; offset < count && equal; offset++) {
-        equal = run.lines[start + offset] === excerptLines[offset];
-      }
-      if (equal) {
-        found.push({
-          startLine: run.firstLine + start,
-          endLine: run.firstLine + start + count - 1,
-        });
-      }
+const findLines = (lines: readonly string[], pattern: readonly string[]): readonly number[] => {
+  if (pattern.length === 0) return Array.from({ length: lines.length + 1 }, (_, index) => index);
+  // fallback[i]: how many of the pattern's lines still match after a mismatch past line i.
+  const fallback = [0];
+  for (let index = 1, matched = 0; index < pattern.length; index++) {
+    while (matched > 0 && pattern[index] !== pattern[matched]) matched = fallback[matched - 1]!;
+    if (pattern[index] === pattern[matched]) matched++;
+    fallback.push(matched);
+  }
+  const starts: number[] = [];
+  for (let index = 0, matched = 0; index < lines.length; index++) {
+    while (matched > 0 && lines[index] !== pattern[matched]) matched = fallback[matched - 1]!;
+    if (lines[index] === pattern[matched]) matched++;
+    if (matched === pattern.length) {
+      starts.push(index - pattern.length + 1);
+      matched = fallback[matched - 1]!;
     }
-    return found;
-  });
+  }
+  return starts;
+};
 
-/** How many characters of each end of a cut excerpt pick out the places worth checking. */
-const CUT_PROBE_LENGTH = 64;
+/** Returns every place in `runs` whose lines are exactly `excerptLines`. */
+const findWhole = (runs: readonly LineRun[], excerptLines: readonly string[]): readonly Match[] =>
+  runs.flatMap((run) =>
+    findLines(run.lines, excerptLines).map((start) => ({
+      startLine: run.firstLine + start,
+      endLine: run.firstLine + start + excerptLines.length - 1,
+    })),
+  );
 
 /**
- * Returns every place in `runs` of `span` lines that `cutExcerpt` cuts to
- * exactly `excerpt`: the lines of a quote too long to keep whole, whose
- * middle was cut out. Each start is tried once, for its `span` lines only,
- * and only cut when both ends of the excerpt are where they must be.
+ * Returns the places in `runs` of `span` lines that `cutExcerpt` may have
+ * cut to `excerpt`, the lines of a quote too long to keep whole: those that
+ * start with the lines its head holds and end with the lines its tail
+ * holds, and are longer than an excerpt keeps. The head's whole lines and
+ * the tail's are found once per run (`findLines`); the line each ends in
+ * the middle of is compared alone.
  */
-const findCut = (runs: readonly LineRun[], excerpt: string, span: number): readonly Match[] => {
-  const head = excerpt.slice(0, CUT_PROBE_LENGTH);
-  const tail = excerpt.slice(-CUT_PROBE_LENGTH);
+const findCutCandidates = (
+  runs: readonly LineRun[],
+  excerpt: string,
+  span: number,
+): readonly (Match & { readonly run: LineRun; readonly start: number })[] => {
+  const parts = splitCutExcerpt(excerpt);
+  if (parts === undefined) return [];
+  const headLines = parts.head.split("\n");
+  const headPart = headLines.pop()!;
+  const tailLines = parts.tail.split("\n");
+  const tailPart = tailLines.shift()!;
   return runs.flatMap((run) => {
-    const found: Match[] = [];
+    const heads = new Set(findLines(run.lines, headLines));
+    const tails = new Set(findLines(run.lines, tailLines));
+    const found: (Match & { readonly run: LineRun; readonly start: number })[] = [];
     for (let start = 0; start + span <= run.lines.length; start++) {
-      const from = run.starts[start]!;
       const last = start + span - 1;
-      const to = run.starts[last]! + run.lines[last]!.length;
-      if (to - from <= MAX_REVIEW_COMMENT_EXCERPT_LENGTH) continue;
-      if (!run.text.startsWith(head, from) || !run.text.startsWith(tail, to - tail.length)) {
-        continue;
-      }
-      if (cutExcerpt(run.text.slice(from, to)) !== excerpt) continue;
-      found.push({ startLine: run.firstLine + start, endLine: run.firstLine + last });
+      const headPartAt = start + headLines.length;
+      const tailPartAt = last - tailLines.length;
+      if (headPartAt > last || tailPartAt < start) continue;
+      if (!heads.has(start) || !tails.has(tailPartAt + 1)) continue;
+      if (!run.lines[headPartAt]!.startsWith(headPart)) continue;
+      if (!run.lines[tailPartAt]!.endsWith(tailPart)) continue;
+      const length = run.starts[last]! + run.lines[last]!.length - run.starts[start]!;
+      if (length <= MAX_REVIEW_COMMENT_EXCERPT_LENGTH) continue;
+      found.push({ run, start, startLine: run.firstLine + start, endLine: run.firstLine + last });
     }
     return found;
   });
@@ -131,20 +153,54 @@ const pickNearest = (
   );
 };
 
+/**
+ * Returns the place nearest `hint` that `cutExcerpt` cuts to exactly
+ * `excerpt`. The candidates (`findCutCandidates`) are in line order, so they
+ * are cut nearest first by walking out from the hint's line, the earlier of
+ * two as near, and the first that matches wins: a run of repeated lines cuts
+ * one.
+ */
+const findNearestCut = (
+  runs: readonly LineRun[],
+  excerpt: string,
+  hint: PlacementHint,
+): Match | undefined => {
+  const candidates = findCutCandidates(runs, excerpt, hint.span);
+  const matches = ({ run, start }: (typeof candidates)[number]): boolean => {
+    const last = start + hint.span - 1;
+    const text = run.text.slice(run.starts[start], run.starts[last]! + run.lines[last]!.length);
+    return cutExcerpt(text) === excerpt;
+  };
+  let after = candidates.findIndex((candidate) => candidate.startLine >= hint.line);
+  if (after < 0) after = candidates.length;
+  let before = after - 1;
+  while (before >= 0 || after < candidates.length) {
+    const earlier = candidates[before];
+    const later = candidates[after];
+    const takeEarlier =
+      later === undefined ||
+      (earlier !== undefined && hint.line - earlier.startLine <= later.startLine - hint.line);
+    const candidate = takeEarlier ? earlier! : later;
+    if (takeEarlier) before--;
+    else after++;
+    if (matches(candidate)) return { startLine: candidate.startLine, endLine: candidate.endLine };
+  }
+  return undefined;
+};
+
 /** Places `excerpt` on `runs`, one side of a patch read once (see `placeReviewComment`). */
 const placeOnRuns = (
   runs: readonly LineRun[],
   excerpt: string,
   hint: PlacementHint | undefined,
 ): ReviewCommentPlace => {
-  const whole = findWhole(runs, excerpt.split("\n"));
-  const matches =
-    whole.length === 0 &&
+  const whole = pickNearest(findWhole(runs, excerpt.split("\n")), hint);
+  const best =
+    whole === undefined &&
     hint !== undefined &&
     excerpt.length >= MAX_REVIEW_COMMENT_EXCERPT_LENGTH - 2
-      ? findCut(runs, excerpt, hint.span)
+      ? findNearestCut(runs, excerpt, hint)
       : whole;
-  const best = pickNearest(matches, hint);
   return best === undefined ? { kind: "outdated" } : { kind: "placed", ...best };
 };
 

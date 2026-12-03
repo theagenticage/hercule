@@ -14,6 +14,8 @@ import { Excerpt } from "../review/excerpt";
 import { useReviewCommentActions } from "../review/use-review-comments";
 import { buildSenderLook, SenderChip, SenderChipPlaceholder } from "../session/sender-chip";
 import { useSenderReading } from "../thread/use-sender-reading";
+import { useStableCallback } from "../../app/use-stable-callback";
+import { holdFormOpen } from "./draft-escape";
 
 /** Keeps a press on a form's button from moving the focus, so the field never blurs before the press acts. */
 const keepFocus = (event: { preventDefault: () => void }): void => {
@@ -75,6 +77,9 @@ export function CommentForm({
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | undefined>(undefined);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  // Esc anywhere in the thread closes the form first, the focus in it or not (draft-escape.ts).
+  const cancel = useStableCallback(onCancel);
+  useEffect(() => holdFormOpen(cancel), [cancel]);
   useEffect(() => {
     const field = fieldRef.current!;
     field.focus({ preventScroll: true });
@@ -100,7 +105,7 @@ export function CommentForm({
       className="changes-comment changes-comment--form"
       role="group"
       aria-label={place}
-      // On the form, not the field, so Esc on Cancel or Add to message closes it too.
+      // On the form too, for Esc while a menu is open, which the page-wide listener leaves alone.
       onKeyDown={(event) => {
         cancelOnEscape(event, onCancel);
       }}

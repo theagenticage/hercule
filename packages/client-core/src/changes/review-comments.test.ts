@@ -133,6 +133,27 @@ describe("placeReviewComment", () => {
     });
   });
 
+  it("places an 1,800-line excerpt on a 300 KB patch of repeated short lines in milliseconds", () => {
+    // 100,000 lines of "a", 300 KB with their markers and line feeds.
+    const count = 100_000;
+    const patch = [
+      `@@ -0,0 +1,${String(count)} @@`,
+      ...Array.from({ length: count }, () => "+a"),
+    ].join("\n");
+    const excerpt = Array.from({ length: 1800 }, () => "a").join("\n");
+    expect(excerpt.length).toBe(3599);
+    const long = Array.from({ length: 3000 }, () => "a").join("\n");
+    // About 20 ms here, most of it reading the patch; scanning every start took 274 ms.
+    let started = performance.now();
+    const whole = placeReviewComment(patch, "new", excerpt, { line: 40_000, span: 1800 });
+    expect(performance.now() - started).toBeLessThan(100);
+    started = performance.now();
+    const cut = placeReviewComment(patch, "new", cutExcerpt(long), { line: 20_000, span: 3000 });
+    expect(performance.now() - started).toBeLessThan(100);
+    expect(whole).toEqual({ kind: "placed", startLine: 40_000, endLine: 41_799 });
+    expect(cut).toEqual({ kind: "placed", startLine: 20_000, endLine: 22_999 });
+  });
+
   it("places comments on a large patch of repeated lines in milliseconds", () => {
     // About 138 KB: 3,000 equal lines of 45 characters.
     const repeated = Array.from({ length: 3000 }, () => `+${"z".repeat(45)}`);
