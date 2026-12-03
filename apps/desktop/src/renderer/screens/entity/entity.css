@@ -239,8 +239,9 @@ button.entity-fold-head:hover {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  height: 28px;
+  min-height: 28px;
   padding: 0 4px;
+  overflow: hidden;
   border-radius: var(--r-xs);
   color: var(--ink);
   font: inherit;
@@ -287,7 +288,7 @@ button.entity-fold-head:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
+  min-height: 28px;
   margin: 0 6px 6px;
   padding: 0 4px;
   border-radius: var(--r-xs);

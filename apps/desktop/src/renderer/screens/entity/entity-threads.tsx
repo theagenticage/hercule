@@ -170,9 +170,7 @@ function ThreadRow({
       ) : (
         <button
           type="button"
-          className={
-            quote.state === "included" ? "icon-btn icon-btn--sm is-on" : "icon-btn icon-btn--sm"
-          }
+          className={quote.state === "included" ? "icon-btn is-on" : "icon-btn"}
           aria-pressed={quote.state === "included"}
           aria-disabled={quote.busy || undefined}
           aria-label={

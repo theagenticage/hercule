@@ -413,6 +413,11 @@ button.changes-scope:hover {
   cursor: auto;
   user-select: text;
 }
+/* A card brought into view in a file's diff stays clear of the file's
+   sticky 36px header (focus-card.ts). */
+.changes-file .changes-comment {
+  scroll-margin-top: 44px;
+}
 .changes-comment:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
