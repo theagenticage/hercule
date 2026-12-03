@@ -31,6 +31,14 @@ export function useReviewComments(sessionId: string): readonly ReviewComment[] {
   );
 }
 
+/**
+ * The key of every write to the Review Comments of the thread `sessionId`.
+ * The composer waits while one runs (`useIsMutating`), so a message never
+ * sends the chips as they were before a press that is still on its way.
+ */
+export const reviewCommentMutationKey = (sessionId: string) =>
+  ["review-comment-write", sessionId] as const;
+
 /** One change to a comment: its new fields, or its deletion. */
 type CommentChange =
   | { readonly comment: ReviewComment; readonly update: ReviewCommentUpdateInput }
@@ -39,10 +47,11 @@ type CommentChange =
 /** What a caller can do to the comments of one thread, with the state of its last call. */
 export interface ReviewCommentActions {
   /**
-   * Writes the user's comment `body` on the lines of `anchor`, which goes
-   * with the next message. Resolves once it is saved; rejects with why not.
+   * Writes the user's comment `body` on the lines of `anchor` for the thread
+   * `sessionId`, which goes with its next message. Resolves once it is saved;
+   * rejects with why not.
    */
-  readonly create: (anchor: ReviewCommentAnchor, body: string) => Promise<void>;
+  readonly create: (sessionId: string, anchor: ReviewCommentAnchor, body: string) => Promise<void>;
   /** Changes a comment's state or text, or deletes it. */
   readonly change: (change: CommentChange) => void;
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
@@ -55,8 +64,12 @@ export interface ReviewCommentActions {
 
 /**
  * Returns the actions on the comments of the thread `sessionId`. Each answer
- * of the controller is written into the thread's list at once, so a card or
- * a chip changes without waiting for the push that follows.
+ * of the controller is written into the list of the thread the write was
+ * for, the comment's own session, never the thread shown when it answers, so
+ * a card or a chip changes without waiting for the push that follows. An
+ * answer older than what the list holds changes nothing (`putReviewComment`).
+ * When the last write of a thread settles, its list is read again, so it
+ * ends as the controller has it.
  *
  * The user's comment is created `included`. When the controller answers with
  * a comment that is `open`, such as an active comment on the same outside
@@ -65,15 +78,30 @@ export interface ReviewCommentActions {
 export function useReviewCommentActions(sessionId: string): ReviewCommentActions {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   const queryClient = useQueryClient();
+  const listKey = (owner: string) => reviewCommentsQuery(client, owner).queryKey;
   const put = (comment: ReviewComment): void => {
-    queryClient.setQueryData(reviewCommentsQuery(client, sessionId).queryKey, (comments) =>
+    queryClient.setQueryData(listKey(comment.sessionId), (comments) =>
       comments === undefined ? undefined : putReviewComment(comments, comment),
     );
   };
+  /** Reads the thread's list again once no other write of the thread runs; this one still counts. */
+  const settle = (owner: string): void => {
+    if (queryClient.isMutating({ mutationKey: reviewCommentMutationKey(owner) }) > 1) return;
+    void queryClient.invalidateQueries({ queryKey: listKey(owner) });
+  };
   const create = useMutation({
-    mutationFn: async ({ anchor, body }: { anchor: ReviewCommentAnchor; body: string }) => {
+    mutationKey: reviewCommentMutationKey(sessionId),
+    mutationFn: async ({
+      owner,
+      anchor,
+      body,
+    }: {
+      owner: string;
+      anchor: ReviewCommentAnchor;
+      body: string;
+    }) => {
       const created = await client.reviewComment.create({
-        params: { id: sessionId },
+        params: { id: owner },
         payload: { anchor, body },
       });
       return created.state === "open"
@@ -84,8 +112,12 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
         : created;
     },
     onSuccess: put,
+    onSettled: (_comment, _error, { owner }) => {
+      settle(owner);
+    },
   });
   const change = useMutation({
+    mutationKey: reviewCommentMutationKey(sessionId),
     mutationFn: async (next: CommentChange): Promise<ReviewComment | undefined> => {
       const address = { params: { id: next.comment.id } };
       if ("delete" in next) {
@@ -99,14 +131,17 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
         put(changed);
         return;
       }
-      queryClient.setQueryData(reviewCommentsQuery(client, sessionId).queryKey, (comments) =>
+      queryClient.setQueryData(listKey(next.comment.sessionId), (comments) =>
         comments?.filter((each) => each.id !== next.comment.id),
       );
     },
+    onSettled: (_changed, _error, next) => {
+      settle(next.comment.sessionId);
+    },
   });
   return {
-    create: async (anchor, body) => {
-      await create.mutateAsync({ anchor, body });
+    create: async (owner, anchor, body) => {
+      await create.mutateAsync({ owner, anchor, body });
     },
     change: (next) => {
       change.mutate(next);

@@ -1213,6 +1213,78 @@ export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<stri
   };
 };
 
+/** Returns the id the stubbed controller gives the `n`th comment it creates, from 1. */
+export const buildCreatedCommentId = (n: number): string =>
+  `01a23c00-0000-7000-8000-0000000c${String(n).padStart(4, "0")}`;
+
+/** How many created comments the stub answers updates and deletes for. */
+const CREATED_COMMENT_SLOTS = 5;
+
+/**
+ * Plays the controller's Review Comments of the session `sessionId`, which
+ * hold `comments` at first: the list answers what the writes left; a create
+ * stores a comment of its anchor and body, `createdState` (the user's
+ * `included` unless given), with the id `buildCreatedCommentId` gives it; an
+ * update changes the comment; and a delete removes it. `comments` is the live
+ * array, so a test can read or change what the controller holds.
+ */
+export const buildReviewCommentHandlers = (
+  sessionId: string,
+  comments: ReviewComment[],
+  createdState: ReviewComment["state"] = "included",
+): Readonly<Record<string, Handler>> => {
+  const at = "2026-09-10T09:20:00.000Z";
+  let createdCount = 0;
+  const ids = [
+    ...comments.map((comment) => comment.id),
+    ...Array.from({ length: CREATED_COMMENT_SLOTS }, (_, index) =>
+      buildCreatedCommentId(index + 1),
+    ),
+  ];
+  const writes = ids.flatMap((id): (readonly [string, Handler])[] => [
+    [
+      `PATCH /api/v1/review-comments/${id}`,
+      (call) => {
+        const index = comments.findIndex((comment) => comment.id === id);
+        comments[index] = { ...comments[index]!, ...(call.body as object), updatedAt: at };
+        return { body: comments[index] };
+      },
+    ],
+    [
+      `DELETE /api/v1/review-comments/${id}`,
+      () => {
+        comments.splice(
+          comments.findIndex((comment) => comment.id === id),
+          1,
+        );
+        return { body: {} };
+      },
+    ],
+  ]);
+  return {
+    [`GET /api/v1/sessions/${sessionId}/review-comments`]: () => ({
+      body: { items: comments.filter((comment) => comment.state !== "dismissed") },
+    }),
+    [`POST /api/v1/sessions/${sessionId}/review-comments`]: (call) => {
+      createdCount += 1;
+      const payload = call.body as { anchor: ReviewComment["anchor"]; body: string };
+      const comment: ReviewComment = {
+        id: buildCreatedCommentId(createdCount),
+        sessionId,
+        anchor: payload.anchor,
+        body: payload.body,
+        state: createdState,
+        createdAt: at,
+        createdBy: "user",
+        updatedAt: at,
+      };
+      comments.push(comment);
+      return { body: comment };
+    },
+    ...Object.fromEntries(writes),
+  };
+};
+
 /** An assistant's Conversation as the stubbed controller holds it. */
 export interface ConversationRecords {
   readonly assistant: Assistant;

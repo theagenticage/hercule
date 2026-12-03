@@ -5,6 +5,7 @@
  */
 import type { JSX } from "react";
 import {
+  countCommentsOverLimit,
   decideChipRemoval,
   describeCommentLines,
   describeCommentPlace,
@@ -12,7 +13,7 @@ import {
   listIncludedComments,
 } from "@hercule/client-core/changes";
 import { openSidePaneTab, readErrorMessage } from "@hercule/client-core";
-import type { Input, ReviewComment } from "@hercule/contract";
+import { MAX_REVIEW_COMMENTS_PER_INPUT, type ReviewComment } from "@hercule/contract";
 import { ChatIcon } from "../../icons/chat";
 import { CloseIcon } from "../../icons/close";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
@@ -51,6 +52,7 @@ export function ReviewChips({
 }): JSX.Element | null {
   const included = listIncludedComments(useReviewComments(sessionId));
   const actions = useReviewCommentActions(sessionId);
+  const over = countCommentsOverLimit(included);
   if (included.length === 0) return null;
   return (
     <div className="review-chips" role="group" aria-label="Review comments in the next message">
@@ -103,6 +105,12 @@ export function ReviewChips({
           </span>
         );
       })}
+      {over === 0 ? null : (
+        <span className="review-chips-error" role="status">
+          A message carries at most {MAX_REVIEW_COMMENTS_PER_INPUT} review comments. Take{" "}
+          {countComments(over)} off to send it.
+        </span>
+      )}
       {actions.error === null ? null : (
         <span className="review-chips-error" role="alert">
           {readErrorMessage(actions.error)}
@@ -113,21 +121,19 @@ export function ReviewChips({
 }
 
 /**
- * Renders the comments a queued input carries (`Input.context`) as quiet
- * chips under its row, or nothing when it carries none. A comment the
- * thread's list no longer holds is left out.
+ * Renders the comments `ids`, those a queued input carries
+ * (`listCarriedCommentIds`), as quiet chips under its row. A comment the
+ * thread's list no longer holds is left out. Its caller draws it only for an
+ * input that carries comments, so a row without any reads nothing.
  */
 export function QueuedReviewChips({
   sessionId,
-  input,
+  ids,
 }: {
   readonly sessionId: string;
-  readonly input: Input;
+  readonly ids: readonly string[];
 }): JSX.Element | null {
   const comments = useReviewComments(sessionId);
-  const ids = (input.context ?? []).flatMap((reference) =>
-    reference.kind === "reviewComment" ? [reference.commentId] : [],
-  );
   const carried = ids.flatMap((id) => comments.filter((comment) => comment.id === id));
   if (carried.length === 0) return null;
   return (

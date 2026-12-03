@@ -6,7 +6,12 @@
  * comment sits on a diff is review-placement.ts's, which only the Changes
  * surface needs, so the composer's chips do not carry it.
  */
-import type { ReviewComment, ReviewCommentContextReference } from "@hercule/contract";
+import {
+  MAX_REVIEW_COMMENTS_PER_INPUT,
+  type Input,
+  type ReviewComment,
+  type ReviewCommentContextReference,
+} from "@hercule/contract";
 
 /**
  * Returns the comments of `comments` that the Changes surface of the
@@ -85,14 +90,28 @@ export const orderSteppedComments = (
 };
 
 /**
+ * Checks whether `held` is newer than `answer`, an answer about the same
+ * comment that arrived late: changed after it, or sent, which no update
+ * undoes. A live read that saw a comment sent then wins over the answer to
+ * an update made before the send.
+ */
+const isNewerThan = (held: ReviewComment, answer: ReviewComment): boolean =>
+  (held.state === "sent" && answer.state !== "sent") ||
+  Date.parse(held.updatedAt) > Date.parse(answer.updatedAt);
+
+/**
  * Returns `comments`, a session's comments as the app reads them, with
  * `comment` as an answer of the controller just gave it: in its place, or
  * last when it is new. A dismissed comment leaves the list, which holds none.
+ * An answer older than the comment the list holds changes nothing
+ * (`isNewerThan`).
  */
 export const putReviewComment = (
   comments: readonly ReviewComment[],
   comment: ReviewComment,
 ): readonly ReviewComment[] => {
+  const held = comments.find((each) => each.id === comment.id);
+  if (held !== undefined && isNewerThan(held, comment)) return comments;
   const others = comments.filter((each) => each.id !== comment.id);
   if (comment.state === "dismissed") return others;
   return others.length === comments.length
@@ -133,3 +152,20 @@ export const listUnlistedComments = (
   const listed = new Set(paths);
   return comments.filter((comment) => !listed.has(comment.anchor.path));
 };
+
+/**
+ * Returns the ids of the Review Comments `input` carries, in order; none for
+ * an input that carries none.
+ */
+export const listCarriedCommentIds = (input: Pick<Input, "context">): readonly string[] =>
+  (input.context ?? []).flatMap((reference) =>
+    reference.kind === "reviewComment" ? [reference.commentId] : [],
+  );
+
+/**
+ * Returns how many of `included` a message cannot carry: those past
+ * `MAX_REVIEW_COMMENTS_PER_INPUT`, the most one `session.input` takes. None
+ * while it can carry them all.
+ */
+export const countCommentsOverLimit = (included: readonly unknown[]): number =>
+  Math.max(0, included.length - MAX_REVIEW_COMMENTS_PER_INPUT);

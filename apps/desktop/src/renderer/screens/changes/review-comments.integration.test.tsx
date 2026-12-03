@@ -3,19 +3,24 @@
  * controller (spec 17 §Change views, Review Comments): each comment under the
  * lines its excerpt matches, an outdated one in the file's strip, the form the
  * gutter opens and what it saves, Esc in the form, a finding's actions, the
- * keys n, p and a, and a tab pinned to another workspace than the thread's.
+ * keys n, p and a, a tab pinned to another workspace than the thread's, a
+ * form and a write that outlive a move to another thread, a late answer, a
+ * binary file's comments and a file whose type changed.
  *
  * jsdom draws no shadow root the diff library could fill, so the adapter
  * (`DiffView`) is replaced by a stand-in that draws the notes it is given, in
  * order, and a button that stands for the gutter's "+" on line 2. The
  * packaged app's end-to-end test drives the real library.
  */
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { FileDiff, ReviewComment, WorkspaceChanges } from "@hercule/contract";
 import {
+  buildCreatedCommentId,
+  buildReviewCommentHandlers,
+  holdAnswer,
   SIDEBAR_FIXTURE,
   THREAD_FIXTURES,
   stubElementSize,
@@ -23,6 +28,7 @@ import {
   type Handler,
   type ThreadRecords,
 } from "../../app/testing";
+import { reviewCommentsQuery, sessionQuery } from "../../app/queries";
 import { renderThreadPart } from "../thread/testing";
 import { ChangesSurface } from "./changes-surface";
 import type { DiffCommenting, DiffNote } from "./diff-view";
@@ -173,44 +179,95 @@ const OUTDATED = buildComment("01a23c00-0000-7000-8000-0000000000f2", {
 /** Returns the path of the thread's Review Comments. */
 const COMMENTS_PATH = `/api/v1/sessions/${THREAD.session.id}/review-comments`;
 
+/** Another thread of the same workspace, which a tab of the work's side pane can move to. */
+const SIBLING = { ...THREAD.session, id: "01a06d02-7400-7000-8000-0000000000aa", title: "Sibling" };
+/** A thread of the other workspace, where the tab's thread cannot comment. */
+const ELSEWHERE = THREAD_FIXTURES.queued.session;
+
 /**
  * Renders the Changes surface of the workspace `workspaceId` beside the
- * thread, which holds `comments`, and waits until the file's diff is drawn.
+ * thread, whose controller holds `comments` (`buildReviewCommentHandlers`),
+ * and waits until the file's diff is drawn. "Open <title>" buttons move the
+ * surface to another thread, as a sibling thread opened beside the work's
+ * pane does: the surface stays mounted. `changes` and `diffs` stand in for
+ * the checkout's when given.
  */
 const renderSurface = async ({
   comments,
   workspaceId,
   handlers,
+  createdState,
+  changes,
+  diffs,
 }: {
   readonly comments: readonly ReviewComment[];
   readonly workspaceId?: string;
   readonly handlers?: Readonly<Record<string, Handler>>;
+  readonly createdState?: ReviewComment["state"];
+  readonly changes?: WorkspaceChanges;
+  readonly diffs?: readonly FileDiff[];
 }) => {
   // The virtual list draws what fits in its scroller's height.
   stubElementSize(800, 2000);
   const shown = workspaceId ?? WORKSPACE.id;
   const checkoutId = SIDEBAR_FIXTURE.workspaces.find((each) => each.id === shown)!.checkouts[0]!
     .checkoutId;
+  const held = [...comments];
   const rendered = await renderThreadPart(
-    ({ sessionId }) => (
-      <Suspense fallback={null}>
-        <ChangesSurface workspaceId={shown} checkoutId={checkoutId} sessionId={sessionId} />
-      </Suspense>
-    ),
+    function MovableSurface({ sessionId }) {
+      const [shownSession, setShownSession] = useState(sessionId);
+      return (
+        <>
+          {[THREAD.session, SIBLING, ELSEWHERE].map((each) => (
+            <button
+              key={each.id}
+              type="button"
+              onClick={() => {
+                setShownSession(each.id);
+              }}
+            >
+              Open {each.title}
+            </button>
+          ))}
+          <Suspense fallback={null}>
+            <ChangesSurface workspaceId={shown} checkoutId={checkoutId} sessionId={shownSession} />
+          </Suspense>
+        </>
+      );
+    },
     {
-      thread: { ...THREAD, reviewComments: comments },
+      thread: THREAD,
       handlers: {
-        [`GET /api/v1/workspaces/${shown}/changes`]: { body: { ...CHANGES, checkoutId } },
-        [`GET /api/v1/workspaces/${shown}/file-diff`]: { body: DIFF },
+        [`GET /api/v1/workspaces/${shown}/changes`]: {
+          body: { ...(changes ?? CHANGES), checkoutId },
+        },
+        [`GET /api/v1/workspaces/${shown}/file-diff`]: (call) => ({
+          body: (diffs ?? [DIFF]).find(
+            (each) => each.path === new URLSearchParams(call.search).get("path"),
+          ),
+        }),
+        ...buildReviewCommentHandlers(THREAD.session.id, held, createdState),
+        [`GET /api/v1/sessions/${SIBLING.id}`]: { body: SIBLING },
+        [`GET /api/v1/sessions/${SIBLING.id}/review-comments`]: { body: { items: [] } },
+        [`GET /api/v1/sessions/${ELSEWHERE.id}`]: { body: ELSEWHERE },
+        [`GET /api/v1/sessions/${ELSEWHERE.id}/review-comments`]: { body: { items: [] } },
         ...handlers,
       },
     },
   );
+  // The other threads' sessions are read before a test moves to them, as a thread's loader does.
+  await act(async () => {
+    await Promise.all(
+      [SIBLING.id, ELSEWHERE.id].map((id) =>
+        rendered.queryClient.fetchQuery(sessionQuery(rendered.client, id)),
+      ),
+    );
+  });
   await screen.findByRole("region", { name: "Changes" });
   await waitFor(() => {
-    expect(document.querySelector(".stub-diff")).not.toBeNull();
+    expect(document.querySelector(".stub-diff, .changes-file-note")).not.toBeNull();
   });
-  return rendered;
+  return { ...rendered, held };
 };
 
 /** Returns the bodies of the requests sent to `method` `path`, oldest first. */
@@ -236,15 +293,7 @@ describe("the Changes surface's Review Comments", () => {
 
   it("writes a comment on the lines the gutter's + picks, which goes with the next message", async () => {
     const user = userEvent.setup();
-    const created = buildComment("01a23c00-0000-7000-8000-0000000000f3", {
-      line: 2,
-      excerpt: "const fee = 2;",
-      body: "Why two?",
-    });
-    const { calls } = await renderSurface({
-      comments: [],
-      handlers: { [`POST ${COMMENTS_PATH}`]: { body: created } },
-    });
+    const { calls } = await renderSurface({ comments: [] });
 
     await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
     const field = screen.getByRole("textbox", { name: "Comment" });
@@ -278,25 +327,15 @@ describe("the Changes surface's Review Comments", () => {
 
   it("includes the comment when the controller answers with an open one, as an active twin is", async () => {
     const user = userEvent.setup();
-    const twin = buildComment("01a23c00-0000-7000-8000-0000000000f4", {
-      line: 2,
-      excerpt: "const fee = 2;",
-      state: "open",
-    });
-    const { calls } = await renderSurface({
-      comments: [],
-      handlers: {
-        [`POST ${COMMENTS_PATH}`]: { body: twin },
-        [`PATCH /api/v1/review-comments/${twin.id}`]: { body: { ...twin, state: "included" } },
-      },
-    });
+    const twinId = buildCreatedCommentId(1);
+    const { calls } = await renderSurface({ comments: [], createdState: "open" });
 
     await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
     await user.type(screen.getByRole("textbox", { name: "Comment" }), "Again");
     await user.click(screen.getByRole("button", { name: "Add to message" }));
 
     await waitFor(() => {
-      expect(readBodies(calls, "PATCH", `/api/v1/review-comments/${twin.id}`)).toEqual([
+      expect(readBodies(calls, "PATCH", `/api/v1/review-comments/${twinId}`)).toEqual([
         { state: "included" },
       ]);
     });
@@ -331,14 +370,7 @@ describe("the Changes surface's Review Comments", () => {
 
   it("adds a finding to the message, and dismisses another", async () => {
     const user = userEvent.setup();
-    const { calls } = await renderSurface({
-      comments: [FINDING],
-      handlers: {
-        [`PATCH /api/v1/review-comments/${FINDING.id}`]: (call) => ({
-          body: { ...FINDING, ...(call.body as object) },
-        }),
-      },
-    });
+    const { calls } = await renderSurface({ comments: [FINDING] });
 
     await user.click(screen.getByRole("button", { name: "Add to message" }));
     await screen.findByRole("button", { name: "In next message" });
@@ -361,14 +393,7 @@ describe("the Changes surface's Review Comments", () => {
 
   it("steps through the comments with n and p, and adds the focused one with a", async () => {
     const user = userEvent.setup();
-    const { calls } = await renderSurface({
-      comments: [FINDING, OUTDATED],
-      handlers: {
-        [`PATCH /api/v1/review-comments/${FINDING.id}`]: {
-          body: { ...FINDING, state: "included" },
-        },
-      },
-    });
+    const { calls } = await renderSurface({ comments: [FINDING, OUTDATED] });
     const focusedComment = (): string | undefined =>
       document.activeElement?.closest<HTMLElement>("[data-comment-id]")?.dataset.commentId;
 
@@ -419,5 +444,178 @@ describe("the Changes surface's Review Comments", () => {
 
     expect(screen.getByText("Open a thread in this workspace to comment.")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Comment on line 2" })).toBeNull();
+  });
+
+  it("cancels the form on Esc pressed on its Cancel button too", async () => {
+    const user = userEvent.setup();
+    await renderSurface({ comments: [] });
+    const heard: KeyboardEvent[] = [];
+    const listen = (event: KeyboardEvent): void => {
+      heard.push(event);
+    };
+    document.addEventListener("keydown", listen);
+    try {
+      await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
+      act(() => {
+        screen.getByRole("button", { name: "Cancel" }).focus();
+      });
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
+      expect(heard).toEqual([]);
+    } finally {
+      document.removeEventListener("keydown", listen);
+    }
+  });
+
+  it("closes a form when the pane moves to another thread or to one that cannot comment here", async () => {
+    const user = userEvent.setup();
+    await renderSurface({ comments: [] });
+
+    await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
+    await user.type(screen.getByRole("textbox", { name: "Comment" }), "Only for the Bun pin");
+    await user.click(screen.getByRole("button", { name: "Open Sibling" }));
+    expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
+    // Back on the first thread, the form does not come back with another thread's words.
+    await user.click(screen.getByRole("button", { name: `Open ${THREAD.session.title}` }));
+    expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
+    await user.click(screen.getByRole("button", { name: `Open ${ELSEWHERE.title}` }));
+    await screen.findByText("Open a thread in this workspace to comment.");
+    expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Comment on line 2" })).toBeNull();
+  });
+
+  it("keeps a comment saved while the pane moved on with its own thread", async () => {
+    const user = userEvent.setup();
+    const held = holdAnswer();
+    const { queryClient, client } = await renderSurface({
+      comments: [],
+      handlers: { [`POST ${COMMENTS_PATH}`]: held.handler },
+    });
+
+    await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
+    await user.type(screen.getByRole("textbox", { name: "Comment" }), "Why two?");
+    await user.click(screen.getByRole("button", { name: "Add to message" }));
+    await user.click(screen.getByRole("button", { name: "Open Sibling" }));
+    const saved = buildComment(buildCreatedCommentId(1), {
+      line: 2,
+      excerpt: "const fee = 2;",
+      body: "Why two?",
+    });
+    held.answer({ body: saved });
+
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryData(reviewCommentsQuery(client, THREAD.session.id).queryKey),
+      ).toContainEqual(saved);
+    });
+    expect(queryClient.getQueryData(reviewCommentsQuery(client, SIBLING.id).queryKey)).toEqual([]);
+  });
+
+  it("keeps a comment the controller sent when an earlier update answers late", async () => {
+    const user = userEvent.setup();
+    const held = holdAnswer();
+    // The list answers what the controller holds, until the test holds its reads, as a read
+    // still on its way does.
+    let list: readonly ReviewComment[] = [FINDING];
+    let readsHeld = false;
+    const { queryClient, client } = await renderSurface({
+      comments: [FINDING],
+      handlers: {
+        [`PATCH /api/v1/review-comments/${FINDING.id}`]: held.handler,
+        [`GET ${COMMENTS_PATH}`]: () =>
+          readsHeld ? new Promise<never>(() => undefined) : { body: { items: list } },
+      },
+    });
+    const readState = () =>
+      queryClient
+        .getQueryData(reviewCommentsQuery(client, THREAD.session.id).queryKey)
+        ?.find((each) => each.id === FINDING.id)?.state;
+
+    await user.click(screen.getByRole("button", { name: "Add to message" }));
+    // Meanwhile a message carried it, and the live read saw it sent.
+    list = [
+      {
+        ...FINDING,
+        state: "sent",
+        sentInputId: "01a06d02-7700-7000-8000-0000000000b1",
+        sentBy: "user",
+        updatedAt: "2026-09-10T09:30:00.000Z",
+      },
+    ];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: reviewCommentsQuery(client, THREAD.session.id).queryKey,
+      });
+    });
+    await screen.findByText("Sent");
+    readsHeld = true;
+    held.answer({
+      body: { ...FINDING, state: "included", updatedAt: "2026-09-10T09:25:00.000Z" },
+    });
+
+    // The answer is older than what the list holds, so it changes nothing, before any read.
+    await waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+    });
+    expect(readState()).toBe("sent");
+    expect(screen.getByText("Sent")).not.toBeNull();
+  });
+
+  it("lists the comments of a file the list calls binary, which is never read, in its strip", async () => {
+    const logo = { ...CHANGES.files[0]!, path: "public/logo.png", binary: true, revision: "r2" };
+    const onLogo = buildComment("01a23c00-0000-7000-8000-0000000000f5", {
+      line: 1,
+      excerpt: "PNG",
+      body: "Use the SVG.",
+    });
+    const { calls } = await renderSurface({
+      comments: [{ ...onLogo, anchor: { ...onLogo.anchor, path: logo.path } }],
+      changes: { ...CHANGES, files: [logo] },
+    });
+
+    const strip = await screen.findByRole("group", { name: "Outdated comments" });
+    expect(strip.textContent).toContain("1 comment cannot be shown on this diff.");
+    expect(within(strip).getByText("Use the SVG.")).not.toBeNull();
+    expect(calls.filter((call) => call.path.endsWith("/file-diff"))).toEqual([]);
+  });
+
+  it("places comments on the section a file whose type changed draws, and the rest in its strip", async () => {
+    const twoSections = [
+      `diff --git a/${PATH} b/${PATH}`,
+      "deleted file mode 100644",
+      `--- a/${PATH}`,
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-target.txt",
+      `diff --git a/${PATH} b/${PATH}`,
+      "new file mode 120000",
+      "--- /dev/null",
+      `+++ b/${PATH}`,
+      "@@ -0,0 +1 @@",
+      "+target.txt",
+      "",
+    ].join("\n");
+    const onOld = buildComment("01a23c00-0000-7000-8000-0000000000f6", {
+      line: 1,
+      excerpt: "target.txt",
+      body: "On the regular file.",
+    });
+    const onNew = buildComment("01a23c00-0000-7000-8000-0000000000f7", {
+      line: 1,
+      excerpt: "target.txt",
+      body: "On the link.",
+    });
+    await renderSurface({
+      comments: [{ ...onOld, anchor: { ...onOld.anchor, side: "old" } }, onNew],
+      diffs: [{ ...DIFF, patch: twoSections }],
+    });
+
+    const placed = document.querySelector<HTMLElement>('[data-note="old:1"]')!;
+    expect(within(placed).getByText("On the regular file.")).not.toBeNull();
+    const strip = screen.getByRole("group", { name: "Outdated comments" });
+    expect(within(strip).getByText("On the link.")).not.toBeNull();
   });
 });

@@ -32,6 +32,7 @@ import {
   FIXTURE_ACCOUNT,
   FIXTURE_MODEL_PROFILE,
   FIXTURE_SUBAGENT,
+  buildReviewCommentHandlers,
   holdAnswer,
   readFieldPlaceholder,
   readFieldText,
@@ -1644,10 +1645,7 @@ describe("the Review Comments in the composer", () => {
   it("deletes the user's own comment taken off, and gives a finding back to the margin", async () => {
     const user = userEvent.setup();
     const { calls } = await renderComposer(WITH_COMMENTS, {
-      handlers: {
-        [`DELETE /api/v1/review-comments/${OWN.id}`]: { body: {} },
-        [`PATCH /api/v1/review-comments/${FOUND.id}`]: { body: { ...FOUND, state: "open" } },
-      },
+      handlers: buildReviewCommentHandlers(IDLE.session.id, [OWN, FOUND]),
     });
 
     await user.click(await screen.findByRole("button", { name: "Take cart.ts:2 off the message" }));
@@ -1668,5 +1666,53 @@ describe("the Review Comments in the composer", () => {
         screen.queryByRole("group", { name: "Review comments in the next message" }),
       ).toBeNull();
     });
+  });
+
+  it("waits to send while a chip's write is on its way, then sends the chips as they are", async () => {
+    const user = userEvent.setup();
+    const held = holdAnswer();
+    const store = [OWN, FOUND];
+    const { calls } = await renderComposer(WITH_COMMENTS, {
+      handlers: {
+        ...buildReviewCommentHandlers(IDLE.session.id, store),
+        [`PATCH /api/v1/review-comments/${FOUND.id}`]: held.handler,
+      },
+    });
+    const send = screen.getByRole("button", { name: "Send" });
+
+    await user.click(await screen.findByRole("button", { name: "Take cart.ts:4 off the message" }));
+    await waitFor(() => {
+      expect(send.getAttribute("aria-disabled")).toBe("true");
+    });
+    await user.click(send);
+    expect(readSent(calls, WITH_COMMENTS)).toEqual([]);
+
+    const reopened = { ...FOUND, state: "open" as const, updatedAt: "2026-09-10T09:20:00.000Z" };
+    store[1] = reopened;
+    held.answer({ body: reopened });
+    await waitFor(() => {
+      expect(send.getAttribute("aria-disabled")).toBeNull();
+    });
+    await user.click(send);
+
+    await waitFor(() => {
+      expect(readSent(calls, WITH_COMMENTS)).toEqual([
+        { text: "", context: [{ kind: "reviewComment", commentId: OWN.id }] },
+      ]);
+    });
+  });
+
+  it("says a message carries at most 50 comments, and does not send more", async () => {
+    const many = Array.from({ length: 52 }, (_, index) =>
+      buildIncluded(`01a23c00-0000-7000-8000-${String(index + 1).padStart(12, "0")}`, 2),
+    );
+    await renderComposer({ ...IDLE, reviewComments: many });
+
+    expect(
+      await screen.findByText(
+        "A message carries at most 50 review comments. Take 2 comments off to send it.",
+      ),
+    ).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBe("true");
   });
 });

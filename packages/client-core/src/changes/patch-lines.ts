@@ -81,6 +81,21 @@ export const extractPatchLines = (
   return lines.join("\n");
 };
 
+/** A line that starts a file's section of a git patch. */
+const SECTION_HEADER = /^diff --git /gm;
+
+/**
+ * Returns the first file section of `patch`: the text before its second
+ * `diff --git` line, or the whole patch when it has one section or none. A
+ * file whose type changed, such as from a regular file to a symbolic link,
+ * has two sections, and the diff draws the first only, so a comment is
+ * placed, and a new one quotes its lines, on that section alone.
+ */
+export const readFirstSection = (patch: string): string => {
+  const headers = [...patch.matchAll(SECTION_HEADER)];
+  return headers.length < 2 ? patch : patch.slice(0, headers[1]!.index);
+};
+
 /** What stands for the part of a long excerpt that is cut out. */
 const CUT_MARK = "\n…\n";
 

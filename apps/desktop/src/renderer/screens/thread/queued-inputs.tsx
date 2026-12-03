@@ -10,6 +10,7 @@ import {
   splitQueuedInputs,
   type SenderReading,
 } from "@hercule/client-core";
+import { listCarriedCommentIds } from "@hercule/client-core/changes";
 import type { Input } from "@hercule/contract";
 import { queuedInputsQuery, sessionQuery } from "../../app/queries";
 import { buildHueStyle } from "../../faces";
@@ -104,6 +105,7 @@ function QueuedInputRow({
     onSuccess: readQueueAgain,
   });
   const running = steer.isPending || cancel.isPending;
+  const carriedIds = listCarriedCommentIds(input);
   const failure = steer.error ?? cancel.error;
   // A runner that refuses a Steer records its refusal as the input's reason
   // and also fails the call with the same words. The row shows them once,
@@ -156,7 +158,9 @@ function QueuedInputRow({
             Cancel
           </button>
         ) : null}
-        <QueuedReviewChips sessionId={sessionId} input={input} />
+        {carriedIds.length === 0 ? null : (
+          <QueuedReviewChips sessionId={sessionId} ids={carriedIds} />
+        )}
         {showsReason ? <span className="queued-note">{input.reason}</span> : null}
         {failureMessage === null ? null : (
           <span className="queued-note queued-error" role="alert">

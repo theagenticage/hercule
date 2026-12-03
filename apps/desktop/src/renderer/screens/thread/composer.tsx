@@ -32,7 +32,11 @@ import {
   type ThreadChoice,
   type ThreadPicks,
 } from "@hercule/client-core";
-import { buildReviewContext, listIncludedComments } from "@hercule/client-core/changes";
+import {
+  buildReviewContext,
+  countCommentsOverLimit,
+  listIncludedComments,
+} from "@hercule/client-core/changes";
 import type { SessionInputPayload } from "@hercule/contract";
 import {
   harnessesQuery,
@@ -66,7 +70,7 @@ import { ModelPick, OptionsPick } from "./composer-picks";
 import { PlusMenu } from "./plus-menu";
 import { QueuedInputs } from "./queued-inputs";
 import { ReviewChips } from "../review/review-chips";
-import { useReviewComments } from "../review/use-review-comments";
+import { reviewCommentMutationKey, useReviewComments } from "../review/use-review-comments";
 import { useHasSidePane } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
 
@@ -279,12 +283,18 @@ export function ThreadComposer({
     enabled: readOnly === null,
   });
   // The comments included in the next message go with it, so a message of comments alone sends.
+  // While a chip's or a card's write is on its way, Send waits, so the message never carries
+  // the comments as they were before it; and past the most one message carries, it waits too,
+  // as the chips' row says.
   const included = listIncludedComments(useReviewComments(sessionId));
+  const writingComments = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId) }) > 0;
   const hasSidePane = useHasSidePane();
   const canSend =
     readOnly === null &&
     !sending &&
     !images.sendBlocked &&
+    !writingComments &&
+    countCommentsOverLimit(included) === 0 &&
     (holdsMessageContent(pending.message) || included.length > 0);
 
   const recordThreadChoice = (choice: ThreadChoice): void => {

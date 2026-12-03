@@ -14,6 +14,7 @@ import {
   SIDEBAR_FIXTURE,
   THREAD_FIXTURES,
 } from "../../app/testing";
+import { reviewCommentsQuery } from "../../app/queries";
 import { QueuedInputs } from "./queued-inputs";
 import { renderThreadPart } from "./testing";
 
@@ -363,5 +364,17 @@ describe("a queued input's Review Comments", () => {
     });
     expect(chips.textContent).toBe("retry.ts:12–14");
     expect(within(readRow(OLDER)).queryByRole("group")).toBeNull();
+  });
+
+  it("reads no comments for a row that carries none", async () => {
+    const { queryClient, client } = await renderQueue();
+
+    expect(readRows()).toEqual([OLDER.text, NEWER.text]);
+    expect(
+      queryClient
+        .getQueryCache()
+        .find({ queryKey: reviewCommentsQuery(client, FIXTURE_THREAD_IDS.flaky).queryKey })
+        ?.getObserversCount() ?? 0,
+    ).toBe(0);
   });
 });

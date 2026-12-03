@@ -228,10 +228,22 @@ export interface DiffNote {
 
 /** How the user comments on a diff: the gutter's "+" and the lines it picks. */
 export interface DiffCommenting {
+  /**
+   * Whom the lines are picked for, such as the thread the comment would be
+   * for. A pick made for another, or on another patch, is dropped.
+   */
+  readonly owner: string;
   /** The lines of the comment being written, kept picked while its form is open; undefined with none. */
   readonly draft: DiffLines | undefined;
   /** Called with the lines to write a comment on. */
   readonly onComment: (lines: DiffLines) => void;
+}
+
+/** Lines the user picked: for whom, on which patch, and the library's range. */
+interface Pick {
+  readonly owner: string;
+  readonly patch: string;
+  readonly range: SelectedLineRange;
 }
 
 /** The library's name of each side of a diff. */
@@ -243,7 +255,7 @@ const LIBRARY_SIDES = { old: "deletions", new: "additions" } as const;
  * the stacked layout from a removed line to an added one, is read as its
  * last line alone, so a comment never quotes lines of two files.
  */
-const readPickedLines = (range: SelectedLineRange): DiffLines => {
+export const readPickedLines = (range: SelectedLineRange): DiffLines => {
   const side = (range.endSide ?? range.side) === "deletions" ? "old" : "new";
   const startSide = range.side ?? range.endSide;
   if (startSide !== (range.endSide ?? range.side)) {
@@ -255,6 +267,16 @@ const readPickedLines = (range: SelectedLineRange): DiffLines => {
     endLine: Math.max(range.start, range.end),
   };
 };
+
+/**
+ * Checks whether a drag that ended on `range` opens a comment's form at
+ * once: one over two or more rows, which may be two lines of one number on
+ * either side, such as a removed line and the line that replaced it in the
+ * stacked layout. A press on one line only picks it.
+ */
+export const opensFormOnDragEnd = (range: SelectedLineRange | null): boolean =>
+  range !== null &&
+  (range.start !== range.end || (range.side ?? range.endSide) !== (range.endSide ?? range.side));
 
 /** Returns `lines` as the library's pick, so they show picked. */
 const toLibraryRange = (lines: DiffLines): SelectedLineRange => ({
@@ -295,24 +317,30 @@ export function DiffView({
   readonly notes: readonly DiffNote[];
   readonly commenting: DiffCommenting | undefined;
 }): ReactNode {
-  // The lines the user picked, drawn picked until a comment's form opens on them. The library
-  // reports a pick in the task before the click on "+" that made it, so the click reads the
-  // ref rather than a render.
-  const [picked, setPicked] = useState<SelectedLineRange | null>(null);
-  const pickedRef = useRef<SelectedLineRange | null>(null);
+  // The lines the user picked, drawn picked until a comment's form opens on them, kept with
+  // whom and which patch they were picked on: a pick made for another thread, or before the
+  // patch changed, is dropped. The library reports a pick in the task before the click on
+  // "+" that made it, so the click reads the ref rather than a render.
+  const [pick, setPick] = useState<Pick | null>(null);
+  const pickRef = useRef<Pick | null>(null);
+  const owner = commenting?.owner;
+  const isCurrent = (held: Pick | null): held is Pick =>
+    held !== null && held.owner === owner && held.patch === patch;
+  const picked = isCurrent(pick) ? pick.range : null;
   const comment = (lines: DiffLines): void => {
-    pickedRef.current = null;
-    setPicked(null);
+    pickRef.current = null;
+    setPick(null);
     commenting?.onComment(lines);
   };
   // The library compares its options key by key, and draws the whole diff again when one
   // differs, so the handlers it is given keep their identity from one render to the next.
   const onLineSelected = useStableCallback((range: SelectedLineRange | null) => {
-    pickedRef.current = range;
-    setPicked(range);
+    const next = range === null || owner === undefined ? null : { owner, patch, range };
+    pickRef.current = next;
+    setPick(next);
   });
   const onLineSelectionEnd = useStableCallback((range: SelectedLineRange | null) => {
-    if (range !== null && range.start !== range.end) comment(readPickedLines(range));
+    if (range !== null && opensFormOnDragEnd(range)) comment(readPickedLines(range));
   });
   const file = parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0];
   if (file === undefined || file.hunks.length === 0) return emptyNotice;
@@ -340,10 +368,10 @@ export function DiffView({
                 aria-label="Comment on this line"
                 title="Comment on this line"
                 onClick={() => {
-                  const range = pickedRef.current;
+                  const held = pickRef.current;
                   const hovered = getHoveredLine();
-                  if (range !== null) {
-                    comment(readPickedLines(range));
+                  if (isCurrent(held)) {
+                    comment(readPickedLines(held.range));
                   } else if (hovered !== undefined) {
                     comment({
                       side: hovered.side === "deletions" ? "old" : "new",

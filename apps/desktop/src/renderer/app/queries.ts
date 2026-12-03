@@ -1596,18 +1596,23 @@ export const runningTurnQuery = (client: HerculeClient, sessionId: string) =>
 export const reviewCommentsQuery = (client: HerculeClient, sessionId: string) =>
   queryOptions({
     queryKey: queryKeys.reviewComments(sessionId),
-    queryFn: async (): Promise<readonly ReviewComment[]> => {
+    queryFn: async ({ signal }): Promise<readonly ReviewComment[]> => {
       const comments: ReviewComment[] = [];
       let cursor: string | undefined;
       for (;;) {
-        const page = await client.reviewComment.query({
-          params: { id: sessionId },
-          query: {
-            state: ["open", "included", "sent"],
-            limit: MAX_PAGE_LIMIT,
-            ...(cursor === undefined ? {} : { cursor }),
+        // A cancelled read stops between pages too, and sends no more of them.
+        signal.throwIfAborted();
+        const page = await client.reviewComment.query(
+          {
+            params: { id: sessionId },
+            query: {
+              state: ["open", "included", "sent"],
+              limit: MAX_PAGE_LIMIT,
+              ...(cursor === undefined ? {} : { cursor }),
+            },
           },
-        });
+          { signal },
+        );
         comments.push(...page.items);
         if (page.nextCursor === undefined) return comments;
         cursor = page.nextCursor;

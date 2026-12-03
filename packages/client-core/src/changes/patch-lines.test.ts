@@ -5,7 +5,7 @@
  */
 import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH } from "@hercule/contract";
 import { describe, expect, it } from "vitest";
-import { cutExcerpt, extractPatchLines } from "./patch-lines";
+import { cutExcerpt, extractPatchLines, readFirstSection } from "./patch-lines";
 
 const PATCH = [
   "diff --git a/src/cart.ts b/src/cart.ts",
@@ -111,5 +111,31 @@ describe("cutExcerpt", () => {
     expect(cut).not.toMatch(
       /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
     );
+  });
+});
+
+describe("readFirstSection", () => {
+  it("keeps the first section of a file whose type changed, which is the one the diff draws", () => {
+    const first = [
+      "diff --git a/link b/link",
+      "deleted file mode 100644",
+      "--- a/link",
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-target.txt",
+      "",
+    ].join("\n");
+    const second = [
+      "diff --git a/link b/link",
+      "new file mode 120000",
+      "--- /dev/null",
+      "+++ b/link",
+      "@@ -0,0 +1 @@",
+      "+target.txt",
+      "",
+    ].join("\n");
+    expect(readFirstSection(`${first}${second}`)).toBe(first);
+    expect(readFirstSection(first)).toBe(first);
+    expect(readFirstSection(PATCH)).toBe(PATCH);
   });
 });

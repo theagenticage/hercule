@@ -15,6 +15,8 @@ import {
   groupCommentsByPath,
   listCheckoutComments,
   listIncludedComments,
+  countCommentsOverLimit,
+  listCarriedCommentIds,
   listUnlistedComments,
   orderSteppedComments,
   putReviewComment,
@@ -64,12 +66,12 @@ describe("placeReviewComment", () => {
 
   it("picks the match nearest the hint when the lines repeat", () => {
     const excerpt = "}\n\nreturn;";
-    expect(placeReviewComment(PATCH, "new", excerpt, 13)).toEqual({
+    expect(placeReviewComment(PATCH, "new", excerpt, { line: 13, span: 3 })).toEqual({
       kind: "placed",
       startLine: 13,
       endLine: 15,
     });
-    expect(placeReviewComment(PATCH, "new", excerpt, 40)).toEqual({
+    expect(placeReviewComment(PATCH, "new", excerpt, { line: 40, span: 3 })).toEqual({
       kind: "placed",
       startLine: 42,
       endLine: 44,
@@ -107,11 +109,50 @@ describe("placeReviewComment", () => {
       .map((line) => line.slice(1))
       .join("\n");
     expect(quoted.length).toBeGreaterThan(MAX_REVIEW_COMMENT_EXCERPT_LENGTH);
-    expect(placeReviewComment(patch, "new", cutExcerpt(quoted), 11)).toEqual({
+    expect(placeReviewComment(patch, "new", cutExcerpt(quoted), { line: 11, span: 180 })).toEqual({
       kind: "placed",
       startLine: 11,
       endLine: 190,
     });
+    // With no hint, a cut excerpt cannot tell how many lines it was cut from.
+    expect(placeReviewComment(patch, "new", cutExcerpt(quoted))).toEqual({ kind: "outdated" });
+  });
+
+  it("puts an unchanged cut excerpt of repeated lines back on all the lines it was cut from", () => {
+    const repeated = Array.from({ length: 300 }, () => `+${"y".repeat(60)}`);
+    const patch = ["@@ -0,0 +1,300 @@", ...repeated].join("\n");
+    const quoted = repeated
+      .slice(89, 169)
+      .map((line) => line.slice(1))
+      .join("\n");
+    expect(quoted.length).toBeGreaterThan(MAX_REVIEW_COMMENT_EXCERPT_LENGTH);
+    expect(placeReviewComment(patch, "new", cutExcerpt(quoted), { line: 90, span: 80 })).toEqual({
+      kind: "placed",
+      startLine: 90,
+      endLine: 169,
+    });
+  });
+
+  it("places comments on a large patch of repeated lines in milliseconds", () => {
+    // About 138 KB: 3,000 equal lines of 45 characters.
+    const repeated = Array.from({ length: 3000 }, () => `+${"z".repeat(45)}`);
+    const patch = ["@@ -0,0 +1,3000 @@", ...repeated].join("\n");
+    const lines = (from: number, to: number): string =>
+      repeated
+        .slice(from - 1, to)
+        .map((line) => line.slice(1))
+        .join("\n");
+    const comments = [
+      comment("cut", { excerpt: cutExcerpt(lines(90, 300)), startLine: 90, endLine: 300 }),
+      comment("whole", { excerpt: lines(1500, 1510), startLine: 1500, endLine: 1510 }),
+    ];
+    const started = performance.now();
+    const placed = placeFileComments(comments, patch);
+    expect(performance.now() - started).toBeLessThan(250);
+    expect(placed.placed.map(({ startLine, endLine }) => [startLine, endLine])).toEqual([
+      [90, 300],
+      [1500, 1510],
+    ]);
   });
 });
 
@@ -236,6 +277,31 @@ describe("putReviewComment", () => {
     const third = comment("third");
     expect(putReviewComment([first, second], third)).toEqual([first, second, third]);
     expect(putReviewComment([first, second], { ...first, state: "dismissed" })).toEqual([second]);
+  });
+});
+
+describe("putReviewComment with a late answer", () => {
+  it("keeps a comment the list saw sent, and one changed after the answer", () => {
+    const sent = comment("a", { state: "sent", updatedAt: "2026-12-03T10:05:00.000Z" });
+    const lateInclude = comment("a", { state: "included", updatedAt: "2026-12-03T10:04:00.000Z" });
+    expect(putReviewComment([sent], lateInclude)).toEqual([sent]);
+    const edited = { ...comment("b", { updatedAt: "2026-12-03T10:06:00.000Z" }), body: "New." };
+    const older = comment("b", { updatedAt: "2026-12-03T10:01:00.000Z" });
+    expect(putReviewComment([edited], older)).toEqual([edited]);
+  });
+});
+
+describe("listCarriedCommentIds and countCommentsOverLimit", () => {
+  it("lists the comments an input carries, and none for one that carries none", () => {
+    expect(
+      listCarriedCommentIds({ context: [{ kind: "reviewComment", commentId: "c1" }] }),
+    ).toEqual(["c1"]);
+    expect(listCarriedCommentIds({})).toEqual([]);
+  });
+
+  it("counts the comments past the most a message carries", () => {
+    expect(countCommentsOverLimit(Array.from({ length: 50 }))).toBe(0);
+    expect(countCommentsOverLimit(Array.from({ length: 53 }))).toBe(3);
   });
 });
 

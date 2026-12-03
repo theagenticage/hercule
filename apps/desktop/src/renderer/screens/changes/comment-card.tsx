@@ -32,12 +32,11 @@ const isSaveKey = (event: KeyboardEvent): boolean =>
  * so the floating Thread Card and the maximized side pane keep theirs. A
  * form is the first thing Esc closes (spec 17 §Change views, Keys).
  */
-const cancelOnEscape = (event: KeyboardEvent, onCancel: () => void): boolean => {
-  if (event.key !== "Escape") return false;
+const cancelOnEscape = (event: KeyboardEvent, onCancel: () => void): void => {
+  if (event.key !== "Escape") return;
   event.preventDefault();
   event.stopPropagation();
   onCancel();
-  return true;
 };
 
 /** Renders who wrote a session's finding: the session's chip, in its hue. */
@@ -97,7 +96,15 @@ export function CommentForm({
     );
   };
   return (
-    <div className="changes-comment changes-comment--form" role="group" aria-label={place}>
+    <div
+      className="changes-comment changes-comment--form"
+      role="group"
+      aria-label={place}
+      // On the form, not the field, so Esc on Cancel or Add to message closes it too.
+      onKeyDown={(event) => {
+        cancelOnEscape(event, onCancel);
+      }}
+    >
       <p className="changes-comment-head changes-form-place">
         Comment on <span className="review-place">{place}</span>
       </p>
@@ -112,7 +119,6 @@ export function CommentForm({
           setBody(event.target.value);
         }}
         onKeyDown={(event) => {
-          if (cancelOnEscape(event, onCancel)) return;
           if (!isSaveKey(event)) return;
           event.preventDefault();
           save();

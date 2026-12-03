@@ -11,6 +11,7 @@ import {
   describeCommentPlace,
   extractPatchLines,
   placeFileComments,
+  readFirstSection,
   startsFolded,
   waitsOnUser,
 } from "@hercule/client-core/changes";
@@ -32,6 +33,20 @@ declare module "react" {
     /** About how many rows a file's diff takes, as `estimateDiffRows` works it out. */
     "--diff-rows"?: number;
   }
+}
+
+/**
+ * The comment being written in a file: a number no other form of the file
+ * has, the thread it is for, the section of the diff it was opened on, the
+ * lines, and what they quote there (undefined when not all of them are in
+ * the section's hunks).
+ */
+interface Draft {
+  readonly id: number;
+  readonly sessionId: string;
+  readonly section: string;
+  readonly lines: DiffLines;
+  readonly excerpt: string | undefined;
 }
 
 /** The words of a form's failure when the lines picked are not all in the diff's hunks. */
@@ -174,16 +189,41 @@ export function DiffFile({
   }, [takeFocus, onFocusTaken]);
 
   const actions = useReviewCommentActions(sessionId);
-  // The lines of the comment being written, while its form is open.
-  const [draft, setDraft] = useState<DiffLines | undefined>(undefined);
   const patch = diff.data?.patch ?? null;
-  // A diff read with no patch places nothing: its comments wait in the strip.
+  // The section the diff draws: the first, for a file whose type changed.
+  const section = patch === null ? null : readFirstSection(patch);
+  // The comment being written: its thread, the diff it was opened on and the lines it quotes
+  // from there. A form opened on another thread or another diff, or where the user can no
+  // longer comment, is closed, so it never saves one thread's words for another, nor quotes
+  // lines the user did not see.
+  const [heldDraft, setDraft] = useState<Draft | undefined>(undefined);
+  const draftCount = useRef(0);
+  const draftIsStale =
+    heldDraft !== undefined &&
+    (heldDraft.sessionId !== sessionId || heldDraft.section !== section || !canComment);
+  if (draftIsStale) setDraft(undefined);
+  const draft = draftIsStale ? undefined : heldDraft;
+  const openDraft = (lines: DiffLines): void => {
+    if (section === null) return;
+    draftCount.current += 1;
+    setDraft({
+      id: draftCount.current,
+      sessionId,
+      section,
+      lines,
+      excerpt: extractPatchLines(section, lines.side, lines.startLine, lines.endLine),
+    });
+  };
+  // A file the list calls binary is never read, and a diff read with no patch places nothing:
+  // either way its comments wait in the strip, so none is out of reach.
   const placed =
     diff.data === undefined
-      ? undefined
-      : patch === null
+      ? file.binary
         ? { placed: [], outdated: comments }
-        : placeFileComments(comments, patch);
+        : undefined
+      : section === null
+        ? { placed: [], outdated: comments }
+        : placeFileComments(comments, section);
   const renderCard = (comment: ReviewComment, quoted: boolean): JSX.Element => (
     <CommentCard
       key={comment.id}
@@ -194,23 +234,21 @@ export function DiffFile({
       onFocusTaken={onCommentFocused}
     />
   );
-  const saveDraft = async (lines: DiffLines, body: string): Promise<void> => {
-    const excerpt =
-      patch === null
-        ? undefined
-        : extractPatchLines(patch, lines.side, lines.startLine, lines.endLine);
-    if (excerpt === undefined) throw new Error(LINES_NOT_IN_DIFF);
+  /** Saves `saved`'s comment for its own thread, then closes its form, unless a newer one took its place. */
+  const saveDraft = async (saved: Draft, body: string): Promise<void> => {
+    if (saved.excerpt === undefined) throw new Error(LINES_NOT_IN_DIFF);
     await actions.create(
+      saved.sessionId,
       {
         kind: "workspaceDiff",
         checkoutId,
         path: shown.path,
-        ...lines,
-        excerpt: cutExcerpt(excerpt),
+        ...saved.lines,
+        excerpt: cutExcerpt(saved.excerpt),
       },
       body,
     );
-    setDraft(undefined);
+    setDraft((current) => (current?.id === saved.id ? undefined : current));
   };
   // The form comes first, so it keeps its slot, and its text, while cards come and go.
   const notes: DiffNote[] = [
@@ -219,12 +257,12 @@ export function DiffFile({
       : [
           {
             key: "draft",
-            side: draft.side,
-            line: draft.endLine,
+            side: draft.lines.side,
+            line: draft.lines.endLine,
             content: (
               <CommentForm
-                key="draft"
-                place={describeCommentPlace({ path: shown.path, ...draft })}
+                key={`draft-${String(draft.id)}`}
+                place={describeCommentPlace({ path: shown.path, ...draft.lines })}
                 saveLabel="Add to message"
                 onSave={(body) => saveDraft(draft, body)}
                 onCancel={() => {
@@ -328,7 +366,11 @@ export function DiffFile({
               patch={diff.data.patch}
               look={look}
               notes={notes}
-              commenting={canComment ? { draft, onComment: setDraft } : undefined}
+              commenting={
+                canComment
+                  ? { owner: sessionId, draft: draft?.lines, onComment: openDraft }
+                  : undefined
+              }
               emptyNotice={
                 <p className="changes-file-note">
                   {diff.data.change === "renamed"
