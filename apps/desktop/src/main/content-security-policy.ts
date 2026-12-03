@@ -22,11 +22,19 @@ const buildConnectSources = (url: string): ReadonlyArray<string> => {
  *   nowhere: `connect-src 'none'`.
  * - `devServerUrl` is the renderer's Vite dev server in development, and
  *   `null` in the packaged app. In development the page also connects to the
- *   dev server for hot reloading, and runs the inline script and styles Vite
- *   injects. The packaged app never allows either.
+ *   dev server for hot reloading, and runs the inline script Vite injects.
+ *   The packaged app never allows either.
  *
  * Both URLs must be http or https URLs. The settings only ever hold such a
  * URL, and the dev script always passes one.
+ *
+ * Two relaxations hold in the packaged app too:
+ *
+ * - `script-src` allows `'wasm-unsafe-eval'`: the syntax highlighter compiles
+ *   its WebAssembly from bytes inside its own chunk. It allows no `eval` and
+ *   no inline script;
+ * - `style-src` allows `'unsafe-inline'`: the diff view draws with inline
+ *   `style` attributes and `<style>` elements in its shadow roots.
  *
  * Images may also come from:
  *
@@ -45,14 +53,14 @@ export const buildContentSecurityPolicy = (
     ...(controllerUrl === null ? [] : buildConnectSources(controllerUrl)),
     ...(devServerUrl === null ? [] : buildConnectSources(devServerUrl)),
   ];
-  const inline = devServerUrl === null ? "" : " 'unsafe-inline'";
+  const inlineScript = devServerUrl === null ? "" : " 'unsafe-inline'";
   return [
     "default-src 'self'",
-    `script-src 'self'${inline}`,
+    `script-src 'self' 'wasm-unsafe-eval'${inlineScript}`,
     `connect-src ${connectSources.length === 0 ? "'none'" : connectSources.join(" ")}`,
     "img-src 'self' data: blob: https:",
     "font-src 'self'",
-    `style-src 'self'${inline}`,
+    "style-src 'self' 'unsafe-inline'",
     "object-src 'none'",
     "frame-ancestors 'none'",
     "base-uri 'self'",

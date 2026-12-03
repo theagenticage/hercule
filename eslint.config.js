@@ -181,7 +181,36 @@ const acpFence = {
   ],
 };
 
-const libraryFences = [codeMirrorFence, reactFlowFence, dagreFence, acpFence];
+/**
+ * The desktop app's syntax highlighter is one large module, loaded lazily
+ * through its one importer. A static import anywhere else would put it in that
+ * file's chunk, maybe the first screen's, and a namespace `import()` would
+ * keep the library's bundled colour themes, which the app does not use. So the
+ * fence refuses every import of the package outside its facade, and every
+ * `import()` of it, the facade's own included.
+ */
+const syntaxHighlighter = "apps/desktop/src/renderer/screens/syntax/highlighter.ts";
+const highlightsFenceMessage = `@pierre/highlights is imported only in ${syntaxHighlighter}, by name and statically. Colour a code block with useSyntaxRuns from screens/syntax/use-syntax-runs.ts.`;
+const highlightsFence = {
+  pattern: {
+    group: ["@pierre/highlights", "@pierre/highlights/*"],
+    message: highlightsFenceMessage,
+  },
+  calls: buildImportCalls("/^@pierre\\x2Fhighlights(\\x2F|$)/", highlightsFenceMessage),
+};
+
+/**
+ * The facade imports the library by name: a namespace import keeps every
+ * export, the bundled colour themes among them, in the highlighter's chunk.
+ */
+const highlightsNamespaceImport = {
+  selector:
+    "ImportDeclaration[source.value=/^@pierre\\x2Fhighlights(\\x2F|$)/] > ImportNamespaceSpecifier",
+  message:
+    "Import what you use from @pierre/highlights by name: a namespace import keeps the library's bundled colour themes in the highlighter's chunk.",
+};
+
+const libraryFences = [codeMirrorFence, reactFlowFence, dagreFence, acpFence, highlightsFence];
 const libraryPatterns = libraryFences.map((fence) => fence.pattern);
 const libraryCalls = libraryFences.flatMap((fence) => fence.calls);
 
@@ -462,6 +491,21 @@ export default tseslint.config(
     files: ["apps/desktop/src/renderer/specimens/reference.ts"],
     rules: {
       "no-restricted-syntax": browserSyntax({ more: desktopRendererSyntax }),
+    },
+  },
+  {
+    // The syntax highlighter's facade, and its test, which checks the facade
+    // against the library's list of scopes. Their `import()` and a namespace
+    // import stay refused.
+    files: [syntaxHighlighter, syntaxHighlighter.replace(/\.ts$/, ".test.ts")],
+    rules: {
+      "no-restricted-imports": browserImports({
+        allowed: highlightsFence,
+        more: [specimensPattern, iconListPattern],
+      }),
+      "no-restricted-syntax": browserSyntax({
+        more: [...desktopRendererSyntax, ...markupSyntax, highlightsNamespaceImport],
+      }),
     },
   },
   {

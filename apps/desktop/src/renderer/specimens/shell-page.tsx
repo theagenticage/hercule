@@ -179,6 +179,7 @@ import { DoneMovesProvider } from "../app/done-moves";
 import { SessionPresentationProvider } from "../app/session-presentation";
 import { AssistantScreen } from "../screens/assistant/assistant-screen";
 import { DraftScreen } from "../screens/new-thread/draft-screen";
+import { preloadHighlighter } from "../screens/syntax/use-syntax-runs";
 import { useKeepRequestDrafts } from "../app/request-drafts";
 import { AgentPage } from "../screens/thread/agent-page";
 import { Route as SettingsRoute } from "../routes/_connected/_shell/settings/route";
@@ -1427,6 +1428,9 @@ async function mountShellSpecimen(
   pathOpenedAfterDrawn?: string,
 ): Promise<void> {
   applySheetAppearance();
+  // The app loads the highlighter on the first code block, and draws the block plain until it
+  // has. A specimen's pixels are compared, so its blocks are drawn coloured in their first render.
+  await preloadHighlighter();
   const created = screens.providersSettings?.createdAccount;
   const catalog = screens.providersSettings?.catalog;
   const answerJson = (body: unknown): Promise<Response> =>

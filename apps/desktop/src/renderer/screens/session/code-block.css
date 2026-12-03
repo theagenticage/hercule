@@ -1,8 +1,10 @@
 /* A fenced code block of a message (code-block.tsx): a card that holds a slim
-   header row, then the code. The card has the look of the book's `.codeblock`,
-   with no syntax colours, because the book's colours are sample highlighting
-   and no highlighter is loaded. `.codeblock` itself is still the look of a
-   code block that is a `pre` alone, such as a workflow's source. The header is
+   header row, then the code. The card has the look of the book's `.codeblock`.
+   Its syntax colours are the `--syn-*` tokens of tokens.css, which the
+   highlighter sets on each coloured span as an inline `color`, and nothing
+   else, so the spans never change the text's metrics. `.codeblock` itself is
+   still the look of a code block that is a `pre` alone, such as a workflow's
+   source. The header is
    not inside the `pre`, so the code alone scrolls sideways and the buttons
    stay in place. */
 .code-block {
