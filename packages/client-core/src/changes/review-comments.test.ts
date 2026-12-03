@@ -148,15 +148,29 @@ describe("placeReviewComment", () => {
     const excerpt = Array.from({ length: 1800 }, () => "a").join("\n");
     expect(excerpt.length).toBe(3599);
     const long = Array.from({ length: 3000 }, () => "a").join("\n");
-    // About 20 ms here, most of it reading the patch; scanning every start took 274 ms.
-    let started = performance.now();
-    const whole = placeReviewComment(patch, "new", excerpt, { line: 40_000, span: 1800 });
-    expect(performance.now() - started).toBeLessThan(100);
-    started = performance.now();
-    const cut = placeReviewComment(patch, "new", cutExcerpt(long), { line: 20_000, span: 3000 });
-    expect(performance.now() - started).toBeLessThan(100);
-    expect(whole).toEqual({ kind: "placed", startLine: 40_000, endLine: 41_799 });
-    expect(cut).toEqual({ kind: "placed", startLine: 20_000, endLine: 22_999 });
+    // About 20 ms here, most of it reading the patch; scanning every start took
+    // 274 ms. The fastest of five runs is timed, so a machine busy with other
+    // tests does not fail it, while the slow way never gets under the bound.
+    const timeFastest = <A>(place: () => A): { readonly result: A; readonly ms: number } => {
+      let fastest = { result: place(), ms: Infinity };
+      for (let run = 0; run < 5; run++) {
+        const started = performance.now();
+        const result = place();
+        const ms = performance.now() - started;
+        if (ms < fastest.ms) fastest = { result, ms };
+      }
+      return fastest;
+    };
+    const whole = timeFastest(() =>
+      placeReviewComment(patch, "new", excerpt, { line: 40_000, span: 1800 }),
+    );
+    const cut = timeFastest(() =>
+      placeReviewComment(patch, "new", cutExcerpt(long), { line: 20_000, span: 3000 }),
+    );
+    expect(whole.ms).toBeLessThan(100);
+    expect(cut.ms).toBeLessThan(100);
+    expect(whole.result).toEqual({ kind: "placed", startLine: 40_000, endLine: 41_799 });
+    expect(cut.result).toEqual({ kind: "placed", startLine: 20_000, endLine: 22_999 });
   });
 
   it("places comments on a large patch of repeated lines in milliseconds", () => {
