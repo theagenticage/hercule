@@ -65,7 +65,7 @@ it("sits inline, opens Changes from its row, and floats over the chat while the 
 
   const card = page.getByRole("complementary", { name: "Thread card" });
   await card.waitFor();
-  await card.getByRole("button", { name: "studio" }).waitFor();
+  await card.getByRole("button", { name: "studio, workspace details" }).waitFor();
   expect(await card.locator(".thread-card-mono").count()).toBe(1);
   const changes = card.getByRole("button", { name: /^Changes/ });
   await changes.waitFor();
@@ -95,7 +95,9 @@ it("sits inline, opens Changes from its row, and floats over the chat while the 
   // A press on the toggle closes it, rather than counting as a press outside it that the toggle reopens.
   await toggle.click();
   await floating.waitFor({ state: "detached" });
-  expect(await toggle.getAttribute("aria-pressed")).toBe("false");
+  // The browser fires the popover's toggle event in a task after it closes, and the
+  // toggle's pressed state follows that event.
+  await expect.poll(() => toggle.getAttribute("aria-pressed")).toBe("false");
 
   // Esc closes the floating card first, and only then leaves the maximized pane.
   await chooseMenuItem(app, "View", "Maximize Side Pane");

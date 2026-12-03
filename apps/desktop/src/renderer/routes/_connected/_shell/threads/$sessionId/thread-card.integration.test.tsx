@@ -137,10 +137,12 @@ describe("the Thread Card", () => {
     await openApp(`/threads/${SESSION_ID}`, 1400);
     const card = await screen.findByRole("complementary", { name: "Thread card" });
 
-    expect(within(card).getByRole("button", { name: "moss" }).title).toBe(
+    expect(within(card).getByRole("button", { name: "moss, workspace details" }).title).toBe(
       "This thread works on moss, which is online.",
     );
-    const branch = within(card).getByRole("button", { name: "hercule/thread-3f1" });
+    const branch = within(card).getByRole("button", {
+      name: "hercule/thread-3f1, workspace details",
+    });
     expect(branch.textContent).toBe("hercule/thread-3f1" + "2 to push");
     expect(within(card).getByRole("button", { name: /^Changes/ }).textContent).toBe("Changes+79−5");
     const sibling = within(card).getByRole("link", { name: /Write the retry runbook/ });

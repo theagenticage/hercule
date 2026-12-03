@@ -622,7 +622,9 @@ export function ThreadCard({
                 <WorkspaceDetailsTrigger
                   workspaceId={row.workspaceId}
                   className={PRESS}
-                  label={row.kind === "runner" ? row.name : (row.branch ?? "No branch")}
+                  // Named after what the row shows, and what a press opens, as the composer's
+                  // lip names its own trigger, which the card hides while it sits inline.
+                  label={`${row.kind === "runner" ? row.name : (row.branch ?? "No branch")}, workspace details`}
                   title={describeCardRow(row)}
                 >
                   {row.kind === "runner" ? <LaptopIcon size={16} /> : <BranchIcon size={16} />}

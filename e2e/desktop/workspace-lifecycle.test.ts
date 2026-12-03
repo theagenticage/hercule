@@ -619,7 +619,12 @@ it("onboards existing files, retains and resumes a local worktree, then inspects
         .locator(`a.side-row[href="/threads/${session.id}"]`)
         .first()
         .click();
-      await page.getByRole("button", { name: /workspace.*details|details.*workspace/i }).click();
+      // The Thread Card's runner and branch rows both open the details; the
+      // composer's lip hides its own trigger while the card sits inline.
+      await page
+        .getByRole("button", { name: /workspace.*details|details.*workspace/i })
+        .first()
+        .click();
       await expect
         .poll(() => page.getByRole("dialog", { name: /workspace/i }).textContent())
         .toContain("externally-renamed");
@@ -705,7 +710,10 @@ it("onboards existing files, retains and resumes a local worktree, then inspects
   // sidebar) names the new thread only once the page is the new thread's, or
   // its "Opening the thread" placeholder, which has no details button.
   await page.locator("header.top").getByText("Share existing working files").first().waitFor();
-  await page.getByRole("button", { name: /workspace.*details|details.*workspace/i }).click();
+  await page
+    .getByRole("button", { name: /workspace.*details|details.*workspace/i })
+    .first()
+    .click();
   const adoptedDetails = page.getByRole("dialog", { name: "Workspace details", exact: true });
   await adoptedDetails.waitFor().catch(async (error: unknown) => {
     throw new Error(
