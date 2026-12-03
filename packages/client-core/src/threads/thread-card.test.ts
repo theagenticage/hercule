@@ -9,6 +9,7 @@ import {
   decideThreadCardPlacement,
   describeCardRow,
   hasThreadCardRoom,
+  isWebUrl,
   listSiblingSubagents,
   nestSubagents,
   pickCardSession,
@@ -380,6 +381,14 @@ describe("buildThreadCard", () => {
     });
   });
 
+  it("does not call a runner it has no record of online", () => {
+    const card = build(buildInputs({ runner: undefined }));
+    expect(signalCardRow(card.where[0]!)).toBeUndefined();
+    expect(describeCardRow(card.where[0]!)).toBe(
+      "This thread works on a machine Hercule has no record of, so whether it is online is not known.",
+    );
+  });
+
   it("says when the runner is offline", () => {
     const card = build(buildInputs({ runner: { ...RUNNER, connectivity: "offline" } }));
     expect(signalCardRow(card.where[0]!)).toEqual({ text: "offline", tone: "fail" });
@@ -477,5 +486,15 @@ describe("changeHiddenKinds", () => {
     expect(changeHiddenKinds(["a/x"], "b/y", false)).toEqual(["a/x", "b/y"]);
     expect(changeHiddenKinds(["a/x", "b/y"], "b/y", false)).toEqual(["a/x", "b/y"]);
     expect(changeHiddenKinds(["a/x", "b/y"], "a/x", true)).toEqual(["b/y"]);
+  });
+});
+
+describe("isWebUrl", () => {
+  it("accepts http and https addresses only", () => {
+    expect(isWebUrl("https://github.com/acme/web/pull/1")).toBe(true);
+    expect(isWebUrl("http://linear.app/x")).toBe(true);
+    expect(isWebUrl("javascript:alert(1)")).toBe(false);
+    expect(isWebUrl("file:///etc/passwd")).toBe(false);
+    expect(isWebUrl("not a url")).toBe(false);
   });
 });

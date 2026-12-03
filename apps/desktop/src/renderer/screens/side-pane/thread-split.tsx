@@ -184,6 +184,7 @@ export function ThreadSplit({
           sessionId={sessionId}
           workKey={workKey}
           placement={decideThreadCardPlacement(hasCardRoom, layout.open)}
+          paneSurface={layout.open ? JSON.stringify(layout.shown ?? null) : null}
           showsCard={subagentId === undefined}
           onInlineChange={setHasInlineCard}
         />
@@ -202,8 +203,9 @@ export function ThreadSplit({
  * - `floating`, it is the browser's popover over the chat, with the toggle
  *   as its invoker. The browser closes it on Esc and on a press outside it,
  *   before Esc can leave a maximized pane (`leavesMaximize`), and a row that
- *   opens a surface, a thread or a page closes it. Its rows are drawn only
- *   while it is open.
+ *   opens a surface, a thread or a page closes it, and so does the side pane
+ *   opening or showing another tab from the menu or a key, which no press
+ *   outside it closed. Its rows are drawn only while it is open.
  *
  * Without `showsCard`, on a subagent's page, neither the card nor its toggle
  * is drawn. A card with no row is not drawn either, and its toggle is
@@ -214,16 +216,19 @@ function SplitCorner({
   sessionId,
   workKey,
   placement,
+  paneSurface,
   showsCard,
   onInlineChange,
 }: {
   readonly sessionId: string;
   readonly workKey: string;
   readonly placement: "inline" | "floating";
+  /** What the side pane shows, as text: null while it is closed. */
+  readonly paneSurface: string | null;
   readonly showsCard: boolean;
   readonly onInlineChange: (inline: boolean) => void;
 }): JSX.Element {
-  const card = useThreadCard(sessionId);
+  const card = useThreadCard(sessionId, showsCard);
   const [shown, setShown] = useThreadCardShown();
   const popoverId = useId();
   const popoverRef = useRef<HTMLElement>(null);
@@ -241,6 +246,9 @@ function SplitCorner({
   useLayoutEffect(() => {
     onInlineChange(inline);
   }, [inline, onInlineChange]);
+  useEffect(() => {
+    popoverRef.current?.hidePopover();
+  }, [paneSurface]);
   const toggle: ThreadCardToggle | undefined = showsCard
     ? {
         disabled: card.isEmpty,
@@ -255,7 +263,12 @@ function SplitCorner({
     <>
       {inline ? (
         <aside className="thread-card" aria-label="Thread card">
-          <ThreadCard card={card} workKey={workKey} onOpened={() => undefined} />
+          <ThreadCard
+            card={card}
+            sessionId={sessionId}
+            workKey={workKey}
+            onOpened={() => undefined}
+          />
         </aside>
       ) : null}
       {floating ? (
@@ -272,6 +285,7 @@ function SplitCorner({
           {floatingOpen ? (
             <ThreadCard
               card={card}
+              sessionId={sessionId}
               workKey={workKey}
               onOpened={() => {
                 popoverRef.current?.hidePopover();

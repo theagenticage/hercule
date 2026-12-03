@@ -11,6 +11,7 @@ import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { resolveWorkKey } from "@hercule/client-core";
 import type { Session, Workspace } from "@hercule/contract";
+import type { Handler } from "@hercule/client-core/testing";
 import {
   buildSidebarHandlers,
   buildThreadHandlers,
@@ -30,7 +31,6 @@ import {
   forgetSidePaneLayouts,
   useSidePaneLayout,
 } from "../../../../../screens/side-pane/use-side-pane";
-import { forgetThreadCardFolds } from "../../../../../screens/thread/thread-card-state";
 
 /** How often the card itself has drawn; `ThreadCard` is wrapped below to count. */
 const cardRenders = vi.hoisted(() => ({ count: 0 }));
@@ -70,7 +70,6 @@ beforeEach(() => {
 
 afterEach(() => {
   forgetSidePaneLayouts();
-  forgetThreadCardFolds();
   localStorage.clear();
   cardRenders.count = 0;
   vi.restoreAllMocks();
@@ -80,17 +79,27 @@ afterEach(() => {
 /**
  * Starts the app at `path` with every element `width` wide, so the split has
  * room for the inline card from 1102px. `threads` are the sidebar's threads,
- * which a test may change before it pushes.
+ * which a test may change before it pushes; `session` is the delegating
+ * thread's record, and `handlers` answer more reads.
  */
 const openApp = async (
   path: string,
   width: number,
-  threads: Session[] = [...SIDEBAR_FIXTURE.threads],
+  {
+    threads: threadsOption,
+    session: sessionOption,
+    handlers,
+  }: {
+    readonly threads?: Session[];
+    readonly session?: Session;
+    readonly handlers?: Readonly<Record<string, Handler>>;
+  } = {},
 ) => {
   stubElementSize(width, 800);
-  threads[threads.findIndex((each) => each.id === SESSION_ID)] = THREAD.session;
-  let session: Session = THREAD.session;
-  stubApi({
+  const threads = threadsOption ?? [...SIDEBAR_FIXTURE.threads];
+  let session: Session = sessionOption ?? THREAD.session;
+  threads[threads.findIndex((each) => each.id === SESSION_ID)] = session;
+  const calls = stubApi({
     ...buildSidebarHandlers({
       ...SIDEBAR_FIXTURE,
       threads,
@@ -101,11 +110,13 @@ const openApp = async (
     ...buildThreadHandlers(THREAD_FIXTURES.waiting),
     ...buildThreadHandlers(THREAD_FIXTURES.failed),
     [`GET /api/v1/sessions/${SESSION_ID}`]: () => ({ body: session }),
+    ...handlers,
   });
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
   const app = await renderApp(fake, { path });
   return {
     ...app,
+    calls,
     fake,
     /** Answers the session's reads with `next` from now on, in its own read and the sidebar's. */
     changeSession: (next: Session) => {
@@ -225,6 +236,54 @@ describe("the Thread Card", () => {
     expect(hide).toHaveBeenCalled();
   });
 
+  it("closes when the menu opens the side pane on another surface", async () => {
+    const { fake } = await openApp(`/threads/${SESSION_ID}`, 1000);
+    await screen.findByRole("textbox");
+    const popover = document.getElementById(findToggle().getAttribute("popovertarget")!)!;
+    fireEvent(
+      popover,
+      Object.assign(new Event("toggle"), { newState: "open", oldState: "closed" }),
+    );
+    const hide = vi.spyOn(popover, "hidePopover");
+
+    // No press outside the card: the menu's accelerator opens Changes.
+    act(() => {
+      fake.sendMenuCommand("toggleChanges");
+    });
+
+    await screen.findByRole("complementary", { name: "Side pane" });
+    expect(hide).toHaveBeenCalled();
+  });
+
+  it("keeps a thread's own subagents folded when its sibling unfolded its own", async () => {
+    const sibling: Session = {
+      ...THREAD_FIXTURES.waiting.session,
+      subagentCounts: { total: 1, running: 0 },
+    };
+    const threads = SIDEBAR_FIXTURE.threads.map((each) =>
+      each.id === sibling.id ? sibling : each,
+    );
+    await openApp(`/threads/${SESSION_ID}`, 1400, {
+      threads,
+      handlers: { [`GET /api/v1/sessions/${sibling.id}`]: { body: sibling } },
+    });
+    const card = await screen.findByRole("complementary", { name: "Thread card" });
+    const own = (): HTMLElement =>
+      within(screen.getByRole("complementary", { name: "Thread card" })).getByRole("button", {
+        name: "This thread's subagents",
+      });
+
+    await userEvent.click(own());
+    expect(own().getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(within(card).getByRole("link", { name: /Write the retry runbook/ }));
+
+    await within(await screen.findByRole("complementary", { name: "Thread card" })).findByRole(
+      "link",
+      { name: /Fix flaky webhook tests/ },
+    );
+    expect(own().getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("closes before Esc leaves the maximized side pane", async () => {
     await openApp(`/threads/${SESSION_ID}`, 1400);
     await screen.findByRole("textbox");
@@ -249,12 +308,23 @@ describe("the Thread Card", () => {
     expect(result.current.layout.maximized).toBe(false);
   });
 
-  it("is left out with its toggle on a subagent's page", async () => {
-    await openApp(`/threads/${SESSION_ID}/subagents/${FIXTURE_SUBAGENT.id}`, 1400);
+  it("is left out with its toggle on a subagent's page, which reads nothing for it", async () => {
+    const taskId = "01a06d02-7900-7000-8000-000000000001";
+    const { calls } = await openApp(
+      `/threads/${SESSION_ID}/subagents/${FIXTURE_SUBAGENT.id}`,
+      1400,
+      { session: { ...THREAD.session, taskId } },
+    );
     await screen.findByRole("button", { name: "Side pane" });
 
     expect(queryInlineCard()).toBeNull();
     expect(screen.queryByRole("button", { name: "Thread card" })).toBeNull();
+    // The card's own reads: its Task, what the Task links, and the settings.
+    expect(
+      calls.filter(
+        (call) => call.path.includes(`/tasks/${taskId}`) || call.path === "/api/v1/settings",
+      ),
+    ).toEqual([]);
   });
 
   it("is not drawn, and its toggle is disabled, for a thread with nothing to show", async () => {

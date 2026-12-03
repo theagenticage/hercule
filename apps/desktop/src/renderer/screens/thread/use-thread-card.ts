@@ -67,8 +67,10 @@ const pickSettings = ({ user }: SettingsState): ThreadCardSettings => ({
  * loaders). The Task, what it links and the settings are read here, not
  * waited for: the card draws without them and fills in when they answer.
  * While the window is hidden, those reads draw nothing (`subscribed`).
+ * Without `reads`, such as on a subagent's page, which draws no card, those
+ * three are not read at all.
  */
-export function useThreadCard(sessionId: string): ThreadCard {
+export function useThreadCard(sessionId: string, reads: boolean): ThreadCard {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   const visible = useWindowVisible();
   const session = useSuspenseQuery({
@@ -110,20 +112,22 @@ export function useThreadCard(sessionId: string): ThreadCard {
   const resources = useSuspenseQuery(resourcesQuery(client)).data;
 
   const hasTask = taskId !== undefined;
+  const readsTask = reads && hasTask;
   const task = useQuery({
     ...taskQuery(client, taskId ?? ""),
     select: pickTask,
-    enabled: hasTask,
+    enabled: readsTask,
     subscribed: visible,
   }).data;
   const entities = useQuery({
     ...taskLinkedEntitiesQuery(client, taskId ?? ""),
-    enabled: hasTask,
+    enabled: readsTask,
     subscribed: visible,
   }).data;
   const settings = useQuery({
     ...settingsQuery(client),
     select: pickSettings,
+    enabled: reads,
     subscribed: visible,
   }).data;
 

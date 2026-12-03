@@ -139,6 +139,8 @@ export interface RunnerCardRow {
   readonly kind: "runner";
   readonly workspaceId: string;
   readonly name: string;
+  /** False when the app holds no record of the runner, so whether it is online is not known. */
+  readonly known: boolean;
   readonly offline: boolean;
 }
 
@@ -484,6 +486,7 @@ export const buildThreadCard = (
       kind: "runner",
       workspaceId: workspace.id,
       name: runner?.name ?? "Unknown machine",
+      known: runner !== undefined,
       offline: runner !== undefined && runner.connectivity !== "online",
     });
     for (const checkout of checkouts) {
@@ -610,7 +613,9 @@ const describeAccess = (access: TaskLinkedEntity["access"]): string =>
 export const describeCardRow = (row: ThreadCardRow): string => {
   switch (row.kind) {
     case "runner":
-      return `This thread works on ${row.name}, which is ${row.offline ? "offline" : "online"}.`;
+      return row.known
+        ? `This thread works on ${row.name}, which is ${row.offline ? "offline" : "online"}.`
+        : "This thread works on a machine Hercule has no record of, so whether it is online is not known.";
     case "checkout": {
       const where = row.repoName === undefined ? "" : ` in ${row.repoName}`;
       const branch =
@@ -739,4 +744,18 @@ export const changeHiddenKinds = (
 ): readonly string[] => {
   const without = hiddenKinds.filter((each) => each !== kind);
   return shown ? without : [...without, kind];
+};
+
+/**
+ * Checks whether `url` is a web address, `http:` or `https:`, which a row may
+ * open in the browser. An entity's url comes from a plugin, so anything else
+ * is never opened.
+ */
+export const isWebUrl = (url: string): boolean => {
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
 };

@@ -67,9 +67,3 @@ export function useLinkedUnfolded(workKey: string): readonly [boolean, (open: bo
     },
   ];
 }
-
-/** Forgets every work's Linked fold, so each test starts with them closed. */
-export const forgetThreadCardFolds = (): void => {
-  unfoldedLinked.clear();
-  notify();
-};

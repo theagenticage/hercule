@@ -14,6 +14,7 @@ import {
 } from "@hercule/client-core";
 import {
   describeCardRow,
+  isWebUrl,
   listSiblingSubagents,
   nestSubagents,
   signalCardRow,
@@ -25,6 +26,7 @@ import {
 } from "@hercule/client-core/thread-card";
 import type { Subagent } from "@hercule/contract";
 import { subagentsQuery } from "../../app/queries";
+import { useWindowVisible } from "../../app/window-visibility";
 import { BranchIcon } from "../../icons/branch";
 import { ChevronDownIcon } from "../../icons/chevron-down";
 import { ChevronRightIcon } from "../../icons/chevron-right";
@@ -183,33 +185,45 @@ function EntityRow({
   readonly actions: CardActions;
 }): JSX.Element {
   const { entity } = row;
+  const content = (
+    <>
+      {entity.status === undefined ? (
+        <LinkIcon size={16} />
+      ) : (
+        <span className="thread-card-icon">
+          <EntityStatusIcon status={entity.status} size={14} />
+        </span>
+      )}
+      <Label>
+        <span className="thread-card-entity">
+          <span className="thread-card-dim">{entity.identifier}</span>
+          <span className="thread-card-entity-title">{entity.title}</span>
+        </span>
+      </Label>
+      <Signal row={row} />
+    </>
+  );
   return (
     <Row
       indent={indent}
       press={
-        <a
-          className={PRESS}
-          href={entity.url}
-          target="_blank"
-          rel="noreferrer"
-          title={describeCardRow(row)}
-          onClick={actions.onOpened}
-        >
-          {entity.status === undefined ? (
-            <LinkIcon size={16} />
-          ) : (
-            <span className="thread-card-icon">
-              <EntityStatusIcon status={entity.status} size={14} />
-            </span>
-          )}
-          <Label>
-            <span className="thread-card-entity">
-              <span className="thread-card-dim">{entity.identifier}</span>
-              <span className="thread-card-entity-title">{entity.title}</span>
-            </span>
-          </Label>
-          <Signal row={row} />
-        </a>
+        // A plugin's url that is not a web address is never opened.
+        isWebUrl(entity.url) ? (
+          <a
+            className={PRESS}
+            href={entity.url}
+            target="_blank"
+            rel="noreferrer"
+            title={describeCardRow(row)}
+            onClick={actions.onOpened}
+          >
+            {content}
+          </a>
+        ) : (
+          <span className={PRESS} title={describeCardRow(row)}>
+            {content}
+          </span>
+        )
       }
     />
   );
@@ -255,6 +269,7 @@ function SiblingSubagentRows({
   const subagents = useQuery({
     ...subagentsQuery(client, sessionId),
     refetchOnMount: "always",
+    subscribed: useWindowVisible(),
   }).data;
   if (subagents === undefined) return null;
   const { shown, more } = listSiblingSubagents(subagents);
@@ -578,17 +593,20 @@ function AgentsGroup({
 }
 
 /**
- * Renders the card `card` of the thread whose work is `workKey`: its groups
+ * Renders the card `card` of the thread `sessionId`, whose work is `workKey`: its groups
  * in order, each left out when it has no row. `onOpened` is called when a row
  * opened a surface, a thread or a page, so a floating card closes; the rows
  * of the workspace open its details over the card and leave it open.
  */
 export function ThreadCard({
   card,
+  sessionId,
   workKey,
   onOpened,
 }: {
   readonly card: ThreadCardModel;
+  /** The thread the card sits beside. */
+  readonly sessionId: string;
   readonly workKey: string;
   readonly onOpened: () => void;
 }): JSX.Element {
@@ -643,7 +661,11 @@ export function ThreadCard({
           <LinkedFold linked={card.linked} actions={actions} />
         </section>
       )}
-      {card.agents === undefined ? null : <AgentsGroup agents={card.agents} actions={actions} />}
+      {card.agents === undefined ? null : (
+        // Keyed by the thread, because the split keeps the card while the user moves
+        // between sibling threads: what one thread unfolded never shows on another.
+        <AgentsGroup key={sessionId} agents={card.agents} actions={actions} />
+      )}
     </>
   );
 }
