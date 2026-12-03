@@ -183,6 +183,34 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     ],
     reducedMotion: true,
   },
+  // The thread's Review Comments: a finding, an outdated comment, the composer's chips, a
+  // queued message's comment, the sent review unfolded, and the gutter's "+" on a hovered line.
+  {
+    name: "thread-changes-comments",
+    path: "thread-changes.html?state=comments",
+    contentSelector: ".changes-comment",
+    nonTextParts: [
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+      { selector: ".changes-line-comment", kind: "mark" },
+      { selector: ".review-chip-x", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // A comment being written under the line whose "+" was pressed.
+  {
+    name: "thread-changes-draft",
+    path: "thread-changes.html?state=draft",
+    contentSelector: ".changes-comment",
+    nonTextParts: [
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+      { selector: ".changes-form-field", kind: "boundary" },
+    ],
+    reducedMotion: true,
+  },
   // The Changes surface while the workspace's runner is offline: it says why it reads nothing.
   {
     name: "thread-changes-offline",

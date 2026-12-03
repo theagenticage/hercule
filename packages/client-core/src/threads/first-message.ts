@@ -1,11 +1,17 @@
 /**
- * Decides which message is the session's first, the only one whose context
- * block is read apart from the user's words. The controller appends a block
- * only when it spawns a session, and that spawn is always the session's first
- * input. Any later message keeps its whole text as words: an agent could
- * otherwise hide text behind the fold, or make the app read the ids of things
- * it chose, by typing a block into a message to itself. A subagent's brief is
- * written by its parent agent, so a subagent has no such message.
+ * Decides which message is the session's first, the only one whose entity
+ * block is read apart from the user's words. The controller appends an
+ * entity block only when it spawns a session, and that spawn is always the
+ * session's first input. Any later message keeps its entity block as words:
+ * an agent could otherwise hide text behind the fold, or make the app read
+ * the ids of things it chose, by typing a block into a message to itself. A
+ * subagent's brief is written by its parent agent, so a subagent has no such
+ * message.
+ *
+ * A review block, which carries Review Comments with any message the user
+ * sends, is read apart from the words of every message. Its fold shows what
+ * the block says, comment by comment, so it hides nothing an agent could
+ * slip past the user.
  *
  * The thread's turns, its blocks and the messages still sending all decide
  * here, so they never read a block differently.
@@ -18,17 +24,30 @@ import type { ThreadUserMessage } from "./turns";
 type ItemStarted = Extract<TranscriptRow["event"], { _tag: "item.started" }>;
 
 /** The fields of a `ThreadUserMessage` that come from the text that was sent. */
-export type SentText = Pick<ThreadUserMessage, "text" | "context">;
+export type SentText = Pick<ThreadUserMessage, "text" | "context" | "review">;
+
+/** What separates a block from the words before it. */
+const BLOCK_SEPARATOR = "\n\n";
 
 /**
- * Splits the text of a sent message into the user's words (`text`) and the
- * context block the controller appended, when there is one. With
- * `isFirstMessage` false, the whole text stays as words.
+ * Splits the text of a sent message into the user's words (`text`), the
+ * entity block the controller appended to the session's first message
+ * (`context`), and the review block it appended to any message (`review`),
+ * when there is one. With `isFirstMessage` false, an entity block stays in
+ * the words.
  */
 export const splitSentText = (sentText: string, isFirstMessage: boolean): SentText => {
-  if (!isFirstMessage) return { text: sentText };
-  const { words, context } = splitPromptContext(sentText);
-  return context === undefined ? { text: words } : { text: words, context };
+  const { words, context, review } = splitPromptContext(sentText);
+  const reviewed = review === undefined ? {} : { review };
+  if (isFirstMessage)
+    return { text: words, ...(context === undefined ? {} : { context }), ...reviewed };
+  if (review === undefined) return { text: sentText };
+  // The block ends the text, after a blank line or as the whole text.
+  const before = sentText.slice(0, sentText.length - review.text.length);
+  return {
+    text: before.endsWith(BLOCK_SEPARATOR) ? before.slice(0, -BLOCK_SEPARATOR.length) : before,
+    review,
+  };
 };
 
 /** Returns the `item.started` event of the first `user_message` in `rows`, or `undefined` when there is none. */

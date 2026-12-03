@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { resolveWorkKey } from "@hercule/client-core";
-import type { Session, Workspace } from "@hercule/contract";
+import type { ReviewComment, Session, Workspace } from "@hercule/contract";
 import type { Handler } from "@hercule/client-core/testing";
 import {
   buildSidebarHandlers,
@@ -182,6 +182,67 @@ describe("the Thread Card", () => {
     await screen.findByRole("button", { name: /2 subagents/ });
 
     expect(cardRenders.count - before).toBe(1);
+  });
+
+  it("counts the comments that wait on the user on Changes and the sibling that wrote them, and draws nothing for an edit", async () => {
+    const reviewer = THREAD_FIXTURES.waiting.session.id;
+    const finding = (id: string, body: string): ReviewComment => ({
+      id,
+      sessionId: SESSION_ID,
+      anchor: {
+        kind: "workspaceDiff",
+        checkoutId: WORKSPACE.checkouts[0]!.checkoutId,
+        path: "src/webhooks/retry.ts",
+        side: "new",
+        startLine: 3,
+        endLine: 3,
+        excerpt: "retry();",
+      },
+      body,
+      state: "open",
+      createdAt: "2026-09-10T09:10:00.000Z",
+      createdBy: `session:${reviewer}`,
+      updatedAt: "2026-09-10T09:10:00.000Z",
+    });
+    let comments = [
+      finding("01a23c00-0000-7000-8000-0000000000c1", "Back off between retries."),
+      finding("01a23c00-0000-7000-8000-0000000000c2", "Cap the retries at five."),
+    ];
+    const { live } = await openApp(`/threads/${SESSION_ID}`, 1400, {
+      handlers: {
+        [`GET /api/v1/sessions/${SESSION_ID}/review-comments`]: () => ({
+          body: { items: comments },
+        }),
+      },
+    });
+    const card = await screen.findByRole("complementary", { name: "Thread card" });
+
+    const changes = await within(card).findByRole("button", { name: /^Changes/ });
+    expect(
+      within(changes).getByRole("img", { name: "2 review comments wait on you" }),
+    ).not.toBeNull();
+    expect(changes.title).toContain("2 review comments wait on you.");
+    const sibling = within(card).getByRole("link", { name: /Write the retry runbook/ });
+    expect(
+      within(sibling).getByRole("img", { name: "2 review comments wait on you" }),
+    ).not.toBeNull();
+
+    // A comment's new text changes no count, so the card does not draw again.
+    await live.waitForFirstPushes();
+    const before = cardRenders.count;
+    comments = [comments[0]!, { ...comments[1]!, body: "Cap the retries at three." }];
+    act(() => {
+      live.pushInvalidation("reviewComment", [SESSION_ID]);
+    });
+    await live.waitForFirstPushes();
+    expect(cardRenders.count).toBe(before);
+
+    // Including one leaves one waiting.
+    comments = [comments[0]!, { ...comments[1]!, state: "included" }];
+    act(() => {
+      live.pushInvalidation("reviewComment", [SESSION_ID]);
+    });
+    await within(changes).findByRole("img", { name: "1 review comment waits on you" });
   });
 
   it("opens the Changes tab from its row, and leaves the chat for the side pane", async () => {

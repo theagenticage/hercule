@@ -9,11 +9,10 @@ import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH, type ReviewCommentSide } from "@herc
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 /**
- * Returns lines `startLine` to `endLine` of one side of a unified patch,
- * joined by line feeds, or `undefined` when any of them is not in a hunk on
- * that side. Lines are numbered as the diff numbers them: `old` counts the
- * file before the change (context and removed lines), `new` the file after
- * it (context and added lines).
+ * Returns the lines of one side of a unified patch, by line number, in the
+ * order the patch holds them. Lines are numbered as the diff numbers them:
+ * `old` counts the file before the change (context and removed lines), `new`
+ * the file after it (context and added lines).
  *
  * Each hunk is read for exactly the lines its header counts, so nothing
  * after it is taken for a line of the file: not the text before the first
@@ -22,12 +21,10 @@ const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
  * regular file to a symbolic link. Git's `\ No newline at end of file` marker
  * is skipped.
  */
-export const extractPatchLines = (
+export const readPatchSide = (
   patch: string,
   side: ReviewCommentSide,
-  startLine: number,
-  endLine: number,
-): string | undefined => {
+): ReadonlyMap<number, string> => {
   const found = new Map<number, string>();
   let oldLine = 0;
   let newLine = 0;
@@ -60,6 +57,21 @@ export const extractPatchLines = (
       newLeft = header === null ? 0 : Number(header[4] ?? 1);
     }
   }
+  return found;
+};
+
+/**
+ * Returns lines `startLine` to `endLine` of one side of a unified patch
+ * (`readPatchSide`), joined by line feeds, or `undefined` when any of them is
+ * not in a hunk on that side.
+ */
+export const extractPatchLines = (
+  patch: string,
+  side: ReviewCommentSide,
+  startLine: number,
+  endLine: number,
+): string | undefined => {
+  const found = readPatchSide(patch, side);
   const lines: string[] = [];
   for (let number = startLine; number <= endLine; number++) {
     const text = found.get(number);
@@ -67,6 +79,25 @@ export const extractPatchLines = (
     lines.push(text);
   }
   return lines.join("\n");
+};
+
+/** What starts a file's section of a git patch, at the start of a line. */
+const SECTION_HEADER = "diff --git ";
+
+/**
+ * Returns the first file section of `patch`: the text before its second
+ * `diff --git` line, or the whole patch when it has one section or none. A
+ * file whose type changed, such as from a regular file to a symbolic link,
+ * has two sections, and the diff draws the first only, so a comment is
+ * placed, and a new one quotes its lines, on that section alone. Lines end
+ * at a line feed only, as git and the diff split them: a carriage return or
+ * a Unicode line separator inside a changed line starts no section.
+ */
+export const readFirstSection = (patch: string): string => {
+  const first = patch.startsWith(SECTION_HEADER) ? 0 : patch.indexOf(`\n${SECTION_HEADER}`);
+  if (first < 0) return patch;
+  const second = patch.indexOf(`\n${SECTION_HEADER}`, first + 1);
+  return second < 0 ? patch : patch.slice(0, second + 1);
 };
 
 /** What stands for the part of a long excerpt that is cut out. */
@@ -89,6 +120,26 @@ export const cutExcerpt = (excerpt: string): string => {
   if (isLowSurrogate(excerpt.charCodeAt(headEnd))) headEnd--;
   if (isLowSurrogate(excerpt.charCodeAt(tailStart))) tailStart++;
   return `${excerpt.slice(0, headEnd)}${CUT_MARK}${excerpt.slice(tailStart)}`;
+};
+
+/**
+ * Returns the two parts `cutExcerpt` kept of a long excerpt, the text before
+ * its cut mark and the text after it, or undefined when `excerpt` is not
+ * what `cutExcerpt` returns for a text it cut. The mark sits where the cut
+ * puts it, so a mark the text itself holds elsewhere is never taken for it.
+ */
+export const splitCutExcerpt = (
+  excerpt: string,
+): { readonly head: string; readonly tail: string } | undefined => {
+  const room = MAX_REVIEW_COMMENT_EXCERPT_LENGTH - CUT_MARK.length;
+  const headEnd = Math.ceil(room / 2);
+  // The cut moves back one code unit when it would split a surrogate pair.
+  for (const at of [headEnd, headEnd - 1]) {
+    if (excerpt.startsWith(CUT_MARK, at)) {
+      return { head: excerpt.slice(0, at), tail: excerpt.slice(at + CUT_MARK.length) };
+    }
+  }
+  return undefined;
 };
 
 /** Checks whether a UTF-16 code unit is the second half of a surrogate pair. */

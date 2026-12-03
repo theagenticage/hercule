@@ -10,7 +10,9 @@ import {
   buildThreadCard,
   pickCardSession,
   pickCardWorkspace,
+  pickWaitingComments,
   selectWorkSessions,
+  type CardWaitingComment,
   type ThreadCard,
   type ThreadCardSettings,
 } from "@hercule/client-core/thread-card";
@@ -24,6 +26,7 @@ import type {
 } from "@hercule/contract";
 import {
   resourcesQuery,
+  reviewCommentsQuery,
   runnersQuery,
   sessionQuery,
   settingsQuery,
@@ -36,6 +39,9 @@ import { useWindowVisible } from "../../app/window-visibility";
 
 /** What a thread with no Task, or whose Task's links are not read yet, links. */
 const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
+
+/** What waits on the user before the thread's Review Comments are read. */
+const NO_WAITING_COMMENTS: readonly CardWaitingComment[] = [];
 
 /** Keeps the fields of a Task the card draws. */
 const pickTask = ({ id, title, stage }: Task): Pick<Task, "id" | "title" | "stage"> => ({
@@ -124,6 +130,12 @@ export function useThreadCard(sessionId: string, reads: boolean): ThreadCard {
     enabled: readsTask,
     subscribed: visible,
   }).data;
+  const waitingComments = useQuery({
+    ...reviewCommentsQuery(client, sessionId),
+    select: pickWaitingComments,
+    enabled: reads,
+    subscribed: visible,
+  }).data;
   const settings = useQuery({
     ...settingsQuery(client),
     select: pickSettings,
@@ -140,6 +152,7 @@ export function useThreadCard(sessionId: string, reads: boolean): ThreadCard {
       resources,
       task: hasTask ? task : undefined,
       entities: hasTask ? (entities ?? NO_ENTITIES) : NO_ENTITIES,
+      waitingComments: waitingComments ?? NO_WAITING_COMMENTS,
     },
     settings ?? DEFAULT_THREAD_CARD_SETTINGS,
   );

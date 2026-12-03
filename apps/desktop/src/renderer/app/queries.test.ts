@@ -39,6 +39,7 @@ import {
   readSenders,
   readSkillsIfStale,
   removeQueryOnceUnobserved,
+  reviewCommentsQuery,
   showThreadCopy,
   setupQuery,
   storeNewestMessages,
@@ -716,5 +717,32 @@ describe("showThreadCopy", () => {
       expect(queryClient.getQueryData(queryKeys.transcript(sessionId))).toEqual(thread.transcript);
     });
     expect(readTranscriptReads(calls, sessionId)).toHaveLength(1);
+  });
+});
+
+describe("reviewCommentsQuery", () => {
+  it("follows the cursor to the last page, and stops at once when the read is cancelled", async () => {
+    const path = "/api/v1/sessions/01a06d02-7400-7000-8000-000000000003/review-comments";
+    const queryClient = new QueryClient();
+    let cancelOnFirstPage = false;
+    const { fetch, calls } = createApiStub({
+      [`GET ${path}`]: (call) => {
+        const second = new URLSearchParams(call.search).get("cursor") === "next";
+        if (!second && cancelOnFirstPage) void queryClient.cancelQueries();
+        return { body: { items: [], ...(second ? {} : { nextCursor: "next" }) } };
+      },
+    });
+    const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
+    const query = reviewCommentsQuery(client, "01a06d02-7400-7000-8000-000000000003");
+
+    await queryClient.fetchQuery(query);
+    expect(calls).toHaveLength(2);
+
+    cancelOnFirstPage = true;
+    await queryClient.fetchQuery({ ...query, staleTime: 0 }).catch(() => undefined);
+    // The cancelled read's promise settles at once; a loop that went on would ask meanwhile.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The first page answered after the cancel, and no second page was asked for.
+    expect(calls).toHaveLength(3);
   });
 });

@@ -26,12 +26,16 @@
  */
 import { memo, Suspense, useEffect, useState, type JSX } from "react";
 import { useRouteContext } from "@tanstack/react-router";
+import type { MutableLiveTopic } from "@hercule/contract";
 import { useEntityAttention } from "../../app/entity-attention";
-import { useSubagentsLive } from "../../app/live";
+import { REVIEW_COMMENT_TOPICS, useScreenTopicsLive, useSubagentsLive } from "../../app/live";
 import { useKeepRequestDrafts } from "../../app/request-drafts";
 import { AssistantScreen } from "../../screens/assistant/assistant-screen";
 import { AgentPage } from "../../screens/thread/agent-page";
 import type { OpenColleague } from "../office-store";
+
+/** The topics the drawer holds while it shows no thread: none. */
+const NO_TOPICS: readonly MutableLiveTopic[] = [];
 
 /** Milliseconds the drawer keeps its colleague after closing: longer than its slide, `--dur-3`. */
 const RELEASE_DELAY = 400;
@@ -58,6 +62,12 @@ export const OfficeDrawer = memo(function OfficeDrawer({
   const isOpen = open !== null;
   const { controller, queryClient } = useRouteContext({ from: "/_connected" });
   useSubagentsLive(controller.live, queryClient, threadId);
+  // The thread's Review Comments, which its composer's chips and queued inputs read.
+  useScreenTopicsLive(
+    controller.live,
+    queryClient,
+    threadId === null ? NO_TOPICS : REVIEW_COMMENT_TOPICS,
+  );
   useKeepRequestDrafts(threadId);
   // The things on the thread are read again at their source while the drawer is open on it.
   useEntityAttention(

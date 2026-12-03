@@ -12,44 +12,34 @@ import { readErrorMessage } from "@hercule/client-core";
 import {
   explainMissingBranch,
   explainUnreadableChanges,
-  isChangesReadBehind,
+  groupCommentsByPath,
   keyDiffScope,
-  keyViewedFile,
+  listCheckoutComments,
   listDiffScopes,
+  listUnlistedComments,
   orderChangedFiles,
+  orderSteppedComments,
   startsFolded,
   type DiffScopeChoice,
 } from "@hercule/client-core/changes";
-import type { ChangedFile, DiffLayout, DiffScope } from "@hercule/contract";
-import { runnersQuery, settingsQuery, workspacesQuery } from "../../app/queries";
+import type { ChangedFile, DiffLayout, DiffScope, ReviewComment } from "@hercule/contract";
+import { runnersQuery, sessionQuery, settingsQuery, workspacesQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
+import { takeReviewCommentReveal, useWantedReviewComment } from "../review/reveal-comment";
+import { useReviewCommentActions, useReviewComments } from "../review/use-review-comments";
 import { ChangesToolbar } from "./changes-toolbar";
-import { keyQueryScope, workspaceChangesQuery } from "./changes-queries";
+import { CommentCard } from "./comment-card";
+import { workspaceChangesQuery } from "./changes-queries";
 import { DiffFile, estimateDiffRows } from "./diff-file";
 import { readDiffKey, type DiffKeyAction } from "./diff-keys";
 import { FileRows } from "./file-rows";
 import { CHANGES_SCROLLER_ATTRIBUTE } from "./use-file-diffs";
 import { useVirtualLines } from "../use-virtual-lines";
-import { useRefreshOnFileChange } from "./use-refresh-on-file-change";
-import { markViewed, pruneViewed, useViewedFiles } from "./use-viewed-files";
+import { useChangesRefresh } from "./use-changes-refresh";
+import { useFileViewed } from "./use-file-viewed";
 import "./changes.css";
 
 export { preloadDiffHighlighter } from "./diff-view";
-
-/** The Viewed marks of files with no revision, which last only until the list is read again. */
-interface UnkeptViewed {
-  /** When the list they were marked in was read, as `dataUpdatedAt`. */
-  readonly readAt: number;
-  readonly paths: ReadonlySet<string>;
-}
-
-/** What the Refresh button started: which press, the scope it reads, whether it still runs, and why it failed. */
-interface RefreshState {
-  readonly id: number;
-  readonly scopeKey: string;
-  readonly running: boolean;
-  readonly failure: string | undefined;
-}
 
 /** One file of the virtual list: its Changed File, and whether it is unfolded. */
 interface FileLine {
@@ -64,6 +54,19 @@ interface FileLine {
  */
 const estimateFileHeight = (line: FileLine): number =>
   46 + (line.open ? estimateDiffRows(line.file) * 20 + 4 : 0);
+
+/** What a file with no comment holds: one list for all, so a file's props stay the same. */
+const NO_COMMENTS: readonly ReviewComment[] = [];
+
+/** The comment whose card takes the focus once drawn, and the file it is on, if the list holds it. */
+interface CommentFocus {
+  readonly id: string;
+  readonly path: string | undefined;
+}
+
+/** Returns the id of the Review Comment whose card holds the focus, if one does. */
+const readFocusedCommentId = (): string | undefined =>
+  document.activeElement?.closest<HTMLElement>("[data-comment-id]")?.dataset.commentId;
 
 /** Returns the words the surface shows when a scope holds no change. */
 const describeNoChanges = (scope: DiffScope): string =>
@@ -107,8 +110,19 @@ const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement
  * Only a Refresh the user pressed shows why it failed. A workspace that is
  * gone, not ready or on an offline runner says so instead of being read.
  *
- * The keys j and k (or ] and [) step to the next and the previous file, and
- * v marks the current file Viewed, while the focus is in the surface.
+ * The margin shows the Review Comments of the thread `sessionId` on this
+ * checkout's diff, each under its lines (`DiffFile`), and those on a file
+ * the list no longer holds above the files. When the thread works in
+ * another workspace than this tab's, it cannot comment here: the surface
+ * offers no "+" and no form, and says so. A chip in the composer asks the
+ * surface to show its comment (`revealReviewComment`): the surface unfolds
+ * its file, scrolls to it and focuses its card.
+ *
+ * While the focus is in the surface, the keys j and k (or ] and [) step to
+ * the next and the previous file, v marks the current file Viewed, n and p
+ * step to the next and the previous comment not sent yet and focus its
+ * card, and a adds the focused comment to the next message or takes it
+ * out.
  */
 export function ChangesSurface({
   workspaceId,
@@ -125,16 +139,19 @@ export function ChangesSurface({
   const visible = useWindowVisible();
   const scrollerRef = useRef<HTMLDivElement>(null);
 
+  // The thread's session is in the cache before its split renders: the thread's loader reads it.
+  const sessionWorkspaceId = useSuspenseQuery({
+    ...sessionQuery(client, sessionId),
+    select: (session) => session.workspaceId,
+  }).data;
+  // A comment's checkout must be in its session's workspace.
+  const canComment = sessionWorkspaceId === workspaceId;
   const workspaces = useSuspenseQuery(workspacesQuery(client)).data;
   const runners = useSuspenseQuery(runnersQuery(client)).data;
   const workspace = workspaces.find((each) => each.id === workspaceId);
   const runner = runners.find((each) => each.id === workspace?.runnerId);
   const unreadable = explainUnreadableChanges(workspace, runner);
   const readable = unreadable === undefined;
-
-  useEffect(() => {
-    pruneViewed(new Set(workspaces.map((each) => each.id)));
-  }, [workspaces]);
 
   const [scope, setScope] = useState<DiffScope | undefined>(undefined);
   const defaults = useQuery({
@@ -151,6 +168,12 @@ export function ChangesSurface({
   const read = readable ? changes.data : undefined;
   const files = read === undefined ? [] : orderChangedFiles(read.files);
   const scopeKey = read === undefined ? undefined : keyDiffScope(read.scope);
+  const paths = files.map((file) => file.path);
+
+  const comments = listCheckoutComments(useReviewComments(sessionId), checkoutId);
+  const commentsByPath = groupCommentsByPath(comments);
+  const unlisted = read === undefined ? NO_COMMENTS : listUnlistedComments(comments, paths);
+  const commentActions = useReviewCommentActions(sessionId);
 
   const storedLayout = useQuery({
     ...settingsQuery(client),
@@ -171,91 +194,14 @@ export function ChangesSurface({
 
   const [fileListOpen, setFileListOpen] = useState(false);
   const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
-  const viewedMarks = useViewedFiles();
-  const [unkeptViewed, setUnkeptViewed] = useState<UnkeptViewed>({ readAt: 0, paths: new Set() });
-
-  // What the Refresh button started, kept with the scope it read, so a scope picked
-  // meanwhile never shows another scope's "Refreshing…" or failure.
-  const [refreshState, setRefreshState] = useState<RefreshState | undefined>(undefined);
-  const queryScopeKey = keyQueryScope(scope);
-  const refreshing = refreshState?.scopeKey === queryScopeKey && refreshState.running;
-  const refreshError = refreshState?.scopeKey === queryScopeKey ? refreshState.failure : undefined;
-
-  // Counts the Refresh presses, so a press's answer writes its state only while it is the latest.
-  const refreshCount = useRef(0);
-
-  /**
-   * Reads the list of the scope shown now again; each file then reads its
-   * diff again if the list says it changed (`DiffFile`). The read is of that
-   * scope's own query, so a scope picked meanwhile is neither read nor
-   * reported on. `byUser` is true for the Refresh button: it alone shows why
-   * a read failed, and it reads the default scope's commits again too. Its
-   * state is written only while it is the latest press.
-   */
-  const refresh = async (byUser: boolean): Promise<void> => {
-    if (!readable) return;
-    const scopeKey = queryScopeKey;
-    const id = byUser ? (refreshCount.current += 1) : undefined;
-    if (id !== undefined) setRefreshState({ id, scopeKey, running: true, failure: undefined });
-    const read = (options: ReturnType<typeof workspaceChangesQuery>) =>
-      queryClient.fetchQuery({ ...options, staleTime: 0 });
-    // The answer is the shown scope's failure, or undefined when its list was read.
-    const failure = await Promise.all([
-      read(workspaceChangesQuery(client, workspaceId, checkoutId, scope)),
-      // The default scope's commits are read again too, which only the scope menu uses: a
-      // failure keeps the menu's last commits and is not the shown scope's failure.
-      byUser && scope !== undefined
-        ? read(workspaceChangesQuery(client, workspaceId, checkoutId, undefined)).catch(
-            () => undefined,
-          )
-        : undefined,
-    ]).then(
-      () => undefined,
-      (error: unknown) => `Could not refresh: ${readErrorMessage(error)}`,
-    );
-    setRefreshState((current) => {
-      if (id !== undefined) {
-        return current?.id === id ? { id, scopeKey, running: false, failure } : current;
-      }
-      // A read in the background clears a failure of its own scope once it reads the list.
-      return failure === undefined && current?.scopeKey === scopeKey && !current.running
-        ? undefined
-        : current;
-    });
-  };
-  useRefreshOnFileChange(sessionId, () => {
-    void refresh(false);
+  const viewedMarks = useFileViewed({
+    workspaceId,
+    checkoutId,
+    scopeKey,
+    listReadAt: changes.dataUpdatedAt,
+    workspaces,
   });
-
-  // The runner observed the workspace after the read and saw other changes, such as files a
-  // formatter wrote at the turn's end: the list is read again, once per observation, so a
-  // read that fails is not sent again until the next one.
-  const observedBehind =
-    read !== undefined &&
-    workspace !== undefined &&
-    isChangesReadBehind(read, changes.dataUpdatedAt, workspace, scope === undefined);
-  const observedAt = workspace?.observedAt ?? null;
-  const refreshedForObservation = useRef<string | null>(null);
-  const refreshForObservation = useEffectEvent(() => {
-    void refresh(false);
-  });
-  useEffect(() => {
-    if (!observedBehind || observedAt === refreshedForObservation.current) return;
-    refreshedForObservation.current = observedAt;
-    refreshForObservation();
-  }, [observedBehind, observedAt]);
-
-  /**
-   * Checks whether the file at `path` is marked Viewed at `revision`. A
-   * file with no revision is viewed only until the list is read again.
-   */
-  const isViewedAt = (path: string, revision: ChangedFile["revision"]): boolean => {
-    if (scopeKey === undefined) return false;
-    const key = keyViewedFile({ workspaceId, checkoutId, scopeKey, path }, revision);
-    return key === undefined
-      ? unkeptViewed.readAt === changes.dataUpdatedAt && unkeptViewed.paths.has(path)
-      : viewedMarks.has(key);
-  };
+  const { isViewedAt } = viewedMarks;
   const isOpen = (file: ChangedFile): boolean =>
     folds.get(file.path) ?? !(isViewedAt(file.path, file.revision) || startsFolded(file));
 
@@ -265,20 +211,21 @@ export function ChangesSurface({
    */
   const setViewed = (path: string, revision: ChangedFile["revision"], viewed: boolean): void => {
     if (scopeKey === undefined) return;
-    const key = keyViewedFile({ workspaceId, checkoutId, scopeKey, path }, revision);
-    if (key === undefined) {
-      const paths = new Set(
-        unkeptViewed.readAt === changes.dataUpdatedAt ? unkeptViewed.paths : [],
-      );
-      if (viewed) paths.add(path);
-      else paths.delete(path);
-      setUnkeptViewed({ readAt: changes.dataUpdatedAt, paths });
-    } else {
-      markViewed(key, viewed);
-    }
+    viewedMarks.setViewed(path, revision, viewed);
     // The fold follows the mark again, whatever the user chose before.
     setFolds((current) => new Map([...current].filter(([each]) => each !== path)));
   };
+
+  const refresh = useChangesRefresh({
+    workspaceId,
+    checkoutId,
+    sessionId,
+    scope,
+    readable,
+    read,
+    listReadAt: changes.dataUpdatedAt,
+    workspace,
+  });
 
   const setOpen = (path: string, open: boolean): void => {
     setFolds((current) => new Map(current).set(path, open));
@@ -292,13 +239,53 @@ export function ChangesSurface({
     setFocusTarget(undefined);
   };
 
+  // The comment whose card takes the focus once drawn: the virtual list keeps its file drawn.
+  const [commentFocus, setCommentFocus] = useState<CommentFocus | undefined>(undefined);
+  const clearCommentFocus = (): void => {
+    setCommentFocus(undefined);
+  };
+
   const lines = files.map((file) => ({ key: file.path, file, open: isOpen(file) }));
   const virtual = useVirtualLines({
     items: lines,
     scrollRef: scrollerRef,
     estimateSize: estimateFileHeight,
-    focusedKey: focusTarget ?? focusedPath ?? null,
+    focusedKey: focusTarget ?? commentFocus?.path ?? focusedPath ?? null,
   });
+
+  /** Unfolds the file of `comment`, scrolls to it, and focuses the comment's card once drawn. */
+  const revealComment = (comment: ReviewComment): void => {
+    const { path } = comment.anchor;
+    const listed = paths.includes(path);
+    if (listed) setOpen(path, true);
+    setCommentFocus({ id: comment.id, path: listed ? path : undefined });
+  };
+  const scrollToFocusedFile = useEffectEvent((path: string) => {
+    virtual.scrollToKey(path);
+  });
+  const focusedCommentPath = commentFocus?.path;
+  useEffect(() => {
+    // Scrolled once the file is unfolded, so the list is laid out with its diff.
+    if (focusedCommentPath !== undefined) scrollToFocusedFile(focusedCommentPath);
+  }, [focusedCommentPath]);
+
+  // A chip asked to show one of this surface's comments: once the list is read, it is shown,
+  // once per press, and the press is marked as taken.
+  const wanted = useWantedReviewComment();
+  const wantedComment = comments.find((each) => each.id === wanted?.commentId);
+  const [revealedPress, setRevealedPress] = useState<number | undefined>(undefined);
+  if (
+    wanted !== undefined &&
+    wantedComment !== undefined &&
+    read !== undefined &&
+    revealedPress !== wanted.press
+  ) {
+    setRevealedPress(wanted.press);
+    revealComment(wantedComment);
+  }
+  useEffect(() => {
+    if (revealedPress !== undefined) takeReviewCommentReveal(revealedPress);
+  }, [revealedPress]);
 
   /** Scrolls the list so the file at `path` starts at its top, and moves the focus to its header once drawn. */
   const showFile = (path: string): void => {
@@ -306,11 +293,52 @@ export function ChangesSurface({
     virtual.scrollToKey(path);
   };
 
+  /**
+   * Steps to the next comment not sent yet, or the previous one: from the
+   * focused card, else from the current file, whose own comments come first
+   * when stepping on and last when stepping back.
+   */
+  const stepComment = (step: 1 | -1, currentPath: string | undefined): void => {
+    const stepped = orderSteppedComments(comments, paths);
+    const focusedId = readFocusedCommentId();
+    const at = stepped.findIndex((comment) => comment.id === focusedId);
+    let target: ReviewComment | undefined;
+    if (at !== -1) {
+      target = stepped[at + step];
+    } else {
+      const fileIndex = currentPath === undefined ? 0 : paths.indexOf(currentPath);
+      const ofFile = (comment: ReviewComment): number => paths.indexOf(comment.anchor.path);
+      target =
+        step === 1
+          ? stepped.find((comment) => ofFile(comment) >= fileIndex)
+          : stepped.findLast((comment) => ofFile(comment) <= fileIndex);
+    }
+    if (target !== undefined) revealComment(target);
+  };
+
+  /** Adds the focused comment to the next message, or takes it out; a sent one stays as it is. */
+  const toggleFocusedComment = (): void => {
+    const comment = comments.find((each) => each.id === readFocusedCommentId());
+    if (comment === undefined || comment.state === "sent" || commentActions.pending) return;
+    commentActions.change({
+      comment,
+      update: { state: comment.state === "included" ? "open" : "included" },
+    });
+  };
+
   const actOnKey = (action: DiffKeyAction): void => {
     const scroller = scrollerRef.current;
     if (scroller === null) return;
+    if (action === "toggleComment") {
+      toggleFocusedComment();
+      return;
+    }
     const sections = [...scroller.querySelectorAll<HTMLElement>("[data-file-path]")];
     const current = findCurrentFile(sections, scroller);
+    if (action === "nextComment" || action === "previousComment") {
+      stepComment(action === "nextComment" ? 1 : -1, sections[current]?.dataset.filePath);
+      return;
+    }
     if (current === -1) return;
     if (action === "toggleViewed") {
       // The checkbox knows the revision of the diff the file shows.
@@ -334,7 +362,7 @@ export function ChangesSurface({
         ? undefined
         : keyDiffScope(defaults.data.scope)
       : keyDiffScope(scope);
-  const behind = read !== undefined && (changes.isRefetchError || observedBehind);
+  const behind = read !== undefined && (changes.isRefetchError || refresh.observedBehind);
 
   let body: ReactNode;
   if (unreadable !== undefined) {
@@ -377,6 +405,11 @@ export function ChangesSurface({
                 onSetOpen={setOpen}
                 onToggleViewed={setViewed}
                 onFocusTaken={clearFocusTarget}
+                sessionId={sessionId}
+                comments={commentsByPath.get(line.item.key) ?? NO_COMMENTS}
+                canComment={canComment}
+                focusCommentId={commentFocus?.id}
+                onCommentFocused={clearCommentFocus}
               />
             </div>
           ),
@@ -408,7 +441,7 @@ export function ChangesSurface({
         fileListOpen={fileListOpen}
         look={look}
         staleSince={behind ? new Date(changes.dataUpdatedAt).toISOString() : undefined}
-        refreshing={refreshing}
+        refreshing={refresh.refreshing}
         refreshDisabled={!readable}
         onPickScope={pickScope}
         onToggleFileList={() => {
@@ -420,14 +453,15 @@ export function ChangesSurface({
         onToggleWrap={() => {
           setWrap(!wrap);
         }}
-        onRefresh={() => {
-          void refresh(true);
-        }}
+        onRefresh={refresh.refresh}
       />
-      {refreshError === undefined && saveLayout.error === null ? null : (
+      {refresh.failure === undefined && saveLayout.error === null ? null : (
         <p className="changes-error" role="alert">
-          {refreshError ?? `Could not save the layout: ${readErrorMessage(saveLayout.error)}`}
+          {refresh.failure ?? `Could not save the layout: ${readErrorMessage(saveLayout.error)}`}
         </p>
+      )}
+      {canComment || read === undefined ? null : (
+        <p className="changes-cut">Open a thread in this workspace to comment.</p>
       )}
       {read?.truncated === true ? (
         <p className="changes-cut">
@@ -446,6 +480,29 @@ export function ChangesSurface({
           }}
         />
       ) : null}
+      {unlisted.length === 0 ? null : (
+        <div
+          className="changes-outdated changes-unlisted"
+          role="group"
+          aria-label="Comments on files not in this diff"
+        >
+          <p className="changes-outdated-head">
+            {unlisted.length === 1
+              ? "1 comment is on a file this diff does not change."
+              : `${String(unlisted.length)} comments are on files this diff does not change.`}
+          </p>
+          {unlisted.map((comment) => (
+            <CommentCard
+              key={comment.id}
+              sessionId={sessionId}
+              comment={comment}
+              quoted
+              takeFocus={commentFocus?.id === comment.id}
+              onFocusTaken={clearCommentFocus}
+            />
+          ))}
+        </div>
+      )}
       <div
         ref={scrollerRef}
         className="changes-scroll"

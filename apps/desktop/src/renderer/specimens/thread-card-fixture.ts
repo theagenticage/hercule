@@ -2,12 +2,21 @@
  * The records the Thread Card specimen seeds its query cache with: the Fix
  * thread of thread-fixture.ts on a Task, "EU cards fail 3-D Secure at
  * checkout", with what the Task links, the Change Totals of its branch, the
- * work's other threads and its own subagents. The world is the change views
- * prototype's (branch `prototype/change-views`, Variant A).
+ * work's other threads and its own subagents, and two findings the review
+ * thread wrote, which wait on the user. The world is the change views prototype's (branch
+ * `prototype/change-views`, Variant A).
  */
-import type { PluginDetail, Resource, Session, Task, TaskLinkedEntity } from "@hercule/contract";
+import type {
+  PluginDetail,
+  Resource,
+  ReviewComment,
+  Session,
+  Task,
+  TaskLinkedEntity,
+} from "@hercule/contract";
 import { buildRepo } from "@hercule/client-core/threads/testing";
 import { buildPlugin, GITHUB_PLUGIN, LINEAR_PLUGIN, SENTRY_MARK } from "./plugins-fixture";
+import { REVIEW_COMMENTS } from "./review-fixture";
 import type { SidebarRecords, ThreadScreenRecords } from "./shell-page";
 import { buildSpecimenSession, CLAUDE_SONNET, SPECIMEN_NOW } from "./sidebar-fixture";
 import {
@@ -118,17 +127,35 @@ const CARD_ENTITIES: readonly TaskLinkedEntity[] = [
   }),
 ];
 
-/** The Fix thread on the Task, with three subagents, one of them working. */
+/**
+ * The Fix thread on the Task, with the four subagents of
+ * `FIX_THREAD_WITH_SUBAGENTS`, three of them working, so the card's row and
+ * the tally pill count the same subagents.
+ */
 const CARD_SESSION: Session = {
   ...FIX_SESSION,
   taskId: TASK_ID,
-  subagentCounts: { total: 3, running: 1 },
+  subagentCounts: { total: 4, running: 3 },
 };
+
+/** The review thread, which asks the user a question and wrote two findings. */
+const REVIEW_THREAD_ID = "s-review";
+
+/** The two findings the review thread wrote on the Fix thread's changes, which wait on the user. */
+const CARD_COMMENTS: readonly ReviewComment[] = [
+  { ...REVIEW_COMMENTS[0]!, createdBy: `session:${REVIEW_THREAD_ID}` },
+  {
+    ...REVIEW_COMMENTS[0]!,
+    id: "01a23c00-0000-7000-8000-000000000006",
+    body: "The stylesheet's new edge colour has no dark value.",
+    createdBy: `session:${REVIEW_THREAD_ID}`,
+  },
+];
 
 /** The other threads of the work: one asks the user a question, one rests with its subagents. */
 const OTHER_THREADS: readonly Session[] = [
   buildSpecimenSession({
-    id: "s-review",
+    id: REVIEW_THREAD_ID,
     title: "Review the 3-D Secure fix",
     role: "review",
     projectId: "p-webshop",
@@ -196,6 +223,7 @@ export const CARD_THREAD: ThreadScreenRecords = {
   session: CARD_SESSION,
   task: CARD_TASK,
   linkedEntities: CARD_ENTITIES,
+  reviewComments: CARD_COMMENTS,
 };
 
 /** The Fix thread on the Task before anything is linked to it: no pull request yet. */

@@ -22,6 +22,7 @@ import {
   Attachment,
   type ContextCompactionDetail,
   type PromptContextBlock,
+  type ReviewContextBlock,
   type SessionStatus,
   type TodoListDetail,
   type TodoStep,
@@ -141,6 +142,8 @@ export interface ThreadUserMessage {
   readonly text: string;
   /** The block that tells the agent about things, when the text ended in one. Absent otherwise. */
   readonly context?: PromptContextBlock;
+  /** The Review Comments the message carried, when it carried any. Absent otherwise. */
+  readonly review?: ReviewContextBlock;
   /** The images sent with the message, in the order they were attached. Empty when none were. */
   readonly attachments: readonly Attachment[];
   /**

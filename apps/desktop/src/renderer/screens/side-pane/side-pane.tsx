@@ -7,7 +7,7 @@
  */
 import { Suspense, lazy, useId, useRef, type JSX } from "react";
 import { flushSync } from "react-dom";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import {
   MIN_MAIN_PANE_WIDTH,
@@ -26,9 +26,17 @@ import {
   nameChangesCheckouts,
   type SidePaneSurface,
 } from "@hercule/client-core/side-pane-surfaces";
-import { resourcesQuery, sessionQuery, workspacesQuery } from "../../app/queries";
+import { pickWaitingComments } from "@hercule/client-core/thread-card";
+import {
+  resourcesQuery,
+  reviewCommentsQuery,
+  sessionQuery,
+  workspacesQuery,
+} from "../../app/queries";
+import { useWindowVisible } from "../../app/window-visibility";
 import { CloseIcon } from "../../icons/close";
 import { MaximizeIcon } from "../../icons/maximize";
+import { CommentBubble } from "../changes/comment-bubble";
 import { PlusIcon } from "../../icons/plus";
 import { useResizablePane } from "../desk/use-resizable-pane";
 import { SubagentsSurface } from "../subagents/subagents-surface";
@@ -108,6 +116,12 @@ export function SidePane({
   const workspace =
     workspaceId === null ? undefined : workspaces.find((each) => each.id === workspaceId);
   const surfaces = listSidePaneSurfaces(workspace);
+  // Only the comments that wait on the user, by checkout, so writing or sending one draws nothing.
+  const waitingComments = useQuery({
+    ...reviewCommentsQuery(controller.client, sessionId),
+    select: pickWaitingComments,
+    subscribed: useWindowVisible(),
+  }).data;
   const checkoutNames = nameChangesCheckouts(workspace, resources);
   const { layout, changeLayout } = useSidePaneLayout(workKey);
   const [storedWidth, storeWidth] = useSidePaneWidth();
@@ -193,6 +207,13 @@ export function SidePane({
                 key={keySidePaneTab(tab)}
                 tab={tab}
                 name={nameSidePaneTab(tab, checkoutNames)}
+                waiting={
+                  tab.kind === "changes"
+                    ? (waitingComments ?? []).filter(
+                        (comment) => comment.checkoutId === tab.checkoutId,
+                      ).length
+                    : 0
+                }
                 selected={shown !== undefined && isSameSidePaneTab(tab, shown)}
                 panelId={panelId}
                 onSelect={() => {
@@ -256,10 +277,15 @@ export function SidePane({
   );
 }
 
-/** Renders one tab: its icon and `name`, which show its surface, and its close button. */
+/**
+ * Renders one tab: its icon and `name`, which show its surface, the amber
+ * bubble of the `waiting` Review Comments on a Changes tab's diff, and its
+ * close button.
+ */
 function SurfaceTab({
   tab,
   name,
+  waiting,
   selected,
   panelId,
   onSelect,
@@ -267,6 +293,7 @@ function SurfaceTab({
 }: {
   readonly tab: SidePaneTab;
   readonly name: string;
+  readonly waiting: number;
   readonly selected: boolean;
   readonly panelId: string;
   readonly onSelect: () => void;
@@ -284,6 +311,7 @@ function SurfaceTab({
       >
         {SURFACE_ICONS[tab.kind]}
         <span className="side-pane-tab-name">{name}</span>
+        <CommentBubble count={waiting} />
       </button>
       <button
         type="button"

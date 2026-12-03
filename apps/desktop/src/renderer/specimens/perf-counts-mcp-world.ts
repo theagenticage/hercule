@@ -70,6 +70,7 @@ export function buildMcpWorld(): Record<string, Handler> {
     [`GET ${path}/transcript`]: { body: { items: [] } },
     [`GET ${path}/inputs`]: { body: { items: [] } },
     [`GET ${path}/skills`]: { body: { items: [], skipped: [] } },
+    [`GET ${path}/review-comments`]: { body: { items: [] } },
     "GET /api/v1/mcp-servers/unknown": {
       status: 404,
       body: buildErrorBody("not_found", "no server"),

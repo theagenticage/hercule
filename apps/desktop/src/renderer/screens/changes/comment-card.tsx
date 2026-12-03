@@ -1,0 +1,310 @@
+/**
+ * A Review Comment in the Changes surface's margin, and the form a new one is
+ * written in (spec 17 §Change views, Review Comments). Both sit under the
+ * lines they are about, in the diff's annotation slots.
+ */
+import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { readErrorMessage, readActorSessionId } from "@hercule/client-core";
+import { describeCommentPlace, isOwnComment } from "@hercule/client-core/changes";
+import type { ReviewComment } from "@hercule/contract";
+import { buildHueStyle } from "../../faces";
+import { CheckIcon } from "../../icons/check";
+import { PlusIcon } from "../../icons/plus";
+import { Excerpt } from "../review/excerpt";
+import { useReviewCommentActions } from "../review/use-review-comments";
+import { buildSenderLook, SenderChip, SenderChipPlaceholder } from "../session/sender-chip";
+import { useSenderReading } from "../thread/use-sender-reading";
+import { useStableCallback } from "../../app/use-stable-callback";
+import { holdFormOpen } from "./draft-escape";
+
+/** Keeps a press on a form's button from moving the focus, so the field never blurs before the press acts. */
+const keepFocus = (event: { preventDefault: () => void }): void => {
+  event.preventDefault();
+};
+
+/**
+ * Returns whether `event` saves a form: ⌘↵, or ⌃↵ off a Mac, as the
+ * composer's send.
+ */
+const isSaveKey = (event: KeyboardEvent): boolean =>
+  event.key === "Enter" && (event.metaKey || event.ctrlKey);
+
+/**
+ * Handles Esc in a comment's form: it cancels the form and goes no further,
+ * so the floating Thread Card and the maximized side pane keep theirs. A
+ * form is the first thing Esc closes (spec 17 §Change views, Keys).
+ */
+const cancelOnEscape = (event: KeyboardEvent, onCancel: () => void): void => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  onCancel();
+};
+
+/** Renders who wrote a session's finding: the session's chip, in its hue. */
+function FindingAuthor({ sessionId }: { readonly sessionId: string }): JSX.Element {
+  const sender = useSenderReading(sessionId);
+  return sender === "loading" ? (
+    <SenderChipPlaceholder />
+  ) : (
+    <span className="changes-comment-author" style={buildHueStyle(buildSenderLook(sender).hue)}>
+      <SenderChip sender={sender} />
+    </span>
+  );
+}
+
+/**
+ * Renders the form a comment is written in, under the lines `place` names:
+ * the field, then Cancel and Add to message. ⌘↵ saves too, and Esc cancels.
+ * `onSave` is given the text, trimmed; while it runs, the form waits, and
+ * when it fails, the form keeps the text and says why. `initial` fills the
+ * field, for editing a comment the user wrote.
+ */
+export function CommentForm({
+  place,
+  initial,
+  saveLabel,
+  onSave,
+  onCancel,
+}: {
+  readonly place: string;
+  readonly initial?: string;
+  readonly saveLabel: string;
+  readonly onSave: (body: string) => Promise<void>;
+  readonly onCancel: () => void;
+}): JSX.Element {
+  const [body, setBody] = useState(initial ?? "");
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string | undefined>(undefined);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  // Esc anywhere in the thread closes the form first, the focus in it or not (draft-escape.ts).
+  const cancel = useStableCallback(onCancel);
+  useEffect(() => holdFormOpen(cancel), [cancel]);
+  useEffect(() => {
+    const field = fieldRef.current!;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(field.value.length, field.value.length);
+  }, []);
+  const empty = body.trim() === "";
+  const save = (): void => {
+    if (empty || saving) return;
+    setSaving(true);
+    setFailure(undefined);
+    onSave(body.trim()).then(
+      () => {
+        setSaving(false);
+      },
+      (error: unknown) => {
+        setSaving(false);
+        setFailure(readErrorMessage(error));
+      },
+    );
+  };
+  return (
+    <div
+      className="changes-comment changes-comment--form"
+      role="group"
+      aria-label={place}
+      // On the form too, for Esc while a menu is open, which the page-wide listener leaves alone.
+      onKeyDown={(event) => {
+        cancelOnEscape(event, onCancel);
+      }}
+    >
+      <p className="changes-comment-head changes-form-place">
+        Comment on <span className="review-place">{place}</span>
+      </p>
+      <textarea
+        ref={fieldRef}
+        className="changes-form-field"
+        rows={2}
+        aria-label="Comment"
+        placeholder="What should change here?"
+        value={body}
+        onChange={(event) => {
+          setBody(event.target.value);
+        }}
+        onKeyDown={(event) => {
+          if (!isSaveKey(event)) return;
+          event.preventDefault();
+          save();
+        }}
+      />
+      {failure === undefined ? null : (
+        <p className="changes-comment-error" role="alert">
+          {failure}
+        </p>
+      )}
+      <div className="changes-form-foot">
+        <span className="changes-form-hint">⌘↵ adds it to your next message</span>
+        <button
+          type="button"
+          className="btn btn--quiet btn--sm"
+          onMouseDown={keepFocus}
+          onClick={onCancel}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn btn--accent btn--sm"
+          aria-disabled={empty || saving || undefined}
+          onMouseDown={keepFocus}
+          onClick={save}
+        >
+          {saveLabel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Renders one comment of the thread `sessionId` in the margin, as its state
+ * asks:
+ *
+ * - `open`: a session's finding, or a comment the user took off the next
+ *   message. It offers Add to message, and Dismiss on a finding;
+ * - `included`: it goes with the next message, and says "In next message",
+ *   a press of which takes it out again;
+ * - `sent`: muted, read only, "Sent".
+ *
+ * The user's own comment, not sent yet, can be edited and deleted. With
+ * `quoted`, as in the file's outdated strip, the card shows the lines the
+ * comment quotes, which the diff no longer has. The card takes the focus
+ * once drawn when `takeFocus` is true, and calls `onFocusTaken`; a and the
+ * keys n and p act on the focused card (`ChangesSurface`).
+ */
+export function CommentCard({
+  sessionId,
+  comment,
+  quoted,
+  takeFocus,
+  onFocusTaken,
+}: {
+  readonly sessionId: string;
+  readonly comment: ReviewComment;
+  readonly quoted: boolean;
+  readonly takeFocus: boolean;
+  readonly onFocusTaken: () => void;
+}): JSX.Element {
+  const actions = useReviewCommentActions(sessionId);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!takeFocus) return;
+    cardRef.current?.focus();
+    onFocusTaken();
+  }, [takeFocus, onFocusTaken]);
+
+  const own = isOwnComment(comment);
+  const author = readActorSessionId(comment.createdBy);
+  const { state } = comment;
+  if (editing) {
+    return (
+      <CommentForm
+        place={describeCommentPlace(comment.anchor)}
+        initial={comment.body}
+        saveLabel="Save"
+        onSave={async (body) => {
+          await actions.edit(comment, body);
+          setEditing(false);
+        }}
+        onCancel={() => {
+          setEditing(false);
+        }}
+      />
+    );
+  }
+  const busy = actions.pending || undefined;
+  return (
+    <div
+      ref={cardRef}
+      className="changes-comment"
+      data-state={state}
+      data-comment-id={comment.id}
+      tabIndex={-1}
+      role="group"
+      aria-label={own ? "Your comment" : "Finding"}
+    >
+      <div className="changes-comment-head">
+        {author === undefined ? (
+          <span className="changes-comment-you">You</span>
+        ) : (
+          <FindingAuthor sessionId={author} />
+        )}
+        {own ? null : <span className="changes-comment-kind">Finding</span>}
+        <span className="changes-comment-gap" />
+        {state === "sent" ? (
+          <span className="changes-comment-tag">Sent</span>
+        ) : (
+          <button
+            type="button"
+            className={
+              state === "included"
+                ? "btn btn--sm changes-comment-add is-on"
+                : "btn btn--sm changes-comment-add"
+            }
+            aria-pressed={state === "included"}
+            aria-disabled={busy}
+            title={state === "included" ? "Take it out of the next message" : undefined}
+            onClick={() => {
+              if (busy) return;
+              actions.change({
+                comment,
+                update: { state: state === "included" ? "open" : "included" },
+              });
+            }}
+          >
+            {state === "included" ? <CheckIcon size={12} /> : <PlusIcon size={12} />}
+            {state === "included" ? "In next message" : "Add to message"}
+          </button>
+        )}
+        {state === "open" && !own ? (
+          <button
+            type="button"
+            className="btn btn--quiet btn--sm"
+            aria-disabled={busy}
+            onClick={() => {
+              if (!busy) actions.change({ comment, update: { state: "dismissed" } });
+            }}
+          >
+            Dismiss
+          </button>
+        ) : null}
+        {own && state !== "sent" ? (
+          <>
+            <button
+              type="button"
+              className="btn btn--quiet btn--sm"
+              aria-disabled={busy}
+              onClick={() => {
+                if (!busy) setEditing(true);
+              }}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              className="btn btn--quiet btn--sm"
+              aria-disabled={busy}
+              onClick={() => {
+                if (!busy) actions.change({ comment, delete: true });
+              }}
+            >
+              Delete
+            </button>
+          </>
+        ) : null}
+      </div>
+      {quoted ? (
+        <Excerpt excerpt={comment.anchor.excerpt} firstLine={comment.anchor.startLine} />
+      ) : null}
+      <p className="review-body">{comment.body}</p>
+      {actions.error === null ? null : (
+        <p className="changes-comment-error" role="alert">
+          {readErrorMessage(actions.error)}
+        </p>
+      )}
+    </div>
+  );
+}

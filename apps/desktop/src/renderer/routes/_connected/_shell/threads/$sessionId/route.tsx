@@ -2,7 +2,11 @@ import type { JSX } from "react";
 import { Outlet, createFileRoute } from "@tanstack/react-router";
 import { isNotFound } from "@hercule/client-core";
 import { throwScreenNotFound } from "../../../../../app/last-screen";
-import { useSubagentsLive } from "../../../../../app/live";
+import {
+  REVIEW_COMMENT_TOPICS,
+  useScreenTopicsLive,
+  useSubagentsLive,
+} from "../../../../../app/live";
 import { ensureThreadData, showThreadCopy, transcriptQuery } from "../../../../../app/queries";
 import { useKeepRequestDrafts } from "../../../../../app/request-drafts";
 import { useKeepThreadCopy } from "../../../../../app/keep-thread-copy";
@@ -87,8 +91,9 @@ function ThreadPending(): JSX.Element {
  *
  * The `subagent` topic is subscribed here, while a thread is open, because
  * only a thread's pages show subagents (spec 17 §What subagents cost); the
- * Office's drawer subscribes it the same way while it shows a thread. The
- * shell already holds the `session` topic.
+ * Office's drawer subscribes it the same way while it shows a thread. So is
+ * the `reviewComment` topic, while the window can be seen too
+ * (`REVIEW_COMMENT_TOPICS`). The shell already holds the `session` topic.
  *
  * The side pane of the thread's work stays as it was while the main pane
  * moves between the thread's pages, and between the sibling threads of the
@@ -98,6 +103,7 @@ function ThreadLayout(): JSX.Element {
   const { controller, queryClient } = Route.useRouteContext();
   const { sessionId } = Route.useParams();
   useSubagentsLive(controller.live, queryClient, sessionId);
+  useScreenTopicsLive(controller.live, queryClient, REVIEW_COMMENT_TOPICS);
   useKeepRequestDrafts(sessionId);
   useKeepThreadCopy(controller, queryClient, sessionId);
   useEntityAttention(controller.client, { kind: "thread", id: sessionId });

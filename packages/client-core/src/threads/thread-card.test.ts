@@ -13,6 +13,7 @@ import {
   listSiblingSubagents,
   nestSubagents,
   pickCardSession,
+  pickWaitingComments,
   signalCardRow,
   type CardWorkspace,
   type ThreadCardInputs,
@@ -82,6 +83,7 @@ const buildInputs = (over: Partial<ThreadCardInputs> = {}): ThreadCardInputs => 
   resources: [WEB, API],
   task: { id: "t-1", title: "Checkout declines cards", stage: "building" },
   entities: [],
+  waitingComments: [],
   ...over,
 });
 
@@ -116,6 +118,7 @@ describe("buildThreadCard", () => {
         checkoutId: "co-r-web",
         repoName: undefined,
         totals: { additions: 79, deletions: 5, files: 4 },
+        waiting: 0,
       },
       { kind: "entity", entity: pull },
     ]);
@@ -298,6 +301,64 @@ describe("buildThreadCard", () => {
     });
     expect(describeCardRow(agents.subagents!)).toBe("This thread has 4 subagents, 2 working.");
     expect(signalCardRow(agents.subagents!)).toEqual({ text: "2 working", tone: "quiet" });
+  });
+
+  it("counts the Review Comments that wait on the user on Changes, and each thread's findings", () => {
+    const resting = buildSession({ id: "s-2", taskId: "t-1", title: "Rests" });
+    const reviewer = buildSession({ id: "s-3", taskId: "t-1", title: "Reviewer" });
+    const working = buildSession({ id: "s-4", taskId: "t-1", title: "Works", status: "busy" });
+    const comment = (
+      id: string,
+      createdBy: string,
+      state: "open" | "included" | "sent",
+      checkoutId = `co-${WEB.id}`,
+    ) =>
+      ({
+        id,
+        sessionId: "s-1",
+        anchor: {
+          kind: "workspaceDiff",
+          checkoutId,
+          path: "src/cart.ts",
+          side: "new",
+          startLine: 1,
+          endLine: 1,
+          excerpt: "x",
+        },
+        body: "Look here.",
+        state,
+        createdAt: AT,
+        createdBy,
+        updatedAt: AT,
+      }) as const;
+    const card = build(
+      buildInputs({
+        sessions: [resting, reviewer, working].map(pickCardSession),
+        waitingComments: pickWaitingComments([
+          comment("f1", "session:s-3", "open"),
+          comment("f2", "session:s-3", "open"),
+          comment("f3", "session:s-3", "included"),
+          comment("mine", "user", "open"),
+          comment("sent", "user", "sent"),
+          comment("elsewhere", "user", "open", "co-other"),
+        ]),
+      }),
+    );
+
+    const changes = card.active[0]!;
+    expect(changes).toMatchObject({ kind: "changes", waiting: 3 });
+    expect(describeCardRow(changes)).toBe(
+      "4 files changed: 79 lines added, 5 lines removed. 3 review comments wait on you.",
+    );
+    // A thread at rest with findings comes before one at rest without.
+    expect(card.agents!.siblings.map((row) => [row.label, row.findings])).toEqual([
+      ["Works", 0],
+      ["Reviewer", 2],
+      ["Rests", 0],
+    ]);
+    expect(describeCardRow(card.agents!.siblings[1]!)).toBe(
+      "Reviewer is at rest. 2 review comments wait on you.",
+    );
   });
 
   it("says the folded threads are at rest when every one of them is", () => {

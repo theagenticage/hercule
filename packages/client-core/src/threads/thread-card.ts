@@ -22,6 +22,7 @@ import type {
   Checkout,
   PluginDetail,
   Resource,
+  ReviewComment,
   Runner,
   Session,
   Subagent,
@@ -81,6 +82,32 @@ export const pickCardSession = (session: Session): CardSession => {
   };
 };
 
+/**
+ * A Review Comment of the thread that waits on the user, as the card counts
+ * it: who wrote it, and the checkout whose diff it is on.
+ */
+export interface CardWaitingComment {
+  readonly createdBy: string;
+  /** Undefined for a comment on an External Entity's diff. */
+  readonly checkoutId: string | undefined;
+}
+
+/**
+ * Returns the thread's Review Comments that wait on the user (`open`), with
+ * the fields the card counts them by. A selector built on it returns an equal
+ * value while no waiting comment comes or goes, so editing a comment's text
+ * or sending one draws nothing.
+ */
+export const pickWaitingComments = (
+  comments: readonly ReviewComment[],
+): readonly CardWaitingComment[] =>
+  comments
+    .filter((comment) => comment.state === "open")
+    .map((comment) => ({
+      createdBy: comment.createdBy,
+      checkoutId: comment.anchor.kind === "workspaceDiff" ? comment.anchor.checkoutId : undefined,
+    }));
+
 /** What the card reads of the thread's workspace. */
 export interface CardWorkspace {
   readonly id: string;
@@ -106,6 +133,8 @@ export interface ThreadCardInputs {
   readonly task: Pick<Task, "id" | "title" | "stage"> | undefined;
   /** What the Task links, in link order (`externalEntity.listForTask`); empty with no Task. */
   readonly entities: readonly TaskLinkedEntity[];
+  /** The thread's Review Comments that wait on the user (`pickWaitingComments`). */
+  readonly waitingComments: readonly CardWaitingComment[];
 }
 
 /** The user's choices for the card (`ui.threadCard.*`); they filter only what the card draws. */
@@ -166,6 +195,8 @@ export interface ChangesCardRow {
   readonly totals:
     | { readonly additions: number; readonly deletions: number; readonly files: number }
     | undefined;
+  /** How many of the thread's Review Comments on this checkout's diff wait on the user. */
+  readonly waiting: number;
 }
 
 /** One External Entity the Task links. */
@@ -191,6 +222,8 @@ export interface SiblingCardRow {
   readonly state: "waiting" | "working" | "resting";
   readonly asks: CardSession["asks"];
   readonly subagentCounts: Session["subagentCounts"];
+  /** How many of the thread's Review Comments it wrote that wait on the user: its findings. */
+  readonly findings: number;
 }
 
 /** The thread's own subagents, as one row. */
@@ -344,12 +377,13 @@ export const promoteEntities = (
   return [...onBranch, ...attention, ...fallback].slice(0, PROMOTED_ENTITIES);
 };
 
-/** The order of the other threads' rows: what needs the user comes first. */
-const STATE_RANKS: Readonly<Record<SiblingCardRow["state"], number>> = {
-  waiting: 0,
-  working: 1,
-  resting: 2,
-};
+/**
+ * Returns where a thread's row goes among the other threads': what needs
+ * the user comes first, then what works, then a thread at rest with
+ * findings, then the rest.
+ */
+const rankSibling = (row: SiblingCardRow): number =>
+  row.state === "waiting" ? 0 : row.state === "working" ? 1 : row.findings > 0 ? 2 : 3;
 
 /** Returns what `session` is doing, as its row orders and says it. */
 const decideSiblingState = (session: CardSession): SiblingCardRow["state"] =>
@@ -416,6 +450,7 @@ const listWorkSessions = (
 const buildAgents = (
   session: CardSession,
   sessions: readonly CardSession[],
+  waitingComments: readonly CardWaitingComment[],
   settings: ThreadCardSettings,
 ): AgentsGroup | undefined => {
   const work = listWorkSessions(session, sessions);
@@ -429,8 +464,10 @@ const buildAgents = (
       state: decideSiblingState(each),
       asks: each.asks,
       subagentCounts: each.subagentCounts,
+      findings: waitingComments.filter((comment) => comment.createdBy === `session:${each.id}`)
+        .length,
     }))
-    .toSorted((a, b) => STATE_RANKS[a.state] - STATE_RANKS[b.state]);
+    .toSorted((a, b) => rankSibling(a) - rankSibling(b));
   const { total, running } = session.subagentCounts;
   const subagents: SubagentsCardRow | undefined =
     total === 0
@@ -509,6 +546,9 @@ export const buildThreadCard = (
           totals === null || totals.files === 0
             ? undefined
             : { additions: totals.additions, deletions: totals.deletions, files: totals.files },
+        waiting: inputs.waitingComments.filter(
+          (comment) => comment.checkoutId === checkout.checkoutId,
+        ).length,
       });
     }
   }
@@ -534,7 +574,7 @@ export const buildThreadCard = (
           count: linkedCount,
         };
 
-  const agents = buildAgents(session, inputs.sessions, settings);
+  const agents = buildAgents(session, inputs.sessions, inputs.waitingComments, settings);
   return {
     where,
     active,
@@ -609,6 +649,12 @@ const describeAccess = (access: TaskLinkedEntity["access"]): string =>
       ? " Hercule cannot read it now: this is how it last looked."
       : "";
 
+/** Returns how many Review Comments wait on the user, as the end of a row's story; nothing for none. */
+const describeWaiting = (count: number): string =>
+  count === 0
+    ? ""
+    : ` ${String(count)} review ${count === 1 ? "comment waits" : "comments wait"} on you.`;
+
 /** Returns the whole story of a row, for its tooltip and accessible description. */
 export const describeCardRow = (row: ThreadCardRow): string => {
   switch (row.kind) {
@@ -628,9 +674,11 @@ export const describeCardRow = (row: ThreadCardRow): string => {
     }
     case "changes": {
       const of = row.repoName === undefined ? "" : ` in ${row.repoName}`;
-      return row.totals === undefined
-        ? `No changes known${of}.`
-        : `${String(row.totals.files)} ${row.totals.files === 1 ? "file" : "files"} changed${of}: ${countLines(row.totals.additions)} added, ${countLines(row.totals.deletions)} removed.`;
+      const changed =
+        row.totals === undefined
+          ? `No changes known${of}.`
+          : `${String(row.totals.files)} ${row.totals.files === 1 ? "file" : "files"} changed${of}: ${countLines(row.totals.additions)} added, ${countLines(row.totals.deletions)} removed.`;
+      return `${changed}${describeWaiting(row.waiting)}`;
     }
     case "entity": {
       const { entity } = row;
@@ -646,9 +694,9 @@ export const describeCardRow = (row: ThreadCardRow): string => {
           : row.state === "working"
             ? "is working."
             : "is at rest.";
-      return row.subagentCounts.total === 0
-        ? `${row.label} ${state}`
-        : `${row.label} ${state} ${describeSubagents(row.subagentCounts)}.`;
+      const subagents =
+        row.subagentCounts.total === 0 ? "" : ` ${describeSubagents(row.subagentCounts)}.`;
+      return `${row.label} ${state}${subagents}${describeWaiting(row.findings)}`;
     }
     case "subagents":
       return `This thread has ${describeSubagents({ total: row.total, running: row.running })}.`;

@@ -25,12 +25,18 @@ import {
   queryKeys,
   readErrorMessage,
   resolveThreadConfig,
+  resolveWorkKey,
   type RecentModel,
   type ShelfItem,
   type ThreadCatalogs,
   type ThreadChoice,
   type ThreadPicks,
 } from "@hercule/client-core";
+import {
+  buildReviewContext,
+  countCommentsOverLimit,
+  listIncludedComments,
+} from "@hercule/client-core/changes";
 import type { SessionInputPayload } from "@hercule/contract";
 import {
   harnessesQuery,
@@ -63,6 +69,9 @@ import { AgentRequestDock } from "./agent-request-dock";
 import { ModelPick, OptionsPick } from "./composer-picks";
 import { PlusMenu } from "./plus-menu";
 import { QueuedInputs } from "./queued-inputs";
+import { ReviewChips } from "../review/review-chips";
+import { reviewCommentMutationKey, useReviewComments } from "../review/use-review-comments";
+import { useHasSidePane } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
 
 /**
@@ -231,6 +240,9 @@ export function ThreadComposer({
         picks: sent.picks,
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.inputs(sessionId) });
+      // The comments it carried are sent now, so they leave the chips at once.
+      if (sent.payload.context !== undefined)
+        void queryClient.invalidateQueries({ queryKey: queryKeys.reviewComments(sessionId) });
       if (sent.recent !== null) rememberRecentModel(controller.url, sent.recent);
     },
     // Kept in the pending submission rather than read from `input.error`: a
@@ -270,8 +282,20 @@ export function ThreadComposer({
     ...sessionSkillsQuery(client, sessionId),
     enabled: readOnly === null,
   });
+  // The comments included in the next message go with it, so a message of comments alone sends.
+  // While a chip's or a card's write is on its way, Send waits, so the message never carries
+  // the comments as they were before it; and past the most one message carries, it waits too,
+  // as the chips' row says.
+  const included = listIncludedComments(useReviewComments(sessionId));
+  const writingComments = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId) }) > 0;
+  const hasSidePane = useHasSidePane();
   const canSend =
-    readOnly === null && !sending && !images.sendBlocked && holdsMessageContent(pending.message);
+    readOnly === null &&
+    !sending &&
+    !images.sendBlocked &&
+    !writingComments &&
+    countCommentsOverLimit(included) === 0 &&
+    (holdsMessageContent(pending.message) || included.length > 0);
 
   const recordThreadChoice = (choice: ThreadChoice): void => {
     const { picks } = pendingSubmissions.read(sessionId);
@@ -286,7 +310,7 @@ export function ThreadComposer({
     if (stopAgent.error !== null) stopAgent.reset();
     images.clearRefusal();
     input.mutate({
-      payload: submission.payload,
+      payload: { ...submission.payload, ...buildReviewContext(included) },
       attachments: pending.message.attachments,
       picks: pending.picks,
       recent: buildRecentModel(pending.picks, resolved),
@@ -345,6 +369,17 @@ export function ThreadComposer({
         />
       )}
       historyKey={answer?.historyKey ?? MESSAGE_HISTORY_KEY}
+      aboveField={
+        // While the composer answers a question, the answer carries no comments. With no chip,
+        // nothing is passed, so the card keeps no room for a row it does not draw.
+        answer === null && included.length > 0 ? (
+          <ReviewChips
+            sessionId={sessionId}
+            workKey={hasSidePane ? resolveWorkKey(session) : undefined}
+            workspaceId={session.workspaceId ?? undefined}
+          />
+        ) : null
+      }
       onFieldBlur={guard.release}
       // Only a composition in the Message Draft holds off a question. While
       // answering, the hold would make the composer show the Message Draft

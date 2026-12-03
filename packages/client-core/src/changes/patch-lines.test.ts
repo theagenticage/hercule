@@ -5,7 +5,7 @@
  */
 import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH } from "@hercule/contract";
 import { describe, expect, it } from "vitest";
-import { cutExcerpt, extractPatchLines } from "./patch-lines";
+import { cutExcerpt, extractPatchLines, readFirstSection, splitCutExcerpt } from "./patch-lines";
 
 const PATCH = [
   "diff --git a/src/cart.ts b/src/cart.ts",
@@ -111,5 +111,56 @@ describe("cutExcerpt", () => {
     expect(cut).not.toMatch(
       /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
     );
+  });
+});
+
+describe("readFirstSection", () => {
+  it("keeps the first section of a file whose type changed, which is the one the diff draws", () => {
+    const first = [
+      "diff --git a/link b/link",
+      "deleted file mode 100644",
+      "--- a/link",
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-target.txt",
+      "",
+    ].join("\n");
+    const second = [
+      "diff --git a/link b/link",
+      "new file mode 120000",
+      "--- /dev/null",
+      "+++ b/link",
+      "@@ -0,0 +1 @@",
+      "+target.txt",
+      "",
+    ].join("\n");
+    expect(readFirstSection(`${first}${second}`)).toBe(first);
+    expect(readFirstSection(first)).toBe(first);
+    expect(readFirstSection(PATCH)).toBe(PATCH);
+  });
+
+  it("starts a section only at a line feed, never at a carriage return or a Unicode line separator", () => {
+    const section = [
+      "diff --git a/notes.txt b/notes.txt",
+      "--- a/notes.txt",
+      "+++ b/notes.txt",
+      "@@ -1 +1,3 @@",
+      "-old",
+      "+one\rdiff --git a/x b/x",
+      "+two\u2028diff --git a/y b/y",
+      "+three\u2029diff --git a/z b/z",
+      "",
+    ].join("\n");
+    expect(readFirstSection(section)).toBe(section);
+  });
+});
+
+describe("splitCutExcerpt", () => {
+  it("returns the head and the tail a cut kept, and nothing for an excerpt that was not cut", () => {
+    const long = `${"a".repeat(3000)}\n${"b".repeat(3000)}`;
+    const parts = splitCutExcerpt(cutExcerpt(long))!;
+    expect(parts.head).toBe("a".repeat(2047));
+    expect(`${parts.head}\n…\n${parts.tail}`).toBe(cutExcerpt(long));
+    expect(splitCutExcerpt("a\n…\nb")).toBeUndefined();
   });
 });
