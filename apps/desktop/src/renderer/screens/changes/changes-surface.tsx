@@ -6,13 +6,16 @@
  */
 import { useEffect, useEffectEvent, useRef, useState, type JSX, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
 import {
+  countOpenThreadsByPath,
   explainMissingBranch,
   explainUnreadableChanges,
+  findThreadComment,
   groupCommentsByPath,
+  groupThreadsByPath,
   keyDiffScope,
   listCheckoutComments,
   listDiffScopes,
@@ -22,20 +25,31 @@ import {
   startsFolded,
   type DiffScopeChoice,
 } from "@hercule/client-core/changes";
-import type { ChangedFile, DiffLayout, DiffScope, ReviewComment } from "@hercule/contract";
-import { runnersQuery, sessionQuery, settingsQuery, workspacesQuery } from "../../app/queries";
+import { findCheckoutChangeReviews } from "@hercule/client-core/thread-card";
+import type { ChangedFile, DiffScope, ReviewComment, TaskLinkedEntity } from "@hercule/contract";
+import {
+  resourcesQuery,
+  runnersQuery,
+  sessionQuery,
+  taskLinkedEntitiesQuery,
+  workspacesQuery,
+} from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
 import { takeReviewCommentReveal, useWantedReviewComment } from "../review/reveal-comment";
 import { useReviewCommentActions, useReviewComments } from "../review/use-review-comments";
 import { ChangesToolbar } from "./changes-toolbar";
 import { CommentCard } from "./comment-card";
-import { workspaceChangesQuery } from "./changes-queries";
+import { entityReviewThreadsQuery, workspaceChangesQuery } from "./changes-queries";
 import { DiffFile, estimateDiffRows } from "./diff-file";
+import type { FileThread } from "./diff-file-card";
+import { ReviewThreadCard } from "./review-thread-card";
+import { useEntityPush } from "./use-entity-push";
 import { readDiffKey, type DiffKeyAction } from "./diff-keys";
 import { FileRows } from "./file-rows";
 import { CHANGES_SCROLLER_ATTRIBUTE } from "./use-file-diffs";
 import { useVirtualLines } from "../use-virtual-lines";
 import { useChangesRefresh } from "./use-changes-refresh";
+import { useDiffLayout } from "./use-diff-layout";
 import { useFileViewed } from "./use-file-viewed";
 import "./changes.css";
 
@@ -57,6 +71,12 @@ const estimateFileHeight = (line: FileLine): number =>
 
 /** What a file with no comment holds: one list for all, so a file's props stay the same. */
 const NO_COMMENTS: readonly ReviewComment[] = [];
+
+/** What a file with no outside review thread holds, one list for all. */
+const NO_THREADS: readonly FileThread[] = [];
+
+/** What a thread with no Task, or whose Task's links are not read yet, links. */
+const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
 
 /** The comment whose card takes the focus once drawn, and the file it is on, if the list holds it. */
 interface CommentFocus {
@@ -140,9 +160,9 @@ export function ChangesSurface({
   const scrollerRef = useRef<HTMLDivElement>(null);
 
   // The thread's session is in the cache before its split renders: the thread's loader reads it.
-  const sessionWorkspaceId = useSuspenseQuery({
+  const { workspaceId: sessionWorkspaceId, taskId } = useSuspenseQuery({
     ...sessionQuery(client, sessionId),
-    select: (session) => session.workspaceId,
+    select: (session) => ({ workspaceId: session.workspaceId, taskId: session.taskId }),
   }).data;
   // A comment's checkout must be in its session's workspace.
   const canComment = sessionWorkspaceId === workspaceId;
@@ -170,27 +190,55 @@ export function ChangesSurface({
   const scopeKey = read === undefined ? undefined : keyDiffScope(read.scope);
   const paths = files.map((file) => file.path);
 
-  const comments = listCheckoutComments(useReviewComments(sessionId), checkoutId);
+  const sessionComments = useReviewComments(sessionId);
+  const comments = listCheckoutComments(sessionComments, checkoutId);
   const commentsByPath = groupCommentsByPath(comments);
   const unlisted = read === undefined ? NO_COMMENTS : listUnlistedComments(comments, paths);
   const commentActions = useReviewCommentActions(sessionId);
 
-  const storedLayout = useQuery({
-    ...settingsQuery(client),
-    select: (settings): DiffLayout => settings.user["ui.diff.layout"] ?? "stacked",
-  }).data;
-  const saveLayout = useMutation({
-    // One scope for every settings save, so they run in the order they were made.
-    scope: { id: "settings" },
-    mutationFn: (layout: DiffLayout) =>
-      client.settings.update({ payload: { user: { "ui.diff.layout": layout } } }),
-    onSuccess: (updated) => {
-      queryClient.setQueryData(settingsQuery(client).queryKey, updated);
-    },
+  // The change reviews on this checkout's branch, and their open review threads, overlaid.
+  const resources = useSuspenseQuery(resourcesQuery(client)).data;
+  const linked =
+    useQuery({
+      ...taskLinkedEntitiesQuery(client, taskId ?? ""),
+      enabled: taskId !== undefined,
+      subscribed: visible,
+    }).data ?? NO_ENTITIES;
+  const checkout = workspace?.checkouts.find((each) => each.checkoutId === checkoutId);
+  const reviews =
+    checkout === undefined ? [] : findCheckoutChangeReviews(linked, checkout, resources);
+  const threadReads = useQueries({
+    queries: reviews.map((entity) => ({
+      ...entityReviewThreadsQuery(client, entity.id),
+      subscribed: visible,
+    })),
   });
-  const layout = saveLayout.isPending ? saveLayout.variables : (storedLayout ?? "stacked");
+  const overlay: FileThread[] = reviews.flatMap((entity, index) =>
+    (threadReads[index]?.data?.threads ?? [])
+      .filter((thread) => !thread.resolved)
+      .map((thread) => ({
+        entity,
+        thread,
+        comment: findThreadComment(sessionComments, entity.id, thread.id),
+      })),
+  );
+  const openThreads = countOpenThreadsByPath(overlay.map((each) => each.thread));
+  const threadsByPath = groupThreadsByPath(overlay);
+  const unlistedThreads =
+    read === undefined ? NO_THREADS : overlay.filter((each) => !paths.includes(each.thread.path));
+  const refreshThreads = (entityId: string): void => {
+    void queryClient.refetchQueries({
+      queryKey: entityReviewThreadsQuery(client, entityId).queryKey,
+    });
+  };
+  useEntityPush(
+    reviews.map((entity) => entity.id),
+    refreshThreads,
+  );
+
+  const { layout, pickLayout, saveError } = useDiffLayout();
   const [wrap, setWrap] = useState(true);
-  const look = { layout, wrap };
+  const look = { layout, wrap, hideWhitespace: false };
 
   const [fileListOpen, setFileListOpen] = useState(false);
   const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -410,6 +458,8 @@ export function ChangesSurface({
                 canComment={canComment}
                 focusCommentId={commentFocus?.id}
                 onCommentFocused={clearCommentFocus}
+                threads={threadsByPath.get(line.item.key) ?? NO_THREADS}
+                openThreads={openThreads.get(line.item.key) ?? 0}
               />
             </div>
           ),
@@ -447,22 +497,32 @@ export function ChangesSurface({
         onToggleFileList={() => {
           setFileListOpen(!fileListOpen);
         }}
-        onPickLayout={(next) => {
-          saveLayout.mutate(next);
-        }}
+        onPickLayout={pickLayout}
         onToggleWrap={() => {
           setWrap(!wrap);
         }}
-        onRefresh={refresh.refresh}
+        onRefresh={() => {
+          refresh.refresh();
+          for (const entity of reviews) refreshThreads(entity.id);
+        }}
       />
-      {refresh.failure === undefined && saveLayout.error === null ? null : (
+      {refresh.failure === undefined && saveError === null ? null : (
         <p className="changes-error" role="alert">
-          {refresh.failure ?? `Could not save the layout: ${readErrorMessage(saveLayout.error)}`}
+          {refresh.failure ?? `Could not save the layout: ${readErrorMessage(saveError)}`}
         </p>
       )}
       {canComment || read === undefined ? null : (
         <p className="changes-cut">Open a thread in this workspace to comment.</p>
       )}
+      {reviews.map((entity, index) => {
+        const threads = threadReads[index];
+        return threads?.isError === true ? (
+          <p key={entity.id} className="changes-cut" role="alert">
+            The review threads of {entity.identifier} could not be read:{" "}
+            {readErrorMessage(threads.error)}
+          </p>
+        ) : null;
+      })}
       {read?.truncated === true ? (
         <p className="changes-cut">
           Some changes are left out: a read lists at most 500 files and 100 commits.
@@ -499,6 +559,29 @@ export function ChangesSurface({
               quoted
               takeFocus={commentFocus?.id === comment.id}
               onFocusTaken={clearCommentFocus}
+            />
+          ))}
+        </div>
+      )}
+      {unlistedThreads.length === 0 ? null : (
+        <div
+          className="changes-outdated changes-unlisted"
+          role="group"
+          aria-label="Review threads on files not in this diff"
+        >
+          <p className="changes-outdated-head">
+            {unlistedThreads.length === 1
+              ? "1 review thread is on a file this diff does not change."
+              : `${String(unlistedThreads.length)} review threads are on files this diff does not change.`}
+          </p>
+          {unlistedThreads.map((each) => (
+            <ReviewThreadCard
+              key={`thread:${each.thread.id}`}
+              sessionId={sessionId}
+              entity={each.entity}
+              thread={each.thread}
+              comment={each.comment}
+              quoted
             />
           ))}
         </div>

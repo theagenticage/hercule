@@ -5,9 +5,10 @@
  */
 import { useEffect, useId, type JSX } from "react";
 import { nameSidePaneTab, type SidePaneTab } from "@hercule/client-core";
+import type { EntityStatus } from "@hercule/contract";
 import { keySidePaneTab, type SidePaneSurface } from "@hercule/client-core/side-pane-surfaces";
 import { isTextField } from "../../app/text-field";
-import { SURFACE_ICONS } from "./surface-icons";
+import { renderTabIcon } from "./surface-icons";
 
 /**
  * Returns the tab of `surfaces` whose key `event` presses, or undefined when
@@ -30,15 +31,20 @@ export const findSurfaceForKey = (
  * icon, its name and its key, at most 320px wide. A press of a row, or of its
  * key anywhere in the window while the list shows, calls `onPick` with the
  * row's tab. `checkoutNames` names a Changes row's checkout when the work
- * spans several (`nameChangesCheckouts`).
+ * spans several (`nameChangesCheckouts`), `entityNames` names an entity's
+ * row (`nameEntityTabs`), and `entityStatuses` gives its icon.
  */
 export function SurfaceChooser({
   surfaces,
   checkoutNames,
+  entityNames,
+  entityStatuses,
   onPick,
 }: {
   readonly surfaces: readonly SidePaneSurface[];
   readonly checkoutNames: ReadonlyMap<string, string>;
+  readonly entityNames: ReadonlyMap<string, string>;
+  readonly entityStatuses: ReadonlyMap<string, EntityStatus>;
   readonly onPick: (tab: SidePaneTab) => void;
 }): JSX.Element {
   const headingId = useId();
@@ -67,8 +73,8 @@ export function SurfaceChooser({
             onPick(each.tab);
           }}
         >
-          {SURFACE_ICONS[each.tab.kind]}
-          <span>{nameSidePaneTab(each.tab, checkoutNames)}</span>
+          {renderTabIcon(each.tab, entityStatuses)}
+          <span>{nameSidePaneTab(each.tab, checkoutNames, entityNames)}</span>
           {each.key === undefined ? null : <kbd>{each.key}</kbd>}
         </button>
       ))}

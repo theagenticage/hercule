@@ -143,6 +143,35 @@
   background: var(--hover);
   color: var(--ink);
 }
+/* An entity row's link to its source, over the row's end. It takes no room,
+   so the row reads as before, and shows while the pointer is on the row or
+   the link has the focus, over the row's hover fill. */
+.thread-card-row[data-out] {
+  position: relative;
+}
+.thread-card-out {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-xs);
+  background: var(--hover);
+  color: var(--muted);
+  opacity: 0;
+}
+.thread-card-row:hover > .thread-card-out,
+.thread-card-out:focus-visible {
+  opacity: 1;
+}
+.thread-card-out:hover {
+  color: var(--ink);
+}
+.thread-card-row[data-indent] > .thread-card-out {
+  top: 2px;
+}
 
 .thread-card-label {
   flex: 1;

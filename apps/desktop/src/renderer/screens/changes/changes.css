@@ -551,3 +551,25 @@ button.changes-scope:hover {
   border: 1px solid var(--line-soft);
   border-radius: var(--r-md);
 }
+
+/* An outside review thread in the margin (review-thread-card.tsx): a card
+   like a comment's, headed by the source's mark and its first author, with
+   the entity it is of where a finding says "Finding". */
+.changes-thread-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-12);
+  font-weight: var(--w-bold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.changes-thread-author > .ic {
+  flex: none;
+  color: var(--muted);
+}
+.changes-thread-comment > b {
+  font-size: var(--t-12);
+}

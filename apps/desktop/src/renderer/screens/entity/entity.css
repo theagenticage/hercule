@@ -1,0 +1,220 @@
+/* The Entity surface (entity-surface.tsx): a linked thing in the side pane,
+   in Reference or Review mode. Its root is also `.changes`, for the diff's
+   colours and the toolbar, files and comments Review mode shares with the
+   Changes surface. The head and the folds are drawn after the change views
+   prototype's pull request tab (`.pc-a-pr-head`, `.pc-a-fold`, branch
+   prototype/change-views, variant A). */
+
+/* Reference mode scrolls as one page: the head, then the source's blocks. */
+.entity-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 14px 14px;
+}
+/* Review mode's head and folds stay above its files, which scroll on their
+   own; an unfolded description scrolls inside the head past half the pane. */
+.entity-top {
+  flex: none;
+  max-height: 50%;
+  overflow-y: auto;
+  padding: 0 10px 8px;
+}
+
+.entity-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 2px 8px;
+}
+.entity-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.entity-title-row > .btn,
+.entity-title-row > .icon-btn {
+  flex: none;
+}
+.entity-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: color-mix(in oklab, var(--ink) 7%, transparent);
+  color: var(--muted);
+  font-size: var(--t-11);
+  font-weight: var(--w-bold);
+  white-space: nowrap;
+}
+.entity-status[data-tone="good"] {
+  background: color-mix(in oklab, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+.entity-status[data-tone="active"] {
+  background: color-mix(in oklab, var(--accent) 12%, transparent);
+  color: var(--accent-ink);
+}
+.entity-status[data-tone="attention"] {
+  background: color-mix(in oklab, var(--attention-ink) 12%, transparent);
+  color: var(--attention-ink);
+}
+.entity-status[data-tone="bad"] {
+  background: color-mix(in oklab, var(--fail) 12%, transparent);
+  color: var(--fail-ink);
+}
+.entity-last-known {
+  color: var(--faint);
+  font-weight: var(--w-regular);
+}
+/* Two lines at most, so a long title never pushes the files away. */
+.entity-title {
+  display: -webkit-box;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: var(--t-14);
+  font-weight: var(--w-bold);
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+.entity-id {
+  color: var(--muted);
+  font-weight: var(--w-medium);
+}
+.entity-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-12);
+  white-space: pre-wrap;
+}
+.entity-meta code {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-12);
+}
+
+/* A fold of the head: one row that unfolds. */
+.entity-fold {
+  margin-top: 6px;
+  border-radius: var(--r-sm);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+  font-size: var(--t-12);
+}
+.entity-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+button.entity-fold-head:hover {
+  background: var(--hover);
+}
+.entity-fold-head > .ic {
+  flex: none;
+  color: var(--muted);
+}
+.entity-fold-head > b {
+  flex: none;
+  font-weight: var(--w-medium);
+}
+.entity-fold-head > span {
+  color: var(--muted);
+}
+.entity-fold-head > .entity-fold-line {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The compact Checks: each check not passing, named, under the fold's head. */
+.entity-checks {
+  padding: 0 10px 6px 32px;
+}
+.entity-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  margin: 0;
+}
+.entity-check a {
+  color: inherit;
+}
+.entity-check-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fail);
+}
+.entity-check-dot[data-state="pending"] {
+  box-sizing: border-box;
+  border: 2px solid var(--attention-ink);
+  background: transparent;
+}
+.entity-check-state,
+.entity-check-more {
+  color: var(--faint);
+}
+.entity-check-more {
+  margin: 2px 0 0 16px;
+}
+.entity-check-log {
+  max-height: 160px;
+  margin: 2px 0 6px 16px;
+  padding: 6px 8px;
+  overflow: auto;
+  border-radius: var(--r-xs);
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-11);
+  line-height: 1.5;
+}
+.entity-details {
+  padding: 0 10px 10px;
+}
+
+.entity-cut {
+  margin: 8px 2px;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+.entity-toolbar > b {
+  font-weight: var(--w-medium);
+}
+.entity-file-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.entity-toolbar .btn.is-on {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent-ink);
+}
+.entity-more {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 4px;
+}

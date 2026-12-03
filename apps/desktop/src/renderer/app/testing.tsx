@@ -1223,8 +1223,9 @@ const CREATED_COMMENT_SLOTS = 5;
 /**
  * Plays the controller's Review Comments of the session `sessionId`, which
  * hold `comments` at first: the list answers what the writes left; a create
- * stores a comment of its anchor and body, `createdState` (the user's
- * `included` unless given), with the id `buildCreatedCommentId` gives it; an
+ * stores a comment of its anchor, body and origin, `createdState` (the user's
+ * `included` unless given), with the id `buildCreatedCommentId` gives it, or
+ * answers the active comment that already quotes the same outside thread; an
  * update changes the comment; and a delete removes it. `comments` is the live
  * array, so a test can read or change what the controller holds.
  */
@@ -1266,13 +1267,25 @@ export const buildReviewCommentHandlers = (
       body: { items: comments.filter((comment) => comment.state !== "dismissed") },
     }),
     [`POST /api/v1/sessions/${sessionId}/review-comments`]: (call) => {
+      const payload = call.body as Pick<ReviewComment, "anchor" | "body" | "origin">;
+      // A comment that quotes an outside thread the session already has an active comment
+      // for answers with that comment, as the controller does.
+      const threadId = payload.origin?.externalThreadId;
+      const twin = comments.find(
+        (comment) =>
+          threadId !== undefined &&
+          comment.origin?.entityId === payload.origin?.entityId &&
+          comment.origin?.externalThreadId === threadId &&
+          (comment.state === "open" || comment.state === "included"),
+      );
+      if (twin !== undefined) return { body: twin };
       createdCount += 1;
-      const payload = call.body as { anchor: ReviewComment["anchor"]; body: string };
       const comment: ReviewComment = {
         id: buildCreatedCommentId(createdCount),
         sessionId,
         anchor: payload.anchor,
         body: payload.body,
+        ...(payload.origin === undefined ? {} : { origin: payload.origin }),
         state: createdState,
         createdAt: at,
         createdBy: "user",

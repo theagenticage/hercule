@@ -9,6 +9,7 @@ import { putReviewComment } from "@hercule/client-core/changes";
 import type {
   ReviewComment,
   ReviewCommentAnchor,
+  ReviewCommentCreateInput,
   ReviewCommentUpdateInput,
 } from "@hercule/contract";
 import { reviewCommentsQuery } from "../../app/queries";
@@ -52,6 +53,13 @@ export interface ReviewCommentActions {
    * rejects with why not.
    */
   readonly create: (sessionId: string, anchor: ReviewCommentAnchor, body: string) => Promise<void>;
+  /**
+   * Writes a comment that quotes an outside review thread, `input` with its
+   * `origin` (`buildThreadCommentInput`), for the thread `sessionId`, in its
+   * next message. When the thread already has an active comment quoting it,
+   * the controller answers with that comment, which is then included.
+   */
+  readonly quote: (sessionId: string, input: ReviewCommentCreateInput) => void;
   /** Changes a comment's state or text, or deletes it. */
   readonly change: (change: CommentChange) => void;
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
@@ -77,7 +85,8 @@ export interface ReviewCommentActions {
  *
  * The user's comment is created `included`. When the controller answers with
  * a comment that is `open`, such as an active comment on the same outside
- * thread, it is included, so what the user wrote goes with the message.
+ * thread, it is included, so what the user wrote or quoted goes with the
+ * message.
  */
 export function useReviewCommentActions(sessionId: string): ReviewCommentActions {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
@@ -102,17 +111,12 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     mutationKey: reviewCommentMutationKey(sessionId),
     mutationFn: async ({
       owner,
-      anchor,
-      body,
+      payload,
     }: {
       owner: string;
-      anchor: ReviewCommentAnchor;
-      body: string;
+      payload: ReviewCommentCreateInput;
     }) => {
-      const created = await client.reviewComment.create({
-        params: { id: owner },
-        payload: { anchor, body },
-      });
+      const created = await client.reviewComment.create({ params: { id: owner }, payload });
       return created.state === "open"
         ? client.reviewComment.update({
             params: { id: created.id },
@@ -146,7 +150,10 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
   });
   return {
     create: async (owner, anchor, body) => {
-      await create.mutateAsync({ owner, anchor, body });
+      await create.mutateAsync({ owner, payload: { anchor, body } });
+    },
+    quote: (owner, payload) => {
+      create.mutate({ owner, payload });
     },
     change: (next) => {
       change.mutate(next);

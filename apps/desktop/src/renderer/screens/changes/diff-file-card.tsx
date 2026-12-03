@@ -12,10 +12,19 @@ import {
   describeCommentPlace,
   extractPatchLines,
   placeFileComments,
+  placeFileQuotes,
+  quoteReviewThread,
   readFirstSection,
   waitsOnUser,
 } from "@hercule/client-core/changes";
-import type { ChangedFile, FileDiff, ReviewComment, ReviewCommentAnchor } from "@hercule/contract";
+import type {
+  ChangedFile,
+  FileDiff,
+  ReviewComment,
+  ReviewCommentAnchor,
+  ReviewThread,
+} from "@hercule/contract";
+import { ChatIcon } from "../../icons/chat";
 import { CheckIcon } from "../../icons/check";
 import { ChevronDownIcon } from "../../icons/chevron-down";
 import { ChevronRightIcon } from "../../icons/chevron-right";
@@ -24,6 +33,7 @@ import { ChangeCounts, ChangeMark } from "./change-counts";
 import { CommentBubble } from "./comment-bubble";
 import { CommentCard, CommentForm } from "./comment-card";
 import { DiffView, type DiffLines, type DiffLook, type DiffNote } from "./diff-view";
+import { ReviewThreadCard, type ThreadEntity } from "./review-thread-card";
 
 declare module "react" {
   interface CSSProperties {
@@ -50,12 +60,21 @@ interface Draft {
 const LINES_NOT_IN_DIFF = "These lines are not all in the diff. Pick lines the diff shows.";
 
 /**
- * Returns the outdated strip's heading for `count` comments: on a diff with
- * a patch (`placeable`), the lines they quote changed; on one without, such
- * as a binary file, the diff is not shown.
+ * Returns the outdated strip's heading for `count` comments, or review
+ * threads with `threads`: on a diff with a patch (`placeable`), the lines
+ * they quote are not in it; on one without, such as a binary file, the diff
+ * is not shown.
  */
-const describeOutdated = (count: number, placeable: boolean): string =>
-  `${count === 1 ? "1 comment" : `${String(count)} comments`} ${placeable ? (count === 1 ? "quotes lines that changed" : "quote lines that changed") : "cannot be shown on this diff"}.`;
+const describeOutdated = (count: number, placeable: boolean, threads?: boolean): string => {
+  const noun = threads === true ? "review thread" : "comment";
+  const one = count === 1;
+  const what = placeable
+    ? threads === true
+      ? `${one ? "quotes" : "quote"} lines this diff does not hold`
+      : `${one ? "quotes" : "quote"} lines that changed`
+    : "cannot be shown on this diff";
+  return `${one ? `1 ${noun}` : `${String(count)} ${noun}s`} ${what}.`;
+};
 
 /** The most rows a placeholder makes room for, so a huge file does not push the rest far away. */
 const MAX_ESTIMATED_ROWS = 80;
@@ -71,6 +90,16 @@ export const estimateDiffRows = (file: ChangedFile): number =>
 export interface AnchorLines extends DiffLines {
   readonly path: string;
   readonly excerpt: string;
+}
+
+/**
+ * An outside review thread on a file, with the entity it is of and the
+ * session's Review Comment that already quotes it (`findThreadComment`).
+ */
+export interface FileThread {
+  readonly entity: ThreadEntity;
+  readonly thread: ReviewThread;
+  readonly comment: ReviewComment | undefined;
 }
 
 /** The Viewed checkbox of a file's header: whether it is checked, and whether it can be changed now. */
@@ -110,6 +139,12 @@ export interface ViewedControl {
  * it quotes with the text, pointed at by `anchorFor`, and the comment goes
  * with the next message. The card of the comment `focusCommentId` takes the
  * focus once drawn, and `onCommentFocused` is called.
+ *
+ * `threads` are the outside review threads on this file, placed by the lines
+ * they quote with the same engine (`quoteReviewThread`), never by their line
+ * numbers; one that matches nowhere goes to the outdated strip. The header
+ * counts `openThreads`, the file's open threads from the thread list alone,
+ * so a folded file, or one not read yet, shows them too.
  */
 export function DiffFileCard({
   sectionRef,
@@ -129,6 +164,8 @@ export function DiffFileCard({
   anchorFor,
   focusCommentId,
   onCommentFocused,
+  threads,
+  openThreads,
 }: {
   readonly sectionRef?: Ref<HTMLElement>;
   readonly file: ChangedFile;
@@ -147,6 +184,8 @@ export function DiffFileCard({
   readonly anchorFor: (lines: AnchorLines) => ReviewCommentAnchor;
   readonly focusCommentId: string | undefined;
   readonly onCommentFocused: () => void;
+  readonly threads: readonly FileThread[];
+  readonly openThreads: number;
 }): JSX.Element {
   const foldRef = useRef<HTMLButtonElement>(null);
   const shown = diff ?? file;
@@ -193,6 +232,24 @@ export function DiffFileCard({
       : section === null
         ? { placed: [], outdated: comments }
         : placeFileComments(comments, section);
+  const placedThreads =
+    diff === undefined
+      ? file.binary
+        ? { placed: [], outdated: threads }
+        : undefined
+      : section === null
+        ? { placed: [], outdated: threads }
+        : placeFileQuotes(threads, section, (each) => quoteReviewThread(each.thread));
+  const renderThread = (each: FileThread, quoted: boolean): JSX.Element => (
+    <ReviewThreadCard
+      key={`thread:${each.thread.id}`}
+      sessionId={sessionId}
+      entity={each.entity}
+      thread={each.thread}
+      comment={each.comment}
+      quoted={quoted}
+    />
+  );
   const renderCard = (comment: ReviewComment, quoted: boolean): JSX.Element => (
     <CommentCard
       key={comment.id}
@@ -240,6 +297,12 @@ export function DiffFileCard({
       side: comment.anchor.side,
       line: endLine,
       content: renderCard(comment, false),
+    })),
+    ...(placedThreads?.placed ?? []).map(({ item, endLine }) => ({
+      key: `thread:${item.thread.id}`,
+      side: item.thread.side,
+      line: endLine,
+      content: renderThread(item, false),
     })),
   ];
   const waiting = comments.filter(waitsOnUser).length;
@@ -325,6 +388,17 @@ export function DiffFileCard({
           </span>
         )}
         <CommentBubble count={waiting} />
+        {openThreads === 0 ? null : (
+          <span
+            className="changes-thread-count"
+            role="img"
+            aria-label={`${String(openThreads)} open review ${openThreads === 1 ? "thread" : "threads"}`}
+            title={`${String(openThreads)} open review ${openThreads === 1 ? "thread" : "threads"}`}
+          >
+            <ChatIcon size={12} />
+            {openThreads}
+          </span>
+        )}
         {shown.binary ? null : (
           <ChangeCounts additions={shown.additions} deletions={shown.deletions} />
         )}
@@ -352,6 +426,14 @@ export function DiffFileCard({
                 {describeOutdated(placed.outdated.length, patch !== null)}
               </p>
               {placed.outdated.map((comment) => renderCard(comment, true))}
+            </div>
+          )}
+          {placedThreads === undefined || placedThreads.outdated.length === 0 ? null : (
+            <div className="changes-outdated" role="group" aria-label="Outdated review threads">
+              <p className="changes-outdated-head">
+                {describeOutdated(placedThreads.outdated.length, patch !== null, true)}
+              </p>
+              {placedThreads.outdated.map((each) => renderThread(each, true))}
             </div>
           )}
           {body}

@@ -37,7 +37,8 @@ const describeChip = (comment: ReviewComment): string =>
  *
  * - pressing it opens the Changes of the comment's checkout in the side pane
  *   of the work `workKey` and shows the comment there, with its card
- *   focused. Without a side pane (`workspaceId` undefined) it opens nothing;
+ *   focused, or, for a comment on an entity's diff, that entity's tab.
+ *   Without a side pane (`workspaceId` undefined) it opens nothing;
  * - its × takes the comment off the message: the user's own is deleted, and
  *   a session's goes back to the margin, `open` (`decideChipRemoval`).
  */
@@ -70,13 +71,13 @@ export function ReviewChips({
               disabled={workKey === undefined || workspaceId === undefined}
               onClick={() => {
                 if (workKey === undefined || workspaceId === undefined) return;
-                if (anchor.kind !== "workspaceDiff") return;
                 changeSidePaneLayout(workKey, (layout) =>
-                  openSidePaneTab(layout, {
-                    kind: "changes",
-                    workspaceId,
-                    checkoutId: anchor.checkoutId,
-                  }),
+                  openSidePaneTab(
+                    layout,
+                    anchor.kind === "entityDiff"
+                      ? { kind: "entity", entityId: anchor.entityId }
+                      : { kind: "changes", workspaceId, checkoutId: anchor.checkoutId },
+                  ),
                 );
                 revealReviewComment(comment.id);
               }}

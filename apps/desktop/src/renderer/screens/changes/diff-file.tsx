@@ -10,7 +10,7 @@ import { startsFolded } from "@hercule/client-core/changes";
 import type { ChangedFile, DiffScope, ReviewComment } from "@hercule/contract";
 import { useWindowVisible } from "../../app/window-visibility";
 import { isFileDiffBehind, workspaceFileDiffQuery } from "./changes-queries";
-import { DiffFileCard, type AnchorLines } from "./diff-file-card";
+import { DiffFileCard, type AnchorLines, type FileThread } from "./diff-file-card";
 import type { DiffLook } from "./diff-view";
 import { useNearViewport } from "./use-file-diffs";
 
@@ -32,7 +32,8 @@ export { estimateDiffRows } from "./diff-file-card";
  *
  * A diff read before the list that says the file changed is read again,
  * once per list (`isFileDiffBehind`). A comment written on it points at the
- * checkout's diff (`workspaceDiff`).
+ * checkout's diff (`workspaceDiff`). `threads` are the outside review
+ * threads overlaid on it, and `openThreads` how many of them are open.
  */
 export function DiffFile({
   workspaceId,
@@ -52,6 +53,8 @@ export function DiffFile({
   canComment,
   focusCommentId,
   onCommentFocused,
+  threads,
+  openThreads,
 }: {
   readonly workspaceId: string;
   readonly checkoutId: string;
@@ -74,6 +77,8 @@ export function DiffFile({
   readonly canComment: boolean;
   readonly focusCommentId: string | undefined;
   readonly onCommentFocused: () => void;
+  readonly threads: readonly FileThread[];
+  readonly openThreads: number;
 }): JSX.Element {
   const { controller } = useRouteContext({ from: "/_connected" });
   const sectionRef = useRef<HTMLElement>(null);
@@ -137,6 +142,8 @@ export function DiffFile({
       anchorFor={(lines: AnchorLines) => ({ kind: "workspaceDiff", checkoutId, ...lines })}
       focusCommentId={focusCommentId}
       onCommentFocused={onCommentFocused}
+      threads={threads}
+      openThreads={openThreads}
     />
   );
 }
