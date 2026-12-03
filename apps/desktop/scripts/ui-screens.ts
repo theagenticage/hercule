@@ -158,6 +158,53 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     ],
     reducedMotion: true,
   },
+  // The side pane on the Changes surface of the thread's workspace: the branch's files, stacked.
+  {
+    name: "thread-changes",
+    path: "thread-changes.html",
+    contentSelector: ".changes-file diffs-container",
+    nonTextParts: [
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+      { selector: ".changes-viewed .choice-box input", kind: "boundary" },
+    ],
+    reducedMotion: true,
+  },
+  // The same files side by side, as the toolbar's Split saves it.
+  {
+    name: "thread-changes-split",
+    path: "thread-changes.html?state=split",
+    contentSelector: ".changes-file diffs-container",
+    nonTextParts: [
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The Changes surface while the workspace's runner is offline: it says why it reads nothing.
+  {
+    name: "thread-changes-offline",
+    path: "thread-changes.html?state=offline",
+    contentSelector: ".changes-notice",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+    ],
+    reducedMotion: true,
+  },
+  // A branch with no change against its base yet.
+  {
+    name: "thread-changes-empty",
+    path: "thread-changes.html?state=empty",
+    contentSelector: ".changes-notice",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+    ],
+    reducedMotion: true,
+  },
   {
     name: "draft",
     path: "draft.html",

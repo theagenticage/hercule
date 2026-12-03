@@ -56,7 +56,9 @@ import type {
   Assistant,
   Connection,
   ConversationMessage,
+  DiffLayout,
   EventCountsByConnection,
+  FileDiff,
   Harness,
   InboxGroupQuery,
   InboxQuery,
@@ -83,6 +85,7 @@ import type {
   Task,
   TranscriptRow,
   Workspace,
+  WorkspaceChanges,
 } from "@hercule/contract";
 import { CORE_SAVED_QUERY_IDS } from "@hercule/contract";
 import {
@@ -160,6 +163,7 @@ import {
   workflowsQuery,
   workspacesQuery,
 } from "../app/queries";
+import { workspaceChangesQuery, workspaceFileDiffQuery } from "../screens/changes/changes-queries";
 import {
   buildDraftKey,
   createPendingSubmissions,
@@ -298,6 +302,21 @@ export interface ThreadScreenRecords {
   readonly syncing?: boolean;
   /** The thread's subagents, oldest first. None when left out, as the Bureau book draws it. */
   readonly subagents?: ReadonlyArray<Subagent>;
+  /** What the Changes tab of the thread's workspace reads. None when left out. */
+  readonly changes?: ThreadChangesRecords;
+}
+
+/**
+ * What a Changes tab reads of one checkout: its default scope's file list
+ * and each file's diff, and the diff layout saved in the user's settings.
+ */
+export interface ThreadChangesRecords {
+  readonly workspaceId: string;
+  readonly checkoutId: string;
+  readonly changes: WorkspaceChanges;
+  readonly diffs: ReadonlyArray<FileDiff>;
+  /** The saved `ui.diff.layout`; unset, which draws stacked, when left out. */
+  readonly layout?: DiffLayout;
 }
 
 /** What the draft screen reads of a Draft Thread in a project that joins no workspace. */
@@ -926,6 +945,26 @@ const seedQueryCache = (
     }
     for (const sender of opened.senders ?? []) {
       queryClient.setQueryData(senderSessionQuery(client, sender.id).queryKey, sender.session);
+    }
+    const changes = thread?.changes;
+    if (changes !== undefined) {
+      const { workspaceId, checkoutId } = changes;
+      queryClient.setQueryData(
+        workspaceChangesQuery(client, workspaceId, checkoutId, undefined).queryKey,
+        changes.changes,
+      );
+      for (const diff of changes.diffs) {
+        queryClient.setQueryData(
+          workspaceFileDiffQuery(client, workspaceId, checkoutId, undefined, diff.path).queryKey,
+          diff,
+        );
+      }
+      if (changes.layout !== undefined) {
+        queryClient.setQueryData(settingsQuery(client).queryKey, {
+          controller: {},
+          user: { "ui.diff.layout": changes.layout },
+        });
+      }
     }
   }
 };
