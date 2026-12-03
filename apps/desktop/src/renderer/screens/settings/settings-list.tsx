@@ -2,6 +2,7 @@ import type { JSX } from "react";
 import type { SettingsSectionPath } from "../../app/last-settings-section";
 import type { IconProps } from "../../icons/icon-frame";
 import { BoundIcon } from "../../icons/bound";
+import { CardIcon } from "../../icons/card";
 import { ConnectionsIcon } from "../../icons/connections";
 import { CpuIcon } from "../../icons/cpu";
 import { CrewIcon } from "../../icons/crew";
@@ -49,6 +50,7 @@ const SETTINGS_GROUPS: ReadonlyArray<{
       { label: "Appearance", Icon: PaletteIcon, to: "/settings/appearance" },
       { label: "Threads", Icon: ThreadsIcon, to: null },
       { label: "Signals", Icon: InboxIcon, to: "/settings/signals" },
+      { label: "Thread card", Icon: CardIcon, to: "/settings/thread-card" },
     ],
   },
   {
