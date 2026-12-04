@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { resolveWorkKey } from "@hercule/client-core";
-import type { ReviewComment, Session, Workspace } from "@hercule/contract";
+import type { ReviewComment, Session, Task, Workspace } from "@hercule/contract";
 import type { Handler } from "@hercule/client-core/testing";
 import {
   buildSidebarHandlers,
@@ -388,6 +388,49 @@ describe("the Thread Card", () => {
         (call) => call.path.includes(`/tasks/${taskId}`) || call.path === "/api/v1/settings",
       ),
     ).toEqual([]);
+  });
+
+  it("is inline at the thread's first paint when it holds only the Task, so the composer never moves for it", async () => {
+    const failed = THREAD_FIXTURES.failed.session;
+    const task: Task = {
+      id: "01a06d02-7900-7000-8000-000000000002",
+      title: "Fix the checkout test",
+      description: "",
+      leadSessionId: failed.id,
+      status: "open",
+      stage: "building",
+      priority: "normal",
+      labels: [],
+      provenance: [],
+      createdAt: failed.createdAt,
+      updatedAt: failed.createdAt,
+      statusChangedAt: failed.createdAt,
+      stageChangedAt: failed.createdAt,
+    };
+    const session = { ...failed, taskId: task.id };
+    // The Task answers a while after the thread's own reads.
+    const later =
+      <A,>(answer: A) =>
+      async (): Promise<A> => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return answer;
+      };
+    stubElementSize(1400, 800);
+    stubApi({
+      ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, accounts: [FIXTURE_ACCOUNT] }),
+      ...buildThreadHandlers({ ...THREAD_FIXTURES.failed, session }),
+      [`GET /api/v1/tasks/${task.id}`]: later({ body: task }),
+      [`GET /api/v1/tasks/${task.id}/external-entities`]: later({ body: { items: [] } }),
+    });
+    const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
+    await renderApp(fake, { path: `/threads/${session.id}` });
+
+    const field = await screen.findByRole("textbox");
+
+    // In the same frame as the composer, never after it.
+    const card = queryInlineCard();
+    expect(card?.textContent).toContain("Linked");
+    expect(field.closest(".thread-split")!.classList.contains("has-inline-card")).toBe(true);
   });
 
   it("is not drawn, and its toggle is disabled, for a thread with nothing to show", async () => {

@@ -70,8 +70,10 @@ const pickSettings = ({ user }: SettingsState): ThreadCardSettings => ({
  *
  * The session, the sessions, the workspaces, the runners and the resources
  * are in the cache before the thread renders (the thread's and the shell's
- * loaders). The Task, what it links and the settings are read here, not
- * waited for: the card draws without them and fills in when they answer.
+ * loaders), and so, on the thread's own page, are the Task and what it links
+ * when they answer within the page loader's wait. Here those two and the
+ * settings are read without waiting: the card draws without them and fills
+ * in when they answer.
  * While the window is hidden, those reads draw nothing (`subscribed`).
  * Without `reads`, such as on a subagent's page, which draws no card, those
  * three are not read at all.

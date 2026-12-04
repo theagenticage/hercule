@@ -15,8 +15,10 @@
  * - the divider that shows how long the agent worked, or how the turn ended,
  *   when `showsTurnDivider` returns true.
  *
- * The messages and the agent's prose are rendered as markdown. Spec 14 §The
- * thread surface owns the turn's layout.
+ * The messages and the agent's prose are rendered as markdown. While a
+ * running turn's last message is still being written, the code of the
+ * prose's last block stays plain, so a code block is never coloured before
+ * it is finished. Spec 14 §The thread surface owns the turn's layout.
  */
 import type { JSX, ReactNode, RefObject } from "react";
 import { showsTurnDivider, type ThreadTurn, type ThreadUserMessage } from "@hercule/client-core";
@@ -66,7 +68,7 @@ export function Turn({
         // the flex gap above it does not count. The divider under the turn
         // then sits at the same height while the turn runs and after it ends.
         <div className="w-full text-row text-ink has-[>span:only-child:empty]:hidden">
-          <Markdown text={turn.assistantText} />
+          <Markdown text={turn.assistantText} unfinished={live && turn.hasOpenMessage} />
           {/* The tail is plain text while the agent writes, so its whitespace
               is kept as sent; the finished prose is rendered as markdown. */}
           {tailRef === undefined ? null : <span ref={tailRef} className="whitespace-pre-wrap" />}

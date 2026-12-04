@@ -75,7 +75,10 @@ describe("the page", () => {
       const chunk = await fetch(`${base}${CHUNK_PATH}`);
       expect(page.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
       expect(chunk.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
-      expect(CONTENT_SECURITY_POLICY).toContain("script-src 'self'");
+      // Scripts come from this origin only. The one relaxation compiles the
+      // highlighter's WebAssembly; `'unsafe-eval'` stays out.
+      expect(CONTENT_SECURITY_POLICY).toContain("script-src 'self' 'wasm-unsafe-eval';");
+      expect(CONTENT_SECURITY_POLICY).not.toContain("'unsafe-eval'");
       // Only styles may be inline, because the workflow editor adds its base
       // styles in a `<style>` element. Inline scripts stay blocked.
       expect(

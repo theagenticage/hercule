@@ -297,6 +297,40 @@ describe("buildTurns", () => {
     expect(turns[0]!.assistantText).toBe("Sleep 1 of 4 finished.\n\nSleep 2 of 4 finished.");
   });
 
+  it("has an open message from its first text until its item.completed", () => {
+    const delta = (itemId: string, text: string): TranscriptRow =>
+      buildRow({
+        _tag: "content.delta",
+        eventId: nextId(),
+        sessionId: SESSION_ID,
+        at: "2026-09-08T10:00:01.000Z",
+        turnId: "t1",
+        itemId,
+        streamKind: "assistant_text",
+        delta: text,
+      });
+    const completed = (itemId: string): TranscriptRow =>
+      buildRow({
+        _tag: "item.completed",
+        eventId: nextId(),
+        sessionId: SESSION_ID,
+        at: "2026-09-08T10:00:02.000Z",
+        turnId: "t1",
+        itemId,
+        kind: "assistant_message",
+        status: "completed",
+      });
+    const hasOpenMessage = (rows: TranscriptRow[]) =>
+      buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.hasOpenMessage;
+
+    expect(hasOpenMessage([delta("a1", "First.")])).toBe(true);
+    expect(hasOpenMessage([delta("a1", "First."), delta("a1", " More.")])).toBe(true);
+    expect(hasOpenMessage([delta("a1", "First."), completed("a1")])).toBe(false);
+    expect(hasOpenMessage([delta("a1", "First."), completed("a1"), delta("a2", "Second")])).toBe(
+      true,
+    );
+  });
+
   it("summarizes a command item's target as the command it ran, not the raw JSON", () => {
     // The real Claude adapter's shape for a shell item (spec 06 §6.3's
     // command_execution): `{ name, input: { command, description } }`.

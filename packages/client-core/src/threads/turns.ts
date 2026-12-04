@@ -218,6 +218,13 @@ export interface ThreadTurn {
   readonly userMessages: readonly ThreadUserMessage[];
   readonly items: readonly ThreadItem[];
   readonly assistantText: string;
+  /**
+   * Whether `assistantText` ends in an assistant message still being
+   * written: its text has arrived and its `item.completed` has not. While it
+   * is true, a screen leaves the code of the prose's last block plain, so a
+   * code block is never coloured while it is still being written.
+   */
+  readonly hasOpenMessage: boolean;
   readonly startedAt: string;
   readonly duration: number | null;
   /**
@@ -593,6 +600,8 @@ interface Building {
    * break when a new item starts.
    */
   lastAssistantItemId: string | null;
+  /** Whether `lastAssistantItemId` is still being written: no `item.completed` has arrived for it. */
+  hasOpenMessage: boolean;
 }
 
 /**
@@ -692,6 +701,7 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
       assistantText: "",
       runtimeNotes: [],
       lastAssistantItemId: null,
+      hasOpenMessage: false,
     };
     turns.set(turnId, made);
     return made;
@@ -775,6 +785,9 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
       }
       case "item.completed": {
         const turn = findOrStartTurn(event.turnId, event.at);
+        if (event.kind === "assistant_message" && event.itemId === turn.lastAssistantItemId) {
+          turn.hasOpenMessage = false;
+        }
         if (event.kind === "user_message" || event.kind === "assistant_message") break;
         const index = turn.itemIndex.get(event.itemId);
         if (index === undefined) break;
@@ -794,6 +807,7 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
         if (turn.lastAssistantItemId !== null && turn.lastAssistantItemId !== event.itemId) {
           turn.assistantText += "\n\n";
         }
+        turn.hasOpenMessage = true;
         turn.assistantText += event.delta;
         turn.lastAssistantItemId = event.itemId;
         break;
@@ -815,6 +829,7 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
         : item,
     ),
     assistantText: turn.assistantText,
+    hasOpenMessage: turn.hasOpenMessage,
     startedAt: turn.startedAt,
     duration:
       turn.completedAt === null ? null : Date.parse(turn.completedAt) - Date.parse(turn.startedAt),

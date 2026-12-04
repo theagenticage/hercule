@@ -6,22 +6,25 @@ import {
 } from "@pierre/highlights";
 
 /**
- * The syntax highlighter of the desktop app's code blocks: `@pierre/highlights`,
+ * The syntax highlighter of both apps' code blocks: `@pierre/highlights`,
  * which tokenizes with WebAssembly and has every language it knows in one
  * module. This is the only file that imports it (an eslint fence enforces
  * that), and it imports it statically by name, so the build leaves out the
- * library's bundled colour themes, which this app does not use. The rest of
- * the renderer loads this file lazily, through `use-syntax-runs.ts`.
+ * library's bundled colour themes, which neither app uses. Every other module
+ * loads this file lazily, through the store in `index.ts`.
  */
 
 /** A stretch of a code block drawn in one colour. */
 export interface SyntaxRun {
   readonly text: string;
-  /** A `var(--syn-*)` reference from tokens.css, or undefined for the block's own ink. */
+  /** A `var(--syn-*)` reference, or undefined for the block's own ink. */
   readonly color: string | undefined;
 }
 
-/** The suffix of a `--syn-*` token in tokens.css. */
+/**
+ * The suffix of a `--syn-*` token. Both apps declare all nine: the desktop
+ * app in tokens.css, the web app in `@hercule/ui`'s styles.css.
+ */
 type SyntaxColor =
   | "keyword"
   | "string"
@@ -38,7 +41,7 @@ type SyntaxColor =
  * with. `foreground` is the block's own ink, so its scopes stay plain. Every
  * scope the library lists in `tokenNames` is here once, which a test checks,
  * so an upgrade that adds a scope fails that test instead of drawing with a
- * token tokens.css does not declare. The choices follow the CSS-variable theme
+ * token the apps do not declare. The choices follow the CSS-variable theme
  * of `@pierre/diffs`, so a scope reads the same in a code block and in a diff.
  *
  * Colour only: no scope sets a font style or weight, so a block's glyphs and
@@ -135,7 +138,7 @@ export const SCOPES_BY_COLOR: Readonly<Record<SyntaxColor, ReadonlyArray<string>
 /**
  * The theme the highlighter colours with. Its colours are the names of CSS
  * custom properties, so a token's colour is `var(--syn-keyword)` and each
- * theme of the app sets the value in tokens.css.
+ * theme of each app sets the value.
  */
 const SYNTAX_THEME: Theme = {
   name: "syntax",
@@ -171,7 +174,7 @@ const encoder = new TextEncoder();
 
 /**
  * Checks whether `text` has more UTF-8 bytes than a coloured block may have.
- * The hook calls it too, to keep such a block out of its cache. A UTF-16 code
+ * The store calls it too, to keep such a block out of its cache. A UTF-16 code
  * unit takes 1 to 3 UTF-8 bytes, so the bytes are counted only when the
  * length alone cannot tell.
  */

@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type JSX } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type JSX } from "react";
+import {
+  isHighlighterLoaded,
+  readSyntaxRuns,
+  subscribeToHighlighter,
+  type SyntaxRun,
+} from "@hercule/client-core/syntax";
 import { cn } from "@hercule/ui";
 import { copyText } from "./clipboard";
 
@@ -56,6 +62,26 @@ function CheckIcon(): JSX.Element {
   );
 }
 
+/** Subscribes a block without a language, which never needs the highlighter, to nothing. */
+const subscribeToNothing = (): (() => void) => () => undefined;
+
+/**
+ * Returns the coloured runs of a code block, or null while it draws plain:
+ * before the highlighter has loaded, and for a block the highlighter leaves
+ * plain. A block without a language never loads the highlighter, which is a
+ * lazy chunk of its own, never part of the first paint.
+ */
+function useSyntaxRuns(
+  text: string,
+  language: string | undefined,
+): ReadonlyArray<SyntaxRun> | null {
+  const loaded = useSyncExternalStore(
+    language === undefined ? subscribeToNothing : subscribeToHighlighter,
+    isHighlighterLoaded,
+  );
+  return loaded && language !== undefined ? readSyntaxRuns(text, language) : null;
+}
+
 /**
  * Draws a fenced code block as a card: a slim header row, then the code.
  *
@@ -68,20 +94,31 @@ function CheckIcon(): JSX.Element {
  * click, the button reads "Copied" or "Copy failed", and a hidden live region
  * announces the same words to a screen reader.
  *
+ * The code is coloured when the highlighter knows its language (spec 14,
+ * Change views). It draws plain until the highlighter has loaded, then
+ * coloured, with only the colour of its text changed, so nothing moves. A
+ * block too long to colour, in a language the highlighter does not know, or
+ * that the highlighter fails on stays plain, and so does a block the caller
+ * says is still being written (`colors`).
+ *
  * Draw it with a stable React key: a key that changes with the text would
  * remount the block and reset its wrap choice while an answer streams in.
  */
 export function CodeBlock({
   text,
   language,
+  colors = true,
   className,
 }: {
   readonly text: string;
   /** The first word of the fence's info string. Absent for a fence without one, indented code and HTML. */
   readonly language?: string | undefined;
+  /** Colours the code. `false` keeps it plain, for a block still being written. */
+  readonly colors?: boolean;
   /** Spacing around the card, set by the caller. */
   readonly className?: string;
 }): JSX.Element {
+  const runs = useSyntaxRuns(text, colors ? language : undefined);
   const [wraps, setWraps] = useState(true);
   // A new object on every click, so a second click restarts the timer even
   // when it has the same result as the first.
@@ -147,7 +184,19 @@ export function CodeBlock({
           wraps ? "wrap-anywhere whitespace-pre-wrap" : "overflow-x-auto whitespace-pre",
         )}
       >
-        <code>{text}</code>
+        <code>
+          {runs === null
+            ? text
+            : runs.map((run, index) =>
+                run.color === undefined ? (
+                  run.text
+                ) : (
+                  <span key={index} style={{ color: run.color }}>
+                    {run.text}
+                  </span>
+                ),
+              )}
+        </code>
       </pre>
     </div>
   );
