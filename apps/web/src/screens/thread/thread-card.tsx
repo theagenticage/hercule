@@ -4,9 +4,9 @@
  * (`ThreadCardHost`). Each row is one line; its tooltip is
  * `describeCardRow`'s sentence.
  *
- * A Changes row opens that checkout's Changes tab in the side pane. Until the
- * web app has the Entity surface (slice 6d of #1390), an entity's row opens
- * the entity at its source, and only when its url is a web address
+ * A Changes row opens that checkout's Changes tab in the side pane, and an
+ * entity's row that entity's Entity tab; the entity's link to its source
+ * shows on the row's hover and focus, only when its url is a web address
  * (`isWebUrl`).
  */
 import { useState, type JSX, type ReactNode } from "react";
@@ -34,6 +34,7 @@ import { TaskGlyph, cn } from "@hercule/ui";
 import { subagentsQuery } from "../../app/screen-queries";
 import { CommentBubble } from "../comment-bubble";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
+import { SourceMark } from "../source-mark";
 import { useLinkedUnfolded } from "./thread-card-state";
 
 /** How far one step of indent moves a row, in px. */
@@ -128,28 +129,32 @@ function Label({ children }: { readonly children: ReactNode }): JSX.Element {
 
 /**
  * One line of the card: `press`, the element that takes its click, with
- * `unfold` beside it when the row unfolds rows of its own. `indent` steps it
- * in, for a row inside a fold, whose text is muted.
+ * `unfold` beside it when the row unfolds rows of its own, and `out` over
+ * its right end while the row is hovered or holds the focus. `indent` steps
+ * it in, for a row inside a fold, whose text is muted.
  */
 function Row({
   press,
   unfold,
+  out,
   indent = 0,
 }: {
   readonly press: ReactNode;
   readonly unfold?: ReactNode;
+  readonly out?: ReactNode;
   readonly indent?: number;
 }): JSX.Element {
   return (
     <div
       className={cn(
-        "flex items-center",
+        "group/row relative flex items-center",
         indent > 0 && "[&>*:first-child]:h-7 [&>*:first-child]:text-muted",
       )}
       style={indent === 0 ? undefined : { paddingLeft: indent * INDENT_STEP }}
     >
       {press}
       {unfold}
+      {out}
     </div>
   );
 }
@@ -238,8 +243,10 @@ function ChangesRow({
 
 /**
  * The row of a linked External Entity: its identifier, its title and its
- * state. It opens the entity at its source, in a new tab, when its url is a
- * web address; a plugin's url that is not one is never opened.
+ * state. It opens the entity's Entity tab in the side pane. While the row is
+ * hovered or holds the focus, a link over its right end opens the entity at
+ * its source, in a new tab, when its url is a web address; a plugin's url
+ * that is not one is never opened.
  */
 function EntityRow({
   row,
@@ -251,35 +258,48 @@ function EntityRow({
   readonly actions: CardActions;
 }): JSX.Element {
   const { entity } = row;
-  const body = (
-    <>
-      <Glyph name="link" />
-      <Label>
-        <span className="text-muted">{entity.identifier}</span> {entity.title}
-      </Label>
-      <Signal row={row} />
-    </>
-  );
   return (
     <Row
       indent={indent}
       press={
+        <button
+          type="button"
+          title={describeCardRow(row)}
+          onClick={() => {
+            changeSidePaneLayout(actions.workKey, (layout) =>
+              openSidePaneTab(layout, { kind: "entity", entityId: entity.id }),
+            );
+            actions.onOpened();
+          }}
+          className={cn(
+            PRESS,
+            PRESSABLE,
+            // Room for the link to the source, so it never covers the row's state.
+            isWebUrl(entity.url) && "group-focus-within/row:pr-8 group-hover/row:pr-8",
+          )}
+        >
+          <Glyph name="link" />
+          <Label>
+            <span className="text-muted">{entity.identifier}</span> {entity.title}
+          </Label>
+          <Signal row={row} />
+        </button>
+      }
+      out={
+        // A plugin's url that is not a web address is never opened.
         isWebUrl(entity.url) ? (
           <a
             href={entity.url}
             target="_blank"
             rel="noreferrer"
-            title={describeCardRow(row)}
+            aria-label={`Open ${entity.identifier} at its source`}
+            title={`Open ${entity.identifier} at its source`}
             onClick={actions.onOpened}
-            className={cn(PRESS, PRESSABLE)}
+            className="invisible absolute top-1/2 right-[3px] flex size-6 -translate-y-1/2 items-center justify-center rounded-control border border-line-soft bg-raised text-muted group-focus-within/row:visible group-hover/row:visible hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-live"
           >
-            {body}
+            <SourceMark />
           </a>
-        ) : (
-          <span className={PRESS} title={describeCardRow(row)}>
-            {body}
-          </span>
-        )
+        ) : undefined
       }
     />
   );

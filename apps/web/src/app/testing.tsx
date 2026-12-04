@@ -88,9 +88,10 @@ export interface LiveStub {
   /** Whether the app has a socket open. */
   connected(): boolean;
   /**
-   * Delivers one message on the app's subscription to `topic`, in the shape
-   * the contract defines: `{ _tag: "invalidate", ids, kind }` for a mutable
-   * topic. Throws if nothing is subscribed to `topic`.
+   * Delivers one message on every subscription the app holds to `topic`, as
+   * the controller does, in the shape the contract defines:
+   * `{ _tag: "invalidate", ids, kind }` for a mutable topic. Throws if
+   * nothing is subscribed to `topic`.
    */
   push(topic: string, message: unknown): void;
   /**

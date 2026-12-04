@@ -92,19 +92,12 @@ export function ChangesToolbar({
       )}
       {read === undefined ? null : (
         <>
-          <button
-            type="button"
-            aria-pressed={fileListOpen}
-            aria-label={`${String(read.files)} ${read.files === 1 ? "file" : "files"}, ${fileListOpen ? "hide" : "show"} the list`}
-            disabled={read.files === 0}
-            onClick={onToggleFileList}
-            className={cn(
-              "h-6 shrink-0 rounded-control px-1.5 text-muted tabular-nums enabled:cursor-pointer enabled:hover:bg-line-soft enabled:hover:text-ink aria-pressed:bg-line-soft aria-pressed:text-ink",
-              FOCUS,
-            )}
-          >
-            {read.files} {read.files === 1 ? "file" : "files"}
-          </button>
+          <FileListToggle
+            files={read.files}
+            label={countFiles(read.files)}
+            open={fileListOpen}
+            onToggle={onToggleFileList}
+          />
           {read.files === 0 ? null : (
             <ChangeCounts additions={read.additions} deletions={read.deletions} />
           )}
@@ -112,6 +105,78 @@ export function ChangesToolbar({
       )}
       <span className="flex-1" />
       {staleSince === undefined ? null : <StaleSince at={staleSince} />}
+      <LookControls
+        layout={layout}
+        wrap={wrap}
+        onPickLayout={onPickLayout}
+        onToggleWrap={onToggleWrap}
+      />
+      <Button
+        variant="quiet"
+        disabled={refreshDisabled}
+        aria-disabled={refreshing || undefined}
+        onClick={() => {
+          if (!refreshing) onRefresh();
+        }}
+        className="h-6 px-2 text-meta"
+      >
+        {refreshing ? "Refreshing…" : "Refresh"}
+      </Button>
+    </div>
+  );
+}
+
+/** Returns "1 file" or "N files". */
+export const countFiles = (count: number): string =>
+  `${String(count)} ${count === 1 ? "file" : "files"}`;
+
+/**
+ * Renders "N files", `label`, a button that shows and hides the list of the
+ * `files` files read, pressed while it shows (`open`). With no file it is
+ * disabled.
+ */
+export function FileListToggle({
+  files,
+  label,
+  open,
+  onToggle,
+}: {
+  readonly files: number;
+  readonly label: string;
+  readonly open: boolean;
+  readonly onToggle: () => void;
+}): JSX.Element {
+  return (
+    <button
+      type="button"
+      aria-pressed={open}
+      aria-label={`${countFiles(files)}, ${open ? "hide" : "show"} the list`}
+      disabled={files === 0}
+      onClick={onToggle}
+      className={cn(
+        "h-6 shrink-0 rounded-control px-1.5 text-muted tabular-nums enabled:cursor-pointer enabled:hover:bg-line-soft enabled:hover:text-ink aria-pressed:bg-line-soft aria-pressed:text-ink",
+        FOCUS,
+      )}
+    >
+      {label}
+    </button>
+  );
+}
+
+/** Renders how a diff is drawn: stacked or split (`layout`), and whether long lines wrap. */
+export function LookControls({
+  layout,
+  wrap,
+  onPickLayout,
+  onToggleWrap,
+}: {
+  readonly layout: DiffLayout;
+  readonly wrap: boolean;
+  readonly onPickLayout: (layout: DiffLayout) => void;
+  readonly onToggleWrap: () => void;
+}): JSX.Element {
+  return (
+    <>
       <SegmentedControl
         aria-label="Layout"
         value={layout}
@@ -148,18 +213,7 @@ export function ChangesToolbar({
           <path d="M1.5 3h9M1.5 6h7a1.5 1.5 0 0 1 0 3H6M7 7.8 5.8 9 7 10.2M1.5 9h2.5" />
         </svg>
       </button>
-      <Button
-        variant="quiet"
-        disabled={refreshDisabled}
-        aria-disabled={refreshing || undefined}
-        onClick={() => {
-          if (!refreshing) onRefresh();
-        }}
-        className="h-6 px-2 text-meta"
-      >
-        {refreshing ? "Refreshing…" : "Refresh"}
-      </Button>
-    </div>
+    </>
   );
 }
 

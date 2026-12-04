@@ -7,6 +7,7 @@ import { buildRunner } from "@hercule/client-core/threads/testing";
 import type {
   Profile,
   ProviderAccount,
+  ReviewComment,
   Runner,
   Session,
   SessionRequest,
@@ -206,4 +207,88 @@ export const PROFILE_STARTED: Profile = {
   shipped: true,
   createdAt: "2026-09-08T09:00:00.000Z",
   updatedAt: "2026-09-08T09:00:00.000Z",
+};
+
+/** Returns the id the stubbed controller gives the `n`th Review Comment it creates, from 1. */
+export const buildCreatedCommentId = (n: number): string =>
+  `01a23c00-0000-7000-8000-0000000c${String(n).padStart(4, "0")}`;
+
+/** How many created comments the stub answers updates and deletes for. */
+const CREATED_COMMENT_SLOTS = 5;
+
+/**
+ * Plays the controller's Review Comments of the thread `sessionId`, which
+ * hold `comments` at first: the list answers what the writes left; a create
+ * stores the user's `included` comment of its anchor, body and origin, with
+ * the id `buildCreatedCommentId` gives it, or answers the active comment
+ * that already quotes the same outside thread, as the controller does; an
+ * update changes a comment; and a delete removes one. `comments` is the live
+ * array, so a test can read or change what the controller holds.
+ */
+export const buildReviewCommentHandlers = (
+  sessionId: string,
+  comments: ReviewComment[],
+): Readonly<Record<string, Handler>> => {
+  const at = "2026-09-10T09:20:00.000Z";
+  let created = 0;
+  const ids = [
+    ...comments.map((each) => each.id),
+    ...Array.from({ length: CREATED_COMMENT_SLOTS }, (_, index) =>
+      buildCreatedCommentId(index + 1),
+    ),
+  ];
+  const path = `/api/v1/sessions/${sessionId}/review-comments`;
+  return {
+    [`GET ${path}`]: () => ({
+      body: { items: comments.filter((each) => each.state !== "dismissed") },
+    }),
+    [`POST ${path}`]: (call) => {
+      const payload = call.body as Pick<ReviewComment, "anchor" | "body" | "origin">;
+      const threadId = payload.origin?.externalThreadId;
+      const twin = comments.find(
+        (each) =>
+          threadId !== undefined &&
+          each.origin?.entityId === payload.origin?.entityId &&
+          each.origin?.externalThreadId === threadId &&
+          (each.state === "open" || each.state === "included"),
+      );
+      if (twin !== undefined) return { body: twin };
+      created += 1;
+      const comment: ReviewComment = {
+        id: buildCreatedCommentId(created),
+        sessionId,
+        anchor: payload.anchor,
+        body: payload.body,
+        ...(payload.origin === undefined ? {} : { origin: payload.origin }),
+        state: "included",
+        createdAt: at,
+        createdBy: "user",
+        updatedAt: at,
+      };
+      comments.push(comment);
+      return { body: comment };
+    },
+    ...Object.fromEntries(
+      ids.flatMap((id): [string, Handler][] => [
+        [
+          `PATCH /api/v1/review-comments/${id}`,
+          (call) => {
+            const index = comments.findIndex((each) => each.id === id);
+            comments[index] = { ...comments[index]!, ...(call.body as object), updatedAt: at };
+            return { body: comments[index] };
+          },
+        ],
+        [
+          `DELETE /api/v1/review-comments/${id}`,
+          () => {
+            comments.splice(
+              comments.findIndex((each) => each.id === id),
+              1,
+            );
+            return { body: {} };
+          },
+        ],
+      ]),
+    ),
+  };
 };

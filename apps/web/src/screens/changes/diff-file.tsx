@@ -10,7 +10,7 @@ import { isFileDiffBehind, startsFolded } from "@hercule/client-core/changes";
 import type { ChangedFile, DiffScope, ReviewComment } from "@hercule/contract";
 import { useDocumentVisible } from "../use-document-visible";
 import { keyQueryScope, workspaceFileDiffQuery } from "./changes-queries";
-import { DiffFileCard, type AnchorLines } from "./diff-file-card";
+import { DiffFileCard, type AnchorLines, type FileThread } from "./diff-file-card";
 import type { DiffLook } from "./diff-view";
 import { useNearViewport } from "./use-file-diffs";
 
@@ -35,7 +35,9 @@ import { useNearViewport } from "./use-file-diffs";
  * A diff read before the list that says the file changed is read again,
  * once per list (`isFileDiffBehind`). A file the list calls binary is never
  * read. A comment written on it points at the checkout's diff
- * (`workspaceDiff`).
+ * (`workspaceDiff`). `threads` are the open review threads of the pull
+ * request on the checkout's branch on this file, overlaid, and
+ * `openThreads` their count.
  */
 export const DiffFile = memo(function DiffFile({
   workspaceId,
@@ -55,6 +57,8 @@ export const DiffFile = memo(function DiffFile({
   canComment,
   focusCommentId,
   onCommentFocused,
+  threads,
+  openThreads,
 }: {
   readonly workspaceId: string;
   readonly checkoutId: string;
@@ -77,6 +81,8 @@ export const DiffFile = memo(function DiffFile({
   readonly canComment: boolean;
   readonly focusCommentId: string | undefined;
   readonly onCommentFocused: () => void;
+  readonly threads: readonly FileThread[];
+  readonly openThreads: number;
 }): JSX.Element {
   const { client } = useRouteContext({ from: "/_shell" });
   const sectionRef = useRef<HTMLElement>(null);
@@ -136,6 +142,9 @@ export const DiffFile = memo(function DiffFile({
       anchorFor={(lines: AnchorLines) => ({ kind: "workspaceDiff", checkoutId, ...lines })}
       focusCommentId={focusCommentId}
       onCommentFocused={onCommentFocused}
+      threads={threads}
+      openThreads={openThreads}
+      focusThreadId={undefined}
     />
   );
 });

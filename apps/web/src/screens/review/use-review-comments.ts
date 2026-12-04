@@ -96,7 +96,7 @@ export function useNextMessageComments(sessionId: string | null): NextMessageCom
  * comment that already quotes the same lines. Resolves with the comment as
  * the controller has it.
  */
-const createIncludedComment = async (
+export const createIncludedComment = async (
   client: HerculeClient,
   owner: string,
   payload: ReviewCommentCreateInput,
@@ -111,7 +111,7 @@ const createIncludedComment = async (
  * Writes `comment`, an answer of the controller, into the list of its own
  * thread, unless the list holds a newer one (`putReviewComment`).
  */
-const putIntoComments = (
+export const putIntoComments = (
   queryClient: QueryClient,
   client: HerculeClient,
   comment: ReviewComment,
@@ -128,7 +128,7 @@ const putIntoComments = (
  * list, sent before the write, would otherwise answer for it, without the
  * write.
  */
-const settleComments = async (
+export const settleComments = async (
   queryClient: QueryClient,
   client: HerculeClient,
   owner: string,

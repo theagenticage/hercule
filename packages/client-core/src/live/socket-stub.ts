@@ -135,11 +135,15 @@ export class StubSocket {
   }
 
   /**
-   * Sends a live message on the client's subscription to `topic`. Throws when
-   * the client has no subscription to `topic`.
+   * Sends a live message on every subscription the client holds to `topic`,
+   * as the controller does. Throws when the client has no subscription to
+   * `topic`.
    */
   push(topic: string, message: unknown): void {
-    this.chunk(this.findSubscription(topic).requestId, [message]);
+    this.findSubscription(topic);
+    for (const subscription of this.subscriptions()) {
+      if (subscription.topic === topic) this.chunk(subscription.requestId, [message]);
+    }
   }
 
   /** Sends a stream chunk for a call the client has open. */
