@@ -902,6 +902,63 @@ describe("Thread: transcript", () => {
 
     expect(screen.getByText(/^command · /).closest("details")).toBeNull();
   });
+
+  /** Returns the rows of a reasoning item that thought `text`, from `at` to one second later. */
+  const buildReasoning = (itemId: string, at: string, text: string): TurnEvent[] => {
+    const envelope = { eventId: "", sessionId: SESSION_ID, at, turnId: "t1", itemId };
+    return [
+      { _tag: "item.started", ...envelope, kind: "reasoning" },
+      { _tag: "content.delta", ...envelope, streamKind: "reasoning_text", delta: text },
+      { _tag: "item.completed", ...envelope, kind: "reasoning", status: "completed" },
+    ];
+  };
+
+  it("opens a turn that only reasoned straight to what the agent thought, as Markdown", async () => {
+    const user = userEvent.setup();
+    await openApp(
+      buildSession({ status: "idle" }),
+      buildTranscript(
+        buildTurnStart("t1", "2026-09-08T10:00:00.000Z"),
+        buildUserMessage("t1", "2026-09-08T10:00:00.100Z", "u1", "Fix the login bug"),
+        buildReasoning("r1", "2026-09-08T10:00:01.000Z", "**Plan**\n\nRead `auth.ts` first."),
+        buildTurnCompletion("t1", "2026-09-08T10:00:05.000Z"),
+      ),
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
+
+    const box = screen.getByRole("region", { name: "Reasoning" });
+    expect(within(box).getByText("Plan").tagName).toBe("STRONG");
+    expect(within(box).getByText("auth.ts").tagName).toBe("CODE");
+    // No list stands between the divider and the text.
+    expect(screen.queryByText(/^reasoning · /)).toBeNull();
+  });
+
+  it("opens a reasoning line of a mixed turn to what the agent thought, closed at first", async () => {
+    const user = userEvent.setup();
+    await openApp(
+      buildSession({ status: "idle" }),
+      buildTranscript(
+        buildTurnStart("t1", "2026-09-08T10:00:00.000Z"),
+        buildUserMessage("t1", "2026-09-08T10:00:00.100Z", "u1", "Fix the login bug"),
+        buildReasoning("r1", "2026-09-08T10:00:01.000Z", "Check the **tests**."),
+        buildCommandStart("t1", "2026-09-08T10:00:02.000Z", "tool1", {
+          name: "Bash",
+          input: { command: "pnpm test" },
+        }),
+        buildTurnCompletion("t1", "2026-09-08T10:00:05.000Z"),
+      ),
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
+    const disclosure = screen.getByText(/^reasoning · completed/).closest("details")!;
+    expect(disclosure.open).toBe(false);
+
+    await user.click(screen.getByText(/^reasoning · completed/));
+    expect(disclosure.open).toBe(true);
+    const box = within(disclosure).getByRole("region", { name: "Reasoning" });
+    expect(within(box).getByText("tests").tagName).toBe("STRONG");
+  });
 });
 
 describe("Thread: the live turn", () => {
