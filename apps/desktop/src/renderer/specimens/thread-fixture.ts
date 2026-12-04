@@ -554,8 +554,9 @@ const runReasoning = (
 /**
  * The Fix thread's first turn with what the agent thought: a stretch of
  * reasoning alone, a short message, then a stretch that starts with
- * reasoning in Markdown (bold, inline code, a list and two paragraphs)
- * before the reads. It ends with the cause, and the turn completes.
+ * reasoning in Markdown (a heading, bold, a link, inline code, a list, a
+ * fence and paragraphs, more than ten lines in all) before the reads.
+ * It ends with the cause, and the turn completes.
  */
 const FIX_STEPS_THINKING: ReadonlyArray<TranscriptStep> = [
   ...FIX_STEPS.slice(0, 3),
@@ -576,13 +577,23 @@ const FIX_STEPS_THINKING: ReadonlyArray<TranscriptStep> = [
     [4, 5],
     "it-think-2",
     [
-      "**Where to look.** The SDK's changelog says `confirmPayment` now returns early for cards that need 3\u2011D Secure. Three places read its result:",
+      "### Where to look",
+      "",
+      "**The SDK changed.** Its [changelog](https://docs.stripe.com/changelog) says `confirmPayment` now returns early for cards that need 3\u2011D Secure. Three places read its result:",
       "",
       "- `handlePaymentResult` in `payment.ts`",
       "- the modal in `3ds-modal.tsx`",
       "- the retry in `checkout.tsx`",
       "",
-      "If `handlePaymentResult` only knows `succeeded`, every card that needs the extra step reads as declined.",
+      "If `handlePaymentResult` only knows `succeeded`, every card that needs the extra step reads as declined. The branch it needs:",
+      "",
+      "```ts",
+      'if (result.status === "requires_action") {',
+      "  return openThreeDSModal(result.clientSecret);",
+      "}",
+      "```",
+      "",
+      "The retry in `checkout.tsx` may hide the same mistake: it calls `confirmPayment` again after a decline, so a card that needs the extra step would be charged twice once the modal works. I'll read it after the payment code, and check whether the tests cover a card that needs 3\u2011D Secure at all.",
     ].join("\n"),
   ),
   ...FIX_STEPS.slice(3).filter(([seconds]) => seconds <= 140),

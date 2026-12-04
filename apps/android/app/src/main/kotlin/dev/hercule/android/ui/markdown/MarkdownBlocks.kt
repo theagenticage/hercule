@@ -82,7 +82,7 @@ private class MessageScope(
     val look: MarkdownLook,
     val details: DetailsState,
     val actions: MarkdownActions,
-    val flushLastParagraph: Boolean,
+    val spacing: MarkdownSpacing,
 )
 
 /**
@@ -110,18 +110,18 @@ fun Markdown(document: MarkdownDocument, modifier: Modifier = Modifier, containe
     val actions = remember(context, navigator, exploringByTouch, appLinks) {
         MarkdownActions(context, navigator, exploringByTouch, appLinks)
     }
-    val flushLastParagraph = container != MarkdownContainer.Bubble
-    val scope = remember(look, details, actions, flushLastParagraph) { MessageScope(look, details, actions, flushLastParagraph) }
+    val spacing = look.spacing
+    val scope = remember(look, details, actions) { MessageScope(look, details, actions, spacing) }
     Column(modifier) {
         val first = document.blocks.firstOrNull()
         // A heading that opens the message has no margin above it, by the desktop's
         // `> :is(h1, …):first-child` rule; any other block keeps its top margin.
-        if (first != null && first !is MarkdownBlock.Heading) Spacer(Modifier.height(computeMargins(first, tight = false, inListItem = false, flushLastParagraph).top))
+        if (first != null && first !is MarkdownBlock.Heading) Spacer(Modifier.height(computeMargins(first, tight = false, inListItem = false, spacing).top))
         BlockColumn(document.blocks, "", look.body, tight = false, inListItem = false, listDepth = 0, scope)
-        val end = computeEndMargin(document, flushLastParagraph)
+        val end = computeEndMargin(document, spacing)
         if (end > 0.dp) Spacer(Modifier.height(end))
         if (document.footnotes.isNotEmpty()) {
-            val above = document.blocks.lastOrNull()?.let { computeMargins(it, tight = false, inListItem = false, flushLastParagraph).bottom } ?: 0.dp
+            val above = document.blocks.lastOrNull()?.let { computeMargins(it, tight = false, inListItem = false, spacing).bottom } ?: 0.dp
             Spacer(Modifier.height(above))
             FootnoteSection(document.footnotes, scope)
             Spacer(Modifier.height(FOOTNOTE_LIST_MARGIN))
@@ -142,11 +142,11 @@ fun Markdown(document: MarkdownDocument, modifier: Modifier = Modifier, containe
  * which has no padding, and stays inside the message, which holds its margins as a grid item.
  */
 private val FOOTNOTE_LIST_MARGIN = 10.dp
-internal fun computeTrailingMargin(document: MarkdownDocument, container: MarkdownContainer): Dp {
+internal fun computeTrailingMargin(document: MarkdownDocument, spacing: MarkdownSpacing): Dp {
     val last = document.blocks.lastOrNull()
     // The footnotes draw their own margin under them (see FOOTNOTE_LIST_MARGIN).
     if (document.footnotes.isNotEmpty() || last == null) return 0.dp
-    return computeMargins(last, tight = false, inListItem = false, container != MarkdownContainer.Bubble).bottom
+    return computeMargins(last, tight = false, inListItem = false, spacing).bottom
 }
 
 /**
@@ -158,15 +158,15 @@ internal fun computeTrailingMargin(document: MarkdownDocument, container: Markdo
  * in a paragraph, leaves its margin under the message. A message with footnotes ends in them,
  * which draw their own ([FOOTNOTE_LIST_MARGIN]).
  */
-internal fun computeEndMargin(document: MarkdownDocument, flushLastParagraph: Boolean): Dp {
+internal fun computeEndMargin(document: MarkdownDocument, spacing: MarkdownSpacing): Dp {
     if (document.footnotes.isNotEmpty()) return 0.dp
     return when (val last = document.blocks.lastOrNull()) {
         is MarkdownBlock.Blockquote -> {
             val child = last.children.lastOrNull()
-            if (child == null || (flushLastParagraph && child is MarkdownBlock.Paragraph)) 0.dp
-            else computeBottomMargin(child, tight = false, inListItem = false, flushLastParagraph)
+            if (child == null || (spacing.flushLastParagraph && child is MarkdownBlock.Paragraph)) 0.dp
+            else computeBottomMargin(child, tight = false, inListItem = false, spacing)
         }
-        is MarkdownBlock.List -> last.items.lastOrNull()?.let { computeItemBottomMargin(it, !last.loose, flushLastParagraph) } ?: 0.dp
+        is MarkdownBlock.List -> last.items.lastOrNull()?.let { computeItemBottomMargin(it, !last.loose, spacing) } ?: 0.dp
         else -> 0.dp
     }
 }
@@ -175,7 +175,8 @@ internal fun computeEndMargin(document: MarkdownDocument, flushLastParagraph: Bo
 internal data class Margins(val top: Dp, val bottom: Dp)
 
 /**
- * Returns [block]'s margins as markdown.css gives them, collapsed as CSS collapses them:
+ * Returns [block]'s margins as markdown.css gives them, collapsed as CSS collapses them. The
+ * numbers are a message's ([MESSAGE_SPACING]); [spacing] gives them for the markdown drawn:
  *
  * - a paragraph has 10 dp below it, or none in a [tight] list, where it is bare text;
  * - a heading has 16 dp above and 6 dp below;
@@ -188,55 +189,55 @@ internal data class Margins(val top: Dp, val bottom: Dp)
  * - a code block has 8 dp above and below, and a rule 14 dp;
  * - a quote and a list have no padding above or below, so their first child's top margin and
  *   their last child's bottom margin collapse through them;
- * - with [flushLastParagraph], a paragraph that ends its list item has no margin below it, by the
- *   book's `.msg-body p:last-child` rule (see [MarkdownContainer]). The rule reaches the last
+ * - with [MarkdownSpacing.flushLastParagraph], a paragraph that ends its list item has no margin
+ *   below it, by the book's `.msg-body p:last-child` rule (see [MarkdownContainer]). The rule reaches the last
  *   paragraph of a quote or a details block too, but there it changes nothing: the quote's own
  *   margin is as large, and a details block drops its last margin anyway.
  */
-internal fun computeMargins(block: MarkdownBlock, tight: Boolean, inListItem: Boolean, flushLastParagraph: Boolean): Margins =
-    Margins(computeTopMargin(block, tight), computeBottomMargin(block, tight, inListItem, flushLastParagraph))
+internal fun computeMargins(block: MarkdownBlock, tight: Boolean, inListItem: Boolean, spacing: MarkdownSpacing): Margins =
+    Margins(computeTopMargin(block, tight, spacing), computeBottomMargin(block, tight, inListItem, spacing))
 
 // The top and the bottom margin are worked out apart, because a container's top margin follows
 // only its first child and its bottom margin only its last: each walks one path down the tree,
 // so a message nested a hundred deep costs a hundred steps, not two to the hundredth.
 
 /** Returns [block]'s top margin, by the rules of [computeMargins]. */
-private fun computeTopMargin(block: MarkdownBlock, tight: Boolean): Dp = when (block) {
+private fun computeTopMargin(block: MarkdownBlock, tight: Boolean, spacing: MarkdownSpacing): Dp = when (block) {
     is MarkdownBlock.Paragraph, is MarkdownBlock.Table, is MarkdownBlock.Details -> 0.dp
-    is MarkdownBlock.Heading -> 16.dp
-    is MarkdownBlock.Code -> 8.dp
-    MarkdownBlock.Rule -> 14.dp
-    is MarkdownBlock.Blockquote -> block.children.firstOrNull()?.let { computeTopMargin(it, tight = false) } ?: 0.dp
-    is MarkdownBlock.List -> block.items.firstOrNull()?.children?.firstOrNull()?.let { computeTopMargin(it, !block.loose) } ?: 0.dp
+    is MarkdownBlock.Heading -> spacing.headingAbove
+    is MarkdownBlock.Code -> spacing.code
+    MarkdownBlock.Rule -> spacing.rule
+    is MarkdownBlock.Blockquote -> block.children.firstOrNull()?.let { computeTopMargin(it, tight = false, spacing) } ?: 0.dp
+    is MarkdownBlock.List -> block.items.firstOrNull()?.children?.firstOrNull()?.let { computeTopMargin(it, !block.loose, spacing) } ?: 0.dp
 }
 
 /** Returns [block]'s bottom margin, by the rules of [computeMargins]. */
-private fun computeBottomMargin(block: MarkdownBlock, tight: Boolean, inListItem: Boolean, flushLastParagraph: Boolean): Dp = when (block) {
-    is MarkdownBlock.Paragraph -> if (tight) 0.dp else 10.dp
-    is MarkdownBlock.Heading -> 6.dp
-    is MarkdownBlock.Code -> 8.dp
-    MarkdownBlock.Rule -> 14.dp
-    is MarkdownBlock.Table, is MarkdownBlock.Details -> 10.dp
+private fun computeBottomMargin(block: MarkdownBlock, tight: Boolean, inListItem: Boolean, spacing: MarkdownSpacing): Dp = when (block) {
+    is MarkdownBlock.Paragraph -> if (tight) 0.dp else spacing.block
+    is MarkdownBlock.Heading -> spacing.headingBelow
+    is MarkdownBlock.Code -> spacing.code
+    MarkdownBlock.Rule -> spacing.rule
+    is MarkdownBlock.Table, is MarkdownBlock.Details -> spacing.block
     is MarkdownBlock.Blockquote ->
-        maxOf(10.dp, block.children.lastOrNull()?.let { computeBottomMargin(it, tight = false, inListItem = false, flushLastParagraph) } ?: 0.dp)
+        maxOf(spacing.block, block.children.lastOrNull()?.let { computeBottomMargin(it, tight = false, inListItem = false, spacing) } ?: 0.dp)
     is MarkdownBlock.List -> {
-        val last = block.items.lastOrNull()?.let { computeItemBottomMargin(it, !block.loose, flushLastParagraph) } ?: 0.dp
-        maxOf(10.dp, last)
+        val last = block.items.lastOrNull()?.let { computeItemBottomMargin(it, !block.loose, spacing) } ?: 0.dp
+        maxOf(spacing.block, last)
     }
 }
 
 /**
  * Returns the margins a list [item] passes out to its neighbours: its first block's top margin
- * and its last block's bottom margin, which collapse through the item. [tight] and
- * [flushLastParagraph] are as [computeMargins] has them.
+ * and its last block's bottom margin, which collapse through the item. [tight] and [spacing]
+ * are as [computeMargins] has them.
  */
-internal fun computeItemMargins(item: MarkdownListItem, tight: Boolean, flushLastParagraph: Boolean): Margins =
-    Margins(item.children.firstOrNull()?.let { computeTopMargin(it, tight) } ?: 0.dp, computeItemBottomMargin(item, tight, flushLastParagraph))
+internal fun computeItemMargins(item: MarkdownListItem, tight: Boolean, spacing: MarkdownSpacing): Margins =
+    Margins(item.children.firstOrNull()?.let { computeTopMargin(it, tight, spacing) } ?: 0.dp, computeItemBottomMargin(item, tight, spacing))
 
-/** Returns the bottom margin of [item]'s last block, which is none for a paragraph with [flushLastParagraph]. */
-private fun computeItemBottomMargin(item: MarkdownListItem, tight: Boolean, flushLastParagraph: Boolean): Dp {
+/** Returns the bottom margin of [item]'s last block, which is none for a paragraph with [MarkdownSpacing.flushLastParagraph]. */
+private fun computeItemBottomMargin(item: MarkdownListItem, tight: Boolean, spacing: MarkdownSpacing): Dp {
     val last = item.children.lastOrNull() ?: return 0.dp
-    return if (flushLastParagraph && last is MarkdownBlock.Paragraph) 0.dp else computeBottomMargin(last, tight, inListItem = true, flushLastParagraph)
+    return if (spacing.flushLastParagraph && last is MarkdownBlock.Paragraph) 0.dp else computeBottomMargin(last, tight, inListItem = true, spacing)
 }
 
 /**
@@ -261,7 +262,7 @@ private fun BlockColumn(
     Column {
         var previous: Margins? = null
         blocks.forEachIndexed { index, block ->
-            val margins = computeMargins(block, tight, inListItem, scope.flushLastParagraph)
+            val margins = computeMargins(block, tight, inListItem, scope.spacing)
             previous?.let { Spacer(Modifier.height(maxOf(it.bottom, margins.top))) }
             previous = margins
             Block(block, buildChildPath(parent, index), style, tight, listDepth, scope)
@@ -304,7 +305,8 @@ private fun InlineBlock(inlines: List<MarkdownInline>, style: TextStyle, scope: 
     val codeStyle = scope.look.buildCodeStyle(style.color)
     val chipPadding = rememberChipPadding(codeStyle)
     val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val text = remember(inlines, codeStyle, chipPadding, scope.actions, rightToLeft) { buildBlockText(inlines, codeStyle, chipPadding, scope.actions, rightToLeft) }
+    val strong = scope.look.emphasis
+    val text = remember(inlines, codeStyle, chipPadding, scope.actions, rightToLeft, strong) { buildBlockText(inlines, codeStyle, chipPadding, scope.actions, rightToLeft, strong) }
     MarkdownText(text, style, scope.look, scope.actions, modifier, decorate = decorate)
 }
 
@@ -338,7 +340,7 @@ private fun ListBlock(list: MarkdownBlock.List, path: String, style: TextStyle, 
         var previousBottom: Dp? = null
         list.items.forEachIndexed { index, item ->
             val tight = !list.loose
-            val margins = computeItemMargins(item, tight, scope.flushLastParagraph)
+            val margins = computeItemMargins(item, tight, scope.spacing)
             previousBottom?.let { Spacer(Modifier.height(maxOf(it, margins.top))) }
             previousBottom = margins.bottom
             val itemPath = buildChildPath(path, index)
@@ -483,7 +485,7 @@ private fun FootnoteSection(footnotes: List<MarkdownFootnote>, scope: MessageSco
     Column {
         var previousBottom: Dp? = null
         footnotes.forEach { footnote ->
-            val top = footnote.children.firstOrNull()?.let { computeMargins(it, tight = false, inListItem = true, scope.flushLastParagraph).top } ?: 0.dp
+            val top = footnote.children.firstOrNull()?.let { computeMargins(it, tight = false, inListItem = true, scope.spacing).top } ?: 0.dp
             // The desktop's `section li > :last-child { margin-bottom: 0 }`.
             previousBottom?.let { Spacer(Modifier.height(maxOf(it, top))) }
             previousBottom = 0.dp

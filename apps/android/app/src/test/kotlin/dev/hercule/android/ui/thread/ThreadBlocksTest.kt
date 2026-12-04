@@ -17,6 +17,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Test
@@ -347,7 +348,7 @@ class ThreadBlocksTest {
         val stretch = buildThreadBlocks(toRows(working), emptyList()).filterIsInstance<WorkBlock>().single()
         assertEquals("work-r1", stretch.key)
         assertEquals(listOf("c1"), stretch.items.map { it.itemId })
-        assertEquals(null, stretch.reasoningOnlyText)
+        assertEquals(false, stretch.reasoningOnly)
 
         // The reasoning's text lands later: the stretch keeps its key and draws the reasoning.
         val thought = working + reasoningDelta("r1", "Run the tests.")
@@ -357,7 +358,7 @@ class ThreadBlocksTest {
     }
 
     @Test
-    fun `draws a stretch of reasoning alone as its text, joined by a blank line, and reads Thought for once it ended`() {
+    fun `draws a stretch of reasoning alone with each item's text apart, and reads Thought for once it ended`() {
         val events = listOf(
             HarnessEvent.TurnStarted(turnId = "t", model = null),
             HarnessEvent.ItemStarted(turnId = "t", itemId = "r1", kind = ItemKind.Reasoning),
@@ -371,12 +372,12 @@ class ThreadBlocksTest {
         val stretch = buildThreadBlocks(toRows(events), emptyList()).filterIsInstance<WorkBlock>().single()
 
         assertEquals("work-r1", stretch.key)
-        assertEquals(listOf("r1", "r3"), stretch.items.map { it.itemId })
-        assertEquals("**Plan**\n\nRead `a.ts`.", stretch.reasoningOnlyText)
+        assertEquals(listOf("r1" to "**Plan**", "r3" to "Read `a.ts`."), stretch.items.map { it.itemId to it.reasoningText })
+        assertEquals(true, stretch.reasoningOnly)
         // The rows' times are a second apart, and the message starts at the seventh row.
         assertEquals("Thought for 6s", describeWorkStretch(stretch, stretch.startedAt + 1.hours))
         assertEquals("Working for 14s", describeWorkStretch(stretch.copy(endedAt = null), stretch.startedAt + 14.seconds))
-        assertEquals("Worked for 6s", describeWorkStretch(stretch.copy(reasoningOnlyText = null), stretch.startedAt))
+        assertEquals("Worked for 6s", describeWorkStretch(stretch.copy(reasoningOnly = false), stretch.startedAt))
     }
 
     @Test
@@ -392,21 +393,70 @@ class ThreadBlocksTest {
 
         val stretch = buildThreadBlocks(toRows(events), emptyList()).filterIsInstance<WorkBlock>().single()
 
-        assertEquals(listOf("r1"), stretch.items.map { it.itemId })
-        assertEquals("Late.", stretch.reasoningOnlyText)
+        assertEquals(listOf("r1" to "Late."), stretch.items.map { it.itemId to it.reasoningText })
+        assertEquals(true, stretch.reasoningOnly)
     }
 
     @Test
-    fun `draws only reasoning with text, and returns no text for no items or one that is not reasoning`() {
-        val thought = buildItem(ItemKind.Reasoning).copy(reasoningText = "Hm.")
-        val textless = buildItem(ItemKind.Reasoning)
-        val command = buildItem(ItemKind.CommandExecution)
+    fun `ends a stretch at the session's exit, so a stretch of reasoning alone reads Thought for`() {
+        val events = listOf(
+            HarnessEvent.TurnStarted(turnId = "t", model = null),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "r1", kind = ItemKind.Reasoning),
+            reasoningDelta("r1", "Hm."),
+            HarnessEvent.SessionExited(ExitReason.ProcessExit),
+        )
 
-        assertEquals(listOf(true, false, true), listOf(thought, textless, command).map(::isDrawnItem))
-        assertEquals("Hm.\n\nHm.", readReasoningOnlyText(listOf(thought, textless, thought)))
-        assertEquals(null, readReasoningOnlyText(emptyList()))
-        assertEquals(null, readReasoningOnlyText(listOf(textless)))
-        assertEquals(null, readReasoningOnlyText(listOf(thought, command)))
+        val stretch = buildThreadBlocks(toRows(events), emptyList()).filterIsInstance<WorkBlock>().single()
+
+        assertEquals(stretch.startedAt + 3.seconds, stretch.endedAt)
+        assertEquals("Thought for 3s", describeWorkStretch(stretch, stretch.startedAt + 1.hours))
+    }
+
+    @Test
+    fun `starts the stretch after a steered message at that message`() {
+        val events = listOf(
+            HarnessEvent.TurnStarted(turnId = "t", model = null),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "c1", kind = ItemKind.CommandExecution),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "u2", kind = ItemKind.UserMessage, detail = buildJsonObject { put("text", "Also check the tests") }),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "r1", kind = ItemKind.Reasoning),
+            reasoningDelta("r1", "Hm."),
+        )
+
+        val stretches = buildThreadBlocks(toRows(events), emptyList()).filterIsInstance<WorkBlock>()
+
+        assertEquals(listOf("work-c1", "work-r1"), stretches.map { it.key })
+        assertEquals(stretches[0].endedAt, stretches[1].startedAt)
+    }
+
+    @Test
+    fun `leaves out reasoning whose text is only white space`() {
+        val events = listOf(
+            HarnessEvent.TurnStarted(turnId = "t", model = null),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "r1", kind = ItemKind.Reasoning),
+            reasoningDelta("r1", " \n\t "),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "m", kind = ItemKind.AssistantMessage),
+        )
+
+        assertEquals(emptyList(), buildThreadBlocks(toRows(events), emptyList()).filterIsInstance<WorkBlock>())
+    }
+
+    @Test
+    fun `keeps the stretch's start when the thinking's text lands after the first build`() {
+        val thinking = listOf(
+            HarnessEvent.TurnStarted(turnId = "t", model = null),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "m", kind = ItemKind.AssistantMessage),
+            HarnessEvent.ItemCompleted(turnId = "t", itemId = "m", kind = ItemKind.AssistantMessage, status = ItemStatus.Completed),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "r1", kind = ItemKind.Reasoning),
+        )
+        assertEquals(emptyList(), buildThreadBlocks(toRows(thinking), emptyList()).filterIsInstance<WorkBlock>())
+
+        val landed = buildThreadBlocks(toRows(thinking + reasoningDelta("r1", "Hm.")), emptyList()).filterIsInstance<WorkBlock>().single()
+
+        // The stretch starts where the message before it ended, as the line before it counted.
+        assertEquals("work-r1", landed.key)
+        assertEquals(Instant.parse(toRows(thinking)[2].at), landed.startedAt)
+        assertEquals(null, landed.endedAt)
+        assertEquals(true, landed.reasoningOnly)
     }
 
     /** Returns a `reasoning_text` delta of item [itemId] in turn `t`. */

@@ -91,24 +91,19 @@ export interface ThreadItem {
 
 /**
  * Checks whether a screen draws `item`. Every item is drawn except reasoning
- * with no text: such an item would show only that the agent thought, which
- * the duration on the divider already says.
+ * whose text is empty or only white space: such an item would show only that
+ * the agent thought, which the duration on the divider already says.
  */
 export const isDrawnItem = (item: ThreadItem): boolean =>
-  item.kind !== "reasoning" || item.reasoningText !== "";
+  item.kind !== "reasoning" || item.reasoningText.trim() !== "";
 
 /**
- * Returns the text of `items` when they are all reasoning, joined by a blank
- * line so each item reads as its own paragraph. Items with no text are
- * skipped. Returns `null` when `items` is empty, when one of them is not
- * reasoning, or when none has text. A screen draws a stretch of reasoning
- * alone as this text, with no row per item.
+ * Checks whether `items`, the drawn items of a stretch or a turn, are
+ * reasoning alone. False when `items` is empty. A screen then draws each
+ * item's text, one after the other, in place of a row per item.
  */
-export const readReasoningOnlyText = (items: readonly ThreadItem[]): string | null => {
-  if (items.length === 0 || items.some((item) => item.kind !== "reasoning")) return null;
-  const texts = items.map((item) => item.reasoningText).filter((text) => text !== "");
-  return texts.length === 0 ? null : texts.join("\n\n");
-};
+export const isReasoningOnly = (items: readonly ThreadItem[]): boolean =>
+  items.length > 0 && items.every((item) => item.kind === "reasoning");
 
 /** The steps of every item that is not a todo list. One shared array, so a memoized component sees the same value on each projection. */
 const NO_TODO_STEPS: readonly TodoStep[] = Object.freeze([]);

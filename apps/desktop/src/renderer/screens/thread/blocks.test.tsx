@@ -7,10 +7,12 @@ import { describe, expect, it } from "vitest";
 import { useState, type JSX } from "react";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { WorkBlock, WorkItem } from "@hercule/client-core";
+import type { WorkBlock } from "@hercule/client-core";
 import { WorkDivider } from "./blocks";
 
 /** Returns a completed item of `kind` that started at 09:04, with `fields` laid over it. */
+type WorkItem = WorkBlock["items"][number];
+
 const buildItem = (kind: WorkItem["kind"], fields: Partial<WorkItem>): WorkItem => ({
   itemId: `${kind}-1`,
   kind,
@@ -31,13 +33,19 @@ const buildItem = (kind: WorkItem["kind"], fields: Partial<WorkItem>): WorkItem 
 
 const THINKING = "**Plan**\n\nRead `payment.ts`, then:\n\n- run the tests\n- fix it";
 
+/** A second thought that a fence left open in the first must not swallow. */
+const LATER = "Then **commit**.";
+
 /** A stretch of reasoning alone that took four seconds. */
 const THOUGHT: WorkBlock = {
   kind: "work",
   key: "work:r1",
   turnId: "t1",
-  items: [buildItem("reasoning", { reasoningText: THINKING })],
-  reasoningOnlyText: THINKING,
+  items: [
+    buildItem("reasoning", { itemId: "r1", reasoningText: `${THINKING}\n\n\`\`\`ts` }),
+    buildItem("reasoning", { itemId: "r2", reasoningText: LATER }),
+  ],
+  reasoningOnly: true,
   startedAt: "2026-10-10T09:04:00.000Z",
   endedAt: "2026-10-10T09:04:04.000Z",
 };
@@ -49,7 +57,7 @@ const MIXED: WorkBlock = {
     buildItem("reasoning", { reasoningText: THINKING }),
     buildItem("command_execution", { target: "bun test", targetIsCode: true }),
   ],
-  reasoningOnlyText: null,
+  reasoningOnly: false,
   endedAt: "2026-10-10T09:04:12.000Z",
 };
 
@@ -92,6 +100,8 @@ describe("WorkDivider", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual(["run the tests", "fix it"]);
+    // Each item is Markdown of its own, so the first one's open fence ends with it.
+    expect(within(box).getByText("commit").tagName).toBe("STRONG");
 
     await userEvent.click(divider);
     expect(document.querySelector(".work-thought")).toBeNull();

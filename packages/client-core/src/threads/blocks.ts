@@ -33,7 +33,7 @@ import {
   buildUserMessage,
   describeToolCallTarget,
   isDrawnItem,
-  readReasoningOnlyText,
+  isReasoningOnly,
   type ThreadItem,
   type ThreadUserMessage,
 } from "./turns";
@@ -129,11 +129,10 @@ export interface WorkBlock {
    */
   readonly items: readonly WorkItem[];
   /**
-   * The stretch's thinking, when every item is reasoning
-   * (`readReasoningOnlyText`). A screen then draws this text in place of a
-   * row per item. `null` when an item is not reasoning.
+   * Whether every item is reasoning (`isReasoningOnly`). A screen then draws
+   * what each item thought, one after the other, in place of a row per item.
    */
-  readonly reasoningOnlyText: string | null;
+  readonly reasoningOnly: boolean;
   /** The turn's start, or the end of the message before the stretch. */
   readonly startedAt: string;
   /**
@@ -827,7 +826,7 @@ export const buildThreadBlocks = (
               ? { ...item, result: "awaiting approval" as const }
               : item,
           ),
-          reasoningOnlyText: readReasoningOnlyText(drawn),
+          reasoningOnly: isReasoningOnly(drawn),
           startedAt: slot.startedAt,
           endedAt: slot.endedAt ?? slot.frozenAt,
         });

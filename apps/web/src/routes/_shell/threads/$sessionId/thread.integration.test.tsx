@@ -893,17 +893,20 @@ describe("Thread: transcript", () => {
     );
 
     await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
-    const summaryText = screen.getByText(summary);
-    const disclosure = summaryText.closest("details")!;
+    const line = screen.getByText(/^compaction · 182k → 31k tokens \(auto\) · completed/);
+    const disclosure = line.closest("details")!;
     expect(disclosure.open).toBe(false);
+    // A closed line mounts no summary.
+    expect(screen.queryByText(summary)).toBeNull();
 
-    await user.click(screen.getByText(/^compaction · 182k → 31k tokens \(auto\) · completed/));
+    await user.click(line);
     expect(disclosure.open).toBe(true);
+    expect(await within(disclosure).findByText(summary)).toBeTruthy();
 
     expect(screen.getByText(/^command · /).closest("details")).toBeNull();
   });
 
-  /** Returns the rows of a reasoning item that thought `text`, from `at` to one second later. */
+  /** Returns the rows of a reasoning item that thought `text`: its start, its text and its completion, all at `at`. */
   const buildReasoning = (itemId: string, at: string, text: string): TurnEvent[] => {
     const envelope = { eventId: "", sessionId: SESSION_ID, at, turnId: "t1", itemId };
     return [
@@ -920,7 +923,12 @@ describe("Thread: transcript", () => {
       buildTranscript(
         buildTurnStart("t1", "2026-09-08T10:00:00.000Z"),
         buildUserMessage("t1", "2026-09-08T10:00:00.100Z", "u1", "Fix the login bug"),
-        buildReasoning("r1", "2026-09-08T10:00:01.000Z", "**Plan**\n\nRead `auth.ts` first."),
+        buildReasoning(
+          "r1",
+          "2026-09-08T10:00:01.000Z",
+          "**Plan**\n\nRead `auth.ts` first.\n\n```ts",
+        ),
+        buildReasoning("r2", "2026-09-08T10:00:02.000Z", "Then **commit**."),
         buildTurnCompletion("t1", "2026-09-08T10:00:05.000Z"),
       ),
     );
@@ -930,6 +938,8 @@ describe("Thread: transcript", () => {
     const box = screen.getByRole("region", { name: "Reasoning" });
     expect(within(box).getByText("Plan").tagName).toBe("STRONG");
     expect(within(box).getByText("auth.ts").tagName).toBe("CODE");
+    // Each item is Markdown of its own, so the first one's open fence ends with it.
+    expect(within(box).getByText("commit").tagName).toBe("STRONG");
     // No list stands between the divider and the text.
     expect(screen.queryByText(/^reasoning · /)).toBeNull();
   });
@@ -953,10 +963,12 @@ describe("Thread: transcript", () => {
     await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
     const disclosure = screen.getByText(/^reasoning · completed/).closest("details")!;
     expect(disclosure.open).toBe(false);
+    // A closed line parses no Markdown.
+    expect(screen.queryByRole("region", { name: "Reasoning" })).toBeNull();
 
     await user.click(screen.getByText(/^reasoning · completed/));
     expect(disclosure.open).toBe(true);
-    const box = within(disclosure).getByRole("region", { name: "Reasoning" });
+    const box = await within(disclosure).findByRole("region", { name: "Reasoning" });
     expect(within(box).getByText("tests").tagName).toBe("STRONG");
   });
 });

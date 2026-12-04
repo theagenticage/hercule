@@ -157,9 +157,9 @@ async function openThinking(): Promise<void> {
     element.click();
     await new Promise((resolve) => requestAnimationFrame(resolve));
   };
-  const dividers = () => [...document.querySelectorAll("button.worked")];
-  await click(dividers()[0], "stretch of reasoning alone");
-  await click(dividers()[1], "mixed stretch");
+  const listDividers = () => [...document.querySelectorAll("button.worked")];
+  await click(listDividers()[0], "stretch of reasoning alone");
+  await click(listDividers()[1], "mixed stretch");
   const thought = [...document.querySelectorAll("button.work-row")].find((row) =>
     row.textContent?.startsWith("Thought"),
   );

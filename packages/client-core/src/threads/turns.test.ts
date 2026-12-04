@@ -14,7 +14,7 @@
 import { describe, expect, it } from "vitest";
 import { appendPromptContext, type SessionRequest, type TranscriptRow } from "@hercule/contract";
 import type { AgentState } from "./agent-state";
-import { buildTurns, isDrawnItem, readReasoningOnlyText, type ThreadItem } from "./turns";
+import { buildTurns } from "./turns";
 import { showsTurnDivider } from "./turn-divider";
 
 const SESSION_ID = "session-1";
@@ -2007,10 +2007,11 @@ describe("buildTurns: reasoning", () => {
     expect(buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.items).toEqual([]);
   });
 
-  it("leaves out reasoning with no text, and keeps reasoning with text beside the tools", () => {
+  it("leaves out reasoning with no text or only white space, and keeps reasoning with text beside the tools", () => {
     const rows = [
       TURN_START,
       ...buildReasoning("r1"),
+      ...buildReasoning("r3", " \n\t "),
       buildTurnRow({ _tag: "item.started", itemId: "c1", kind: "command_execution" }),
       ...buildReasoning("r2", "Check the output."),
       TURN_END,
@@ -2028,41 +2029,5 @@ describe("buildTurns: reasoning", () => {
 
     expect(turn!.items).toEqual([]);
     expect(showsTurnDivider(turn!, false)).toBe(false);
-  });
-});
-
-describe("isDrawnItem and readReasoningOnlyText", () => {
-  const buildItem = (kind: ThreadItem["kind"], reasoningText = ""): ThreadItem => ({
-    itemId: `${kind}-${reasoningText}`,
-    kind,
-    verb: kind,
-    target: "",
-    result: "completed",
-    todoSteps: [],
-    reasoningText,
-  });
-
-  it("draws every item but reasoning with no text", () => {
-    expect(isDrawnItem(buildItem("reasoning"))).toBe(false);
-    expect(isDrawnItem(buildItem("reasoning", "Hm."))).toBe(true);
-    expect(isDrawnItem(buildItem("command_execution"))).toBe(true);
-  });
-
-  it("joins the text of reasoning alone with a blank line, skipping items with none", () => {
-    const items = [
-      buildItem("reasoning", "First."),
-      buildItem("reasoning"),
-      buildItem("reasoning", "Second."),
-    ];
-
-    expect(readReasoningOnlyText(items)).toBe("First.\n\nSecond.");
-  });
-
-  it("returns null for no items, for items with no text, and when one item is not reasoning", () => {
-    expect(readReasoningOnlyText([])).toBeNull();
-    expect(readReasoningOnlyText([buildItem("reasoning")])).toBeNull();
-    expect(
-      readReasoningOnlyText([buildItem("reasoning", "Hm."), buildItem("command_execution")]),
-    ).toBeNull();
   });
 });

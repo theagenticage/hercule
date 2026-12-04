@@ -24,7 +24,7 @@ import { cn } from "@hercule/ui";
 import {
   describeThreadItem,
   describeTurnDivider,
-  readReasoningOnlyText,
+  isReasoningOnly,
   type ThreadItem,
   type ThreadTurn,
 } from "@hercule/client-core";
@@ -115,8 +115,27 @@ function QuietBox({
 }
 
 /**
+ * Draws what the agent thought: each text in `texts` as Markdown of its own,
+ * so a fence or a list one reasoning item leaves open never runs into the
+ * next. Headings and bold text are in the ink, as on the desktop.
+ */
+function ReasoningTexts({ texts }: { readonly texts: readonly string[] }): JSX.Element {
+  return (
+    <div className="space-y-3 [&_strong]:text-ink [&_:is(h1,h2,h3,h4,h5,h6)]:text-ink">
+      {texts.map((text, index) => (
+        // The texts of one turn keep their order, so the position names each.
+        <div key={index}>
+          <Markdown text={text} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
  * Draws an item's `line` as a disclosure, closed at first, that opens to
- * `children` in the quiet box, named `label`.
+ * `children` in the quiet box, named `label`. The box mounts only while the
+ * disclosure is open, so a closed line parses no Markdown and loads no image.
  */
 function DetailsLine({
   line,
@@ -127,8 +146,14 @@ function DetailsLine({
   readonly label: string;
   readonly children: ReactNode;
 }): JSX.Element {
+  const [open, setOpen] = useState(false);
   return (
-    <details className="group/details">
+    <details
+      className="group/details"
+      onToggle={(event) => {
+        setOpen(event.currentTarget.open);
+      }}
+    >
       <summary
         className={cn(
           "w-fit cursor-pointer list-none rounded-control [&::-webkit-details-marker]:hidden",
@@ -144,9 +169,11 @@ function DetailsLine({
           ›
         </span>
       </summary>
-      <QuietBox label={label} className="mt-1 mb-1 ml-4">
-        {children}
-      </QuietBox>
+      {open ? (
+        <QuietBox label={label} className="mt-1 mb-1 ml-4">
+          {children}
+        </QuietBox>
+      ) : null}
     </details>
   );
 }
@@ -161,10 +188,10 @@ function ItemLine({ item }: { readonly item: ThreadItem }): JSX.Element {
       </DetailsLine>
     );
   }
-  if (item.reasoningText !== "") {
+  if (item.kind === "reasoning") {
     return (
       <DetailsLine line={line} label="Reasoning">
-        <Markdown text={item.reasoningText} />
+        <ReasoningTexts texts={[item.reasoningText]} />
       </DetailsLine>
     );
   }
@@ -195,7 +222,7 @@ export function TurnDivider({
   );
 
   if (turn.items.length === 0) return <p className={style}>{reading}</p>;
-  const reasoningOnlyText = readReasoningOnlyText(turn.items);
+  const reasoningOnly = isReasoningOnly(turn.items);
 
   return (
     <div>
@@ -212,9 +239,9 @@ export function TurnDivider({
           ›
         </span>
       </button>
-      {!open ? null : reasoningOnlyText !== null ? (
+      {!open ? null : reasoningOnly ? (
         <QuietBox label="Reasoning" className="mt-1">
-          <Markdown text={reasoningOnlyText} />
+          <ReasoningTexts texts={turn.items.map((item) => item.reasoningText)} />
         </QuietBox>
       ) : (
         <ul className="mt-1 flex flex-col gap-0.5 font-mono text-fine wrap-anywhere text-muted">

@@ -543,7 +543,7 @@ describe("buildThreadBlocks", () => {
     // Keyed by the first item, the reasoning, so the key never changes when
     // the reasoning's text lands later.
     expect(work.items.map((item) => item.kind)).toEqual(["command_execution"]);
-    expect(work.reasoningOnlyText).toBeNull();
+    expect(work.reasoningOnly).toBe(false);
     expect(work.endedAt).toBeNull();
 
     const thought = buildThreadBlocks(
@@ -557,7 +557,7 @@ describe("buildThreadBlocks", () => {
     ]);
   });
 
-  it("draws a stretch of reasoning alone once its text lands, as the text of the stretch", () => {
+  it("draws a stretch of reasoning alone once its text lands, keeping each item's text apart", () => {
     const rows = [
       buildTurnStarted("t1", 0),
       ...buildUserMessage("t1", "u1", 0, "Hi"),
@@ -565,6 +565,8 @@ describe("buildThreadBlocks", () => {
       buildReasoningText("t1", "r1", 2, "**Plan**"),
       buildItemCompleted("t1", "r1", "reasoning", 3),
       buildItemStarted("t1", "r2", "reasoning", 3),
+      // Only white space: nothing to draw.
+      buildReasoningText("t1", "r2", 3, "  \n "),
       buildItemCompleted("t1", "r2", "reasoning", 4),
       buildItemStarted("t1", "r3", "reasoning", 4),
       buildReasoningText("t1", "r3", 5, "Read `a.ts`."),
@@ -577,8 +579,11 @@ describe("buildThreadBlocks", () => {
 
     expect(listKeys(blocks)).toEqual(["user:u1", "work:r1", "agent:a1"]);
     const work = findBlock(blocks, "work", "work:r1");
-    expect(work.items.map((item) => item.itemId)).toEqual(["r1", "r3"]);
-    expect(work.reasoningOnlyText).toBe("**Plan**\n\nRead `a.ts`.");
+    expect(work.items.map((item) => [item.itemId, item.reasoningText])).toEqual([
+      ["r1", "**Plan**"],
+      ["r3", "Read `a.ts`."],
+    ]);
+    expect(work.reasoningOnly).toBe(true);
   });
 
   it("keeps reasoning with text in a mixed stretch, and gives the stretch no text of its own", () => {
@@ -604,7 +609,7 @@ describe("buildThreadBlocks", () => {
       ["r1", "Look first."],
       ["c1", ""],
     ]);
-    expect(work.reasoningOnlyText).toBeNull();
+    expect(work.reasoningOnly).toBe(false);
   });
 
   it("attaches a reasoning delta that lands after its turn ended, and drops one for an item never seen", () => {
@@ -623,7 +628,10 @@ describe("buildThreadBlocks", () => {
     const blocks = buildThreadBlocks(rows, buildSessionAgentState(IDLE));
 
     expect(listKeys(blocks)).toEqual(["user:u1", "work:r1", "agent:a1"]);
-    expect(findBlock(blocks, "work", "work:r1").reasoningOnlyText).toBe("Late.");
+    expect(findBlock(blocks, "work", "work:r1")).toMatchObject({
+      reasoningOnly: true,
+      items: [expect.objectContaining({ itemId: "r1", reasoningText: "Late." })],
+    });
   });
 
   it("hands the status line over to the stretch's divider with the same start, once the thinking's text lands", () => {
@@ -645,7 +653,7 @@ describe("buildThreadBlocks", () => {
     expect(findBlock(after, "work", "work:r1")).toMatchObject({
       startedAt: buildInstant(2),
       endedAt: null,
-      reasoningOnlyText: "Hm.",
+      reasoningOnly: true,
     });
   });
 

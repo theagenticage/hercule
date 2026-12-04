@@ -112,7 +112,7 @@ fun MessageMarkdown(
             }
             val open = message.open
             if (open != null && (open.isNotEmpty() || caret != null)) {
-                if (hasBlocks) Spacer(Modifier.height(computeTrailingMargin(document, author.container)))
+                if (hasBlocks) Spacer(Modifier.height(computeTrailingMargin(document, look.spacing)))
                 OpenParagraph(open, look.body, caret)
             }
         }

@@ -42,8 +42,8 @@ data class UserBlock(override val key: String, val text: String, val at: Instant
  * The items of one turn between two messages that are drawn ([isDrawnItem]). [startedAt] is the
  * turn's start or the end of the message before; [endedAt] is the start of the message after,
  * the end of the turn, or the moment a Request the agent waits on opened, and null while the
- * stretch still runs. [reasoningOnlyText] is the stretch's thinking when every item is reasoning
- * ([readReasoningOnlyText]), which the screen draws in place of a row per item, and null otherwise.
+ * stretch still runs. [reasoningOnly] says whether every item is reasoning; the screen then draws
+ * what each item thought in place of a row per item.
  */
 @Immutable
 data class WorkBlock(
@@ -51,7 +51,7 @@ data class WorkBlock(
     val items: List<WorkItem>,
     val startedAt: Instant,
     val endedAt: Instant?,
-    val reasoningOnlyText: String? = null,
+    val reasoningOnly: Boolean,
 ) : ThreadBlock
 
 /**
@@ -72,25 +72,21 @@ data class WorkItem(
 )
 
 /**
- * Checks whether the screen draws [item]. Every item is drawn except reasoning with no text,
- * which would show only that the agent thought, as the divider's duration already does.
+ * Checks whether the screen draws [item]. Every item is drawn except reasoning whose text is
+ * empty or only white space, which would show only that the agent thought, as the divider's
+ * duration already does.
  *
  * Ported from `isDrawnItem` in packages/client-core/src/threads/turns.ts.
  */
-fun isDrawnItem(item: WorkItem): Boolean = item.kind != ItemKind.Reasoning || item.reasoningText.isNotEmpty()
+private fun isDrawnItem(item: WorkItem): Boolean = item.kind != ItemKind.Reasoning || item.reasoningText.isNotBlank()
 
 /**
- * Returns the text of [items] when they are all reasoning, joined by a blank line so each reads
- * as its own paragraph, skipping the items with no text. Returns null when [items] is empty, when
- * one is not reasoning, or when none has text.
+ * Checks whether [items], the drawn items of a stretch, are reasoning alone. False when [items]
+ * is empty.
  *
- * Ported from `readReasoningOnlyText` in packages/client-core/src/threads/turns.ts.
+ * Ported from `isReasoningOnly` in packages/client-core/src/threads/turns.ts.
  */
-fun readReasoningOnlyText(items: List<WorkItem>): String? {
-    if (items.isEmpty() || items.any { it.kind != ItemKind.Reasoning }) return null
-    val texts = items.map { it.reasoningText }.filter { it.isNotEmpty() }
-    return if (texts.isEmpty()) null else texts.joinToString("\n\n")
-}
+private fun isReasoningOnly(items: List<WorkItem>): Boolean = items.isNotEmpty() && items.all { it.kind == ItemKind.Reasoning }
 
 /**
  * Returns the words on a work stretch's divider: "Working for 12s" while it runs, counted to
@@ -102,7 +98,7 @@ fun readReasoningOnlyText(items: List<WorkItem>): String? {
  */
 fun describeWorkStretch(block: WorkBlock, now: Instant): String {
     val ended = block.endedAt ?: return "Working for ${formatDuration(now - block.startedAt)}"
-    val verb = if (block.reasoningOnlyText == null) "Worked" else "Thought"
+    val verb = if (block.reasoningOnly) "Thought" else "Worked"
     return "$verb for ${formatDuration(ended - block.startedAt)}"
 }
 
@@ -151,7 +147,8 @@ data class EndingBlock(override val key: String, val state: TurnState, val durat
  *   that is drawn ([isDrawnItem]). It is keyed by its first item, drawn or not, so its key stays
  *   the same when an earlier reasoning item's text lands. A reasoning item's text is gathered
  *   from its delta rows wherever they sit, so text the store flushed after the item ended still
- *   attaches; a delta for an item that never started joins nothing;
+ *   attaches; a delta for an item that never started joins nothing. A stretch ends at the next
+ *   message, the turn's end, a Request the agent waits on, or the session's exit or restart;
  * - a [WaitingBlock] where a Request in [openRequests] opened that the agent waits on. An async
  *   question gets none: the agent keeps working, so the note would be false, and the question's
  *   text is already the agent's message above. It does not end the work stretch either;
@@ -205,7 +202,7 @@ fun buildThreadBlocks(
 
     fun addStretch(building: BuildingStretch, endedAt: Instant?) {
         val drawn = building.items.filter(::isDrawnItem)
-        if (drawn.isNotEmpty()) blocks += WorkBlock(building.key, drawn, building.startedAt, endedAt, readReasoningOnlyText(drawn))
+        if (drawn.isNotEmpty()) blocks += WorkBlock(building.key, drawn, building.startedAt, endedAt, isReasoningOnly(drawn))
     }
 
     fun closeStretch(at: Instant) {
@@ -229,6 +226,8 @@ fun buildThreadBlocks(
                 when (event.kind) {
                     ItemKind.UserMessage -> {
                         closeStretch(at)
+                        // A message steered into the turn starts the next stretch, as blocks.ts does.
+                        boundary = at
                         val detail = readDetailObject(event.detail)
                         blocks += UserBlock(event.itemId, readText(detail, "text").orEmpty(), at, readText(detail, "senderSessionId")?.ifEmpty { null })
                     }
@@ -257,6 +256,9 @@ fun buildThreadBlocks(
                 }
                 turnStart = null
             }
+            // A harness that exited, or a new one that started, runs no turn of the one before,
+            // so a stretch still open ends here and stops counting.
+            is HarnessEvent.SessionExited, HarnessEvent.SessionStarted -> closeStretch(at)
             is HarnessEvent.RuntimeWarning -> if (event.subagentId == null) {
                 blocks += WarningBlock("warning-${row.position}", event.message, at)
             }

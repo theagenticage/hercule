@@ -174,7 +174,7 @@ export const PendingLine = memo(function PendingLine({
  * The rows are built only while the stretch is expanded, so a collapsed
  * stretch does no work for them.
  *
- * A stretch of reasoning alone (`WorkBlock.reasoningOnlyText`) reads "Thought
+ * A stretch of reasoning alone (`WorkBlock.reasoningOnly`) reads "Thought
  * for 4s ›" once it ended, and opens straight to what the agent thought, with
  * no "Thought" row in between: the row would only repeat the divider.
  *
@@ -235,9 +235,9 @@ export const WorkDivider = memo(function WorkDivider({
           ))}
         </span>
       </button>
-      {!expanded ? null : block.reasoningOnlyText !== null ? (
+      {!expanded ? null : block.reasoningOnly ? (
         <div className="work-thought">
-          <ReasoningText text={block.reasoningOnlyText} />
+          <ReasoningText texts={block.items.map((item) => item.reasoningText)} />
         </div>
       ) : (
         <WorkRowList

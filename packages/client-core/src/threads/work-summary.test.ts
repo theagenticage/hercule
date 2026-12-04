@@ -154,7 +154,7 @@ describe("describeWorkStretch", () => {
     key: "work:c1",
     turnId: "t1",
     items: [buildItem("command_execution")],
-    reasoningOnlyText: null,
+    reasoningOnly: false,
     startedAt: STARTED_AT,
     endedAt,
   });
@@ -163,7 +163,7 @@ describe("describeWorkStretch", () => {
   const buildThinkingBlock = (endedAt: string | null): WorkBlock => ({
     ...buildBlock(endedAt),
     items: [buildItem("reasoning", [], { reasoningText: "Look at the tests." })],
-    reasoningOnlyText: "Look at the tests.",
+    reasoningOnly: true,
   });
 
   it("counts a running stretch from its start to now", () => {

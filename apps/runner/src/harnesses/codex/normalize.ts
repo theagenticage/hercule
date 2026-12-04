@@ -71,6 +71,15 @@ const CODEX_NOTIFICATION = "codex.app-server.notification";
 type Channel = "summary" | "raw";
 
 /**
+ * The reasoning stream of one item: its channel, and the part of that channel
+ * the last delta belonged to (`summaryIndex` or `contentIndex`).
+ */
+interface ReasoningStream {
+  readonly channel: Channel;
+  readonly part: number;
+}
+
+/**
  * How the normalizer tells the runner's log about messages it does not show.
  * Both write at most one line per kind of message per session.
  */
@@ -131,7 +140,7 @@ export interface Normalizing {
   isTurnPending: () => boolean;
   /** The turn whose oversized plan was already warned about, so a plan that stays too long warns once. */
   oversizedPlanTurnId: string | undefined;
-  readonly reasoning: Map<string, Channel>;
+  readonly reasoning: Map<string, ReasoningStream>;
   /**
    * The assistant messages of the running turn whose text has reached the
    * stream, whether as deltas or as the one delta `buildMissingMessageText`
@@ -505,6 +514,11 @@ const buildMissingMessageText = (
  * reasoning, its summary deltas are dropped. The summary repeats the same
  * reasoning, so streaming both would double the item's text, and there is no
  * separate stream kind for summaries (spec 06 section 6.4).
+ *
+ * A channel arrives in parts, numbered by `summaryIndex` or `contentIndex`,
+ * and each summary part usually opens with a bold header. The first delta of
+ * a new part starts with a blank line, so two parts never run together as
+ * "…run the tests.**Checking config**".
  */
 const buildReasoningDelta = (
   state: Normalizing,
@@ -516,9 +530,28 @@ const buildReasoningDelta = (
     reportLateFrame(state, "a reasoning delta", delta.turnId);
     return [];
   }
-  if (state.reasoning.get(delta.itemId) === "raw" && channel === "summary") return [];
-  state.reasoning.set(delta.itemId, channel);
-  return buildContentDelta(state, delta, "reasoning_text");
+  const held = state.reasoning.get(delta.itemId);
+  if (held?.channel === "raw" && channel === "summary") return [];
+  const part = readReasoningPart(params, channel);
+  state.reasoning.set(delta.itemId, { channel, part });
+  const startsPart = held?.channel === channel && held.part !== part;
+  return buildContentDelta(
+    state,
+    startsPart ? { ...delta, delta: `\n\n${delta.delta}` } : delta,
+    "reasoning_text",
+  );
+};
+
+/**
+ * Returns the part a reasoning delta belongs to: its `contentIndex` on the raw
+ * channel, its `summaryIndex` on the summary channel. A delta without the
+ * number is taken as part 0, so it never starts a part of its own.
+ */
+const readReasoningPart = (params: AgentMessageDeltaNotification, channel: Channel): number => {
+  const part = (params as Record<string, unknown>)[
+    channel === "raw" ? "contentIndex" : "summaryIndex"
+  ];
+  return typeof part === "number" ? part : 0;
 };
 
 /** Codex's usage report for a thread: its whole total and its last model call. */

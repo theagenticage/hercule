@@ -133,7 +133,11 @@ describe("placeReviewComment", () => {
     });
   });
 
-  /** Runs `run` three times and returns the fastest run's time, in milliseconds. */
+  /**
+   * Runs `run` three times and returns the fastest run's time, in
+   * milliseconds. The first run also warms the code up, so the time measures
+   * the algorithm rather than the engine compiling it.
+   */
   const measureFastestRun = (run: () => unknown): number => {
     let fastest = Infinity;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -155,8 +159,9 @@ describe("placeReviewComment", () => {
     expect(excerpt.length).toBe(3599);
     const long = Array.from({ length: 3000 }, () => "a").join("\n");
     // About 20 ms here, most of it reading the patch; scanning every start took 274 ms.
-    // The fastest of three runs is timed, so a machine busy with other tests
-    // does not fail it.
+    // The bound checks the algorithm: a quadratic scan stays far above it even
+    // in its fastest run. A machine so busy that every run is slow can still
+    // fail it.
     const whole = placeReviewComment(patch, "new", excerpt, { line: 40_000, span: 1800 });
     expect(
       measureFastestRun(() =>

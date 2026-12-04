@@ -42,8 +42,9 @@ export interface TailBuffer {
    * Adds one tap delta to its item's tail. Only assistant text is kept:
    * reasoning and command output are not the answer, so they never show as
    * one. A thread shows reasoning from the stored rows only, once they land,
-   * and never streams it. The item does not need to have started in the transcript yet,
-   * because a tap can arrive before the item's `item.started` row.
+   * and never streams it. The item does not need to have started in the
+   * transcript yet, because a tap can arrive before the item's `item.started`
+   * row.
    */
   appendTap(tap: TapItem): void;
   /**

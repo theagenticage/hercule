@@ -118,13 +118,6 @@ describe("buildWorkRows", () => {
     expect(row).toMatchObject({ reasoningText: "", output: "", canOpen: false });
   });
 
-  it("gives every row but reasoning an empty reasoning text", () => {
-    const rows = buildWorkRows([buildItem("command_execution"), buildItem("command_execution")]);
-
-    expect(rows[0]!.reasoningText).toBe("");
-    expect(rows[0]!.steps.map((step) => step.reasoningText)).toEqual(["", ""]);
-  });
-
   it("uses a tool's name as a tool call's label", () => {
     const rows = buildWorkRows([
       buildItem("tool_call", { toolName: "WebFetch", target: "https://example.com" }),

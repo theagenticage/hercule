@@ -26,7 +26,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -253,7 +256,8 @@ private fun Transcript(state: ThreadUiState, onOpenSender: (SenderLink) -> Unit,
                     sender = (block as? UserBlock)?.senderSessionId?.let { state.senders[it] ?: MessageSender.Unread } ?: MessageSender.Owner,
                     onOpenSender = onOpenSender,
                     now = if (usesNow) state.now else null,
-                    openKeys = (block as? WorkBlock)?.let { readOpenKeys(it, opened) } ?: emptySet(),
+                    // Worked out again only when the opened keys or the block change, not on a token.
+                    openKeys = remember(opened, block) { (block as? WorkBlock)?.let { readOpenKeys(it, opened) } ?: emptySet() },
                     onToggle = { key -> opened = if (key in opened) opened - key else opened + key },
                 )
             }
@@ -360,8 +364,7 @@ private fun buildThoughtKey(itemId: String): String = "thought-$itemId"
 private fun WorkDivider(block: WorkBlock, now: Instant, openKeys: Set<String>, onToggle: (String) -> Unit, cache: DocumentCache?, sessionId: String) {
     val colors = bureauColors
     val open = block.key in openKeys
-    val thinking = block.reasoningOnlyText
-    val what = if (thinking == null) "steps" else "thinking"
+    val what = if (block.reasoningOnly) "thinking" else "steps"
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (open) "Hide the $what" else "Show the $what", onClick = { onToggle(block.key) }),
@@ -376,15 +379,15 @@ private fun WorkDivider(block: WorkBlock, now: Instant, openKeys: Set<String>, o
             Hairline(Modifier.weight(1f))
         }
         if (open) {
-            if (thinking != null) {
-                ThoughtBox(thinking, cache, sessionId, block.key)
+            if (block.reasoningOnly) {
+                ThoughtBox(block.items, cache, sessionId)
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     block.items.forEach { item ->
                         val thoughtKey = buildThoughtKey(item.itemId)
                         WorkItemRow(item, thoughtKey in openKeys, onToggle = { onToggle(thoughtKey) })
-                        if (thoughtKey in openKeys && item.reasoningText.isNotEmpty()) {
-                            Box(Modifier.padding(start = 22.dp)) { ThoughtBox(item.reasoningText, cache, sessionId, item.itemId) }
+                        if (thoughtKey in openKeys && item.kind == ItemKind.Reasoning) {
+                            Box(Modifier.padding(start = 22.dp)) { ThoughtBox(listOf(item), cache, sessionId) }
                         }
                     }
                 }
@@ -394,26 +397,38 @@ private fun WorkDivider(block: WorkBlock, now: Instant, openKeys: Set<String>, o
 }
 
 /**
- * Draws what the agent thought, as Markdown, in the desktop's output box: the sunken colour inside
- * a hairline, the text at 12 sp in the muted ink ([MessageAuthor.Thought]), scrolling down past
- * about ten lines. It is parsed here, while it is open, and kept in [cache] under [sessionId] and
- * [id], so the screen never parses a thought nobody opened.
+ * Draws what the reasoning [items] thought, as Markdown, in the desktop's output box: the sunken
+ * colour inside a hairline, the text at 12 sp in the muted ink ([MessageAuthor.Thought]),
+ * scrolling down past ten lines. Each item is Markdown of its own, 6 dp below the one before, so a
+ * fence or a list one item leaves open never runs into the next. Each is parsed here, while the
+ * box is open, and kept in [cache] under [sessionId] and `thought-<itemId>`, so the screen never
+ * parses a thought nobody opened.
  */
 @Composable
-private fun ThoughtBox(text: String, cache: DocumentCache?, sessionId: String, id: String) {
+private fun ThoughtBox(items: List<WorkItem>, cache: DocumentCache?, sessionId: String) {
     val colors = bureauColors
     val shape = RoundedCornerShape(9.dp)
+    // Ten lines of 12 sp at line height 1.4, in dp at the font scale in use, so an eleventh line
+    // never shows cut in half below the tenth.
+    val tenLines = with(LocalDensity.current) { (12.sp * 1.4f * 10).toDp() }
     Box(
         Modifier
             .fillMaxWidth()
-            // Ten lines of 12 sp at line height 1.4, and the padding.
-            .heightIn(max = 184.dp)
+            .heightIn(max = tenLines + 16.dp)
             .background(colors.sunken, shape)
             .border(1.dp, colors.lineSoft, shape)
+            // The inset sits outside the scrolling area, which then clips at a line's edge.
+            .padding(vertical = 8.dp)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp),
     ) {
-        MessageMarkdown(text, MessageAuthor.Thought, parsed = null, cache = cache, cacheKey = buildDocumentKey(sessionId, "thought-$id", MessageAuthor.Thought))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items.forEach { item ->
+                key(item.itemId) {
+                    MessageMarkdown(item.reasoningText, MessageAuthor.Thought, parsed = null, cache = cache, cacheKey = buildDocumentKey(sessionId, buildThoughtKey(item.itemId), MessageAuthor.Thought))
+                }
+            }
+        }
     }
 }
 
@@ -441,7 +456,8 @@ private fun WorkItemRow(item: WorkItem, open: Boolean, onToggle: () -> Unit) {
         else -> BureauIcons.Question to "Step"
     }
     val failed = item.status == ItemStatus.Failed || item.status == ItemStatus.Declined
-    val canOpen = item.reasoningText.isNotEmpty()
+    // Only reasoning with text is drawn, so every reasoning row has something to open.
+    val canOpen = item.kind == ItemKind.Reasoning
     val rowModifier = if (canOpen) {
         Modifier.clickable(role = Role.Button, onClickLabel = if (open) "Hide the thinking" else "Show the thinking", onClick = onToggle)
     } else {

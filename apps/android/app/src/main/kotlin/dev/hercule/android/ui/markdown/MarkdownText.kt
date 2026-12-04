@@ -212,8 +212,9 @@ internal fun isWebAddress(href: String): Boolean = href.toUri().scheme?.lowercas
 
 /**
  * Builds [inlines] into the text of one block, with inline code drawn by [codeStyle], padded by
- * [chipPadding] (see [makeRoomForChips]), and links that act through [actions]. [rightToLeft] is
- * the direction the block's paragraph is laid out in: the screen's, as Compose lays it out.
+ * [chipPadding] (see [makeRoomForChips]), strong text in [strongColor] (unspecified: the colour
+ * around it), and links that act through [actions]. [rightToLeft] is the direction the block's
+ * paragraph is laid out in: the screen's, as Compose lays it out.
  *
  * This is the one place a message's text is built, so its cost can be measured here: it runs
  * once per block each time the block's inlines change, and never for a streamed token that
@@ -225,6 +226,7 @@ internal fun buildBlockText(
     chipPadding: TextUnit,
     actions: MarkdownActions,
     rightToLeft: Boolean,
+    strongColor: Color = Color.Unspecified,
 ): BlockText {
     val firstReferences = mutableListOf<Pair<Int, Int>>()
     val backLinks = mutableListOf<Int>()
@@ -243,7 +245,7 @@ internal fun buildBlockText(
             children.forEach { inline ->
                 when (inline) {
                     is MarkdownInline.Text -> append(inline.text)
-                    is MarkdownInline.Strong -> withStyle(SpanStyle(fontWeight = StrongWeight)) { appendInlines(inline.children) }
+                    is MarkdownInline.Strong -> withStyle(SpanStyle(color = strongColor, fontWeight = StrongWeight)) { appendInlines(inline.children) }
                     is MarkdownInline.Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInlines(inline.children) }
                     is MarkdownInline.Strikethrough ->
                         withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { appendInlines(inline.children) }

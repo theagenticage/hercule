@@ -112,7 +112,7 @@ export function WorkRowList({
             ) : row.todoSteps !== null ? (
               <TodoStepList steps={row.todoSteps} />
             ) : row.reasoningText !== "" ? (
-              <ReasoningText text={row.reasoningText} />
+              <ReasoningText texts={[row.reasoningText]} />
             ) : (
               <WorkRowOutput text={row.output} isCode={row.outputIsCode} images={row.images} />
             )}
@@ -240,16 +240,24 @@ function WorkRowOutput({
 }
 
 /**
- * Renders what the agent thought, as Markdown, in the box an output is drawn
- * in: the UI face at the rows' 12px in the muted ink, scrolling down past ten
- * lines or so. An open "Thought" row draws it, and so does the divider of a
- * stretch of reasoning alone, in place of its rows.
+ * Renders what the agent thought, as Markdown, in the box a prose output is
+ * drawn in: the UI face at the rows' 12px in the muted ink, scrolling down past
+ * ten lines or so. `texts` holds the text of each reasoning item, in order.
+ * Each is drawn as Markdown of its own, so a fence or a list one item leaves
+ * open never runs into the next. An open "Thought" row draws its one text, and
+ * the divider of a stretch of reasoning alone draws every item's, in place of
+ * its rows.
  */
-export function ReasoningText({ text }: { readonly text: string }): JSX.Element {
+export function ReasoningText({ texts }: { readonly texts: readonly string[] }): JSX.Element {
   return (
     <div className="work-output">
-      <div className="work-output-text is-markdown">
-        <Markdown text={text} />
+      <div className="work-output-text is-prose is-markdown">
+        {texts.map((text, index) => (
+          // The texts of one stretch keep their order, so the position names each.
+          <div key={index} className="work-thought-text">
+            <Markdown text={text} />
+          </div>
+        ))}
       </div>
     </div>
   );
