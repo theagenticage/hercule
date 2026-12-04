@@ -166,13 +166,23 @@ export function EntityReview({
   // A read of the files again and a read of the next page share one query, and either would
   // cancel the other: they run one after the other, in the order they were asked for. A
   // read again after "Show more files" reads every page it gave; "Show more files" after a
-  // read again pages on from what that read gave.
+  // read again pages on from what that read gave. Work still queued when the tab closes, or
+  // the thing can no longer be read, is dropped when its turn comes: it reads nothing.
   const changesWork = useRef<Promise<void>>(Promise.resolve());
+  const workable = useRef(false);
+  useEffect(() => {
+    workable.current = readable;
+    return () => {
+      workable.current = false;
+    };
+  }, [readable]);
   const queueChangesWork = (work: () => Promise<unknown>): Promise<void> => {
-    const done = changesWork.current.then(work).then(
-      () => undefined,
-      () => undefined,
-    );
+    const done = changesWork.current
+      .then(() => (workable.current ? work() : undefined))
+      .then(
+        () => undefined,
+        () => undefined,
+      );
     changesWork.current = done;
     return done;
   };

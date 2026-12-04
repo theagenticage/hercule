@@ -40,14 +40,14 @@ const EntityReview = lazy(() =>
  * links (`externalEntity.listForTask`): its record, that the Task does not
  * link it, that the links are being read, or why they could not be read.
  */
-export type EntityLookup =
+export type LinkedEntityRead =
   | { readonly kind: "linked"; readonly entity: TaskLinkedEntity }
   | { readonly kind: "unlinked" }
   | { readonly kind: "reading" }
   | { readonly kind: "failed"; readonly error: Error; readonly retry: () => void };
 
 /**
- * Renders the linked thing the tab `entityId` opens, as `lookup` finds it,
+ * Renders the linked thing the tab `entityId` opens, as `linked` reads it,
  * beside the thread `sessionId`: in Review mode when it has a change review,
  * in Reference mode otherwise. Only once the Task's links are read and do
  * not hold it does the surface say the work no longer links it; while they
@@ -55,25 +55,25 @@ export type EntityLookup =
  */
 export function EntitySurface({
   entityId,
-  lookup,
+  linked,
   sessionId,
 }: {
   readonly entityId: string;
-  readonly lookup: EntityLookup;
+  readonly linked: LinkedEntityRead;
   readonly sessionId: string;
 }): JSX.Element {
-  const entity = lookup.kind === "linked" ? lookup.entity : undefined;
+  const entity = linked.kind === "linked" ? linked.entity : undefined;
   return (
     <section aria-label="Entity" data-entity-id={entityId} className="flex min-h-0 flex-1 flex-col">
-      {lookup.kind === "reading" ? (
+      {linked.kind === "reading" ? (
         <EntityNotice title="Reading what this work links…" />
-      ) : lookup.kind === "failed" ? (
+      ) : linked.kind === "failed" ? (
         <EntityNotice
           title="Could not read what this work links"
-          detail={readErrorMessage(lookup.error)}
+          detail={readErrorMessage(linked.error)}
           alert
           action={
-            <Button variant="quiet" onClick={lookup.retry} className="h-7 px-3 text-meta">
+            <Button variant="quiet" onClick={linked.retry} className="h-7 px-3 text-meta">
               Retry
             </Button>
           }

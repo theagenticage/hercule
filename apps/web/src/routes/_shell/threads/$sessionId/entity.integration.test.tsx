@@ -1358,3 +1358,79 @@ describe("Entity: what the work links, not read yet", () => {
     expect(await screen.findByRole("heading", { name: "#87 Charge the fee" })).not.toBeNull();
   });
 });
+
+describe("Entity: work left when the tab closes", () => {
+  /** Stores the work's pane as open on `tab`, with Subagents beside it to switch to. */
+  const showTabBesideSubagents = (tab: SidePaneTab): void => {
+    const subagents: SidePaneTab = { kind: "subagents" };
+    sessionStorage.setItem(
+      "hercule.side-pane.works",
+      JSON.stringify([
+        [TASK_ID, { open: true, tabs: [tab, subagents], shown: tab, maximized: false }],
+      ]),
+    );
+  };
+
+  it("drops a Show more files still queued behind a read again when the tab closes", async () => {
+    const user = userEvent.setup();
+    showTabBesideSubagents(PR_TAB);
+    const gate = buildGate();
+    let pageOneReads = 0;
+    const { calls } = await openThread({
+      handlers: {
+        [`GET ${SOURCE}/changes`]: async (call) => {
+          if (new URLSearchParams(call.search).get("cursor") === "2") {
+            return { body: { ...ENTITY_CHANGES, files: [{ ...DIFF, path: "src/tax.ts" }] } };
+          }
+          pageOneReads += 1;
+          if (pageOneReads > 1) await gate.passed;
+          return { body: { ...ENTITY_CHANGES, nextCursor: "2" } };
+        },
+      },
+    });
+
+    await screen.findByRole("button", { name: "Show more files" });
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(readPageCursors(calls)).toEqual(["first", "first"]);
+    });
+    await user.click(screen.getByRole("button", { name: "Show more files" }));
+    await user.click(screen.getByRole("tab", { name: "Subagents" }));
+    await gate.open();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(readPageCursors(calls)).toEqual(["first", "first"]);
+  });
+
+  it("never reads again on opening a thing whose last read again failed with a wait", async () => {
+    const user = userEvent.setup();
+    showTabBesideSubagents({ kind: "entity", entityId: ERROR.id });
+    let limited = false;
+    const { calls } = await openThread({
+      handlers: {
+        [`GET ${ERROR_SOURCE}/blocks`]: () =>
+          limited
+            ? {
+                status: 409,
+                body: {
+                  error: {
+                    code: "invalid_state",
+                    message: "Sentry asked to wait 40 seconds before it is read again.",
+                    details: { reason: "rate-limited" },
+                  },
+                },
+              }
+            : { body: { blocks: [{ type: "text", markdown: "TypeError at **cart.ts:3**" }] } },
+      },
+    });
+    await screen.findByText("cart.ts:3");
+
+    limited = true;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByText(/Shows an earlier read/);
+    await user.click(screen.getByRole("tab", { name: "Subagents" }));
+    await user.click(screen.getByRole("tab", { name: "WEBSHOP-1" }));
+    await screen.findByText("cart.ts:3");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(readCalls(calls, "GET", `${ERROR_SOURCE}/blocks`)).toHaveLength(2);
+  });
+});

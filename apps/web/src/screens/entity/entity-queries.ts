@@ -24,11 +24,18 @@ import type { HerculeClient } from "@hercule/client-core";
 import { decideNextChangesCursor } from "@hercule/client-core/changes";
 import { entityBlocksKey, entityReviewKey } from "./source-keys";
 
-/** The options of every read from an entity's source: kept while a tab shows them. */
+/**
+ * The options of every read from an entity's source: kept while a tab shows
+ * them. A tab that opens reads again what a push marked stale, but never a
+ * read whose last attempt failed, with or without an earlier answer kept:
+ * the source may have asked to wait, and only Refresh tries again.
+ */
 const ENTITY_READ_OPTIONS = {
   staleTime: Infinity,
   refetchOnWindowFocus: false,
   refetchOnReconnect: false,
+  refetchOnMount: (query: { readonly state: { readonly status: string } }) =>
+    query.state.status !== "error",
   retry: false,
   retryOnMount: false,
 } as const;

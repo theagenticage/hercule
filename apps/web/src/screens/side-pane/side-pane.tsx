@@ -43,7 +43,7 @@ import {
 } from "../../app/screen-queries";
 import { SidePaneSlotContext } from "../../app/side-pane-slot";
 import { CommentBubble } from "../comment-bubble";
-import type { EntityLookup } from "../entity/entity-surface";
+import type { LinkedEntityRead } from "../entity/entity-surface";
 import { SubagentsSurface } from "../subagents/subagents-surface";
 import { useThreadCard } from "../thread/use-thread-card";
 import { useDocumentVisible } from "../use-document-visible";
@@ -185,7 +185,7 @@ export function SidePane({
   });
   const linked = links.data ?? NO_ENTITIES;
   /** Returns what the pane knows of the entity `entityId`, for its tab. */
-  const lookUpEntity = (entityId: string): EntityLookup => {
+  const readLinkedEntity = (entityId: string): LinkedEntityRead => {
     const entity = linked.find((each) => each.id === entityId);
     if (entity !== undefined) return { kind: "linked", entity };
     // A thread with no Task links nothing, so there is nothing to wait for.
@@ -402,7 +402,7 @@ export function SidePane({
               <EntitySurface
                 key={keySidePaneTab(shown)}
                 entityId={shown.entityId}
-                lookup={lookUpEntity(shown.entityId)}
+                linked={readLinkedEntity(shown.entityId)}
                 sessionId={sessionId}
               />
             </Suspense>
