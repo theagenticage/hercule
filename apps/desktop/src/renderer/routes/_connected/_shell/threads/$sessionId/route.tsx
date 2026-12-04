@@ -11,6 +11,8 @@ import { ensureThreadData, showThreadCopy, transcriptQuery } from "../../../../.
 import { useKeepRequestDrafts } from "../../../../../app/request-drafts";
 import { useKeepThreadCopy } from "../../../../../app/keep-thread-copy";
 import { useEntityAttention } from "../../../../../app/entity-attention";
+import { useSourceStaleness } from "../../../../../app/source-staleness";
+import { useWindowVisible } from "../../../../../app/window-visibility";
 import { ThreadSplit } from "../../../../../screens/side-pane/thread-split";
 import { ThreadNotFound } from "../../../../../screens/thread/not-found";
 import { ThreadOpening } from "../../../../../screens/thread/opening";
@@ -31,7 +33,9 @@ import { ThreadOpening } from "../../../../../screens/thread/opening";
  * instead and waits for no read from the controller (`showThreadCopy`). The
  * reads that bring it up to date run in the background while the page
  * shows "Syncing…". A thread with no copy, or one whose transcript is
- * cached, loads as described above.
+ * cached, loads as described above. Its loader data says which it was
+ * (`openedFromCopy`), so a page's own loader waits for no read either when
+ * the thread opened from its copy.
  *
  * While the loader runs, the sidebar already marks the thread. Past 150 ms,
  * the route shows `ThreadOpening` in place of the previous screen, so the
@@ -54,9 +58,10 @@ export const Route = createFileRoute("/_connected/_shell/threads/$sessionId")({
       const copy = isCached ? undefined : await threadCopies.read(sessionId);
       if (copy !== undefined) {
         showThreadCopy(queryClient, client, threadCopies, copy);
-        return;
+        return { openedFromCopy: true };
       }
       await ensureThreadData(queryClient, client, sessionId);
+      return { openedFromCopy: false };
     } catch (error) {
       if (!isNotFound(error)) throw error;
       throwScreenNotFound(location);
@@ -88,6 +93,9 @@ function ThreadPending(): JSX.Element {
  * While the window can be seen, it reports attention to the thread, so the
  * things its Task links and the pull requests of its branches are read again
  * at their source, even when the thread is archived (see `useEntityAttention`).
+ * While the window can be seen, a push that names a linked thing marks what
+ * a closed Entity tab read of its source stale, so the tab reads it again
+ * when it opens; leaving the thread marks them all (`useSourceStaleness`).
  *
  * The `subagent` topic is subscribed here, while a thread is open, because
  * only a thread's pages show subagents (spec 17 §What subagents cost); the
@@ -107,6 +115,7 @@ function ThreadLayout(): JSX.Element {
   useKeepRequestDrafts(sessionId);
   useKeepThreadCopy(controller, queryClient, sessionId);
   useEntityAttention(controller.client, { kind: "thread", id: sessionId });
+  useSourceStaleness(controller.live, queryClient, useWindowVisible());
   return (
     <ThreadSplit sessionId={sessionId}>
       <Outlet />

@@ -15,7 +15,7 @@ import {
 } from "@hercule/client-core";
 import { chooseMemoryCap, MEMORY_CORE, type MemoryWriteInput } from "@hercule/contract";
 import { Button, FormCard, Input, Row, Textarea } from "@hercule/ui";
-import { memoryDocumentQuery } from "../../../app/queries";
+import { memoryDocumentQuery } from "../../../app/screen-queries";
 import { InPlaceQuestion } from "../../../screens/in-place-question";
 import { SaveStatus } from "../../../screens/save-status";
 import { ASSISTANT_MUTATION_KEY } from "./-assistant-form";

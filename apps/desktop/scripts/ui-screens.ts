@@ -233,6 +233,59 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     ],
     reducedMotion: true,
   },
+  // The branch's pull request's open review threads, overlaid on the Changes surface's margin.
+  {
+    name: "thread-changes-pull-request",
+    path: "thread-changes.html?state=pull-request",
+    contentSelector: ".changes-thread",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+      { selector: ".changes-thread-count svg", kind: "mark" },
+      { selector: ".review-chip-x", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // A pull request in the Entity surface's Review mode: compact Checks, the Review Threads, and
+  // its files with the thread in the next message shown in the margin.
+  {
+    name: "thread-entity-review",
+    path: "thread-entity.html",
+    contentSelector: ".entity [data-thread-row]",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".entity-status svg", kind: "mark" },
+      { selector: ".entity-check-dot", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+      { selector: ".entity-thread-author svg", kind: "mark" },
+      { selector: ".changes-thread-author svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // A Sentry error in Reference mode: its head, then its source's blocks.
+  {
+    name: "thread-entity-reference",
+    path: "thread-entity.html?state=reference",
+    contentSelector: ".entity .bks",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".entity-status svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The same error while its source asks Hercule to wait: the head, and how long.
+  {
+    name: "thread-entity-rate-limited",
+    path: "thread-entity.html?state=rate-limited",
+    contentSelector: ".entity .changes-notice",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".entity-status svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
   // The Thread Card inline beside the transcript, on a Task, with Linked unfolded.
   {
     name: "thread-card-inline",

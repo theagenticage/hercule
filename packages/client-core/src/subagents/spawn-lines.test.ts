@@ -32,6 +32,7 @@ const TURN: ThreadTurn = {
     buildItem("spawn-unread", "subagent"),
   ],
   assistantText: "",
+  hasOpenMessage: false,
   startedAt: "2026-10-05T09:00:00.000Z",
   duration: null,
   endState: null,

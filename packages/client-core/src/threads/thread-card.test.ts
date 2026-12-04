@@ -8,6 +8,7 @@ import {
   listCardKindOwners,
   decideThreadCardPlacement,
   describeCardRow,
+  findCheckoutChangeReviews,
   hasThreadCardRoom,
   isWebUrl,
   listSiblingSubagents,
@@ -470,9 +471,10 @@ describe("pickCardSession", () => {
 
 describe("decideThreadCardPlacement", () => {
   it("is inline from the column's width plus 342px while the side pane is closed", () => {
-    expect(decideThreadCardPlacement(hasThreadCardRoom(1102), false)).toBe("inline");
-    expect(decideThreadCardPlacement(hasThreadCardRoom(1101), false)).toBe("floating");
-    expect(decideThreadCardPlacement(hasThreadCardRoom(1600), true)).toBe("floating");
+    expect(decideThreadCardPlacement(hasThreadCardRoom(1102, 760), false)).toBe("inline");
+    expect(decideThreadCardPlacement(hasThreadCardRoom(1101, 760), false)).toBe("floating");
+    expect(decideThreadCardPlacement(hasThreadCardRoom(1141, 800), false)).toBe("floating");
+    expect(decideThreadCardPlacement(hasThreadCardRoom(1600, 760), true)).toBe("floating");
   });
 });
 
@@ -557,5 +559,37 @@ describe("isWebUrl", () => {
     expect(isWebUrl("javascript:alert(1)")).toBe(false);
     expect(isWebUrl("file:///etc/passwd")).toBe(false);
     expect(isWebUrl("not a url")).toBe(false);
+  });
+});
+
+describe("findCheckoutChangeReviews", () => {
+  it("finds the change reviews whose head is the checkout's branch on its remote, as the card promotes them", () => {
+    const head = (remote: string, branch: string) => ({
+      target: { remote },
+      head: { remote, branch },
+    });
+    const pull = buildEntity({ id: "1", repository: head("github.com/acme/web", "feat") });
+    // The same branch on another remote, another branch, and an issue on the branch.
+    const otherRemote = buildEntity({ id: "2", repository: head("github.com/acme/api", "feat") });
+    const otherBranch = buildEntity({ id: "3", repository: head("github.com/acme/web", "main") });
+    const issue = buildEntity({
+      id: "4",
+      hasChangeReview: false,
+      repository: head("github.com/acme/web", "feat"),
+    });
+    const checkout = buildCardCheckout(WEB.id, "feat");
+
+    expect(
+      findCheckoutChangeReviews([otherRemote, pull, otherBranch, issue], checkout, [WEB, API]),
+    ).toEqual([pull]);
+    // The card promotes the same pull request, by the same rule.
+    const card = build(
+      buildInputs({
+        workspace: { id: "w-1", runnerId: RUNNER.id, checkouts: [checkout] },
+        entities: [otherRemote, pull, otherBranch],
+      }),
+    );
+    expect(card.promoted[0]).toBe(pull);
+    expect(findCheckoutChangeReviews([pull], { ...checkout, branch: null }, [WEB])).toEqual([]);
   });
 });

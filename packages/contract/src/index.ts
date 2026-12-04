@@ -449,6 +449,7 @@ export {
   ReviewCommentStateFilter,
   ReviewCommentUpdateInput,
   WorkspaceDiffAnchor,
+  isReviewThreadUrl,
 } from "./groups/review-comment";
 export {
   Attachment,
@@ -874,6 +875,12 @@ export {
   ProjectMatch,
   type CoreSavedQueryId,
   EntityBlocks,
+  EntityChanges,
+  EntityChangesQuery,
+  EntityReviewThreads,
+  MAX_REVIEW_THREAD_TEXT_BYTES,
+  ReviewThread,
+  ReviewThreadComment,
   EntityCard,
   EntityCards,
   TaskLinkedEntities,

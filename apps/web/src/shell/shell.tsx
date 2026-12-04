@@ -42,8 +42,10 @@ export function Shell({
   // The main column and the slot share the width beside the sidebar. A pane
   // in the slot reads it to leave the main column room.
   const { observeElement: observePanes, width: panesWidth } = useElementWidth();
+  // Whether the slot covers the main column, as a maximized side pane does.
+  const [covered, setCovered] = useState(false);
   const slotState = useMemo(
-    () => ({ element: sidePaneSlot, availableWidth: panesWidth }),
+    () => ({ element: sidePaneSlot, availableWidth: panesWidth, cover: setCovered }),
     [sidePaneSlot, panesWidth],
   );
 
@@ -51,8 +53,10 @@ export function Shell({
     <SidePaneSlotContext value={slotState}>
       <div className="flex h-dvh">
         <Sidebar settings={settings} client={client} queryClient={queryClient} live={live} />
-        <div ref={observePanes} className="flex min-h-0 min-w-0 flex-1">
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div ref={observePanes} className="relative flex min-h-0 min-w-0 flex-1">
+          {/* Covered, the main column stays laid out, so it keeps its scroll,
+              and is inert, so the keyboard cannot reach what it hides. */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col" inert={covered}>
             <TopBar settings={settings} />
             <main
               className={cn(
@@ -64,8 +68,12 @@ export function Shell({
             </main>
           </div>
           {/* Empty unless a screen fills it with `SidePaneSlot`. It takes the
-              width of what is drawn in it and the window's full height. */}
-          <div ref={setSidePaneSlot} className="flex min-h-0 shrink-0" />
+              width of what is drawn in it and the window's full height, or,
+              covering, the whole width beside the sidebar. */}
+          <div
+            ref={setSidePaneSlot}
+            className={covered ? "absolute inset-0 z-20 flex" : "flex min-h-0 shrink-0"}
+          />
         </div>
       </div>
     </SidePaneSlotContext>

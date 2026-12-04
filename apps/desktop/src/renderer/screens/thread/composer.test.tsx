@@ -158,22 +158,46 @@ const renderComposer = async (
   {
     shrunk = false,
     handlers = {},
-  }: { readonly shrunk?: boolean; readonly handlers?: Readonly<Record<string, Handler>> } = {},
+    leavable = false,
+  }: {
+    readonly shrunk?: boolean;
+    readonly handlers?: Readonly<Record<string, Handler>>;
+    /** Draws a "Leave the thread" button beside the composer, which unmounts it and mounts it again. */
+    readonly leavable?: boolean;
+  } = {},
 ) => {
   const reports: ScreenReports = { focus: [], scrolls: 0 };
   const rendered = await renderThreadPart(
-    ({ sessionId }) => (
-      <ThreadComposer
-        sessionId={sessionId}
-        shrunk={shrunk}
-        onFocusChange={(focused) => {
-          reports.focus.push(focused);
-        }}
-        scrollTranscriptToBottom={() => {
-          reports.scrolls += 1;
-        }}
-      />
-    ),
+    function ComposerPart({ sessionId }) {
+      const [shown, setShown] = useState(true);
+      const composer = shown ? (
+        <ThreadComposer
+          sessionId={sessionId}
+          shrunk={shrunk}
+          onFocusChange={(focused) => {
+            reports.focus.push(focused);
+          }}
+          scrollTranscriptToBottom={() => {
+            reports.scrolls += 1;
+          }}
+        />
+      ) : null;
+      return leavable ? (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setShown(!shown);
+            }}
+          >
+            {shown ? "Leave the thread" : "Come back"}
+          </button>
+          {composer}
+        </>
+      ) : (
+        composer!
+      );
+    },
     {
       thread,
       handlers: {
@@ -1606,6 +1630,7 @@ describe("the Review Comments in the composer", () => {
     createdBy: "session:01a06d02-7400-7000-8000-000000000001",
   });
   const WITH_COMMENTS: ThreadRecords = { ...IDLE, reviewComments: [OWN, FOUND] };
+  const COMMENTS_PATH = `/api/v1/sessions/${IDLE.session.id}/review-comments`;
 
   it("draws a chip per included comment, and sends them with a message of no words", async () => {
     const user = userEvent.setup();
@@ -1632,6 +1657,47 @@ describe("the Review Comments in the composer", () => {
         },
       ]);
     });
+  });
+
+  it("opens a pull request comment's tab from its chip on a thread with no workspace, and no checkout's", async () => {
+    const user = userEvent.setup();
+    const onPullRequest: ReviewComment = {
+      ...buildIncluded("01a23c00-0000-7000-8000-0000000000e3", 7),
+      anchor: {
+        kind: "entityDiff",
+        entityId: "01a06d02-7500-7000-8000-000000000002",
+        path: "src/fee.ts",
+        side: "new",
+        startLine: 7,
+        endLine: 7,
+        excerpt: "const fee = 2;",
+      },
+    };
+    const thread: ThreadRecords = {
+      ...IDLE,
+      session: { ...IDLE.session, workspaceId: null },
+      reviewComments: [OWN, onPullRequest],
+    };
+    await renderThreadPart(
+      ({ sessionId }) => (
+        <ThreadComposer
+          sessionId={sessionId}
+          shrunk={false}
+          onFocusChange={() => undefined}
+          scrollTranscriptToBottom={() => undefined}
+        />
+      ),
+      { thread, handlers: WITH_FIXTURE_ACCOUNT, inThreadSplit: true },
+    );
+
+    const chips = await screen.findByRole("group", { name: "Review comments in the next message" });
+    const chipOf = (place: string): HTMLButtonElement =>
+      within(chips).getByText(place).closest("button")!;
+    // A checkout's comment needs the thread's workspace; a pull request's needs none.
+    expect(chipOf("cart.ts:2").disabled).toBe(true);
+    expect(chipOf("fee.ts:7").disabled).toBe(false);
+    await user.click(chipOf("fee.ts:7"));
+    await screen.findByRole("tab", { name: "Entity" });
   });
 
   it("sends nothing on a blank field with no comment included, and keeps no room for chips", async () => {
@@ -1733,6 +1799,216 @@ describe("the Review Comments in the composer", () => {
     heldRead.answer({ body: { items: store } });
     await waitFor(() => {
       expect(send.getAttribute("aria-disabled")).toBeNull();
+    });
+  });
+
+  it("waits to send until the thread's comments are read, so no chip is left behind", async () => {
+    const user = userEvent.setup();
+    const held = holdAnswer();
+    const { calls } = await renderComposer(WITH_COMMENTS, {
+      handlers: { [`GET ${COMMENTS_PATH}`]: held.handler },
+    });
+
+    await user.type(readField(), "Check these.");
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    await user.keyboard("{Enter}");
+    expect(readSent(calls, WITH_COMMENTS)).toEqual([]);
+
+    held.answer({ body: { items: [OWN, FOUND] } });
+    await screen.findByRole("group", { name: "Review comments in the next message" });
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(readSent(calls, WITH_COMMENTS)).toEqual([
+        {
+          text: "Check these.",
+          context: [
+            { kind: "reviewComment", commentId: OWN.id },
+            { kind: "reviewComment", commentId: FOUND.id },
+          ],
+        },
+      ]);
+    });
+  });
+
+  it("says why the thread's comments could not be read, and sends once Retry reads them", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
+      let failing = true;
+      const { calls } = await renderComposer(WITH_COMMENTS, {
+        handlers: {
+          [`GET ${COMMENTS_PATH}`]: () =>
+            failing
+              ? { status: 503, body: buildErrorBody("unavailable", "The controller is busy.") }
+              : { body: { items: [OWN, FOUND] } },
+        },
+      });
+      // The read is tried again a few times before it fails.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      const alert = await screen.findByText(/Could not read this thread's review comments/);
+      expect(alert.closest('[role="alert"]')?.textContent).toContain("so the message waits");
+      expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBe(
+        "true",
+      );
+      failing = false;
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByRole("group", { name: "Review comments in the next message" });
+      expect(screen.queryByText(/Could not read this thread's review comments/)).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => {
+        expect(readSent(calls, WITH_COMMENTS)).toHaveLength(1);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes the sent comments off at once, and opens Send only once they are read again", async () => {
+    const user = userEvent.setup();
+    const reread = holdAnswer();
+    let reads = 0;
+    const { calls } = await renderComposer(WITH_COMMENTS, {
+      handlers: {
+        [`GET ${COMMENTS_PATH}`]: () => {
+          reads += 1;
+          return reads === 1 ? { body: { items: [OWN, FOUND] } } : reread.handler();
+        },
+      },
+    });
+
+    await screen.findByRole("group", { name: "Review comments in the next message" });
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(reads).toBe(2);
+    });
+    // The chips leave before the list is read again, and Send waits for that read.
+    expect(screen.queryByRole("group", { name: "Review comments in the next message" })).toBeNull();
+    await user.type(readField(), "And this.");
+    expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBe("true");
+    await user.keyboard("{Enter}");
+    expect(readSent(calls, WITH_COMMENTS)).toHaveLength(1);
+
+    reread.answer({
+      body: {
+        items: [OWN, FOUND].map((comment) => ({ ...comment, state: "sent" as const })),
+      },
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBeNull();
+    });
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(readSent(calls, WITH_COMMENTS)).toEqual([
+        {
+          text: "",
+          context: [
+            { kind: "reviewComment", commentId: OWN.id },
+            { kind: "reviewComment", commentId: FOUND.id },
+          ],
+        },
+        { text: "And this." },
+      ]);
+    });
+  });
+
+  it("keeps Send shut and offers Retry when the read after a send fails, over the chips it held", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
+      // Another client takes the queued input back meanwhile, so FOUND is included again.
+      let reads = 0;
+      let failing = true;
+      const { calls } = await renderComposer(WITH_COMMENTS, {
+        handlers: {
+          [`GET ${COMMENTS_PATH}`]: () => {
+            reads += 1;
+            if (reads === 1) return { body: { items: [OWN, FOUND] } };
+            return failing
+              ? { status: 503, body: buildErrorBody("unavailable", "The controller is busy.") }
+              : { body: { items: [{ ...OWN, state: "sent" }, FOUND] } };
+          },
+        },
+      });
+
+      await screen.findByRole("group", { name: "Review comments in the next message" });
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => {
+        expect(readSent(calls, WITH_COMMENTS)).toHaveLength(1);
+      });
+      // The read is tried again a few times before it fails.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      await screen.findByText(/Could not read this thread's review comments/);
+      await user.type(readField(), "And this.");
+      expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBe(
+        "true",
+      );
+      await user.keyboard("{Enter}");
+      expect(readSent(calls, WITH_COMMENTS)).toHaveLength(1);
+
+      failing = false;
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      const chips = await screen.findByRole("group", {
+        name: "Review comments in the next message",
+      });
+      expect(within(chips).getByText("cart.ts:4")).not.toBeNull();
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => {
+        expect(readSent(calls, WITH_COMMENTS).at(-1)).toEqual({
+          text: "And this.",
+          context: [{ kind: "reviewComment", commentId: FOUND.id }],
+        });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps Send shut in a composer mounted again until the read after its send answers", async () => {
+    const user = userEvent.setup();
+    const input = holdAnswer();
+    const reread = holdAnswer();
+    let reads = 0;
+    const { calls } = await renderComposer(WITH_COMMENTS, {
+      leavable: true,
+      handlers: {
+        [buildInputOperation(WITH_COMMENTS)]: input.handler,
+        [`GET ${COMMENTS_PATH}`]: () => {
+          reads += 1;
+          return reads === 1 ? { body: { items: [OWN, FOUND] } } : reread.handler();
+        },
+      },
+    });
+
+    await screen.findByRole("group", { name: "Review comments in the next message" });
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(readSent(calls, WITH_COMMENTS)).toHaveLength(1);
+    });
+    // The user leaves before the send answers, and comes back while the comments are read again.
+    await user.click(screen.getByRole("button", { name: "Leave the thread" }));
+    await act(async () => {
+      input.answer(OPENED);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await user.click(screen.getByRole("button", { name: "Come back" }));
+    await waitFor(() => {
+      expect(reads).toBe(2);
+    });
+    await user.type(readField(), "And this.");
+    expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBe("true");
+
+    reread.answer({
+      body: { items: [OWN, FOUND].map((comment) => ({ ...comment, state: "sent" as const })) },
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBeNull();
     });
   });
 

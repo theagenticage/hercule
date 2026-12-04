@@ -4,7 +4,8 @@ import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { addCompletedStep, isMutationRunning, readErrorMessage } from "@hercule/client-core";
 import { Button, Field, Input } from "@hercule/ui";
 import { HOME_PATH } from "../../app/entry-guard";
-import { assistantsQuery, settingsQuery } from "../../app/queries";
+import { settingsQuery } from "../../app/queries";
+import { assistantsQuery } from "../../app/screen-queries";
 import { CenteredScreen } from "../../screens/centered-screen";
 
 /** The key of this step's save, so a second submit can see that one is running. */

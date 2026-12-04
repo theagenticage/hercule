@@ -150,7 +150,10 @@ export const isInvalidState = (error: unknown): boolean =>
 const isInvalidStateDetails = Schema.is(InvalidStateDetails);
 
 /** Returns true when the error is an `invalid_state` response whose details carry `reason`. */
-const hasInvalidStateReason = (error: unknown, reason: InvalidStateDetails["reason"]): boolean => {
+export const hasInvalidStateReason = (
+  error: unknown,
+  reason: InvalidStateDetails["reason"],
+): boolean => {
   if (!isInvalidState(error)) return false;
   const { details } = error as ApiError;
   return isInvalidStateDetails(details) && details.reason === reason;

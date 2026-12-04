@@ -9,13 +9,13 @@ import {
   listQueuedSessions,
 } from "@hercule/client-core";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
+import { settingsQuery } from "../../../app/queries";
 import {
   controllerQuery,
   ensureProviderAccountReads,
   runnerQuery,
   runnerSessionsQuery,
-  settingsQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { Connectivity } from "../../../screens/connectivity";
 import { CopyLinkButton } from "../../../screens/copy-link-button";
 import { EditForm } from "./-edit-form";

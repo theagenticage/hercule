@@ -6,14 +6,18 @@ import {
   resolveDisplayTimezone,
   waitForOptionalReads,
 } from "@hercule/client-core";
+import { settingsQuery } from "../../../../app/queries";
 import {
   assistantsQuery,
   inputsQuery,
   senderSessionQuery,
-  settingsQuery,
+  sessionQuery,
+  taskLinkedEntitiesQuery,
+  taskQuery,
   transcriptQuery,
-} from "../../../../app/queries";
+} from "../../../../app/screen-queries";
 import { AgentPage } from "../../../../screens/thread/agent-page";
+import { isDocumentVisible } from "../../../../screens/use-document-visible";
 
 /**
  * The thread's own page: the transcript of the session's own agent, with the
@@ -40,6 +44,13 @@ import { AgentPage } from "../../../../screens/thread/agent-page";
  *   place (see `useSenderReading`). Those reads are prefetched, so a sender
  *   that cannot be read shows as "another agent" and never fails the load,
  *   and a sender whose read already failed is not read again.
+ * - When the session has a Task, the same wait covers the Task and what it
+ *   links, which the Thread Card draws. A card that held only the Task until
+ *   its read answered would move the column and the composer aside under the
+ *   reader's eyes when it then sat inline. Those reads are prefetched too, so
+ *   one that fails leaves them out of the card and never fails the load. A
+ *   page that cannot be seen, such as one opened in a background tab, does
+ *   not make them: the card reads them when the page shows.
  */
 export const Route = createFileRoute("/_shell/threads/$sessionId/")({
   staticData: { title: "Thread", ownsTopBar: true },
@@ -47,10 +58,22 @@ export const Route = createFileRoute("/_shell/threads/$sessionId/")({
     const { client, queryClient } = context;
     const queued = inputsQuery(client, params.sessionId);
     const queue = queryClient.prefetchQuery(queued);
-    const rows = await queryClient.ensureQueryData(transcriptQuery(client, params.sessionId));
-    // One wait covers the queued inputs and the senders they name, so a
-    // controller that never answers the queue does not hold the thread either.
+    // The thread's layout route reads the session too, at the same time; the two share the read.
+    const [rows, session] = await Promise.all([
+      queryClient.ensureQueryData(transcriptQuery(client, params.sessionId)),
+      queryClient.ensureQueryData(sessionQuery(client, params.sessionId)),
+    ]);
+    // One wait covers the queued inputs and the senders they name, and the
+    // card's Task, so a controller that never answers one of them does not
+    // hold the thread either.
     await waitForOptionalReads([
+      // A page opened in a background tab reads them once it shows (`useThreadCard`).
+      ...(session.taskId === undefined || !isDocumentVisible()
+        ? []
+        : [
+            queryClient.prefetchQuery(taskQuery(client, session.taskId)),
+            queryClient.prefetchQuery(taskLinkedEntitiesQuery(client, session.taskId)),
+          ]),
       queue.then(() => {
         const inputs = (queryClient.getQueryData(queued.queryKey)?.items ?? []).filter(
           (input) => input.status === "queued",

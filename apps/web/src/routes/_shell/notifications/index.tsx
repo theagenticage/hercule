@@ -13,7 +13,8 @@ import {
 import type { MuteKey, Notification } from "@hercule/contract";
 import { Button, EmptyState, cn, useMinuteClock } from "@hercule/ui";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
-import { notificationsQuery, settingsQuery } from "../../../app/queries";
+import { settingsQuery } from "../../../app/queries";
+import { notificationsQuery } from "../../../app/screen-queries";
 import { DecisionLedger } from "../../../screens/notifications/decision-ledger";
 import { NotificationRow } from "../../../screens/notifications/notification-row";
 import { NoNotifications } from "./-no-notifications";

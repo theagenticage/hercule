@@ -35,6 +35,7 @@
     "./side-pane-surfaces": "./src/threads/side-pane-surfaces.ts",
     "./skill-folder": "./src/skill-folder.ts",
     "./software": "./src/fleet/software.ts",
+    "./syntax": "./src/syntax/index.ts",
     "./thread-card": "./src/threads/thread-card.ts",
     "./timeline-limit": "./src/timeline-limit.ts",
     "./workspace-threads": "./src/threads/workspace-threads.ts",
@@ -50,6 +51,7 @@
   "dependencies": {
     "@dagrejs/dagre": "3.1.1",
     "@hercule/contract": "workspace:*",
+    "@pierre/highlights": "0.6.0",
     "@tanstack/query-core": "5.102.8",
     "decode-named-character-reference": "1.3.0",
     "effect": "4.0.7",

@@ -553,6 +553,14 @@ export interface ScriptedRunner {
    * Fails if the runner is not connected.
    */
   readonly reportDiskUsage: (report: RunnerDiskUsageReport) => void;
+  /**
+   * Reports each checkout of the workspace `workspaceId` on a branch that is
+   * pushed, its branch among its remote branches, as after `git push`: the
+   * controller then looks the branch up at its source, such as for a pull
+   * request. A scripted runner reports no branch pushed on its own. Fails if
+   * the runner never provisioned the workspace or is not connected.
+   */
+  readonly pushBranches: (workspaceId: string) => void;
 }
 
 /** What a scripted runner reports about the machine it stands in for. */
@@ -1591,6 +1599,22 @@ export async function enlistScriptedRunner(
     },
     reportMetrics: (metrics) => send({ _tag: "metricsReport", metrics }),
     reportDiskUsage: (diskUsage) => send({ _tag: "diskUsageReport", diskUsage }),
+    pushBranches: (workspaceId) => {
+      const held = workspaces.get(workspaceId);
+      if (held === undefined)
+        throw new Error(`runner ${runnerId} holds no workspace ${workspaceId}`);
+      // A report counts as an observation only with the time it was taken.
+      const pushed: WorkspaceReport = {
+        ...held,
+        observedAt: new Date().toISOString(),
+        checkouts: (held.checkouts ?? []).map((checkout) => ({
+          ...checkout,
+          remoteBranches: [checkout.branch ?? "main"],
+        })),
+      };
+      workspaces.set(workspaceId, pushed);
+      send(pushed);
+    },
     goOffline: async () => {
       if (socket.readyState === WebSocket.OPEN) send({ _tag: "goodbye" });
       await closeSocket();

@@ -266,7 +266,16 @@ const BADGE: FileDiff = {
 const FIX_WORKSPACE_ID = FIX_WORKSPACE.id;
 const FIX_CHECKOUT_ID = FIX_WORKSPACE.checkouts[0]!.checkoutId;
 
-const FIX_DIFFS = [PAYMENT, THREE_DS, PAYMENT_TEST, CARD_ERRORS, CHECKOUT_CSS, LOCKFILE, BADGE];
+/** The seven files of the Fix thread's branch, which its pull request changes too. */
+export const FIX_DIFFS = [
+  PAYMENT,
+  THREE_DS,
+  PAYMENT_TEST,
+  CARD_ERRORS,
+  CHECKOUT_CSS,
+  LOCKFILE,
+  BADGE,
+];
 
 /** What the Fix thread's Changes tab reads: its branch's seven files, drawn stacked. */
 export const FIX_CHANGES: ThreadChangesRecords = {

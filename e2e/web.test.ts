@@ -47,7 +47,9 @@ describe("the binary serving the web app", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expect(response.headers.get("cache-control")).toBe("no-cache");
-    expect(response.headers.get("content-security-policy")).toContain("script-src 'self'");
+    expect(response.headers.get("content-security-policy")).toContain(
+      "script-src 'self' 'wasm-unsafe-eval';",
+    );
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
 
     const page = await response.text();

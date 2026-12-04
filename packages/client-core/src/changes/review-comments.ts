@@ -3,8 +3,9 @@
  * Comments): the comments of a checkout and of a file, their lines in words,
  * the composer's chips and what taking one off a message does, the context a
  * message sends them with, and the order the keys step through. Where a
- * comment sits on a diff is review-placement.ts's, which only the Changes
- * surface needs, so the composer's chips do not carry it.
+ * comment sits on a diff is review-placement.ts's, and what an outside
+ * review thread quotes is review-threads.ts's, which only the diffs need,
+ * so the composer's chips do not carry them: this module reads no patch.
  */
 import {
   MAX_REVIEW_COMMENTS_PER_INPUT,

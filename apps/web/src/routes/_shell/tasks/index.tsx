@@ -4,7 +4,8 @@ import { useInfiniteQuery, useMutation, useQuery, useSuspenseQuery } from "@tans
 import { toIdTail, resolveDisplayTimezone, queryKeys } from "@hercule/client-core";
 import type { TaskCreateInput } from "@hercule/contract";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
-import { projectsQuery, settingsQuery, tasksQuery } from "../../../app/queries";
+import { settingsQuery } from "../../../app/queries";
+import { projectsQuery, tasksQuery } from "../../../app/screen-queries";
 import { TaskComposer } from "./-composer";
 import { TaskDrawer } from "./-drawer";
 import { NO_FILTERS, TaskFilterBar, useSettledFilter } from "./-filters";

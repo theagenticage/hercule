@@ -36,6 +36,7 @@ const buildTurn = (over: Partial<ThreadTurn> = {}): ThreadTurn => ({
   ],
   items: [],
   assistantText: "Done.",
+  hasOpenMessage: false,
   startedAt: STARTED_AT,
   duration: 5_000,
   endState: "completed",

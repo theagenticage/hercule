@@ -42,6 +42,17 @@ const listPathParams = (path: string): ReadonlyArray<string> =>
 /** The flag names the CLI reserves everywhere; no command may use one for a field. */
 const RESERVED_FLAGS = ["json", "help", "home", "all", "limit", "cursor", "sort", "setup-token"];
 
+/**
+ * Checks whether `field` of `command` may take a reserved flag name: the
+ * `cursor` of a query that does not page by `limit`, such as `entity
+ * changes`, whose source chooses the page size. It is the page cursor still,
+ * and the parser reads `--cursor` as a paging flag only for a paged command.
+ */
+const takesOwnCursor = (
+  command: { readonly paged: boolean },
+  field: { readonly carriedIn: string; readonly name: string },
+): boolean => !command.paged && field.carriedIn === "query" && field.name === "cursor";
+
 const KEBAB = /^[a-z]+(-[a-z]+)*$/;
 
 // Commands and visible operations match one to one.
@@ -117,6 +128,7 @@ describe("the spelling of a command", () => {
   it("never uses a global or paging flag name for a field", () => {
     for (const command of COMMANDS) {
       for (const field of [...command.payload, ...command.query]) {
+        if (takesOwnCursor(command, field)) continue;
         expect(
           RESERVED_FLAGS.includes(field.spelling),
           `${readSpelling(command)}: --${field.spelling} is reserved`,

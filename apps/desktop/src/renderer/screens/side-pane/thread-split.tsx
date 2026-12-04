@@ -17,7 +17,11 @@ import {
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useMatch, useRouteContext } from "@tanstack/react-router";
 import { resolveWorkKey, toggleChangesTab, toggleSidePaneMaximized } from "@hercule/client-core";
-import { decideThreadCardPlacement, hasThreadCardRoom } from "@hercule/client-core/thread-card";
+import {
+  decideThreadCardPlacement,
+  hasThreadCardRoom,
+  type ThreadCard as ThreadCardModel,
+} from "@hercule/client-core/thread-card";
 import { sessionQuery, workspacesQuery } from "../../app/queries";
 import { HeaderEnd, type ThreadCardToggle } from "../thread/header-end";
 import { ThreadCard } from "../thread/thread-card";
@@ -32,6 +36,9 @@ import "./thread-split.css";
  * §What subagents cost).
  */
 const SidePane = lazy(() => import("./side-pane").then((module) => ({ default: module.SidePane })));
+
+/** The transcript column's width, as session/transcript.css draws it. */
+const TRANSCRIPT_COLUMN_WIDTH = 760;
 
 /**
  * Returns whether a press of Esc should leave the maximized pane: one that
@@ -101,7 +108,7 @@ export function ThreadSplit({
     const split = splitRef.current!;
     // With the side pane closed, the main pane is as wide as the split.
     const measure = (): void => {
-      setHasCardRoom(hasThreadCardRoom(split.offsetWidth));
+      setHasCardRoom(hasThreadCardRoom(split.offsetWidth, TRANSCRIPT_COLUMN_WIDTH));
     };
     measure();
     // Moving the card inside the observer's callback would resize what other
@@ -123,6 +130,10 @@ export function ThreadSplit({
     from: "/_connected/_shell/threads/$sessionId/subagents/$subagentId",
     shouldThrow: false,
   })?.params.subagentId;
+  // The card draws on the thread's own page; the side pane offers the entities it promotes
+  // on any page, so the card's reads run while either needs them.
+  const showsCard = subagentId === undefined;
+  const card = useThreadCard(sessionId, showsCard || layout.open);
 
   useEffect(
     () =>
@@ -177,15 +188,21 @@ export function ThreadSplit({
         {layout.open ? (
           // Nothing is drawn while the pane's code loads, which happens once.
           <Suspense fallback={null}>
-            <SidePane workKey={workKey} sessionId={sessionId} openSubagentId={subagentId} />
+            <SidePane
+              workKey={workKey}
+              sessionId={sessionId}
+              openSubagentId={subagentId}
+              promoted={card.promoted}
+            />
           </Suspense>
         ) : null}
         <SplitCorner
+          card={card}
           sessionId={sessionId}
           workKey={workKey}
           placement={decideThreadCardPlacement(hasCardRoom, layout.open)}
           paneSurface={layout.open ? JSON.stringify(layout.shown ?? null) : null}
-          showsCard={subagentId === undefined}
+          showsCard={showsCard}
           onInlineChange={setHasInlineCard}
         />
       </div>
@@ -209,10 +226,11 @@ export function ThreadSplit({
  *
  * Without `showsCard`, on a subagent's page, neither the card nor its toggle
  * is drawn. A card with no row is not drawn either, and its toggle is
- * disabled. The card is built from selected fields only (`useThreadCard`),
- * so the session's once-a-second push draws none of it.
+ * disabled. `card` is built from selected fields only (`useThreadCard`), so
+ * the session's once-a-second push draws none of it.
  */
 function SplitCorner({
+  card,
   sessionId,
   workKey,
   placement,
@@ -220,6 +238,7 @@ function SplitCorner({
   showsCard,
   onInlineChange,
 }: {
+  readonly card: ThreadCardModel;
   readonly sessionId: string;
   readonly workKey: string;
   readonly placement: "inline" | "floating";
@@ -228,7 +247,6 @@ function SplitCorner({
   readonly showsCard: boolean;
   readonly onInlineChange: (inline: boolean) => void;
 }): JSX.Element {
-  const card = useThreadCard(sessionId, showsCard);
   const [shown, setShown] = useThreadCardShown();
   const popoverId = useId();
   const popoverRef = useRef<HTMLElement>(null);

@@ -4,9 +4,10 @@
  * and returns what the response held, so every caller reads the same headers
  * the same way.
  */
-import { Clock, Duration, Effect, Option, Schema } from "effect";
+import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 /**
  * The root every REST path is appended to. It is also the only origin a
@@ -26,6 +27,61 @@ const API_VERSION = "2022-11-28";
  * feed's poll or a workflow step forever.
  */
 export const GITHUB_REQUEST_TIMEOUT = Duration.seconds(30);
+
+/**
+ * The most bytes of one response body the plugin reads. GitHub's largest
+ * answers, a page of 100 files with their patches or a GraphQL page, are a
+ * few MiB, so this is never reached in normal use; it keeps a runaway
+ * response from filling the controller's memory.
+ */
+export const MAX_GITHUB_RESPONSE_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Reads the body of `response` as text, at most `MAX_GITHUB_RESPONSE_BYTES`.
+ * Fails with `GithubUnreachable`, naming `what`, as soon as the body passes
+ * that, without reading the rest; and when the body cannot be read.
+ */
+const readBoundedText = (
+  response: HttpClientResponse.HttpClientResponse,
+  what: string,
+): Effect.Effect<string, GithubUnreachable> =>
+  Effect.gen(function* () {
+    const tooLarge = () =>
+      new GithubUnreachable({
+        message: `GitHub's response to ${what} is larger than ${String(MAX_GITHUB_RESPONSE_BYTES / (1024 * 1024))} MiB, the most this plugin reads, so it was not read.`,
+      });
+    if (Number(response.headers["content-length"]) > MAX_GITHUB_RESPONSE_BYTES) {
+      return yield* tooLarge();
+    }
+    const chunks: Array<Uint8Array> = [];
+    let size = 0;
+    yield* response.stream.pipe(
+      // A response with no body, such as a 204 or a 304, has no stream to read.
+      Stream.catchIf(
+        (error) => error.reason._tag === "EmptyBodyError",
+        () => Stream.empty,
+      ),
+      Stream.mapError(
+        (error) =>
+          new GithubUnreachable({
+            message: `GitHub's response could not be read: ${error.message}`,
+          }),
+      ),
+      Stream.runForEach((chunk) => {
+        size += chunk.byteLength;
+        if (size > MAX_GITHUB_RESPONSE_BYTES) return Effect.fail(tooLarge());
+        chunks.push(chunk);
+        return Effect.void;
+      }),
+    );
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(bytes);
+  });
 
 /**
  * How long to wait after a rate limit when GitHub gives no time to wait for.
@@ -283,17 +339,12 @@ export const requestGithub = (
     // The body of an error status is only GitHub's explanation: when it
     // cannot be read, or not in time, the status and headers still say what
     // happened.
+    const described = `${request.method} ${new URL(url).pathname}`;
     const text = yield* response.status >= 200 && response.status < 300
-      ? response.text.pipe(
-          Effect.mapError(
-            (error) =>
-              new GithubUnreachable({
-                message: `GitHub's response could not be read: ${error.message}`,
-              }),
-          ),
+      ? readBoundedText(response, described).pipe(
           Effect.timeoutOrElse({ duration: timeLeft, orElse: () => Effect.fail(timedOut()) }),
         )
-      : response.text.pipe(
+      : readBoundedText(response, described).pipe(
           Effect.orElseSucceed(() => ""),
           Effect.timeoutOrElse({ duration: timeLeft, orElse: () => Effect.succeed("") }),
         );

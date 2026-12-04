@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import type { Project } from "@hercule/contract";
 import { buildDraftConfig, buildSiblingTabs, type HerculeClient } from "@hercule/client-core";
+import { settingsQuery } from "../../../app/queries";
 import {
   ensureProviderAccountReads,
   localRunnerQuery,
@@ -14,9 +15,8 @@ import {
   resourcesQuery,
   runnersQuery,
   sessionsQuery,
-  settingsQuery,
   workspacesQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { readRecentModels } from "../../../app/recent-models";
 import { Composer } from "../../../screens/composer/composer";
 import { ContentColumn } from "../../../screens/content-column";

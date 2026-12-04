@@ -12,10 +12,23 @@
  * each failure already waited up to 10 seconds on the runner and says why in
  * words.
  */
-import { queryOptions } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { queryKeys, type HerculeClient } from "@hercule/client-core";
-import { buildChangesQuery, keyDiffScope } from "@hercule/client-core/changes";
-import type { DiffScope, FileDiff } from "@hercule/contract";
+import {
+  MAX_FILE_DIFF_READS,
+  buildChangesQuery,
+  createReadLimit,
+  decideNextChangesCursor,
+  keyDiffScope,
+  type ReadFileDiff,
+} from "@hercule/client-core/changes";
+import type { DiffScope } from "@hercule/contract";
+import { entitySourceKey } from "../../app/source-staleness";
 
 /** The options both reads share: kept until the surface reads them again. */
 const CHANGES_READ_OPTIONS = {
@@ -53,69 +66,8 @@ export const workspaceChangesQuery = (
     refetchOnMount: "always",
   });
 
-/** The most file diffs read at once, so a long list does not queue up the runner. */
-export const MAX_FILE_DIFF_READS = 4;
-
-/**
- * Returns a function that runs the tasks it is given, at most `limit` at a
- * time, in the order they were given. Each call resolves or rejects as its
- * task does. A call whose `signal` aborts before its task starts leaves the
- * queue, or gives its turn on, and rejects with the signal's reason; its
- * task never starts. A task that has started stops itself on the same
- * signal. A turn that ends passes straight to the next call waiting, so no
- * other call can take it in between.
- */
-export const createReadLimit = (limit: number) => {
-  let running = 0;
-  const waiting: (() => void)[] = [];
-  /** Passes a turn that ends to the next call waiting, or frees it. */
-  const release = (): void => {
-    const next = waiting.shift();
-    if (next === undefined) running -= 1;
-    else next();
-  };
-  return async <Result>(task: () => Promise<Result>, signal: AbortSignal): Promise<Result> => {
-    if (running < limit) {
-      running += 1;
-    } else {
-      // The turn is counted in `running` already when `start` is called.
-      await new Promise<void>((resolve, reject) => {
-        if (signal.aborted) {
-          reject(signal.reason as Error);
-          return;
-        }
-        const start = (): void => {
-          signal.removeEventListener("abort", leave);
-          resolve();
-        };
-        const leave = (): void => {
-          waiting.splice(waiting.indexOf(start), 1);
-          reject(signal.reason as Error);
-        };
-        signal.addEventListener("abort", leave, { once: true });
-        waiting.push(start);
-      });
-    }
-    if (signal.aborted) {
-      release();
-      throw signal.reason as Error;
-    }
-    try {
-      return await task();
-    } finally {
-      release();
-    }
-  };
-};
-
 /** The one limit every file diff read of the app shares. */
 const limitFileDiffRead = createReadLimit(MAX_FILE_DIFF_READS);
-
-/** A File Diff as the surface holds it: what the runner answered, and when it was asked. */
-export type ReadFileDiff = FileDiff & {
-  /** When the read was sent, in milliseconds since the epoch. */
-  readonly requestedAt: number;
-};
 
 /**
  * Returns the query that reads the File Diff of `path` in the checkout
@@ -151,19 +103,91 @@ export const workspaceFileDiffQuery = (
   });
 
 /**
- * Checks whether `diff` may be older than the list that lists its file as
- * `file`, read at `listReadAt` (milliseconds since the epoch): it was asked
- * for before that list arrived, and its revision differs from the list's,
- * or the file has no revision, which cannot tell whether it changed. A diff
- * asked for later is newer than the list, so it is kept whatever its
- * revision, and checking it cannot read the same file again and again.
+ * The options of every read an Entity tab or the Changes overlay makes from
+ * a linked thing's source (its blocks, a pull request's files and review
+ * threads): kept while a tab shows them. An open tab reads again on Refresh
+ * and on a push that names the entity (`useEntityPush`, `readSourceAgain`),
+ * never on a timer, a focus or a reconnect; a closed tab's reads are marked
+ * stale by such a push (`useSourceStaleness`) and read again when it opens.
+ * None retries on its own, a tab opened again included, and a read whose
+ * last attempt failed, with or without an earlier answer kept, is not read
+ * again when a tab opens: the source may have asked to wait, so only
+ * Refresh tries again.
  */
-export const isFileDiffBehind = (
-  diff: ReadFileDiff,
-  file: Pick<FileDiff, "revision">,
-  listReadAt: number,
-): boolean => {
-  if (diff.requestedAt >= listReadAt) return false;
-  const revision = file.revision ?? null;
-  return revision === null || (diff.revision ?? null) !== revision;
+const ENTITY_SOURCE_READ_OPTIONS = {
+  staleTime: Infinity,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+  refetchOnMount: (query: { readonly state: { readonly status: string } }) =>
+    query.state.status !== "error",
+  retry: false,
+  retryOnMount: false,
+} as const;
+
+/**
+ * Reads the source read `queryKey` of an open tab again, and resolves once
+ * it has answered. A first read still on its way answers with what the
+ * source held before whatever asked for this, and Query would only join it:
+ * it is waited for, never cancelled, and the source is read again after it.
+ * A tab that closed meanwhile reads nothing.
+ */
+export const readSourceAgain = async (
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+): Promise<void> => {
+  const filters = { queryKey, exact: true, type: "active" } as const;
+  const state = queryClient.getQueryState(queryKey);
+  if (state?.fetchStatus === "fetching" && state.data === undefined) {
+    await queryClient.refetchQueries(filters);
+  }
+  await queryClient.refetchQueries(filters);
 };
+
+/**
+ * Returns the query of the blocks the source of the entity `entityId` shows
+ * of it (`externalEntity.readBlocks`), as an Entity tab reads them. It is not
+ * the Inbox pane's read of the same blocks (`entityBlocksQuery`), whose key
+ * and cache rules are its own.
+ */
+export const entitySurfaceBlocksQuery = (client: HerculeClient, entityId: string) =>
+  queryOptions({
+    queryKey: [...entitySourceKey(entityId), "blocks"],
+    queryFn: ({ signal }) =>
+      client.externalEntity.readBlocks({ params: { id: entityId } }, { signal }),
+    ...ENTITY_SOURCE_READ_OPTIONS,
+  });
+
+/**
+ * Returns the query that reads the review threads of the entity `entityId`
+ * from its source (`externalEntity.readReviewThreads`). Its Review tab and
+ * the Changes surface of the checkout on its branch share it.
+ */
+export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string) =>
+  queryOptions({
+    queryKey: [...entitySourceKey(entityId), "threads"],
+    queryFn: ({ signal }) =>
+      client.externalEntity.readReviewThreads({ params: { id: entityId } }, { signal }),
+    ...ENTITY_SOURCE_READ_OPTIONS,
+  });
+
+/**
+ * Returns the query that reads the files of the change of the entity
+ * `entityId` from its source (`externalEntity.readChanges`), one page at a
+ * time: the first when the tab opens, the next when the user asks for more.
+ * A page whose `nextCursor` names a page already read ends the list
+ * (`decideNextChangesCursor`).
+ */
+export const entityChangesQuery = (client: HerculeClient, entityId: string) =>
+  infiniteQueryOptions({
+    queryKey: [...entitySourceKey(entityId), "changes"],
+    queryFn: ({ signal, pageParam }) =>
+      client.externalEntity.readChanges(
+        { params: { id: entityId }, query: pageParam === undefined ? {} : { cursor: pageParam } },
+        { signal },
+      ),
+    initialPageParam: undefined as string | undefined,
+    // A source that names a page already read would list the same files again and again.
+    getNextPageParam: (last, _pages, _lastCursor, cursors) =>
+      decideNextChangesCursor(last.nextCursor, cursors),
+    ...ENTITY_SOURCE_READ_OPTIONS,
+  });

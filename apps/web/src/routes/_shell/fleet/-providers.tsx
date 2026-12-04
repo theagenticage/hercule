@@ -10,7 +10,7 @@ import {
 } from "@hercule/client-core";
 import type { RunnerDetail } from "@hercule/contract";
 import { ProviderKeyEntry, ProviderLogin } from "../../../screens/provider-login";
-import { harnessesQuery, providerAccountsQuery, providersQuery } from "../../../app/queries";
+import { harnessesQuery, providerAccountsQuery, providersQuery } from "../../../app/screen-queries";
 
 /**
  * The Providers card on the runner page: one row per Provider Account, with

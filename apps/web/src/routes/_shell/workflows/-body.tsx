@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState, type JSX } from "react";
 import { useLocation } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import type { HerculeClient, Live, WorkflowValidationState } from "@hercule/client-core";
-import { agentsQuery, eventKindsQuery, workflowActionsQuery } from "../../../app/queries";
+import { agentsQuery, eventKindsQuery, workflowActionsQuery } from "../../../app/screen-queries";
 import {
   WorkflowEditor,
   type MarkedIssue,

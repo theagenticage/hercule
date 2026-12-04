@@ -14,6 +14,7 @@ import type {
   EntityObservation,
   IngestConnection,
   PluginError,
+  SourceRateLimited,
   TrackedBranch,
 } from "@hercule/plugin-host";
 import { absorbFailures } from "../absorbing";
@@ -72,7 +73,10 @@ const make = Effect.gen(function* () {
     call: (
       connection: IngestConnection,
       context: EntityLookupContext,
-    ) => Effect.Effect<ReadonlyArray<EntityObservation>, AuthError | PluginError>,
+    ) => Effect.Effect<
+      ReadonlyArray<EntityObservation>,
+      AuthError | PluginError | SourceRateLimited
+    >,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
       const activation = yield* host.readActivation(source.pluginId);

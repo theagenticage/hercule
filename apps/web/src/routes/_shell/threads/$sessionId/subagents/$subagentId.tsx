@@ -4,7 +4,8 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { resolveDisplayTimezone } from "@hercule/client-core";
 import type { Subagent } from "@hercule/contract";
 import { EmptyState } from "@hercule/ui";
-import { settingsQuery, subagentsQuery, transcriptQuery } from "../../../../../app/queries";
+import { settingsQuery } from "../../../../../app/queries";
+import { subagentsQuery, transcriptQuery } from "../../../../../app/screen-queries";
 import { AgentPage } from "../../../../../screens/thread/agent-page";
 
 /**

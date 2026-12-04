@@ -951,7 +951,6 @@ export {
   toggleSidePane,
   toggleSidePaneMaximized,
   toggleSidePaneTab,
-  toggleSidePaneWithoutChooser,
   toggleChangesTab,
   type SidePaneLayout,
   type SidePaneTab,

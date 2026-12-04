@@ -178,3 +178,98 @@ describe("copy", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("syntax colours", () => {
+  /**
+   * Imports a fresh copy of the block and the highlighter's store, so the
+   * highlighter has not loaded yet, and counts how often it loads.
+   */
+  const importFresh = async () => {
+    vi.resetModules();
+    const { CodeBlock: FreshCodeBlock } = await import("./code-block");
+    const store = await import("@hercule/client-core/syntax");
+    return { FreshCodeBlock, ...store };
+  };
+
+  /** The highlighter's module, which the store loads with `import()`. */
+  const HIGHLIGHTER = "../../../../packages/client-core/src/syntax/highlighter";
+
+  afterEach(() => {
+    vi.doUnmock(HIGHLIGHTER);
+    vi.restoreAllMocks();
+  });
+
+  it("draws the code plain until the highlighter loads, then the same text in spans that set only a --syn-* colour", async () => {
+    const { FreshCodeBlock, preloadHighlighter } = await importFresh();
+    const writeText = vi.fn(() => Promise.resolve());
+    stubClipboard(writeText);
+    const text = 'const greeting = "hi";\n// Says hello.\nconsole.log(greeting);\n';
+    const { container } = render(<FreshCodeBlock text={text} language="ts" />);
+    const code = container.querySelector("code")!;
+
+    expect(code.querySelector("span")).toBeNull();
+    expect(code.textContent).toBe(text);
+
+    await act(() => preloadHighlighter());
+
+    const spans = [...code.querySelectorAll("span")];
+    expect(spans.length).toBeGreaterThan(0);
+    expect(code.textContent).toBe(text);
+    // Only the colour, so the glyphs, the line height and the wrapping stay as they were.
+    for (const span of spans) {
+      expect(span.getAttribute("style")).toMatch(/^color: var\(--syn-[a-z]+\);$/);
+      expect(span.attributes).toHaveLength(1);
+    }
+    expect(spans.find((span) => span.textContent === "// Says hello.")?.style.color).toBe(
+      "var(--syn-comment)",
+    );
+    await clickAndSettle(screen.getByRole("button", { name: "Copy code" }));
+    expect(writeText).toHaveBeenCalledWith(text);
+  });
+
+  it.each([
+    ["an unknown language", "const a = 1;", "not-a-language"],
+    ["more than 200 KiB", `const a = "${"x".repeat(205_000)}";`, "ts"],
+  ])("keeps a block in %s plain once the highlighter has loaded", async (_, text, language) => {
+    const { FreshCodeBlock, preloadHighlighter } = await importFresh();
+    await preloadHighlighter();
+
+    const { container } = render(<FreshCodeBlock text={text} language={language} />);
+
+    const code = container.querySelector("code")!;
+    expect(code.querySelector("span")).toBeNull();
+    expect(code.textContent).toBe(text);
+  });
+
+  it("never loads the highlighter for a block without a language", async () => {
+    let loads = 0;
+    vi.doMock(HIGHLIGHTER, async (importOriginal) => {
+      loads += 1;
+      return await importOriginal();
+    });
+    const { FreshCodeBlock, isHighlighterLoaded } = await importFresh();
+
+    render(<FreshCodeBlock text="plain words" />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+    expect(isHighlighterLoaded()).toBe(false);
+    expect(loads).toBe(0);
+  });
+
+  it("keeps the code plain, and logs nothing, when the highlighter cannot be loaded", async () => {
+    vi.doMock(HIGHLIGHTER, () => {
+      throw new Error("The chunk could not be loaded.");
+    });
+    const { FreshCodeBlock, preloadHighlighter } = await importFresh();
+    const errors = vi.spyOn(console, "error");
+    const text = "const a = 1;";
+    const { container } = render(<FreshCodeBlock text={text} language="ts" />);
+
+    await act(() => preloadHighlighter());
+
+    const code = container.querySelector("code")!;
+    expect(code.querySelector("span")).toBeNull();
+    expect(code.textContent).toBe(text);
+    expect(errors).not.toHaveBeenCalled();
+  });
+});

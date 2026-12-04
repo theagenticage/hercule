@@ -15,7 +15,11 @@
  *   message as the composer's chips, a queued message's comment, and the
  *   review the user sent, unfolded under its bubble; the pointer rests on a
  *   line, so the gutter shows its "+";
- * - `?state=draft`: the "+" pressed on a line, with a comment being written.
+ * - `?state=draft`: the "+" pressed on a line, with a comment being written;
+ * - `?state=pull-request`: the thread on its Task, whose pull request is on
+ *   the branch (entity-fixture.ts), so its open review threads show in the
+ *   margin, placed by their lines: one in the next message, one in its
+ *   file's outdated strip, and a count on each file's header.
  *
  * The page takes its theme from `?theme=whitehaven` or `?theme=orient-express`.
  */
@@ -23,10 +27,12 @@
 // its module loads.
 import "./fixed-clock";
 import { FIX_CHANGES, FIX_CHANGES_EMPTY, FIX_CHANGES_SPLIT } from "./changes-fixture";
+import { ENTITY_THREAD } from "./entity-fixture";
 import { FIX_THREAD_WITH_COMMENTS } from "./review-fixture";
 import { mountThreadSpecimen } from "./shell-page";
 import { markSheetReady } from "./sheet-page";
 import { STUDIO_MAC } from "./sidebar-fixture";
+import { CARD_RECORDS } from "./thread-card-fixture";
 import { FIX_THREAD, THREAD_PAGE_RECORDS } from "./thread-fixture";
 
 /**
@@ -58,14 +64,17 @@ const records =
       }
     : THREAD_PAGE_RECORDS;
 const commented = state === "comments" || state === "draft";
+const overlaid = state === "pull-request";
 // Opened while its runner is offline, the tab has read nothing yet.
 await mountThreadSpecimen(
-  records,
-  commented
-    ? FIX_THREAD_WITH_COMMENTS
-    : state === "offline"
-      ? FIX_THREAD
-      : { ...FIX_THREAD, changes },
+  overlaid ? CARD_RECORDS : records,
+  overlaid
+    ? { ...ENTITY_THREAD, changes }
+    : commented
+      ? FIX_THREAD_WITH_COMMENTS
+      : state === "offline"
+        ? FIX_THREAD
+        : { ...FIX_THREAD, changes },
 );
 (
   await waitFor("the dock pill's Side pane toggle", () =>
@@ -120,6 +129,11 @@ async function hoverLine(path: string, line: number): Promise<HTMLElement> {
   return waitFor("the gutter's +", () => host.querySelector<HTMLElement>(".changes-line-comment"));
 }
 
+if (overlaid) {
+  await waitFor("the pull request's review threads", () =>
+    document.querySelector(".changes-file .changes-thread"),
+  );
+}
 if (commented) {
   // The review the user sent with the steered message, unfolded under its bubble.
   (

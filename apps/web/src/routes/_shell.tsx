@@ -3,7 +3,8 @@ import { createFileRoute, Outlet, useNavigate } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import type { AppLink } from "@hercule/client-core";
 import { useLiveInvalidation } from "../app/live-invalidation";
-import { modelProfilesQuery, settingsQuery } from "../app/queries";
+import { settingsQuery } from "../app/queries";
+import { modelProfilesQuery } from "../app/screen-queries";
 import { AppLinkNavigationProvider } from "../screens/app-link-navigation";
 import { Shell } from "../shell";
 

@@ -16,6 +16,7 @@ import { buildSenderLook, SenderChip, SenderChipPlaceholder } from "../session/s
 import { useSenderReading } from "../thread/use-sender-reading";
 import { useStableCallback } from "../../app/use-stable-callback";
 import { holdFormOpen } from "./draft-escape";
+import { focusCard } from "./focus-card";
 
 /** Keeps a press on a form's button from moving the focus, so the field never blurs before the press acts. */
 const keepFocus = (event: { preventDefault: () => void }): void => {
@@ -58,18 +59,22 @@ function FindingAuthor({ sessionId }: { readonly sessionId: string }): JSX.Eleme
  * the field, then Cancel and Add to message. ⌘↵ saves too, and Esc cancels.
  * `onSave` is given the text, trimmed; while it runs, the form waits, and
  * when it fails, the form keeps the text and says why. `initial` fills the
- * field, for editing a comment the user wrote.
+ * field, for editing a comment the user wrote. While `waiting`, such as
+ * while another write to the thread's comments runs, the form keeps its
+ * text and does not save.
  */
 export function CommentForm({
   place,
   initial,
   saveLabel,
+  waiting,
   onSave,
   onCancel,
 }: {
   readonly place: string;
   readonly initial?: string;
   readonly saveLabel: string;
+  readonly waiting?: boolean;
   readonly onSave: (body: string) => Promise<void>;
   readonly onCancel: () => void;
 }): JSX.Element {
@@ -87,7 +92,7 @@ export function CommentForm({
   }, []);
   const empty = body.trim() === "";
   const save = (): void => {
-    if (empty || saving) return;
+    if (empty || saving || waiting === true) return;
     setSaving(true);
     setFailure(undefined);
     onSave(body.trim()).then(
@@ -147,7 +152,7 @@ export function CommentForm({
         <button
           type="button"
           className="btn btn--accent btn--sm"
-          aria-disabled={empty || saving || undefined}
+          aria-disabled={empty || saving || waiting === true || undefined}
           onMouseDown={keepFocus}
           onClick={save}
         >
@@ -192,7 +197,7 @@ export function CommentCard({
   const [editing, setEditing] = useState(false);
   useEffect(() => {
     if (!takeFocus) return;
-    cardRef.current?.focus();
+    if (cardRef.current !== null) focusCard(cardRef.current);
     onFocusTaken();
   }, [takeFocus, onFocusTaken]);
 

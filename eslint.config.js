@@ -182,15 +182,16 @@ const acpFence = {
 };
 
 /**
- * The desktop app's syntax highlighter is one large module, loaded lazily
- * through its one importer. A static import anywhere else would put it in that
- * file's chunk, maybe the first screen's, and a namespace `import()` would
- * keep the library's bundled colour themes, which the app does not use. So the
- * fence refuses every import of the package outside its facade, and every
- * `import()` of it, the facade's own included.
+ * The syntax highlighter of both apps is one large module, loaded lazily
+ * through the store beside it (`@hercule/client-core/syntax`). A static
+ * import anywhere else would put it in that file's chunk, maybe the first
+ * screen's, and a namespace `import()` would keep the library's bundled
+ * colour themes, which neither app uses. So the fence refuses every import of
+ * the package outside its facade, and every `import()` of it, the facade's
+ * own included.
  */
-const syntaxHighlighter = "apps/desktop/src/renderer/screens/syntax/highlighter.ts";
-const highlightsFenceMessage = `@pierre/highlights is imported only in ${syntaxHighlighter}, by name and statically. Colour a code block with useSyntaxRuns from screens/syntax/use-syntax-runs.ts.`;
+const syntaxHighlighter = "packages/client-core/src/syntax/highlighter.ts";
+const highlightsFenceMessage = `@pierre/highlights is imported only in ${syntaxHighlighter}, by name and statically. Colour a code block with readSyntaxRuns from @hercule/client-core/syntax, through the app's useSyntaxRuns.`;
 const highlightsFence = {
   pattern: {
     group: ["@pierre/highlights", "@pierre/highlights/*"],
@@ -211,17 +212,18 @@ const highlightsNamespaceImport = {
 };
 
 /**
- * The desktop app's diff library is imported only in its adapter, which
- * builds the options of every diff in one function. The library keeps one
- * highlighter for the whole page, and the first options that ask for one
- * pick its engine; the adapter always picks the highlights engine, the one
- * the code blocks use, where any other file could pick the library's
- * default, a Shiki the app does not ship. The adapter imports the library
- * statically and is itself loaded lazily, so the fence refuses every
- * `import()` of it, the adapter's own included.
+ * Each app's diff library is imported only in its adapter, which builds the
+ * options of every diff in one function. The library keeps one highlighter
+ * for the whole page, and the first options that ask for one pick its
+ * engine; the adapter always picks the highlights engine, the one the code
+ * blocks use, where any other file could pick the library's default, a
+ * Shiki the app does not ship. The adapter imports the library statically
+ * and is itself loaded lazily, so the fence refuses every `import()` of it,
+ * the adapter's own included.
  */
 const diffView = "apps/desktop/src/renderer/screens/changes/diff-view.tsx";
-const diffsFenceMessage = `@pierre/diffs is imported only in ${diffView}, statically. Draw a diff with its DiffView.`;
+const webDiffView = "apps/web/src/screens/changes/diff-view.tsx";
+const diffsFenceMessage = `@pierre/diffs is imported only in ${diffView} and ${webDiffView}, statically. Draw a diff with the app's DiffView.`;
 const diffsFence = {
   pattern: { group: ["@pierre/diffs", "@pierre/diffs/*"], message: diffsFenceMessage },
   calls: buildImportCalls("/^@pierre\\x2Fdiffs(\\x2F|$)/", diffsFenceMessage),
@@ -232,7 +234,7 @@ const diffsFence = {
  * 0060).
  */
 const diffsWorkerFenceMessage =
-  "The desktop app starts no worker: diffs are tokenized on the main thread (ADR 0060), so @pierre/diffs/worker is never imported.";
+  "Neither app starts a worker: diffs are tokenized on the main thread (ADR 0060), so @pierre/diffs/worker is never imported.";
 const diffsWorkerFence = {
   pattern: {
     group: ["@pierre/diffs/worker", "@pierre/diffs/worker/*"],
@@ -276,6 +278,8 @@ const buildFacadeRules = (facadeFence) => {
     ],
   };
 };
+
+const highlighterFacadeRules = buildFacadeRules(highlightsFence);
 
 /** The workflow editor is one module: the rest of the app reaches it through its index only. */
 const workflowEditorFenceMessage =
@@ -533,21 +537,6 @@ export default tseslint.config(
     },
   },
   {
-    // The syntax highlighter's facade, and its test, which checks the facade
-    // against the library's list of scopes. Their `import()` and a namespace
-    // import stay refused.
-    files: [syntaxHighlighter, syntaxHighlighter.replace(/\.ts$/, ".test.ts")],
-    rules: {
-      "no-restricted-imports": browserImports({
-        allowed: highlightsFence,
-        more: [specimensPattern, iconListPattern],
-      }),
-      "no-restricted-syntax": browserSyntax({
-        more: [...desktopRendererSyntax, ...markupSyntax, highlightsNamespaceImport],
-      }),
-    },
-  },
-  {
     // The diff library's adapter. Its `import()` of the library stays
     // refused, and so does the library's worker.
     files: [diffView],
@@ -559,6 +548,15 @@ export default tseslint.config(
       "no-restricted-syntax": browserSyntax({
         more: [...desktopRendererSyntax, ...markupSyntax],
       }),
+    },
+  },
+  {
+    // The web app's diff library adapter. Its `import()` of the library stays
+    // refused, and so does the library's worker.
+    files: [webDiffView],
+    rules: {
+      "no-restricted-imports": browserImports({ allowed: diffsFence }),
+      "no-restricted-syntax": browserSyntax(),
     },
   },
   {
@@ -630,6 +628,21 @@ export default tseslint.config(
     // a rule's options here replace the ones there.
     files: [graphLayout],
     rules: buildFacadeRules(dagreFence),
+  },
+  {
+    // The syntax highlighter's facade, and its test, which checks the facade
+    // against the library's list of scopes. It keeps every ban of the base
+    // block, because a rule's options here replace the ones there, and its
+    // `import()` of the library and a namespace import stay refused.
+    files: [syntaxHighlighter, syntaxHighlighter.replace(/\.ts$/, ".test.ts")],
+    rules: {
+      ...highlighterFacadeRules,
+      "no-restricted-syntax": [
+        ...highlighterFacadeRules["no-restricted-syntax"],
+        ...highlightsFence.calls,
+        highlightsNamespaceImport,
+      ],
+    },
   },
   {
     // The one file that imports the copy of T3 Code's ACP client.

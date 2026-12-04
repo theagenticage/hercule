@@ -1,8 +1,13 @@
 import type { JSX } from "react";
-import { SUBAGENTS_TAB, describeSubagentTally, toggleSidePaneTab } from "@hercule/client-core";
+import {
+  SUBAGENTS_TAB,
+  describeSubagentTally,
+  resolveWorkKey,
+  toggleSidePaneTab,
+} from "@hercule/client-core";
 import type { Session, Subagent } from "@hercule/contract";
 import { DecisionMark, DoneMark, WorkingMark, cn } from "@hercule/ui";
-import { useSidePaneLayout } from "./use-side-pane";
+import { useSidePaneLayout } from "../side-pane/use-side-pane";
 
 /**
  * The pill above the composer, or above a subagent's status card, that reads
@@ -19,7 +24,7 @@ export function TallyPill({
   /** Every subagent of the session, oldest first. */
   readonly subagents: readonly Subagent[];
 }): JSX.Element | null {
-  const { layout, changeLayout } = useSidePaneLayout();
+  const { layout, changeLayout } = useSidePaneLayout(resolveWorkKey(session));
   if (subagents.length === 0) return null;
   const tally = describeSubagentTally(subagents, session.openRequests);
   const shown = layout.open && layout.shown?.kind === "subagents";

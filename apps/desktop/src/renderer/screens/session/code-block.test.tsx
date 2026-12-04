@@ -130,7 +130,7 @@ describe("the syntax colours", () => {
     // A fresh copy of the block's modules, so the highlighter has not loaded yet.
     vi.resetModules();
     const { CodeBlock: FreshCodeBlock } = await import("./code-block");
-    const { preloadHighlighter } = await import("../syntax/use-syntax-runs");
+    const { preloadHighlighter } = await import("@hercule/client-core/syntax");
     const clipboard = stubCopyCommand(true);
     const text = 'const greeting = "hi";\n// Says hello.\nconsole.log(greeting);\n';
     const { container } = render(<FreshCodeBlock text={text} language="ts" />);

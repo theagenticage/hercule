@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Assistant } from "@hercule/contract";
-import { assistantsQuery } from "../../app/queries";
+import { assistantsQuery } from "../../app/screen-queries";
 import {
   buildErrorBody,
   expectInDocumentOrder,

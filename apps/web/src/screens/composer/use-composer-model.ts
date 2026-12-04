@@ -1,5 +1,10 @@
 import { useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   addFilesToShelf,
@@ -32,16 +37,46 @@ import {
   type ThreadPicks,
   type UploadQueue,
 } from "@hercule/client-core";
-import type { SessionInputPayload, SessionSpawnInput } from "@hercule/contract";
+import type {
+  ReviewComment,
+  ReviewCommentContextReference,
+  SessionInputPayload,
+  SessionSpawnInput,
+} from "@hercule/contract";
 import {
   readLastOpenProfileId,
   readRecentModels,
   rememberOpenProfile,
   writeRecentModels,
 } from "../../app/recent-models";
-import { mcpServersQuery } from "../../app/queries";
+import { mcpServersQuery } from "../../app/screen-queries";
 import { useComposerDraft } from "../../app/thread-drafts";
 import { useStopAgent } from "../use-stop-agent";
+
+/**
+ * Marks the comments `context` carried with the input `inputId` of the
+ * thread `sessionId` as sent in the thread's list, and reads the list again.
+ * Resolves once the read has answered. A read already on its way is
+ * cancelled first, so it cannot answer with them still included.
+ */
+const settleSentComments = async (
+  queryClient: QueryClient,
+  sessionId: string,
+  context: readonly ReviewCommentContextReference[],
+  inputId: string,
+): Promise<void> => {
+  const queryKey = queryKeys.reviewComments(sessionId);
+  const sentIds = new Set(context.map((reference) => reference.commentId));
+  await queryClient.cancelQueries({ queryKey });
+  queryClient.setQueryData<readonly ReviewComment[]>(queryKey, (comments) =>
+    comments?.map((comment) =>
+      sentIds.has(comment.id) && comment.state !== "sent"
+        ? { ...comment, state: "sent", sentInputId: inputId, sentBy: "user" }
+        : comment,
+    ),
+  );
+  await queryClient.invalidateQueries({ queryKey });
+};
 
 export interface ComposerModel {
   readonly kind: ThreadKind;
@@ -87,7 +122,11 @@ export interface ComposerModel {
   readonly recordThreadChoice: (choice: ThreadChoice) => void;
   /** Remembers on this device that the user opened the profile `profileId` in the model menu. */
   readonly rememberOpenProfile: (profileId: string) => void;
-  readonly submit: () => void;
+  /**
+   * Sends the message, or starts the draft. An active thread's message
+   * carries `context`, the Review Comments included in it, when given.
+   */
+  readonly submit: (context?: readonly ReviewCommentContextReference[]) => void;
   readonly stop: () => void;
 }
 
@@ -182,7 +221,12 @@ export function useComposerModel(
     },
     onSettled: releaseSend,
   });
+  // The send is keyed by the thread, so a composer mounted again while its send is still on
+  // its way, after the user left the thread and came back, finds it running and waits.
+  const sendKey = ["thread-input", session?.id ?? null] as const;
+  const inputRunning = useIsMutating({ mutationKey: sendKey }) > 0;
   const input = useMutation({
+    mutationKey: sendKey,
     mutationFn: (sent: {
       readonly id: string;
       readonly payload: SessionInputPayload;
@@ -191,8 +235,14 @@ export function useComposerModel(
       readonly picks: ThreadPicks;
       readonly recent: RecentModel | null;
     }) => client.session.input({ params: { id: sent.id }, payload: sent.payload }),
-    onSuccess: async (_answer, sent) => {
+    onSuccess: async (answer, sent) => {
       rememberRecentModel(sent.recent);
+      // The comments it carried are sent now: they leave the chips at once, and the send ends,
+      // so Send opens again, only once the thread's comments are read again. A read already on
+      // its way, which may hold them as included, is cancelled first, so no chip comes back
+      // that a second message could carry again.
+      if (sent.payload.context !== undefined)
+        await settleSentComments(queryClient, sent.id, sent.payload.context, answer.inputId);
       // Clear the picks only after the updated session is in the cache, so the
       // composer never falls back to the old configuration in between.
       await queryClient.invalidateQueries({ queryKey: queryKeys.session(sent.id) });
@@ -246,7 +296,7 @@ export function useComposerModel(
     sendTip: session === null ? "Start thread ⏎" : "Send ⏎",
     readOnly,
     busy,
-    sending: spawn.isPending || input.isPending,
+    sending: spawn.isPending || inputRunning,
     sendError: spawn.error ?? input.error,
     stopError: stopAgent.error,
     setMessage: (text) => {
@@ -282,10 +332,15 @@ export function useComposerModel(
       setLastOpenProfileId(profileId);
       rememberOpenProfile(profileId);
     },
-    submit: () => {
+    submit: (context) => {
       // A second Enter or click before the first send settles is ignored, so
       // one message is never sent twice.
-      if (sendingRef.current || spawn.isPending || input.isPending) return;
+      if (
+        sendingRef.current ||
+        spawn.isPending ||
+        queryClient.isMutating({ mutationKey: sendKey }) > 0
+      )
+        return;
       // A draft's picked servers are checked against the servers the cache holds, which
       // are read only once the user opened its list of servers.
       const servers = queryClient.getQueryData(mcpServersQuery(client).queryKey);
@@ -306,7 +361,7 @@ export function useComposerModel(
         case "input":
           return input.mutate({
             id: sent.sessionId,
-            payload: sent.payload,
+            payload: context === undefined ? sent.payload : { ...sent.payload, context },
             shelf,
             picks,
             recent,

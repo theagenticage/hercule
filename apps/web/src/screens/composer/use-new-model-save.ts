@@ -7,7 +7,7 @@ import {
   type NewModelEdit,
   type NewModelRow,
 } from "@hercule/client-core";
-import { modelProfilesQuery } from "../../app/queries";
+import { modelProfilesQuery } from "../../app/screen-queries";
 import type { NewModelRefusal, NewModelSaving } from "./model-list";
 
 const isSameRow = (a: NewModelSaving, b: NewModelSaving): boolean =>

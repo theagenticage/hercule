@@ -4,13 +4,13 @@ import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Group, LaneLabel } from "@hercule/ui";
 import { resolveDisplayTimezone } from "@hercule/client-core";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
+import { settingsQuery } from "../../../app/queries";
 import {
   controllerQuery,
   harnessesQuery,
   localRunnerQuery,
   runnersQuery,
-  settingsQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { AddMachine } from "./-add-machine";
 import { NoRunners } from "./-no-runners";
 import { RunnerRow } from "./-row";

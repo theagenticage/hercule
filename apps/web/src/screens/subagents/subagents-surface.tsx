@@ -24,7 +24,7 @@ import {
 } from "@hercule/client-core";
 import type { SessionRequest, Subagent } from "@hercule/contract";
 import { LaneLabel, cn } from "@hercule/ui";
-import { sessionQuery, subagentsQuery } from "../../app/queries";
+import { sessionQuery, subagentsQuery } from "../../app/screen-queries";
 import { SESSION_STOP_TITLE, StopButton } from "../stop-button";
 import { useDurationClock } from "../use-duration-clock";
 import { useStopAgent } from "../use-stop-agent";

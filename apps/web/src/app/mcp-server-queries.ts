@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { HerculeClient } from "@hercule/client-core";
 import { buildMcpListQuery, type McpServerQueries } from "@hercule/client-core/mcp-servers";
-import { mcpServerQuery, mcpServersQuery } from "./queries";
+import { mcpServerQuery, mcpServersQuery } from "./screen-queries";
 
 /**
  * Returns how this app's query cache holds the MCP servers: the one definition

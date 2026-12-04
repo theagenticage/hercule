@@ -30,7 +30,7 @@ import {
   runnersQuery,
   sessionsQuery,
   workspacesQuery,
-} from "../app/queries";
+} from "../app/screen-queries";
 import { AssistantRow } from "../screens/assistant/assistant-row";
 import { ProjectDot } from "../screens/project-dot";
 import { NewProject } from "../screens/new-project";

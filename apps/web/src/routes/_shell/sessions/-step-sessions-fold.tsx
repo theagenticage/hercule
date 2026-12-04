@@ -8,7 +8,8 @@ import {
   summarizeStepSessions,
 } from "@hercule/client-core";
 import { DisclosureButton, Group, useTabFlag } from "@hercule/ui";
-import { runnersQuery, sessionsQuery, settingsQuery } from "../../../app/queries";
+import { settingsQuery } from "../../../app/queries";
+import { runnersQuery, sessionsQuery } from "../../../app/screen-queries";
 import { ThreadRowView } from "../../../screens/thread-row";
 
 /**

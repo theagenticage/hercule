@@ -11,6 +11,7 @@ import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import {
   AuthError,
   PluginError,
+  SourceRateLimited,
   type EntityLookupContext,
   type IngestConnection,
 } from "@hercule/plugin-host";
@@ -479,7 +480,7 @@ describe("the rate limit of a lookup", () => {
     );
 
     expect(stub.requests).toHaveLength(0);
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(PluginError);
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(SourceRateLimited);
     expect(Result.isFailure(result) && result.failure.message).toContain("Try again in");
   });
 

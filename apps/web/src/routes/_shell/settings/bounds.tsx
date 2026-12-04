@@ -4,7 +4,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { buildSpawnBoundRows } from "@hercule/client-core";
 import { EmptyState } from "@hercule/ui";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
-import { startTriggersQuery, workflowsQuery } from "../../../app/queries";
+import { startTriggersQuery, workflowsQuery } from "../../../app/screen-queries";
 import { BoundTable } from "./-bound-table";
 import { DefaultBound } from "./-default-bound";
 

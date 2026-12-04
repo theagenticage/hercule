@@ -212,12 +212,21 @@ const drawInline = (inline: MarkdownInline, idPrefix: string): string | JSX.Elem
   }
 };
 
-/** Draws blocks one after another, with no wrapper element. */
-const drawBlocks = (blocks: ReadonlyArray<MarkdownBlock>, idPrefix: string): ReactNode =>
-  blocks.map((block, index) => <Fragment key={index}>{drawBlock(block, idPrefix)}</Fragment>);
+/**
+ * Draws blocks one after another, with no wrapper element. `colorsCode` says
+ * whether their code blocks are coloured (see `unfinished` on `Markdown`).
+ */
+const drawBlocks = (
+  blocks: ReadonlyArray<MarkdownBlock>,
+  idPrefix: string,
+  colorsCode: boolean,
+): ReactNode =>
+  blocks.map((block, index) => (
+    <Fragment key={index}>{drawBlock(block, idPrefix, colorsCode)}</Fragment>
+  ));
 
 /** Draws one block. Its return type has no `undefined`, so a missing case fails to compile. */
-const drawBlock = (block: MarkdownBlock, idPrefix: string): JSX.Element => {
+const drawBlock = (block: MarkdownBlock, idPrefix: string, colorsCode: boolean): JSX.Element => {
   switch (block.type) {
     case "paragraph":
       return <p className={PARAGRAPH}>{drawInlines(block.children, idPrefix)}</p>;
@@ -236,7 +245,7 @@ const drawBlock = (block: MarkdownBlock, idPrefix: string): JSX.Element => {
                 // A tight list shows an item's paragraphs as bare text.
                 child.type === "paragraph" && !block.loose
                   ? drawInlines(child.children, idPrefix)
-                  : drawBlock(child, idPrefix)
+                  : drawBlock(child, idPrefix, colorsCode)
               }
             </Fragment>
           ))}
@@ -251,9 +260,20 @@ const drawBlock = (block: MarkdownBlock, idPrefix: string): JSX.Element => {
       );
     }
     case "blockquote":
-      return <blockquote className={QUOTE}>{drawBlocks(block.children, idPrefix)}</blockquote>;
+      return (
+        <blockquote className={QUOTE}>
+          {drawBlocks(block.children, idPrefix, colorsCode)}
+        </blockquote>
+      );
     case "code":
-      return <CodeBlock text={block.text} language={block.language} className={STACKED} />;
+      return (
+        <CodeBlock
+          text={block.text}
+          language={block.language}
+          colors={colorsCode}
+          className={STACKED}
+        />
+      );
     case "table":
       return (
         <div className={TABLE_SCROLLER}>
@@ -278,7 +298,7 @@ const drawBlock = (block: MarkdownBlock, idPrefix: string): JSX.Element => {
       return (
         <details className={DETAILS}>
           <summary className={SUMMARY}>{drawInlines(block.summary, idPrefix)}</summary>
-          <div className={DETAILS_BODY}>{drawBlocks(block.children, idPrefix)}</div>
+          <div className={DETAILS_BODY}>{drawBlocks(block.children, idPrefix, colorsCode)}</div>
         </details>
       );
   }
@@ -352,10 +372,12 @@ function MarkdownTree({
   text,
   breaks,
   embeddedHtml,
+  unfinished,
 }: {
   text: string;
   breaks: boolean;
   embeddedHtml: boolean;
+  unfinished: boolean;
 }): JSX.Element {
   // React's ids contain characters such as ":" that are awkward in a URL
   // fragment. The prefix keeps the footnote ids of two messages on one screen apart.
@@ -364,7 +386,15 @@ function MarkdownTree({
   const footnoteLabelId = `${idPrefix}footnote-label`;
   return (
     <>
-      {drawBlocks(blocks, idPrefix)}
+      {
+        // Text only grows at its end, and a fence not yet closed runs to the
+        // end of the text, so every block before the last one is finished.
+        blocks.map((block, index) => (
+          <Fragment key={index}>
+            {drawBlock(block, idPrefix, !unfinished || index < blocks.length - 1)}
+          </Fragment>
+        ))
+      }
       {footnotes.length > 0 && (
         <section aria-labelledby={footnoteLabelId}>
           <h2 id={footnoteLabelId} className="sr-only">
@@ -373,7 +403,7 @@ function MarkdownTree({
           <ol className={NUMBERED_LIST}>
             {footnotes.map(({ number, children }) => (
               <li key={number} id={`${idPrefix}fn-${number}`} className={LIST_ITEM}>
-                {drawBlocks(children, idPrefix)}
+                {drawBlocks(children, idPrefix, !unfinished)}
               </li>
             ))}
           </ol>
@@ -395,6 +425,7 @@ export const Markdown = memo(function Markdown({
   text,
   breaks = false,
   embeddedHtml = true,
+  unfinished = false,
 }: {
   readonly text: string;
   /**
@@ -409,13 +440,26 @@ export const Markdown = memo(function Markdown({
    * `false` for text the user typed, which shows every tag as written.
    */
   readonly embeddedHtml?: boolean;
+  /**
+   * Says the text is still being written, such as a running turn's message,
+   * so its last block may still grow. That block's code stays plain, so a
+   * code block is never coloured before it is finished; so does a footnote's,
+   * which can be written last whatever its place. Every other block is
+   * finished and coloured.
+   */
+  readonly unfinished?: boolean;
 }): JSX.Element {
   // The blocks are returned without a wrapper, so the caller's element is
   // their direct parent. The thread's live tail must sit beside them as a
   // sibling; a wrapper here would separate it from the prose it continues.
   return (
     <PlainTextOnError text={text}>
-      <MarkdownTree text={text} breaks={breaks} embeddedHtml={embeddedHtml} />
+      <MarkdownTree
+        text={text}
+        breaks={breaks}
+        embeddedHtml={embeddedHtml}
+        unfinished={unfinished}
+      />
     </PlainTextOnError>
   );
 });

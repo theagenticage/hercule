@@ -8,14 +8,14 @@ import {
   type SignInEntry,
 } from "@hercule/client-core/mcp-servers";
 import { useLiveInvalidation } from "../../../../app/live-invalidation";
+import { settingsQuery } from "../../../../app/queries";
 import {
   connectionsQuery,
   mcpServerQuery,
   mcpServersQuery,
   pluginsQuery,
   projectsQuery,
-  settingsQuery,
-} from "../../../../app/queries";
+} from "../../../../app/screen-queries";
 import { LazyTokenDialog } from "../../../../screens/mcp-url-server/lazy-dialogs";
 import { Projects } from "./-projects";
 import { Remove } from "./-remove";

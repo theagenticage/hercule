@@ -23,7 +23,7 @@ import {
   assistantQuery,
   conversationMessagesQuery,
   currentConversationSessionQuery,
-} from "../../app/queries";
+} from "../../app/screen-queries";
 import { ContentColumn } from "../content-column";
 import { findScrollingElement, useStickToBottom } from "../use-stick-to-bottom";
 import { ActivityRow } from "./activity-row";

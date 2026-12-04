@@ -21,7 +21,6 @@ import {
   toggleSidePane,
   toggleSidePaneMaximized,
   toggleSidePaneTab,
-  toggleSidePaneWithoutChooser,
   type SidePaneLayout,
   type SidePaneTab,
   type SidePaneWorkspace,
@@ -134,14 +133,6 @@ describe("side pane layout changes", () => {
     expect(toggleSidePane({ ...OPEN_ON_SUBAGENTS, open: false })).toEqual(OPEN_ON_SUBAGENTS);
   });
 
-  it("opens a pane with no tab on Subagents where there is no chooser", () => {
-    expect(toggleSidePaneWithoutChooser(CLOSED_SIDE_PANE)).toEqual(OPEN_ON_SUBAGENTS);
-    expect(toggleSidePaneWithoutChooser(OPEN_ON_SUBAGENTS)).toEqual({
-      ...OPEN_ON_SUBAGENTS,
-      open: false,
-    });
-  });
-
   it("hides the pane when the tab is already shown, and shows it otherwise", () => {
     expect(toggleSidePaneTab(OPEN_ON_SUBAGENTS, SUBAGENTS_TAB)).toEqual({
       ...OPEN_ON_SUBAGENTS,
@@ -193,6 +184,12 @@ describe("parseSidePaneLayout", () => {
     '{"open":true,"tabs":[{"kind":"changes","workspaceId":"ws_1"}]}',
   ])("reads %s as a closed pane", (raw) => {
     expect(parseSidePaneLayout(raw)).toEqual(CLOSED_SIDE_PANE);
+  });
+
+  it('reads back an open pane with no tab, which shows "Open a surface"', () => {
+    const chooser = toggleSidePaneMaximized(toggleSidePane(CLOSED_SIDE_PANE));
+    expect(parseSidePaneLayout(JSON.stringify(chooser))).toEqual(chooser);
+    expect(parseSidePaneLayout('{"open":false,"tabs":[]}')).toEqual(CLOSED_SIDE_PANE);
   });
 
   it("shows the last known tab when the shown one is unknown, and drops unknown tabs", () => {

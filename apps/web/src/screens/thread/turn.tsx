@@ -3,7 +3,8 @@
  *
  * - a centred time separator, when the screen passes one;
  * - each message sent into the turn, with its images, as its own
- *   right-aligned bubble in transcript order. `hidesOpeningMessage` leaves
+ *   right-aligned bubble in transcript order, with the Review Comments it
+ *   carried folded under it, whichever message it is. `hidesOpeningMessage` leaves
  *   out the message that opened the turn, and only that one. A message
  *   steered into the running turn is marked "steered", and a message another
  *   session's agent sent names its sender under the bubble;
@@ -15,8 +16,10 @@
  * - the divider that shows how long the agent worked, or how the turn ended,
  *   when `showsTurnDivider` returns true.
  *
- * The messages and the agent's prose are rendered as markdown. Spec 14 §The
- * thread surface owns the turn's layout.
+ * The messages and the agent's prose are rendered as markdown. While a
+ * running turn's last message is still being written, the code of the
+ * prose's last block stays plain, so a code block is never coloured before
+ * it is finished. Spec 14 §The thread surface owns the turn's layout.
  */
 import type { JSX, ReactNode, RefObject } from "react";
 import { showsTurnDivider, type ThreadTurn, type ThreadUserMessage } from "@hercule/client-core";
@@ -66,7 +69,7 @@ export function Turn({
         // the flex gap above it does not count. The divider under the turn
         // then sits at the same height while the turn runs and after it ends.
         <div className="w-full text-row text-ink has-[>span:only-child:empty]:hidden">
-          <Markdown text={turn.assistantText} />
+          <Markdown text={turn.assistantText} unfinished={live && turn.hasOpenMessage} />
           {/* The tail is plain text while the agent writes, so its whitespace
               is kept as sent; the finished prose is rendered as markdown. */}
           {tailRef === undefined ? null : <span ref={tailRef} className="whitespace-pre-wrap" />}
@@ -86,13 +89,19 @@ export function Turn({
  * its bubble: "steered" for a message steered into the running turn, and
  * "Sent by" and its sender for a message another session's agent sent, both
  * on the line when both hold. A message with neither text nor images draws
- * nothing.
+ * nothing. A message of review comments alone draws only their fold.
  */
 function UserMessage({ message }: { readonly message: ThreadUserMessage }): JSX.Element | null {
   const { images, observe } = useAttachmentImages(message.attachments);
-  if (message.text === "" && images.length === 0 && message.context === undefined) return null;
+  if (
+    message.text === "" &&
+    images.length === 0 &&
+    message.context === undefined &&
+    message.review === undefined
+  )
+    return null;
   const bubble = (
-    <WithMessageContext context={message.context}>
+    <WithMessageContext context={message.context} review={message.review}>
       {message.text === "" && images.length === 0 ? null : (
         <MessageBubble
           text={message.text}

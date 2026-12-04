@@ -4,7 +4,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { EmptyState, Group, LaneLabel } from "@hercule/ui";
 import { listConnectionTypes, summarizeConnectionType } from "@hercule/client-core";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
-import { connectionsQuery, pluginsQuery } from "../../../app/queries";
+import { connectionsQuery, pluginsQuery } from "../../../app/screen-queries";
 import { ConnectRows } from "../../../screens/connect-rows";
 import { ConnectionRow } from "./-row";
 import { ConnectionSetup } from "./-setup";

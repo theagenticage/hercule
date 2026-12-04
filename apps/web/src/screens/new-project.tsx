@@ -9,7 +9,7 @@ import {
   type HerculeClient,
   type NewProjectForm,
 } from "@hercule/client-core";
-import { connectionsQuery } from "../app/queries";
+import { connectionsQuery } from "../app/screen-queries";
 import { NewProjectDialog, type SourceSubmission } from "./new-project-dialog";
 
 /**

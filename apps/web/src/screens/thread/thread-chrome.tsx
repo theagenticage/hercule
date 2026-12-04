@@ -1,4 +1,4 @@
-import { Fragment, type JSX, type ReactNode, type Ref } from "react";
+import { Fragment, useContext, type JSX, type ReactNode, type Ref } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -9,19 +9,21 @@ import {
   isSubagentWaiting,
   listSubagentAncestors,
   nameSubagent,
-  toggleSidePaneWithoutChooser,
+  resolveWorkKey,
+  toggleSidePane,
   type HerculeClient,
   type ThreadTab,
 } from "@hercule/client-core";
 import type { Session, Subagent } from "@hercule/contract";
 import { DoneMark, WorkingMark, cn, useElementWidth } from "@hercule/ui";
-import { projectsQuery, sessionsQuery, workspacesQuery } from "../../app/queries";
+import { projectsQuery, sessionsQuery, workspacesQuery } from "../../app/screen-queries";
 import { CopyLinkButton } from "../copy-link-button";
 import { HeaderRow } from "../header-row";
 import { SubagentMarkGlyph } from "../subagents/subagent-mark-glyph";
-import { useSidePaneLayout } from "../subagents/use-side-pane";
+import { useSidePaneLayout } from "../side-pane/use-side-pane";
 import { AssistantCrumb } from "./assistant-crumb";
 import { StepSessionCrumb } from "./step-session-crumb";
+import { ThreadCardToggleContext } from "./thread-card-state";
 
 /**
  * The header row's width, in pixels, below which "+ New thread here" shrinks
@@ -42,7 +44,7 @@ const COMPACT_ROW_WIDTH = 640;
  *   subagent's ancestors, and the title is the subagent's mark and name with
  *   an uppercase SUBAGENT label.
  *
- * Both end with the side pane's toggle.
+ * Both end with the dock pill (`DockPill`).
  */
 export function AgentChrome({
   client,
@@ -117,7 +119,7 @@ function SessionAgentChrome({
           <ChromeAction title="More (not built)" icon disabled>
             …
           </ChromeAction>
-          <PaneToggle />
+          <DockPill workKey={resolveWorkKey(session)} />
         </>
       }
     />
@@ -187,7 +189,7 @@ function SubagentChrome({
           </span>
         </span>
       }
-      actions={<PaneToggle />}
+      actions={<DockPill workKey={resolveWorkKey(session)} />}
     />
   );
 }
@@ -314,45 +316,96 @@ function Tab({ tab }: { readonly tab: ThreadTab }): JSX.Element {
   );
 }
 
+/** The look of one toggle of the dock pill: a glyph, lit while pressed. */
+const DOCK_TOGGLE = cn(
+  "box-content flex h-[1lh] cursor-pointer items-center px-[9px] py-[3px] text-muted hover:bg-line-soft hover:text-ink aria-pressed:text-ink",
+  // The pill clips its toggles to its round ends, so the outer end of each toggle takes the
+  // pill's rounding: the focus ring then follows the end instead of being cut off at it.
+  "first:rounded-l-[inherit] last:rounded-r-[inherit]",
+  "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-live",
+  "disabled:cursor-not-allowed disabled:bg-transparent disabled:text-faint",
+);
+
 /**
- * Renders the header's toggle for the side pane, in the shape of the
- * header's other actions. Opening a pane that holds no surface opens it on
- * Subagents.
+ * Renders the dock pill, in the shape of the header's other actions: two
+ * toggles in one pill (spec 14 §Change views on the thread surface).
+ *
+ * - **Thread Card** shows or hides the card where it sits inline, and opens
+ *   and closes it where it floats, as the browser's popover it invokes. The
+ *   thread's layout says what it draws and does (`ThreadCardHost`); a page
+ *   that draws no card, such as a subagent's, has no such toggle, and a card
+ *   with no row leaves it disabled.
+ * - **Side pane** shows or hides the side pane of the work `workKey`, pressed
+ *   while it is open. A pane that holds no tab opens on "Open a surface".
  */
-function PaneToggle(): JSX.Element {
-  const { layout, changeLayout } = useSidePaneLayout();
-  const label = layout.open ? "Hide the side pane" : "Show the side pane";
+function DockPill({ workKey }: { readonly workKey: string }): JSX.Element {
+  const card = useContext(ThreadCardToggleContext);
+  const { layout, changeLayout } = useSidePaneLayout(workKey);
+  const paneLabel = layout.open ? "Hide the side pane" : "Show the side pane";
+  const cardLabel =
+    card === undefined
+      ? ""
+      : card.disabled
+        ? "Nothing to show on the thread card"
+        : card.pressed
+          ? "Hide the thread card"
+          : "Show the thread card";
   return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      aria-pressed={layout.open}
-      onClick={() => {
-        changeLayout(toggleSidePaneWithoutChooser);
-      }}
-      className={cn(
-        ACTION,
-        "box-content flex h-[1lh] cursor-pointer items-center px-[9px] hover:bg-line-soft hover:text-ink",
-        "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live",
-        layout.open && "text-ink",
+    <span className={cn(ACTION, "flex items-center overflow-hidden py-0")}>
+      {card === undefined ? null : (
+        <button
+          type="button"
+          data-thread-card-toggle
+          aria-label="Thread card"
+          title={cardLabel}
+          aria-pressed={card.pressed}
+          disabled={card.disabled}
+          popoverTarget={card.popoverTarget}
+          onClick={card.onPress}
+          className={cn(DOCK_TOGGLE, "border-r border-line-soft")}
+        >
+          <svg
+            viewBox="0 0 12 12"
+            className="size-3"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.15}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x={1.5} y={2} width={9} height={8} rx={1.5} />
+            <path d="M4 4.8h4M4 7.2h2.5" />
+          </svg>
+        </button>
       )}
-    >
-      <svg
-        viewBox="0 0 12 12"
-        className="size-3"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={1.15}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
+      <button
+        type="button"
+        data-side-pane-toggle
+        aria-label={paneLabel}
+        title={paneLabel}
+        aria-pressed={layout.open}
+        onClick={() => {
+          changeLayout(toggleSidePane);
+        }}
+        className={DOCK_TOGGLE}
       >
-        <rect x={1.5} y={2} width={9} height={8} rx={1.5} />
-        <path d="M7.5 2v8" />
-        {layout.open ? <path d="M8.6 4.2h.9M8.6 6h.9" /> : null}
-      </svg>
-    </button>
+        <svg
+          viewBox="0 0 12 12"
+          className="size-3"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.15}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x={1.5} y={2} width={9} height={8} rx={1.5} />
+          <path d="M7.5 2v8" />
+          {layout.open ? <path d="M8.6 4.2h.9M8.6 6h.9" /> : null}
+        </svg>
+      </button>
+    </span>
   );
 }
 

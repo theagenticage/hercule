@@ -2719,6 +2719,111 @@ describe("hercule provider-account list", () => {
   });
 });
 
+describe("hercule entity changes and entity review-threads", () => {
+  it("prints the page's commits and totals, each file with its patch indented, and the next cursor", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          base: "a".repeat(40),
+          head: "b".repeat(40),
+          additions: 3,
+          deletions: 1,
+          files: [
+            {
+              path: "src/cart.ts",
+              previousPath: "src/basket.ts",
+              change: "renamed",
+              additions: 1,
+              deletions: 1,
+              binary: false,
+              patch: "diff --git a/src/basket.ts b/src/cart.ts\n@@ -1 +1 @@\n-a\n+b",
+            },
+            {
+              path: "logo.png",
+              previousPath: null,
+              change: "added",
+              additions: 0,
+              deletions: 0,
+              binary: true,
+              patch: null,
+              patchOmitted: "binary",
+            },
+          ],
+          nextCursor: "2",
+          truncated: false,
+        },
+      },
+      lookUpCommand("entity", "changes"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      `base ${"a".repeat(40)}, head ${"b".repeat(40)}`,
+      "2 files on this page, +3 -1 over the whole change",
+      "",
+      "renamed: src/basket.ts -> src/cart.ts, +1 -1",
+      "  diff --git a/src/basket.ts b/src/cart.ts",
+      "  @@ -1 +1 @@",
+      "  -a",
+      "  +b",
+      "",
+      "added: logo.png",
+      expect.stringMatching(/^ {2}\S/),
+      "",
+      "more files: read the next page with --cursor 2",
+    ]);
+  });
+
+  it("prints each thread's place, the end of its hunk and its comments, indented, open ones first", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          threads: [
+            {
+              id: "t1",
+              path: "src/cart.ts",
+              side: "new",
+              startLine: 38,
+              line: null,
+              originalLine: 40,
+              resolved: false,
+              outdated: true,
+              diffHunk: "@@ -30,6 +30,6 @@\n a\n b\n c\n-d\n+e",
+              comments: [
+                {
+                  author: { name: "marta-vos" },
+                  body: "Round this.\nPlease.",
+                  createdAt: "2026-11-01T10:00:00Z",
+                  url: "https://github.com/acme/shop/pull/87#discussion_r1",
+                },
+              ],
+            },
+          ],
+          truncated: true,
+        },
+      },
+      lookUpCommand("entity", "review-threads"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      "open: src/cart.ts, new side, outdated, written on lines 38-40",
+      "  |  b",
+      "  |  c",
+      "  | -d",
+      "  | +e",
+      "  marta-vos at 2026-11-01T10:00:00Z:",
+      "    Round this.",
+      "    Please.",
+      "  https://github.com/acme/shop/pull/87#discussion_r1",
+      "",
+      "more threads exist at the source: these are the newest, open ones first",
+    ]);
+  });
+});
+
 describe("hercule workspace changes and workspace diff", () => {
   const sha = "4a2878026ad8bffbd127b61136665ef3bd97d669";
 

@@ -3,7 +3,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import type { Attachment } from "@hercule/contract";
 import type { LightboxImage } from "@hercule/ui";
-import { attachmentContentQuery } from "../app/queries";
+import { attachmentContentQuery } from "../app/screen-queries";
 
 /** The sent images of one message, and the ref that starts reading them. */
 export interface AttachmentImages {
