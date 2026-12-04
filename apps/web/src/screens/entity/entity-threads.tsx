@@ -32,6 +32,12 @@ import { Chevron, FOLD_BOX, FOLD_HEAD } from "./entity-folds";
 const countThreads = (count: number): string =>
   `${String(count)} ${count === 1 ? "thread" : "threads"}`;
 
+/**
+ * The rows' box: their words start where the head's title does, 30px in, as
+ * the Checks' rows do; a row's press reaches 4px further left, for its hover.
+ */
+const ROWS = "flex flex-col pr-1.5 pb-1.5 pl-[26px]";
+
 /** A focus ring inside a row, which the list's box would clip outside it. */
 const FOCUS = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-live";
 
@@ -139,9 +145,7 @@ export function EntityThreads({
           {readErrorMessage(addAll.error)}
         </p>
       )}
-      {open.length === 0 ? null : (
-        <div className="flex flex-col px-1.5 pb-1.5">{open.map(renderRow)}</div>
-      )}
+      {open.length === 0 ? null : <div className={ROWS}>{open.map(renderRow)}</div>}
       {resolved.length === 0 ? null : (
         <>
           <button
@@ -151,16 +155,14 @@ export function EntityThreads({
               setResolvedOpen(!resolvedOpen);
             }}
             className={cn(
-              "mx-1.5 mb-1.5 flex min-h-7 cursor-pointer items-center gap-1.5 rounded-control px-1 text-muted hover:bg-line-soft hover:text-ink",
+              "mx-1.5 mb-1.5 flex min-h-7 cursor-pointer items-center gap-2 rounded-control px-1 text-muted hover:bg-line-soft hover:text-ink",
               FOCUS,
             )}
           >
             <Chevron open={resolvedOpen} />
             {resolved.length} resolved
           </button>
-          {resolvedOpen ? (
-            <div className="flex flex-col px-1.5 pb-1.5">{resolved.map(renderRow)}</div>
-          ) : null}
+          {resolvedOpen ? <div className={ROWS}>{resolved.map(renderRow)}</div> : null}
         </>
       )}
     </section>

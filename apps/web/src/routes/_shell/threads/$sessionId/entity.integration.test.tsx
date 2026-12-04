@@ -1054,3 +1054,307 @@ describe("Changes: the pull request overlay", () => {
     expect(screen.queryByRole("img", { name: /open review thread/ })).toBeNull();
   });
 });
+
+/**
+ * Pushes that something changed about `entityId`, as the controller does
+ * after a poll saw it, and waits until the app has taken it: the live client
+ * hands a push on a moment after it arrives.
+ */
+const pushEntity = async (
+  live: { push: (topic: string, message: unknown) => void },
+  entityId: string,
+): Promise<void> => {
+  await act(async () => {
+    live.push("externalEntity", { _tag: "invalidate", ids: [entityId], kind: "updated" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+};
+
+/** Returns the paging cursor each read of the pull request's files asked for, oldest first. */
+const readPageCursors = (calls: readonly Call[]): readonly string[] =>
+  readCalls(calls, "GET", `${SOURCE}/changes`).map(
+    (call) => new URLSearchParams(call.search).get("cursor") ?? "first",
+  );
+
+describe("Entity: the thread's comments not read yet", () => {
+  it("never adds a thread a message already carried while the comments are still being read", async () => {
+    const user = userEvent.setup();
+    showTab(PR_TAB);
+    const store = [buildQuote(QUOTE_ID, "tax", "sent")];
+    const handlers = buildReviewCommentHandlers(SESSION_ID, store);
+    const gate = buildGate();
+    const { calls } = await openThread({
+      handlers: {
+        ...handlers,
+        [`GET ${COMMENTS_PATH}`]: behind(gate.passed, handlers[`GET ${COMMENTS_PATH}`]!),
+      },
+    });
+
+    // The source answered first: the card and the row cannot tell yet that it was sent.
+    const tax = await findDrawn('[data-thread-id="tax"]');
+    const add = within(tax).getByRole("button", { name: "+ Add to message" });
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    await user.click(add);
+    const section = screen.getByRole("region", { name: "Review threads" });
+    const toggle = within(section).getByRole("button", {
+      name: "Add the thread on cart.ts:9 to the next message",
+    });
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+    await user.click(toggle);
+
+    await gate.open();
+    expect(await within(tax).findByText("Sent")).not.toBeNull();
+    expect(readCalls(calls, "POST", COMMENTS_PATH)).toEqual([]);
+  });
+
+  it("adds nothing from the Changes overlay while the comments could not be read", async () => {
+    const user = userEvent.setup();
+    showTab({ kind: "changes", workspaceId: WORKSPACE_ID, checkoutId: CHECKOUT_ID });
+    const { calls } = await openThread({
+      handlers: {
+        [`GET ${COMMENTS_PATH}`]: {
+          status: 503,
+          body: buildErrorBody("unavailable", "The controller is busy."),
+        },
+      },
+    });
+
+    const tax = await findDrawn('[data-note="new:3"] [data-thread-id="tax"]');
+    const add = within(tax).getByRole("button", { name: "+ Add to message" });
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    await user.click(add);
+    expect(readCalls(calls, "POST", COMMENTS_PATH)).toEqual([]);
+  });
+});
+
+describe("Entity: reading the source again", () => {
+  it("reads again after a first read still on its way when a push names the thing", async () => {
+    showTab({ kind: "entity", entityId: ERROR.id });
+    const gate = buildGate();
+    let reads = 0;
+    const { live } = await openThread({
+      handlers: {
+        [`GET ${ERROR_SOURCE}/blocks`]: async () => {
+          reads += 1;
+          if (reads === 1) {
+            await gate.passed;
+            return { body: { blocks: [{ type: "text", markdown: "Before the push." }] } };
+          }
+          return { body: { blocks: [{ type: "text", markdown: "After the push." }] } };
+        },
+      },
+    });
+
+    // The layout's card and staleness subscriptions, and the tab's own, are made.
+    await waitFor(() => {
+      expect(reads).toBe(1);
+      expect(live.topics().filter((topic) => topic === "externalEntity")).toHaveLength(3);
+    });
+    await pushEntity(live, ERROR.id);
+    await gate.open();
+    expect(await screen.findByText("After the push.")).not.toBeNull();
+    expect(reads).toBe(2);
+  });
+
+  it("keeps a page Show more files asked for when a push reads the files again meanwhile", async () => {
+    const user = userEvent.setup();
+    showTab(PR_TAB);
+    const gate = buildGate();
+    const { calls, live } = await openThread({
+      handlers: {
+        [`GET ${SOURCE}/changes`]: async (call) => {
+          if (new URLSearchParams(call.search).get("cursor") !== "2") {
+            return { body: { ...ENTITY_CHANGES, nextCursor: "2" } };
+          }
+          await gate.passed;
+          return { body: { ...ENTITY_CHANGES, files: [{ ...DIFF, path: "src/tax.ts" }] } };
+        },
+      },
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Show more files" }));
+    await waitFor(() => {
+      expect(readPageCursors(calls)).toEqual(["first", "2"]);
+    });
+    await pushEntity(live, PULL_REQUEST.id);
+    await gate.open();
+
+    // The page landed, then both pages were read again.
+    await waitFor(() => {
+      expect(readPageCursors(calls)).toEqual(["first", "2", "first", "2"]);
+    });
+    await waitFor(() => {
+      expect(
+        [...document.querySelectorAll("[data-file-path]")].map((each) =>
+          each.getAttribute("data-file-path"),
+        ),
+      ).toEqual([PATH, "src/tax.ts"]);
+    });
+    expect(screen.queryByRole("button", { name: "Show more files" })).toBeNull();
+  });
+
+  it("shows a reopened thread's comments, though its card was folded while resolved", async () => {
+    showTab(PR_TAB);
+    let reopened = false;
+    const { live } = await openThread({
+      handlers: {
+        [`GET ${SOURCE}/review-threads`]: () => ({
+          body: {
+            threads: [TAX, { ...DONE, resolved: !reopened }],
+            truncated: false,
+          },
+        }),
+      },
+    });
+
+    const done = await findDrawn('[data-thread-id="done"]');
+    expect(within(done).queryByText("About done.")).toBeNull();
+    reopened = true;
+    await pushEntity(live, PULL_REQUEST.id);
+    await waitFor(() => {
+      expect(
+        within(document.querySelector<HTMLElement>('[data-thread-id="done"]')!).queryByText(
+          "About done.",
+        ),
+      ).not.toBeNull();
+    });
+  });
+});
+
+describe("Entity: a closed tab", () => {
+  it("reads nothing while closed, and reads again on opening after a push named the thing", async () => {
+    const user = userEvent.setup();
+    const subagents: SidePaneTab = { kind: "subagents" };
+    sessionStorage.setItem(
+      "hercule.side-pane.works",
+      JSON.stringify([
+        [TASK_ID, { open: true, tabs: [PR_TAB, subagents], shown: PR_TAB, maximized: false }],
+      ]),
+    );
+    const { calls, live } = await openThread();
+    await screen.findByRole("region", { name: "Review threads" });
+    const reads = (): readonly number[] =>
+      ["blocks", "changes", "review-threads"].map(
+        (what) => readCalls(calls, "GET", `${SOURCE}/${what}`).length,
+      );
+    expect(reads()).toEqual([1, 1, 1]);
+
+    // Away and back with nothing pushed reads nothing.
+    await user.click(screen.getByRole("tab", { name: "Subagents" }));
+    await user.click(screen.getByRole("tab", { name: "#87" }));
+    await screen.findByRole("region", { name: "Review threads" });
+    expect(reads()).toEqual([1, 1, 1]);
+
+    await user.click(screen.getByRole("tab", { name: "Subagents" }));
+    await pushEntity(live, PULL_REQUEST.id);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(reads()).toEqual([1, 1, 1]);
+
+    await user.click(screen.getByRole("tab", { name: "#87" }));
+    await waitFor(() => {
+      expect(reads()).toEqual([2, 2, 2]);
+    });
+  });
+
+  it("never reads again on opening a thing whose source asked to wait", async () => {
+    const user = userEvent.setup();
+    const tab: SidePaneTab = { kind: "entity", entityId: ERROR.id };
+    const subagents: SidePaneTab = { kind: "subagents" };
+    sessionStorage.setItem(
+      "hercule.side-pane.works",
+      JSON.stringify([
+        [TASK_ID, { open: true, tabs: [tab, subagents], shown: tab, maximized: false }],
+      ]),
+    );
+    const { calls, live } = await openThread({
+      handlers: {
+        [`GET ${ERROR_SOURCE}/blocks`]: {
+          status: 409,
+          body: {
+            error: {
+              code: "invalid_state",
+              message: "Sentry asked to wait 40 seconds before it is read again.",
+              details: { reason: "rate-limited" },
+            },
+          },
+        },
+      },
+    });
+    await screen.findByText("The source asked Hercule to wait");
+
+    await user.click(screen.getByRole("tab", { name: "Subagents" }));
+    await pushEntity(live, ERROR.id);
+    await user.click(screen.getByRole("tab", { name: "WEBSHOP-1" }));
+    await screen.findByText("The source asked Hercule to wait");
+    expect(readCalls(calls, "GET", `${ERROR_SOURCE}/blocks`)).toHaveLength(1);
+  });
+});
+
+describe("Entity: a chip of a thread the source moved", () => {
+  it("shows the thread's card in the file it is on now, unfolding it", async () => {
+    const user = userEvent.setup();
+    showTab(PR_TAB);
+    // Quoted while the thread was on `src/old.ts`; the source now has it on `src/cart.ts`.
+    const quote = buildQuote(QUOTE_ID, "tax", "included", "src/old.ts");
+    await openThread({ comments: [quote] });
+
+    await findDrawn('[data-thread-id="tax"]');
+    const fold = document.querySelector<HTMLButtonElement>(
+      `section[data-file-path="${PATH}"] header button[aria-expanded]`,
+    )!;
+    await user.click(fold);
+    await waitFor(() => {
+      expect(document.querySelector('[data-thread-id="tax"]')).toBeNull();
+    });
+
+    const chips = screen.getByRole("group", { name: "Review comments in the next message" });
+    await user.click(within(chips).getByRole("button", { name: /^old\.ts:9/ }));
+    await waitFor(() => {
+      expect((document.activeElement as HTMLElement | null)?.getAttribute("data-thread-id")).toBe(
+        "tax",
+      );
+    });
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("Entity: what the work links, not read yet", () => {
+  it("says it is reading the links, never that the thing is not linked", async () => {
+    showTab(PR_TAB);
+    const gate = buildGate();
+    await openThread({
+      handlers: {
+        [`GET /api/v1/tasks/${TASK_ID}/external-entities`]: behind(gate.passed, {
+          body: { items: [PULL_REQUEST, ERROR] },
+        }),
+      },
+    });
+
+    expect(await screen.findByText("Reading what this work links…")).not.toBeNull();
+    expect(screen.queryByText("Not linked to this work")).toBeNull();
+    await gate.open();
+    expect(await screen.findByRole("heading", { name: "#87 Charge the fee" })).not.toBeNull();
+  });
+
+  it("says why the links could not be read, and draws the thing once Retry reads them", async () => {
+    const user = userEvent.setup();
+    showTab(PR_TAB);
+    let failing = true;
+    await openThread({
+      handlers: {
+        [`GET /api/v1/tasks/${TASK_ID}/external-entities`]: () =>
+          failing
+            ? { status: 503, body: buildErrorBody("unavailable", "The controller is busy.") }
+            : { body: { items: [PULL_REQUEST, ERROR] } },
+      },
+    });
+
+    const alert = await screen.findByRole("alert", { name: "" });
+    expect(alert.textContent).toContain("Could not read what this work links");
+    expect(alert.textContent).toContain("is not serving (HTTP 503)");
+    expect(screen.queryByText("Not linked to this work")).toBeNull();
+    failing = false;
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { name: "#87 Charge the fee" })).not.toBeNull();
+  });
+});

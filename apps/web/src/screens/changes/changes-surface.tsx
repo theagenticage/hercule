@@ -11,6 +11,7 @@ import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
 import {
   countOpenThreadsByPath,
+  explainEntityReadFailure,
   explainMissingBranch,
   explainUnreadableChanges,
   findThreadComment,
@@ -33,7 +34,7 @@ import {
   taskLinkedEntitiesQuery,
   workspacesQuery,
 } from "../../app/screen-queries";
-import { entityReviewThreadsQuery } from "../entity/entity-queries";
+import { entityReviewThreadsQuery, readSourceAgain } from "../entity/entity-queries";
 import { useEntityPush } from "../entity/use-entity-push";
 import { takeReviewCommentReveal, useWantedReviewComment } from "../review/reveal-comment";
 import { useReviewCommentActions, useReviewComments } from "../review/use-review-comments";
@@ -239,9 +240,7 @@ export function ChangesSurface({
   const unlistedThreads =
     read === undefined ? NO_THREADS : overlay.filter((each) => !paths.includes(each.thread.path));
   const refreshThreads = (entityId: string): void => {
-    void queryClient.refetchQueries({
-      queryKey: entityReviewThreadsQuery(client, entityId).queryKey,
-    });
+    void readSourceAgain(queryClient, entityReviewThreadsQuery(client, entityId).queryKey);
   };
   useEntityPush(
     reviews.map((entity) => entity.id),
@@ -523,12 +522,14 @@ export function ChangesSurface({
       )}
       {reviews.map((entity, index) => {
         const threads = threadReads[index];
-        return threads?.isError === true ? (
+        if (threads?.isError !== true) return null;
+        // Worded as the entity's own tab words it, with how long to wait when the source asked.
+        const failure = explainEntityReadFailure(threads.error);
+        return (
           <p key={entity.id} role="alert" className={`${note} text-fail`}>
-            The review threads of {entity.identifier} could not be read:{" "}
-            {readErrorMessage(threads.error)}
+            The review threads of {entity.identifier}: {failure.title}. {failure.detail}
           </p>
-        ) : null;
+        );
       })}
       {read?.truncated === true ? (
         <p className={`${note} text-muted`}>

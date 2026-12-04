@@ -86,15 +86,20 @@ export function EntityHead({
   );
 }
 
-/** Renders what stands in for something the surface shows: a title and, below it, why. */
+/**
+ * Renders what stands in for something the surface shows: a title, below it
+ * why, and below that `action`, such as a button that tries again.
+ */
 export function EntityNotice({
   title,
   detail,
   alert,
+  action,
 }: {
   readonly title: string;
   readonly detail?: string;
   readonly alert?: boolean;
+  readonly action?: ReactNode;
 }): JSX.Element {
   return (
     <div
@@ -103,6 +108,7 @@ export function EntityNotice({
     >
       <b className="text-row font-emph text-ink">{title}</b>
       {detail === undefined ? null : <span>{detail}</span>}
+      {action === undefined ? null : <div className="mt-2">{action}</div>}
     </div>
   );
 }

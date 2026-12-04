@@ -18,6 +18,7 @@ import {
   workspacesQuery,
 } from "../../../../app/screen-queries";
 import { SidePaneSlot } from "../../../../app/side-pane-slot";
+import { useSourceStaleness } from "../../../../screens/entity/use-source-staleness";
 import { ThreadDraftsProvider } from "../../../../app/thread-drafts";
 import { hasOpenOverlay } from "../../../../screens/side-pane/has-open-overlay";
 import { SidePane } from "../../../../screens/side-pane/side-pane";
@@ -106,6 +107,10 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
  *   while the side pane is open, on any of the thread's pages: it offers the
  *   entities the card promotes, and its tabs draw the comments.
  *
+ * While the page can be seen, a push that names a linked thing marks what a
+ * closed Entity tab read of its source stale, so the tab reads it again when
+ * it opens (`useSourceStaleness`).
+ *
  * While the tab can be seen, it also reports attention to the thread, so the
  * things its Task links and the pull requests of its branches are read again
  * at their source, even when the thread is archived (`useEntityAttention`).
@@ -144,6 +149,8 @@ function ThreadLayout(): JSX.Element {
   useLiveInvalidation(live, queryClient, "task", cardLive);
   useLiveInvalidation(live, queryClient, "externalEntity", cardLive);
   useLiveInvalidation(live, queryClient, "reviewComment", cardLive);
+  // What closed Entity tabs read from a source goes stale on a push that names it.
+  useSourceStaleness(live, queryClient, visible);
   useEntityAttention(client, { kind: "thread", id: sessionId });
 
   useEffect(() => {

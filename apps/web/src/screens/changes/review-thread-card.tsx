@@ -6,6 +6,8 @@
  * becomes a Review Comment only when the user adds it to the next message.
  */
 import { useEffect, useRef, useState, type JSX } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
 import {
   buildThreadCommentInput,
@@ -15,9 +17,11 @@ import {
 } from "@hercule/client-core/changes";
 import type { ReviewComment, ReviewThread, TaskLinkedEntity } from "@hercule/contract";
 import { Button, cn } from "@hercule/ui";
+import { reviewCommentsQuery } from "../../app/screen-queries";
 import { Excerpt } from "../review/excerpt";
 import { useReviewCommentActions } from "../review/use-review-comments";
 import { SourceMark } from "../source-mark";
+import { useDocumentVisible } from "../use-document-visible";
 import { CARD, CARD_BUTTON } from "./comment-card";
 import { focusCard } from "./focus-card";
 
@@ -34,9 +38,11 @@ export interface ThreadQuote {
   /** Why it cannot be quoted, when `state` is `none` (`explainUnquotable`). */
   readonly unquotable: string | undefined;
   /**
-   * Whether any write to the session's comments is on its way, this
-   * toggle's or another's, such as "Add all to message", so the toggle
-   * waits and no two writes can pass the most a message carries.
+   * Whether the toggle waits: until the session's comments are read, since
+   * a thread not found among comments not read yet may be one a message
+   * already carried, and while any write to them is on its way, this
+   * toggle's or another's, such as "Add all to message", so no two writes
+   * can pass the most a message carries.
    */
   readonly busy: boolean;
   /** Adds it to the next message, or takes it out; does nothing while `busy`, sent or `none`. */
@@ -50,8 +56,12 @@ export interface ThreadQuote {
  * for the thread `sessionId`, given `comment`, the session's Review Comment
  * that already quotes it (`findThreadComment`). Adding creates the comment
  * (`buildThreadCommentInput`), and an open one the controller answers with
- * is included; taking it out moves it back to `open`. The margin's card and
- * Review mode's list of threads share it, so both always say the same.
+ * is included; taking it out moves it back to `open`. Until the session's
+ * comments have been read, `comment` may be missing only because the list is
+ * not there yet, so the toggle waits, as "Add all to message" does, and
+ * never writes a second copy of a thread a message already carried. The
+ * margin's card and Review mode's list of threads share it, so both always
+ * say the same.
  */
 export function useThreadQuote(
   sessionId: string,
@@ -59,7 +69,13 @@ export function useThreadQuote(
   thread: ReviewThread,
   comment: ReviewComment | undefined,
 ): ThreadQuote {
+  const { client } = useRouteContext({ from: "/_shell" });
   const actions = useReviewCommentActions(sessionId);
+  const read = useQuery({
+    ...reviewCommentsQuery(client, sessionId),
+    subscribed: useDocumentVisible(),
+  }).isSuccess;
+  const busy = actions.pending || !read;
   const input = buildThreadCommentInput(entity, thread);
   const state =
     comment?.state === "sent"
@@ -72,9 +88,9 @@ export function useThreadQuote(
   return {
     state,
     unquotable: state === "none" ? explainUnquotable(thread) : undefined,
-    busy: actions.pending,
+    busy,
     toggle: () => {
-      if (actions.pending || state === "sent" || state === "none") return;
+      if (busy || state === "sent" || state === "none") return;
       // A failure shows in `error`; nothing else waits on the write.
       if (comment === undefined) actions.create(sessionId, input!).catch(() => undefined);
       else
@@ -94,7 +110,8 @@ export function useThreadQuote(
  *   thread that cannot be quoted says why in its place, such as "About the
  *   whole file";
  * - its comments, oldest first, each with its author. A resolved thread
- *   starts folded to its head, and unfolds on its chevron.
+ *   starts folded to its head, and unfolds on its chevron; one the source
+ *   opens again shows its comments whatever its fold was.
  *
  * `comment` is the session's Review Comment that already quotes the thread
  * (`findThreadComment`), matched by entity and thread, so a thread added
@@ -214,7 +231,7 @@ export function ReviewThreadCard({
       {excerpt === undefined || lines === undefined ? null : (
         <Excerpt excerpt={excerpt} firstLine={lines.startLine} />
       )}
-      {unfolded
+      {!thread.resolved || unfolded
         ? thread.comments.map((each, index) => (
             // A thread's comments never change order, so the position is a comment's identity.
             <p key={index} className="mt-1 wrap-break-word whitespace-pre-wrap">

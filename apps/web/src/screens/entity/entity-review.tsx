@@ -41,7 +41,12 @@ import { useReviewComments } from "../review/use-review-comments";
 import { useDocumentVisible } from "../use-document-visible";
 import { EntityHead, EntityNotice } from "./entity-head";
 import { ChecksFold, DetailsFold } from "./entity-folds";
-import { entityBlocksQuery, entityChangesQuery, entityReviewThreadsQuery } from "./entity-queries";
+import {
+  entityBlocksQuery,
+  entityChangesQuery,
+  entityReviewThreadsQuery,
+  readSourceAgain,
+} from "./entity-queries";
 import { EntityThreads } from "./entity-threads";
 import { useDisplayTimezone } from "./use-display-timezone";
 import { useEntityPush } from "./use-entity-push";
@@ -102,13 +107,17 @@ const findFileSection = (scroller: HTMLElement, path: string): HTMLElement | und
  * - the thread's own comments on the change's diff; the "+" in the gutter
  *   and a drag over line numbers write one (`entityDiff`).
  *
- * A composer chip of a comment on this change shows its card: in its
+ * A composer chip of a comment on this change shows its card: the card of
+ * the thread it quotes, in the file the thread is on now, or its own, in its
  * file's diff when the list holds the file, else in the strip above.
  *
  * It reads the blocks, the first page of files and the threads when the tab
  * opens, and again on Refresh and when a push names the thing, never on a
- * timer. A thing no Connection can read is not read; a read that fails says
- * why, and how long to wait when the source asked to.
+ * timer; a first read still on its way then is waited for and followed by
+ * another (`readSourceAgain`). A read of the files again and "Show more
+ * files" run one after the other, never cancelling each other. A thing no
+ * Connection can read is not read; a read that fails says why, and how long
+ * to wait when the source asked to.
  */
 export function EntityReview({
   entity,
@@ -125,18 +134,12 @@ export function EntityReview({
   const unreadable = explainUnreadableEntity(entity);
   const readable = unreadable === undefined;
 
-  const blocks = useQuery({
-    ...entityBlocksQuery(client, entity.id),
-    enabled: readable,
-    subscribed: visible,
-  });
+  const blocksQuery = entityBlocksQuery(client, entity.id);
+  const blocks = useQuery({ ...blocksQuery, enabled: readable, subscribed: visible });
   const changesQuery = entityChangesQuery(client, entity.id);
   const changes = useInfiniteQuery({ ...changesQuery, enabled: readable, subscribed: visible });
-  const threadRead = useQuery({
-    ...entityReviewThreadsQuery(client, entity.id),
-    enabled: readable,
-    subscribed: visible,
-  });
+  const threadsQuery = entityReviewThreadsQuery(client, entity.id);
+  const threadRead = useQuery({ ...threadsQuery, enabled: readable, subscribed: visible });
 
   // Every page carries the change's base and head: one that moved since the first page was
   // read means the pages are of two versions, so the files are read again from the first.
@@ -160,10 +163,32 @@ export function EntityReview({
     lastPage !== undefined && isRepeatedCursor(lastPage.nextCursor, changes.data?.pageParams ?? []);
   const allRead = lastPage !== undefined && !changes.hasNextPage;
 
+  // A read of the files again and a read of the next page share one query, and either would
+  // cancel the other: they run one after the other, in the order they were asked for. A
+  // read again after "Show more files" reads every page it gave; "Show more files" after a
+  // read again pages on from what that read gave.
+  const changesWork = useRef<Promise<void>>(Promise.resolve());
+  const queueChangesWork = (work: () => Promise<unknown>): Promise<void> => {
+    const done = changesWork.current.then(work).then(
+      () => undefined,
+      () => undefined,
+    );
+    changesWork.current = done;
+    return done;
+  };
+  const [askingMore, setAskingMore] = useState(false);
+  const { fetchNextPage } = changes;
+  const showMore = (): void => {
+    if (askingMore) return;
+    setAskingMore(true);
+    void queueChangesWork(() => fetchNextPage()).then(() => {
+      setAskingMore(false);
+    });
+  };
   const refresh = (): void => {
-    void blocks.refetch();
-    void threadRead.refetch();
-    void changes.refetch();
+    void readSourceAgain(queryClient, blocksQuery.queryKey);
+    void readSourceAgain(queryClient, threadsQuery.queryKey);
+    void queueChangesWork(() => readSourceAgain(queryClient, changesQuery.queryKey));
   };
   useEntityPush(readable ? [entity.id] : [], refresh);
   const refreshing = blocks.isRefetching || threadRead.isRefetching || changes.isRefetching;
@@ -256,13 +281,12 @@ export function EntityReview({
     revealedPress !== wanted.press
   ) {
     setRevealedPress(wanted.press);
+    // The source may have moved the thread to another file since it was quoted: its card is
+    // where the thread is now.
     const threadId = wantedComment.origin?.externalThreadId;
-    reveal(
-      threadId !== undefined && threads.some((thread) => thread.id === threadId)
-        ? `thread:${threadId}`
-        : `comment:${wantedComment.id}`,
-      wantedComment.anchor.path,
-    );
+    const live = threads.find((thread) => thread.id === threadId);
+    if (live === undefined) reveal(`comment:${wantedComment.id}`, wantedComment.anchor.path);
+    else reveal(`thread:${live.id}`, live.path);
   }
   useEffect(() => {
     if (revealedPress !== undefined) takeReviewCommentReveal(revealedPress);
@@ -328,13 +352,11 @@ export function EntityReview({
           <div className="flex justify-center pt-1 pb-2">
             <button
               type="button"
-              aria-disabled={changes.isFetchingNextPage || undefined}
-              onClick={() => {
-                if (!changes.isFetchingNextPage) void changes.fetchNextPage();
-              }}
+              aria-disabled={askingMore || undefined}
+              onClick={showMore}
               className="h-7 cursor-pointer rounded-control border border-line bg-raised px-3 text-meta text-ink hover:bg-line-soft aria-disabled:cursor-default aria-disabled:text-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live"
             >
-              {changes.isFetchingNextPage ? "Reading more files…" : "Show more files"}
+              {askingMore ? "Reading more files…" : "Show more files"}
             </button>
           </div>
         ) : null}

@@ -43,6 +43,7 @@ import {
 } from "../../app/screen-queries";
 import { SidePaneSlotContext } from "../../app/side-pane-slot";
 import { CommentBubble } from "../comment-bubble";
+import type { EntityLookup } from "../entity/entity-surface";
 import { SubagentsSurface } from "../subagents/subagents-surface";
 import { useThreadCard } from "../thread/use-thread-card";
 import { useDocumentVisible } from "../use-document-visible";
@@ -177,12 +178,29 @@ export function SidePane({
   // it is open, on a subagent's page too, where no card is drawn.
   const { promoted } = useThreadCard(client, sessionId, layout.open);
   // Every entity the Task links can show in a tab; the promoted ones are offered as surfaces.
-  const linked =
-    useQuery({
-      ...taskLinkedEntitiesQuery(client, taskId ?? ""),
-      enabled: layout.open && taskId !== undefined,
-      subscribed: visible,
-    }).data ?? NO_ENTITIES;
+  const links = useQuery({
+    ...taskLinkedEntitiesQuery(client, taskId ?? ""),
+    enabled: layout.open && taskId !== undefined,
+    subscribed: visible,
+  });
+  const linked = links.data ?? NO_ENTITIES;
+  /** Returns what the pane knows of the entity `entityId`, for its tab. */
+  const lookUpEntity = (entityId: string): EntityLookup => {
+    const entity = linked.find((each) => each.id === entityId);
+    if (entity !== undefined) return { kind: "linked", entity };
+    // A thread with no Task links nothing, so there is nothing to wait for.
+    if (taskId === undefined || links.data !== undefined) return { kind: "unlinked" };
+    if (links.isError) {
+      return {
+        kind: "failed",
+        error: links.error,
+        retry: () => {
+          void links.refetch();
+        },
+      };
+    }
+    return { kind: "reading" };
+  };
   const surfaces = listSidePaneSurfaces(workspace, promoted);
   const checkoutNames = nameChangesCheckouts(workspace, resources);
   const entityNames = nameEntityTabs(linked);
@@ -384,7 +402,7 @@ export function SidePane({
               <EntitySurface
                 key={keySidePaneTab(shown)}
                 entityId={shown.entityId}
-                entity={linked.find((entity) => entity.id === shown.entityId)}
+                lookup={lookUpEntity(shown.entityId)}
                 sessionId={sessionId}
               />
             </Suspense>
