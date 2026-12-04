@@ -1660,9 +1660,12 @@ describe("Thread: the assistant's prose renders markdown", () => {
 
     // The fenced block has the mono font and the hairline card. These classes
     // can be on the code element, its `<pre>`, or the wrapper around it.
-    const code = within(column).getByText("const x = 1;");
-    const pre = code.closest("pre");
+    // The syntax highlighter may already have split `const x = 1;` into token
+    // spans inside `<code>`, so read the `<pre>` text rather than `getByText`.
+    const pre = column.querySelector("pre");
     expect(pre, "the fenced block is not a <pre>").not.toBeNull();
+    expect(readPageText(pre).trim()).toBe("const x = 1;");
+    const code = pre!.querySelector("code");
     const shell = [code, pre, pre?.parentElement]
       .map((element) => element?.className ?? "")
       .join(" ");
