@@ -54,7 +54,8 @@ const TAB_COLUMNS = 2;
  *   on its own (12% on a light theme and 20% on a dark one for a line, 9%
  *   and 15% for its number), so a colour mixed here would be mixed twice
  *   and all but vanish. A changed word keeps the library's own fill, its
- *   hue at 15% or 20% over the line's band.
+ *   hue at 15% or 20% over the line's band. A selected line takes the ink,
+ *   not the accent, which is green in most themes and would read as added.
  * - `--diffs-bg-deletion` is the gaps in a deleted line's dashed bar, which
  *   would otherwise be the deletion hue, full, and draw a solid bar like an
  *   added line's: transparent, they show the number's band.
@@ -97,8 +98,8 @@ const DIFF_CSS = `
   --diffs-bg-deletion: transparent;
   --diffs-fg-number-addition-override: var(--ok);
   --diffs-fg-number-deletion-override: var(--fail-ink);
-  --diffs-bg-selection-override: var(--accent);
-  --diffs-bg-selection-number-override: var(--accent);
+  --diffs-bg-selection-override: var(--ink);
+  --diffs-bg-selection-number-override: var(--ink);
   --diffs-selection-number-fg: var(--ink);
   background-color: var(--diff-code-bg) !important;
   color: var(--ink) !important;
