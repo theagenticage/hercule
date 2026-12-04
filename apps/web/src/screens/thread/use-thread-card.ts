@@ -27,6 +27,7 @@ import type {
   Workspace,
 } from "@hercule/contract";
 import { settingsQuery } from "../../app/queries";
+import { useDocumentVisible } from "../use-document-visible";
 import {
   resourcesQuery,
   reviewCommentsQuery,
@@ -87,13 +88,16 @@ const pickSettings = ({ user }: SettingsState): ThreadCardSettings => ({
  * own page's loader waits a moment for the Task and what it links. The card
  * draws without whatever has not answered and fills in when it does. Without
  * `reads`, on a subagent's page, which draws no card, the Task, what it
- * links, the Review Comments and the settings are not read at all.
+ * links, the Review Comments and the settings are not read at all. While the
+ * page cannot be seen (`useDocumentVisible`), those four keep what they last
+ * read and read nothing, and they read again what went stale once it shows.
  */
 export function useThreadCard(
   client: HerculeClient,
   sessionId: string,
   reads: boolean,
 ): ThreadCard {
+  const visible = useDocumentVisible();
   const session = useSuspenseQuery({
     ...sessionQuery(client, sessionId),
     select: pickCardSession,
@@ -135,20 +139,24 @@ export function useThreadCard(
     ...taskQuery(client, taskId ?? ""),
     select: pickTask,
     enabled: readsTask,
+    subscribed: visible,
   }).data;
   const entities = useQuery({
     ...taskLinkedEntitiesQuery(client, taskId ?? ""),
     enabled: readsTask,
+    subscribed: visible,
   }).data;
   const waitingComments = useQuery({
     ...reviewCommentsQuery(client, sessionId),
     select: pickWaitingComments,
     enabled: reads,
+    subscribed: visible,
   }).data;
   const settings = useQuery({
     ...settingsQuery(client),
     select: pickSettings,
     enabled: reads,
+    subscribed: visible,
   }).data;
 
   return buildThreadCard(

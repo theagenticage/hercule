@@ -6,6 +6,7 @@
 import { useEffect, useId, type JSX } from "react";
 import { nameSidePaneTab, type SidePaneTab } from "@hercule/client-core";
 import { keySidePaneTab, type SidePaneSurface } from "@hercule/client-core/side-pane-surfaces";
+import { hasOpenOverlay } from "./has-open-overlay";
 
 /** Checks whether `target`, the element a key press lands on, is a field the user types into. */
 const isTextField = (target: EventTarget | null): boolean =>
@@ -15,14 +16,15 @@ const isTextField = (target: EventTarget | null): boolean =>
 /**
  * Returns the tab of `surfaces` whose key `event` presses, or undefined when
  * it presses none: a bare key, not held with ⌘, ⌃ or ⌥, which keep the
- * meaning the browser gives them, and not typed into a text field. The field
- * is judged by `composedPath()[0]`, so a field in a shadow root counts.
+ * meaning the browser gives them, not a key held down that repeats, and not
+ * typed into a text field. The field is judged by `composedPath()[0]`, so a
+ * field in a shadow root counts.
  */
 export const findSurfaceForKey = (
   event: KeyboardEvent,
   surfaces: readonly SidePaneSurface[],
 ): SidePaneTab | undefined => {
-  if (event.metaKey || event.ctrlKey || event.altKey) return undefined;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return undefined;
   if (isTextField(event.composedPath()[0] ?? null)) return undefined;
   return surfaces.find((each) => each.key === event.key.toUpperCase())?.tab;
 };
@@ -30,7 +32,8 @@ export const findSurfaceForKey = (
 /**
  * Renders "Open a surface": a plain centred list of `surfaces`, each its name
  * and its key, at most 320px wide. A press of a row, or of its key anywhere
- * on the page while the list shows, calls `onPick` with the row's tab.
+ * on the page while the list shows and nothing is open over the page
+ * (`hasOpenOverlay`), calls `onPick` with the row's tab.
  */
 export function SurfaceChooser({
   surfaces,
@@ -42,7 +45,7 @@ export function SurfaceChooser({
   const headingId = useId();
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || hasOpenOverlay()) return;
       const tab = findSurfaceForKey(event, surfaces);
       if (tab === undefined) return;
       event.preventDefault();

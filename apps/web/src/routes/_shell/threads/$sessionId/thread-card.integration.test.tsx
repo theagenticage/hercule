@@ -6,7 +6,7 @@
  * session's once-a-second push. The tests drive the app through `renderApp`.
  */
 import type { ComponentProps, JSX } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildRunner } from "@hercule/client-core/threads/testing";
@@ -279,6 +279,52 @@ describe("the Thread Card", () => {
     expect(cardRenders.count - before).toBe(1);
   });
 
+  it("reads nothing for the card while the page cannot be seen, and catches up when it shows", async () => {
+    const { live, api, queryClient } = await openApp(`/threads/${SESSION_ID}`, 1400);
+    await screen.findByRole("complementary", { name: "Thread card" });
+    await waitFor(() => {
+      expect(live.topics()).toEqual(expect.arrayContaining(["task", "reviewComment"]));
+    });
+    const countCardReads = (): number =>
+      api.calls.filter(
+        (call) =>
+          call.path.startsWith(`/api/v1/tasks/${TASK.id}`) || call.path.endsWith("review-comments"),
+      ).length;
+    const showPage = (state: DocumentVisibilityState): void => {
+      vi.spyOn(Document.prototype, "visibilityState", "get").mockReturnValue(state);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    };
+
+    showPage("hidden");
+    await waitFor(() => {
+      expect(live.topics()).not.toContain("task");
+    });
+    expect(live.topics()).not.toContain("externalEntity");
+    expect(live.topics()).not.toContain("reviewComment");
+    const hiddenReads = countCardReads();
+    // Whatever goes stale meanwhile, such as through the session's own pushes, waits.
+    await act(() => queryClient.invalidateQueries());
+    act(() => {
+      live.push("session", { _tag: "invalidate", ids: [SESSION_ID], kind: "updated" });
+    });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(countCardReads()).toBe(hiddenReads);
+    // The card keeps what it last read.
+    expect(within(queryInlineCard()!).getByText("Linked")).toBeDefined();
+
+    showPage("visible");
+    await waitFor(() => {
+      expect(live.topics()).toEqual(
+        expect.arrayContaining(["task", "externalEntity", "reviewComment"]),
+      );
+    });
+    await waitFor(() => {
+      expect(countCardReads()).toBeGreaterThan(hiddenReads);
+    });
+  });
+
   it("hides with its toggle, and stays hidden in this browser", async () => {
     await openApp(`/threads/${SESSION_ID}`, 1400);
     await screen.findByRole("complementary", { name: "Thread card" });
@@ -311,6 +357,36 @@ describe("the Thread Card", () => {
 
     expect(hide).toHaveBeenCalled();
     expect(await screen.findByRole("tab", { name: "Subagents" })).toBeDefined();
+  });
+
+  it("opens inside the window, above a toggle that sits near the window's bottom", async () => {
+    await openApp(`/threads/${SESSION_ID}`, 1000);
+    await screen.findByRole("textbox");
+    const toggle = findToggle();
+    vi.spyOn(toggle, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ x: 980, y: 700, width: 30, height: 27 }),
+    );
+    const popover = document.getElementById(toggle.getAttribute("popovertarget")!)!;
+    // jsdom lays nothing out, so the window's width is given here.
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      configurable: true,
+      value: 1000,
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(document.documentElement, "clientWidth");
+    });
+
+    // jsdom has no popover API: the browser's beforetoggle event is played here.
+    fireEvent(
+      popover,
+      Object.assign(new Event("beforetoggle"), { newState: "open", oldState: "closed" }),
+    );
+
+    expect(popover.style.top).toBe("auto");
+    expect(popover.style.bottom).toBe(`${String(window.innerHeight - 700 + 8)}px`);
+    expect(Number.parseFloat(popover.style.maxHeight)).toBeGreaterThan(0);
+    expect(popover.style.right).toBe("8px");
+    expect(popover.style.width).toBe("264px");
   });
 
   it("floats while the side pane is open, and closes when the pane shows another surface", async () => {

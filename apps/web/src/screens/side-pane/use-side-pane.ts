@@ -47,7 +47,8 @@ interface StoredValue<T> {
  * Creates a `StoredValue` kept in `storage` under `key`. The stored text is
  * the single source of truth: `read` parses it again only when it changed, so
  * React sees the same value until a write. When the browser denies storage,
- * or refuses a write, the value lives in memory until the page reloads.
+ * or refuses a write, the value lives in memory until a write succeeds again,
+ * such as once the storage has room, or until the page reloads.
  */
 const createStoredValue = <T>(
   storage: () => Storage,
@@ -81,6 +82,9 @@ const createStoredValue = <T>(
       last = { raw, value };
       try {
         storage().setItem(key, raw);
+        // The storage holds the newest value again, so reads come from it again.
+        memory = null;
+        inMemory = false;
       } catch {
         // The value stays in memory instead; losing it on a reload is harmless.
         memory = raw;

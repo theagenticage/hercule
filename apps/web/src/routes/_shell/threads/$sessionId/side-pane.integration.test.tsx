@@ -8,7 +8,7 @@
  * replace, so every test clears it afterwards.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Project, Resource, Session, Subagent, Workspace } from "@hercule/contract";
 import { renderApp, stubApi, type Call, type Handler } from "../../../../app/testing";
@@ -133,6 +133,28 @@ describe("Side pane: opening and closing", () => {
     expect(tab.getAttribute("aria-selected")).toBe("true");
     // The pane owned the focus, so it moves to the tab the key opened.
     expect(document.activeElement).toBe(tab);
+  });
+
+  it("opens no surface with its key while a dialog is open over the page, or when the key repeats", async () => {
+    const user = userEvent.setup();
+    await openThread();
+    await user.click(await screen.findByRole("button", { name: "Show the side pane" }));
+    const pane = await screen.findByRole("complementary", { name: "Side pane" });
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.append(dialog);
+    await user.keyboard("s");
+    expect(within(pane).queryAllByRole("tab")).toHaveLength(0);
+    dialog.remove();
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", repeat: true }));
+    });
+    expect(within(pane).queryAllByRole("tab")).toHaveLength(0);
+
+    await user.keyboard("s");
+    expect(await within(pane).findByRole("tab", { name: "Subagents" })).toBeDefined();
   });
 
   it("closes when its last tab closes, and with its own close button", async () => {

@@ -109,6 +109,37 @@ describe("useSidePaneLayout", () => {
     );
   });
 
+  it("reads from storage again once a write succeeds after one the storage refused", () => {
+    const storage = createMemoryStorage({});
+    const setItem = storage.setItem.bind(storage);
+    let full = true;
+    storage.setItem = (key, value) => {
+      if (full) throw new Error("The quota has been exceeded.");
+      setItem(key, value);
+    };
+    vi.stubGlobal("sessionStorage", storage);
+    const { result } = renderHook(() => useSidePaneLayout("task_1"));
+
+    act(() => {
+      result.current.changeLayout(toggleSidePane);
+    });
+    expect(result.current.layout).toEqual({ ...CLOSED_SIDE_PANE, open: true });
+
+    full = false;
+    act(() => {
+      result.current.changeLayout((layout) => openSidePaneTab(layout, SUBAGENTS_TAB));
+    });
+
+    expect(result.current.layout).toEqual(OPEN_ON_SUBAGENTS);
+    expect(readStoredKeys()).toEqual(["task_1"]);
+    // A change made elsewhere in the tab's storage is read, so the value no longer lives in memory.
+    storage.setItem(STORAGE_KEY, "[]");
+    act(() => {
+      changeSidePaneLayout("task_2", toggleSidePane);
+    });
+    expect(result.current.layout).toBe(CLOSED_SIDE_PANE);
+  });
+
   // Runs last of the layout tests: once a write is refused, the layouts stay
   // in memory for the rest of the file.
   it("keeps the layout in memory when the browser denies storage", () => {

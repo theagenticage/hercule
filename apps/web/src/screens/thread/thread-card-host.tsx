@@ -14,6 +14,7 @@ import {
 import type { HerculeClient } from "@hercule/client-core";
 import { decideThreadCardPlacement, hasThreadCardRoom } from "@hercule/client-core/thread-card";
 import { cn } from "@hercule/ui";
+import { placeFloatingCard } from "./floating-card-place";
 import { ThreadCard } from "./thread-card";
 import {
   ThreadCardToggleContext,
@@ -25,28 +26,30 @@ import { useThreadCard } from "./use-thread-card";
 /** The transcript column's width, as `ContentColumn` draws it. */
 const TRANSCRIPT_COLUMN_WIDTH = 800;
 
-/** How far under the header's toggle the floating card hangs, in px. */
-const FLOATING_CARD_GAP = 8;
-
-/** What the floating card keeps free below it, to the window's bottom, in px. */
-const CARD_BOTTOM_ROOM = 18;
-
 /** The card's own look: the lit layer, a hairline and the controls' radius family. */
 const CARD =
   "flex w-[264px] flex-col overflow-auto rounded-card border border-line bg-raised text-ink";
 
+/** Returns `px` as a CSS length, or `auto` for none. */
+const toLength = (px: number | undefined): string =>
+  px === undefined ? "auto" : `${String(px)}px`;
+
 /**
- * Places the floating card `card` under the header's Thread Card toggle,
- * its right edge on the toggle's, and no taller than the window leaves.
+ * Places the floating card `card` by the header's Thread Card toggle
+ * (`placeFloatingCard`), kept inside the window.
  */
 const placeUnderToggle = (card: HTMLElement): void => {
   const toggle = document.querySelector("[data-thread-card-toggle]");
   if (toggle === null) return;
-  const { bottom, right } = toggle.getBoundingClientRect();
-  const top = bottom + FLOATING_CARD_GAP;
-  card.style.top = `${String(top)}px`;
-  card.style.right = `${String(document.documentElement.clientWidth - right)}px`;
-  card.style.maxHeight = `${String(window.innerHeight - top - CARD_BOTTOM_ROOM)}px`;
+  const place = placeFloatingCard(toggle.getBoundingClientRect(), {
+    width: document.documentElement.clientWidth,
+    height: window.innerHeight,
+  });
+  card.style.top = toLength(place.top);
+  card.style.bottom = toLength(place.bottom);
+  card.style.right = toLength(place.right);
+  card.style.width = toLength(place.width);
+  card.style.maxHeight = toLength(place.maxHeight);
 };
 
 /**
@@ -63,7 +66,8 @@ const placeUnderToggle = (card: HTMLElement): void => {
  *   (`ContentColumn`) and the composer hides its lip, which says what the
  *   card says.
  * - **Floating**, otherwise, it is the browser's popover, hung under the
- *   toggle, which is its invoker. The browser closes it on Esc and on a
+ *   toggle, which is its invoker, and kept inside the window
+ *   (`placeFloatingCard`). The browser closes it on Esc and on a
  *   press outside it, before Esc can leave a maximized pane, and a row that
  *   opens a surface, a thread or a page closes it, and so does the side
  *   pane opening or showing another tab, which no press outside it closed.

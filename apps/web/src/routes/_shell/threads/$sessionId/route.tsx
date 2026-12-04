@@ -19,12 +19,14 @@ import {
 } from "../../../../app/screen-queries";
 import { SidePaneSlot } from "../../../../app/side-pane-slot";
 import { ThreadDraftsProvider } from "../../../../app/thread-drafts";
+import { hasOpenOverlay } from "../../../../screens/side-pane/has-open-overlay";
 import { SidePane } from "../../../../screens/side-pane/side-pane";
 import {
   changeSidePaneLayout,
   useSidePaneLayout,
 } from "../../../../screens/side-pane/use-side-pane";
 import { ThreadCardHost } from "../../../../screens/thread/thread-card-host";
+import { useDocumentVisible } from "../../../../screens/use-document-visible";
 
 /**
  * The thread: the layout around the page of each of its agents, the
@@ -81,13 +83,12 @@ const pickLayoutSession = (session: Session) => ({
 /**
  * Returns whether a press of Esc should leave the maximized side pane: one
  * that nothing else took, such as a menu of the `@hercule/ui` primitives,
- * which closes first, while no popover and no dialog of the browser's own is
- * open, such as the floating Thread Card, which the browser closes first.
+ * which closes first, while nothing is open over the page
+ * (`hasOpenOverlay`), such as the floating Thread Card, which the browser
+ * closes first.
  */
 const leavesMaximize = (event: KeyboardEvent): boolean =>
-  event.key === "Escape" &&
-  !event.defaultPrevented &&
-  document.querySelector(":popover-open, dialog[open]") === null;
+  event.key === "Escape" && !event.defaultPrevented && !hasOpenOverlay();
 
 /**
  * Keeps the thread's records current while any of its pages is open, fills
@@ -100,7 +101,8 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
  *   queued input being delivered, a turn finishing or a Request opening.
  * - `subagent` refetches the session's subagents when one starts or changes.
  * - On the thread's own page, which draws the Thread Card, `task`,
- *   `externalEntity` and `reviewComment` read again what the card draws.
+ *   `externalEntity` and `reviewComment` read again what the card draws,
+ *   while the page can be seen (`useDocumentVisible`).
  *
  * While the tab can be seen, it also reports attention to the thread, so the
  * things its Task links and the pull requests of its branches are read again
@@ -132,9 +134,12 @@ function ThreadLayout(): JSX.Element {
   useLiveInvalidation(live, queryClient, "session");
   useLiveInvalidation(live, queryClient, "workspace");
   useLiveInvalidation(live, queryClient, "subagent");
-  useLiveInvalidation(live, queryClient, "task", showsCard);
-  useLiveInvalidation(live, queryClient, "externalEntity", showsCard);
-  useLiveInvalidation(live, queryClient, "reviewComment", showsCard);
+  // The card's own pushes are held only while someone can see the card.
+  const visible = useDocumentVisible();
+  const cardLive = showsCard && visible;
+  useLiveInvalidation(live, queryClient, "task", cardLive);
+  useLiveInvalidation(live, queryClient, "externalEntity", cardLive);
+  useLiveInvalidation(live, queryClient, "reviewComment", cardLive);
   useEntityAttention(client, { kind: "thread", id: sessionId });
 
   useEffect(() => {
