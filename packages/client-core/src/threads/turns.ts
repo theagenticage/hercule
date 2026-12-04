@@ -13,6 +13,9 @@
  *   `detail.senderSessionId`;
  * - the assistant's text is the turn's `assistant_text` deltas joined in
  *   transcript order;
+ * - a reasoning item's text is its own `reasoning_text` deltas, joined in
+ *   transcript order, and a reasoning item with no text is not drawn
+ *   (`isDrawnItem`);
  * - a `runtime.error`, `runtime.warning`, `runtime.notice` or `unknown` row becomes a
  *   runtime note, in the turn it belongs to or, when it belongs to none, between
  *   the turns around it.
@@ -77,7 +80,30 @@ export interface ThreadItem {
    * compaction and on any other kind.
    */
   readonly compactionSummary?: string;
+  /**
+   * What the agent thought, for a `reasoning` item: its `reasoning_text`
+   * deltas joined in transcript order, as Markdown. On Claude Code it is the
+   * API's summary of the thinking. Empty while no text has landed, when the
+   * harness sent none, and for any other kind.
+   */
+  readonly reasoningText: string;
 }
+
+/**
+ * Checks whether a screen draws `item`. Every item is drawn except reasoning
+ * whose text is empty or only white space: such an item would show only that
+ * the agent thought, which the duration on the divider already says.
+ */
+export const isDrawnItem = (item: ThreadItem): boolean =>
+  item.kind !== "reasoning" || item.reasoningText.trim() !== "";
+
+/**
+ * Checks whether `items`, the drawn items of a stretch or a turn, are
+ * reasoning alone. False when `items` is empty. A screen then draws each
+ * item's text, one after the other, in place of a row per item.
+ */
+export const isReasoningOnly = (items: readonly ThreadItem[]): boolean =>
+  items.length > 0 && items.every((item) => item.kind === "reasoning");
 
 /** The steps of every item that is not a todo list. One shared array, so a memoized component sees the same value on each projection. */
 const NO_TODO_STEPS: readonly TodoStep[] = Object.freeze([]);
@@ -216,6 +242,7 @@ export interface ThreadTurn {
   readonly turnId: string;
   /** The messages sent into this turn, in transcript order: the one that opened it, then any steered in. */
   readonly userMessages: readonly ThreadUserMessage[];
+  /** The turn's items that are drawn (`isDrawnItem`), in the order they started. */
   readonly items: readonly ThreadItem[];
   readonly assistantText: string;
   /**
@@ -468,6 +495,7 @@ export const buildStartedItem = (event: ItemStarted): StartedItem => {
       target,
       result: event.kind === "todo_list" ? "completed" : "running",
       todoSteps: readTodoSteps(detail.todoList),
+      reasoningText: "",
     },
     ...detail,
   };
@@ -799,6 +827,17 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
         break;
       }
       case "content.delta": {
+        if (event.streamKind === "reasoning_text") {
+          // A reasoning delta for an item that never started has no row to
+          // join. It is dropped rather than drawn as an item of its own,
+          // because nothing would say when the thinking started.
+          const turn = turns.get(event.turnId);
+          const index = turn?.itemIndex.get(event.itemId);
+          if (turn === undefined || index === undefined) break;
+          const item = turn.items[index]!;
+          turn.items[index] = { ...item, reasoningText: item.reasoningText + event.delta };
+          break;
+        }
         if (event.streamKind !== "assistant_text") break;
         const turn = findOrStartTurn(event.turnId, event.at);
         // A turn can make any number of model calls, so its text can come
@@ -823,11 +862,13 @@ export const buildTurns = (rows: readonly TranscriptRow[], agent: AgentState): T
     // Only a running item can be waiting for an open Request. An item the
     // harness already finished keeps its result, even if a Request still
     // refers to it.
-    items: turn.items.map((item) =>
-      awaitingItemIds.has(item.itemId) && item.result === "running"
-        ? { ...item, result: "awaiting approval" as const }
-        : item,
-    ),
+    items: turn.items
+      .filter(isDrawnItem)
+      .map((item) =>
+        awaitingItemIds.has(item.itemId) && item.result === "running"
+          ? { ...item, result: "awaiting approval" as const }
+          : item,
+      ),
     assistantText: turn.assistantText,
     hasOpenMessage: turn.hasOpenMessage,
     startedAt: turn.startedAt,

@@ -34,6 +34,9 @@ object BureauIcons {
     /** crew.js `key`. */
     val Key = buildIcon(strokes = listOf("M2.6 10.6a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0 -5.6 0z", "M7.4 8.6l5.4-5.4M11 4.8l1.6 1.6M9.6 6.2l1.2 1.2"))
 
+    /** The desktop's sparkle (apps/desktop/src/renderer/icons/sparkle.tsx): a four-pointed star with curved sides. */
+    val Sparkle = buildIcon(strokes = listOf("M8 2.4c.5 2.9 2.7 5.1 5.6 5.6-2.9.5-5.1 2.7-5.6 5.6-.5-2.9-2.7-5.1-5.6-5.6 2.9-.5 5.1-2.7 5.6-5.6z"))
+
     /** crew.js `chev-l`. */
     val ChevronLeft = buildIcon(strokes = listOf("M9.8 3.8L5.6 8l4.2 4.2"))
 

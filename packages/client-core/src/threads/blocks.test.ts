@@ -152,6 +152,22 @@ const buildText = (turnId: string, itemId: string, seconds: number, delta: strin
     delta,
   });
 
+/** Returns a `reasoning_text` row of reasoning item `itemId`. */
+const buildReasoningText = (
+  turnId: string,
+  itemId: string,
+  seconds: number,
+  delta: string,
+): TranscriptRow =>
+  buildRow({
+    _tag: "content.delta",
+    ...buildEnvelope(seconds),
+    turnId,
+    itemId,
+    streamKind: "reasoning_text",
+    delta,
+  });
+
 /** Returns the rows of a whole assistant message: its start, its text, and its end. */
 const buildAgentMessage = (
   turnId: string,
@@ -422,8 +438,8 @@ describe("buildThreadBlocks", () => {
     const first = findBlock(blocks, "work", "work:r1");
     expect(first.startedAt).toBe(buildInstant(0));
     expect(first.endedAt).toBe(buildInstant(10));
+    // The reasoning has no text, so it is not drawn, but it still keys the stretch.
     expect(first.items.map((item) => [item.kind, item.result])).toEqual([
-      ["reasoning", "completed"],
       ["command_execution", "completed"],
       ["file_change", "failed"],
     ]);
@@ -509,7 +525,7 @@ describe("buildThreadBlocks", () => {
     ]);
   });
 
-  it("draws no work block for a stretch of reasoning alone, and lists the reasoning once a tool joins it", () => {
+  it("draws no work block for a stretch of reasoning with no text, and draws the stretch once a tool joins it", () => {
     const thinking = [
       buildTurnStarted("t1", 0),
       ...buildUserMessage("t1", "u1", 0, "Hi"),
@@ -524,8 +540,121 @@ describe("buildThreadBlocks", () => {
     const blocks = buildThreadBlocks(working, buildSessionAgentState(BUSY));
     expect(listKeys(blocks)).toEqual(["user:u1", "work:r1"]);
     const work = findBlock(blocks, "work", "work:r1");
-    expect(work.items.map((item) => item.kind)).toEqual(["reasoning", "command_execution"]);
+    // Keyed by the first item, the reasoning, so the key never changes when
+    // the reasoning's text lands later.
+    expect(work.items.map((item) => item.kind)).toEqual(["command_execution"]);
+    expect(work.reasoningOnly).toBe(false);
     expect(work.endedAt).toBeNull();
+
+    const thought = buildThreadBlocks(
+      [...working, buildReasoningText("t1", "r1", 3, "Run the tests.")],
+      buildSessionAgentState(BUSY),
+    );
+    expect(listKeys(thought)).toEqual(["user:u1", "work:r1"]);
+    expect(findBlock(thought, "work", "work:r1").items.map((item) => item.kind)).toEqual([
+      "reasoning",
+      "command_execution",
+    ]);
+  });
+
+  it("draws a stretch of reasoning alone once its text lands, keeping each item's text apart", () => {
+    const rows = [
+      buildTurnStarted("t1", 0),
+      ...buildUserMessage("t1", "u1", 0, "Hi"),
+      buildItemStarted("t1", "r1", "reasoning", 1),
+      buildReasoningText("t1", "r1", 2, "**Plan**"),
+      buildItemCompleted("t1", "r1", "reasoning", 3),
+      buildItemStarted("t1", "r2", "reasoning", 3),
+      // Only white space: nothing to draw.
+      buildReasoningText("t1", "r2", 3, "  \n "),
+      buildItemCompleted("t1", "r2", "reasoning", 4),
+      buildItemStarted("t1", "r3", "reasoning", 4),
+      buildReasoningText("t1", "r3", 5, "Read `a.ts`."),
+      buildItemCompleted("t1", "r3", "reasoning", 5),
+      ...buildAgentMessage("t1", "a1", 6, "Done."),
+      buildTurnCompleted("t1", 8),
+    ];
+
+    const blocks = buildThreadBlocks(rows, buildSessionAgentState(IDLE));
+
+    expect(listKeys(blocks)).toEqual(["user:u1", "work:r1", "agent:a1"]);
+    const work = findBlock(blocks, "work", "work:r1");
+    expect(work.items.map((item) => [item.itemId, item.reasoningText])).toEqual([
+      ["r1", "**Plan**"],
+      ["r3", "Read `a.ts`."],
+    ]);
+    expect(work.reasoningOnly).toBe(true);
+  });
+
+  it("keeps reasoning with text in a mixed stretch, and gives the stretch no text of its own", () => {
+    const rows = [
+      buildTurnStarted("t1", 0),
+      ...buildUserMessage("t1", "u1", 0, "Hi"),
+      buildItemStarted("t1", "r1", "reasoning", 1),
+      buildReasoningText("t1", "r1", 1, "Look first."),
+      buildItemCompleted("t1", "r1", "reasoning", 2),
+      ...buildCommand("t1", "c1", 2, 3),
+      buildItemStarted("t1", "r2", "reasoning", 3),
+      buildItemCompleted("t1", "r2", "reasoning", 4),
+      buildTurnCompleted("t1", 5),
+    ];
+
+    const work = findBlock(
+      buildThreadBlocks(rows, buildSessionAgentState(IDLE)),
+      "work",
+      "work:r1",
+    );
+
+    expect(work.items.map((item) => [item.itemId, item.reasoningText])).toEqual([
+      ["r1", "Look first."],
+      ["c1", ""],
+    ]);
+    expect(work.reasoningOnly).toBe(false);
+  });
+
+  it("attaches a reasoning delta that lands after its turn ended, and drops one for an item never seen", () => {
+    const rows = [
+      buildTurnStarted("t1", 0),
+      ...buildUserMessage("t1", "u1", 0, "Hi"),
+      buildItemStarted("t1", "r1", "reasoning", 1),
+      buildItemCompleted("t1", "r1", "reasoning", 2),
+      ...buildAgentMessage("t1", "a1", 3, "Done."),
+      buildTurnCompleted("t1", 5),
+      // The store flushes the last deltas when the turn ends.
+      buildReasoningText("t1", "r1", 5, "Late."),
+      buildReasoningText("t1", "r9", 5, "Lost."),
+    ];
+
+    const blocks = buildThreadBlocks(rows, buildSessionAgentState(IDLE));
+
+    expect(listKeys(blocks)).toEqual(["user:u1", "work:r1", "agent:a1"]);
+    expect(findBlock(blocks, "work", "work:r1")).toMatchObject({
+      reasoningOnly: true,
+      items: [expect.objectContaining({ itemId: "r1", reasoningText: "Late." })],
+    });
+  });
+
+  it("hands the status line over to the stretch's divider with the same start, once the thinking's text lands", () => {
+    const thinking = [
+      buildTurnStarted("t1", 0),
+      ...buildUserMessage("t1", "u1", 0, "Hi"),
+      ...buildAgentMessage("t1", "a1", 1, "Let me think."),
+      buildItemStarted("t1", "r1", "reasoning", 5),
+    ];
+    const before = buildThreadBlocks(thinking, buildSessionAgentState(BUSY));
+    expect(before.at(-1)).toEqual({ kind: "pending", key: "pending", since: buildInstant(2) });
+
+    const after = buildThreadBlocks(
+      [...thinking, buildReasoningText("t1", "r1", 7, "Hm.")],
+      buildSessionAgentState(BUSY),
+    );
+
+    expect(listKeys(after)).toEqual(["user:u1", "agent:a1", "work:r1"]);
+    expect(findBlock(after, "work", "work:r1")).toMatchObject({
+      startedAt: buildInstant(2),
+      endedAt: null,
+      reasoningOnly: true,
+    });
   });
 
   it("puts the working face on the message the agent is writing, and shows no status line", () => {

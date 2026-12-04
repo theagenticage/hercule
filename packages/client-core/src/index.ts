@@ -1006,6 +1006,7 @@ export {
 export { splitSendingTexts, type SentText } from "./threads/first-message";
 export {
   buildTurns,
+  isReasoningOnly,
   mayBeRunningTurn,
   type RuntimeNote,
   type ThreadItem,

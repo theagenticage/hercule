@@ -820,14 +820,83 @@ describe("Thread: transcript", () => {
     );
 
     await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
-    const summaryText = screen.getByText(summary);
-    const disclosure = summaryText.closest("details")!;
+    const line = screen.getByText(/^compaction · 182k → 31k tokens \(auto\) · completed/);
+    const disclosure = line.closest("details")!;
     expect(disclosure.open).toBe(false);
+    // A closed line mounts no summary.
+    expect(screen.queryByText(summary)).toBeNull();
 
-    await user.click(screen.getByText(/^compaction · 182k → 31k tokens \(auto\) · completed/));
+    await user.click(line);
     expect(disclosure.open).toBe(true);
+    expect(await within(disclosure).findByText(summary)).toBeTruthy();
 
     expect(screen.getByText(/^command · /).closest("details")).toBeNull();
+  });
+
+  /** Returns the rows of a reasoning item that thought `text`: its start, its text and its completion, all at `at`. */
+  const buildReasoning = (itemId: string, at: string, text: string): TurnEvent[] => {
+    const envelope = { eventId: "", sessionId: SESSION_ID, at, turnId: "t1", itemId };
+    return [
+      { _tag: "item.started", ...envelope, kind: "reasoning" },
+      { _tag: "content.delta", ...envelope, streamKind: "reasoning_text", delta: text },
+      { _tag: "item.completed", ...envelope, kind: "reasoning", status: "completed" },
+    ];
+  };
+
+  it("opens a turn that only reasoned straight to what the agent thought, as Markdown", async () => {
+    const user = userEvent.setup();
+    await openApp(
+      buildSession({ status: "idle" }),
+      buildTranscript(
+        buildTurnStart("t1", "2026-09-08T10:00:00.000Z"),
+        buildUserMessage("t1", "2026-09-08T10:00:00.100Z", "u1", "Fix the login bug"),
+        buildReasoning(
+          "r1",
+          "2026-09-08T10:00:01.000Z",
+          "**Plan**\n\nRead `auth.ts` first.\n\n```ts",
+        ),
+        buildReasoning("r2", "2026-09-08T10:00:02.000Z", "Then **commit**."),
+        buildTurnCompletion("t1", "2026-09-08T10:00:05.000Z"),
+      ),
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
+
+    const box = screen.getByRole("region", { name: "Reasoning" });
+    expect(within(box).getByText("Plan").tagName).toBe("STRONG");
+    expect(within(box).getByText("auth.ts").tagName).toBe("CODE");
+    // Each item is Markdown of its own, so the first one's open fence ends with it.
+    expect(within(box).getByText("commit").tagName).toBe("STRONG");
+    // No list stands between the divider and the text.
+    expect(screen.queryByText(/^reasoning · /)).toBeNull();
+  });
+
+  it("opens a reasoning line of a mixed turn to what the agent thought, closed at first", async () => {
+    const user = userEvent.setup();
+    await openApp(
+      buildSession({ status: "idle" }),
+      buildTranscript(
+        buildTurnStart("t1", "2026-09-08T10:00:00.000Z"),
+        buildUserMessage("t1", "2026-09-08T10:00:00.100Z", "u1", "Fix the login bug"),
+        buildReasoning("r1", "2026-09-08T10:00:01.000Z", "Check the **tests**."),
+        buildCommandStart("t1", "2026-09-08T10:00:02.000Z", "tool1", {
+          name: "Bash",
+          input: { command: "pnpm test" },
+        }),
+        buildTurnCompletion("t1", "2026-09-08T10:00:05.000Z"),
+      ),
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
+    const disclosure = screen.getByText(/^reasoning · completed/).closest("details")!;
+    expect(disclosure.open).toBe(false);
+    // A closed line parses no Markdown.
+    expect(screen.queryByRole("region", { name: "Reasoning" })).toBeNull();
+
+    await user.click(screen.getByText(/^reasoning · completed/));
+    expect(disclosure.open).toBe(true);
+    const box = await within(disclosure).findByRole("region", { name: "Reasoning" });
+    expect(within(box).getByText("tests").tagName).toBe("STRONG");
   });
 });
 
@@ -1591,9 +1660,12 @@ describe("Thread: the assistant's prose renders markdown", () => {
 
     // The fenced block has the mono font and the hairline card. These classes
     // can be on the code element, its `<pre>`, or the wrapper around it.
-    const code = within(column).getByText("const x = 1;");
-    const pre = code.closest("pre");
+    // The syntax highlighter may already have split `const x = 1;` into token
+    // spans inside `<code>`, so read the `<pre>` text rather than `getByText`.
+    const pre = column.querySelector("pre");
     expect(pre, "the fenced block is not a <pre>").not.toBeNull();
+    expect(readPageText(pre).trim()).toBe("const x = 1;");
+    const code = pre!.querySelector("code");
     const shell = [code, pre, pre?.parentElement]
       .map((element) => element?.className ?? "")
       .join(" ");

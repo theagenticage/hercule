@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 import { appendPromptContext, type SessionRequest, type TranscriptRow } from "@hercule/contract";
 import type { AgentState } from "./agent-state";
 import { buildTurns } from "./turns";
+import { showsTurnDivider } from "./turn-divider";
 
 const SESSION_ID = "session-1";
 
@@ -1456,6 +1457,7 @@ describe("buildTurns: compaction and unknown items", () => {
         target: "182k → 31k tokens (auto)",
         result: "completed",
         todoSteps: [],
+        reasoningText: "",
         compactionSummary: "The user asked for a login fix.",
       },
     ]);
@@ -1666,6 +1668,7 @@ describe("buildTurns: todo lists, page fetches and MCP calls", () => {
         target: "2/2",
         result: "completed",
         todoSteps: todo("completed", "completed").steps,
+        reasoningText: "",
       },
     ]);
     expect(readItems(rows.slice(0, 3))[0]!.target).toBe("1/2 · step 2");
@@ -1950,5 +1953,115 @@ describe("buildTurns: the context block in a user message", () => {
     expect(readSentMessage("Fix the login bug")).not.toHaveProperty("context");
     expect(readSentMessage(nearMiss)).toMatchObject({ text: nearMiss });
     expect(readSentMessage(nearMiss)).not.toHaveProperty("context");
+  });
+});
+
+describe("buildTurns: reasoning", () => {
+  const AT = "2026-12-04T09:00:00.000Z";
+
+  /** Returns a row of turn `t1`, with the fields every event carries. */
+  const buildTurnRow = (event: Record<string, unknown>): TranscriptRow =>
+    buildRow({
+      eventId: nextId(),
+      sessionId: SESSION_ID,
+      at: AT,
+      turnId: "t1",
+      ...event,
+    } as TranscriptRow["event"]);
+
+  const buildReasoning = (itemId: string, delta?: string): TranscriptRow[] => [
+    buildTurnRow({ _tag: "item.started", itemId, kind: "reasoning" }),
+    ...(delta === undefined
+      ? []
+      : [buildTurnRow({ _tag: "content.delta", itemId, streamKind: "reasoning_text", delta })]),
+    buildTurnRow({ _tag: "item.completed", itemId, kind: "reasoning", status: "completed" }),
+  ];
+
+  const TURN_START = buildTurnRow({ _tag: "turn.started" });
+  const TURN_END = buildTurnRow({ _tag: "turn.completed", state: "completed" });
+
+  it("gives a reasoning item the text of its reasoning deltas, joined in order", () => {
+    const rows = [
+      TURN_START,
+      buildTurnRow({ _tag: "item.started", itemId: "r1", kind: "reasoning" }),
+      buildTurnRow({
+        _tag: "content.delta",
+        itemId: "r1",
+        streamKind: "reasoning_text",
+        delta: "**Plan**\n\n",
+      }),
+      buildTurnRow({
+        _tag: "content.delta",
+        itemId: "r1",
+        streamKind: "reasoning_text",
+        delta: "Read the tests.",
+      }),
+      TURN_END,
+    ];
+
+    const [turn] = buildTurns(rows, AGENT_ASKING_NOTHING).turns;
+
+    expect(turn!.items).toMatchObject([
+      { itemId: "r1", kind: "reasoning", reasoningText: "**Plan**\n\nRead the tests." },
+    ]);
+    // Reasoning is not the answer, so it never joins the assistant's text.
+    expect(turn!.assistantText).toBe("");
+  });
+
+  it("attaches a reasoning delta that lands after its item completed", () => {
+    const rows = [
+      TURN_START,
+      ...buildReasoning("r1"),
+      buildTurnRow({
+        _tag: "content.delta",
+        itemId: "r1",
+        streamKind: "reasoning_text",
+        delta: "Late.",
+      }),
+      TURN_END,
+    ];
+
+    expect(buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.items).toMatchObject([
+      { itemId: "r1", result: "completed", reasoningText: "Late." },
+    ]);
+  });
+
+  it("drops a reasoning delta for an item that never started", () => {
+    const rows = [
+      TURN_START,
+      buildTurnRow({
+        _tag: "content.delta",
+        itemId: "r9",
+        streamKind: "reasoning_text",
+        delta: "Lost.",
+      }),
+      TURN_END,
+    ];
+
+    expect(buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.items).toEqual([]);
+  });
+
+  it("leaves out reasoning with no text or only white space, and keeps reasoning with text beside the tools", () => {
+    const rows = [
+      TURN_START,
+      ...buildReasoning("r1"),
+      ...buildReasoning("r3", " \n\t "),
+      buildTurnRow({ _tag: "item.started", itemId: "c1", kind: "command_execution" }),
+      ...buildReasoning("r2", "Check the output."),
+      TURN_END,
+    ];
+
+    expect(
+      buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.items.map((item) => item.itemId),
+    ).toEqual(["c1", "r2"]);
+  });
+
+  it("shows no divider for a completed turn whose only items were reasoning with no text", () => {
+    const rows = [TURN_START, ...buildReasoning("r1"), TURN_END];
+
+    const [turn] = buildTurns(rows, AGENT_ASKING_NOTHING).turns;
+
+    expect(turn!.items).toEqual([]);
+    expect(showsTurnDivider(turn!, false)).toBe(false);
   });
 });

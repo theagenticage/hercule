@@ -120,7 +120,8 @@ internal fun MarkdownTable(table: MarkdownBlock.Table, style: TextStyle, look: M
                 val rowStyle = if (inHeader) cellStyle.copy(fontWeight = StrongWeight) else cellStyle
                 cells.forEach { cell ->
                     val codeStyle = look.buildCodeStyle(rowStyle.color)
-                    val text = remember(cell, codeStyle, chipPadding, actions, rightToLeft) { buildBlockText(cell.children, codeStyle, chipPadding, actions, rightToLeft) }
+                    val strong = look.emphasis
+                    val text = remember(cell, codeStyle, chipPadding, actions, rightToLeft, strong) { buildBlockText(cell.children, codeStyle, chipPadding, actions, rightToLeft, strong) }
                     MarkdownText(
                         text,
                         rowStyle.copy(textAlign = pickTextAlign(cell.align)),

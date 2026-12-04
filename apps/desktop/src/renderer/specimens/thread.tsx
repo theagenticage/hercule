@@ -35,7 +35,11 @@
  * answers the first question and steps to the second, and types a short answer
  * in the composer's field, as a user would. With `?state=archived`, the thread
  * is archived: it has no row in the sidebar, and a line with a New thread
- * button takes the composer's place. This state is for a check by eye.
+ * button takes the composer's place. This state is for a check by eye. With
+ * `?state=thinking`, the thread's turn shows what the agent thought: the page
+ * opens a stretch of reasoning alone, which reads "Thought for 3s", and a
+ * mixed stretch with its "Thought" row open, then scrolls to the top. This
+ * state is for a check by eye too.
  */
 // The fixed clock comes first: the app's age clock reads the time as soon as
 // its module loads.
@@ -51,6 +55,7 @@ import {
   FIX_THREAD_WITH_RESULTS,
   FIX_THREAD_WITH_SENDERS,
   FIX_THREAD_WITH_WARNINGS,
+  FIX_THREAD_THINKING,
   SENDERS_PAGE_RECORDS,
   THREAD_PAGE_RECORDS,
 } from "./thread-fixture";
@@ -141,6 +146,26 @@ async function mountWithSidebarSession(thread: ThreadScreenRecords): Promise<voi
   );
 }
 
+/**
+ * Opens the first two work stretches of the transcript, then the first
+ * "Thought" row of the second, as a reader would click them. Fails when the
+ * transcript draws fewer stretches or no such row.
+ */
+async function openThinking(): Promise<void> {
+  const click = async (element: Element | undefined, what: string): Promise<void> => {
+    if (!(element instanceof HTMLElement)) throw new Error(`The thread specimen draws no ${what}.`);
+    element.click();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  };
+  const listDividers = () => [...document.querySelectorAll("button.worked")];
+  await click(listDividers()[0], "stretch of reasoning alone");
+  await click(listDividers()[1], "mixed stretch");
+  const thought = [...document.querySelectorAll("button.work-row")].find((row) =>
+    row.textContent?.startsWith("Thought"),
+  );
+  await click(thought, "Thought row");
+}
+
 const state = new URLSearchParams(location.search).get("state");
 if (state === "senders") {
   await mountThreadSpecimen(SENDERS_PAGE_RECORDS, FIX_THREAD_WITH_SENDERS);
@@ -166,6 +191,9 @@ if (state === "senders") {
   await answerFirstQuestionAndTypeSecond("Cards only, but open an issue for Apple Pay");
 } else if (state === "archived") {
   await mountThreadSpecimen(ARCHIVED_PAGE_RECORDS, FIX_THREAD_ARCHIVED);
+} else if (state === "thinking") {
+  await mountThreadSpecimen(THREAD_PAGE_RECORDS, FIX_THREAD_THINKING);
+  await openThinking();
 } else if (state === "syncing") {
   await mountThreadSpecimen(THREAD_PAGE_RECORDS, { ...FIX_THREAD, syncing: true });
 } else {
@@ -185,7 +213,7 @@ if (state === "senders") {
 if (state === "scrolled") {
   // 42% of the way down, so every capture scrolls to the same place.
   await scrollTranscriptAway(computeScrolledTop);
-} else if (state === "permission-scrolled") {
+} else if (state === "permission-scrolled" || state === "thinking") {
   // The Fix thread without its agent Request overflows the window by only a
   // few lines, so a scroll part of the way could land close enough to the
   // bottom to count as at the bottom. The top is always far enough away.

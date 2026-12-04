@@ -378,11 +378,11 @@ const REASONING = "reason_0";
 const buildReasoningNote = (method: string, extra: Record<string, unknown>): Note =>
   buildNote(method, { threadId: THREAD, turnId: TURN, itemId: REASONING, ...extra });
 
-const buildSummaryDelta = (text: string): Note =>
-  buildReasoningNote("item/reasoning/summaryTextDelta", { delta: text, summaryIndex: 0 });
+const buildSummaryDelta = (text: string, summaryIndex = 0): Note =>
+  buildReasoningNote("item/reasoning/summaryTextDelta", { delta: text, summaryIndex });
 
-const buildRawDelta = (text: string): Note =>
-  buildReasoningNote("item/reasoning/textDelta", { delta: text, contentIndex: 0 });
+const buildRawDelta = (text: string, contentIndex = 0): Note =>
+  buildReasoningNote("item/reasoning/textDelta", { delta: text, contentIndex });
 
 const listStreamedDeltas = (
   events: ReadonlyArray<HarnessEvent>,
@@ -430,6 +430,29 @@ describe("which reasoning channel a session streams", () => {
     expect(listStreamedDeltas(opened)).toEqual([["reasoning_text", "Weighing "]]);
     expect(listStreamedDeltas(switched)).toEqual([["reasoning_text", "Because "]]);
     expect(listStreamedDeltas(after)).toEqual([["reasoning_text", "it is faster"]]);
+  });
+
+  it("starts each new part of a channel on a new paragraph, so two parts never run together", () => {
+    const summary = normalizeFromStart([
+      TURN_STARTED,
+      buildSummaryDelta("**Reading the tests**\n\nI will "),
+      buildSummaryDelta("run the tests."),
+      buildSummaryDelta("**Checking config**", 1),
+      buildSummaryDelta(" next.", 1),
+    ]);
+    const raw = normalizeFromStart([
+      TURN_STARTED,
+      buildRawDelta("First."),
+      buildRawDelta("Second.", 1),
+    ]);
+
+    expect(listStreamedDeltas(summary).map(([, delta]) => delta)).toEqual([
+      "**Reading the tests**\n\nI will ",
+      "run the tests.",
+      "\n\n**Checking config**",
+      " next.",
+    ]);
+    expect(listStreamedDeltas(raw).map(([, delta]) => delta)).toEqual(["First.", "\n\nSecond."]);
   });
 
   it("streams an assistant message as assistant text and a command's output as command output", () => {

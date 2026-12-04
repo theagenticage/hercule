@@ -1636,6 +1636,15 @@ describe("a Claude Code session", () => {
     expect(run.options[0]?.perTaskStopAffordance).toBeUndefined();
   });
 
+  it("asks the harness for a summary of the agent's thinking, without turning thinking on", async () => {
+    const run = createDriving();
+    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
+
+    expect(run.options[0]?.extraArgs).toEqual({ "thinking-display": "summarized" });
+    // The typed option would turn thinking on over the user's own setting.
+    expect(run.options[0]?.thinking).toBeUndefined();
+  });
+
   it("resumes the given native session under its existing id", async () => {
     const run = createDriving();
     const carried = {
@@ -1651,6 +1660,8 @@ describe("a Claude Code session", () => {
     expect(run.options[0]?.resume).toBe(carried.nativeSessionId);
     expect(run.options[0]?.forkSession).toBeUndefined();
     expect(run.options[0]?.sessionId).toBeUndefined();
+    // The resume's own options leave the thinking summary in place.
+    expect(run.options[0]?.extraArgs).toEqual({ "thinking-display": "summarized" });
   });
 
   it("forks the given native session under a new id", async () => {
@@ -4352,6 +4363,13 @@ describe("a text generation", () => {
         thinking: { type: "disabled" },
         effort: "low",
       });
+    });
+
+    it("asks for no thinking summary, because it does not think", async () => {
+      const { adapter, queries } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
+      await generate(adapter);
+
+      expect(queries[0]!.options.extraArgs).toBeUndefined();
     });
 
     it("reads one user message, the input", async () => {

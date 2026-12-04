@@ -1178,6 +1178,18 @@ const buildSessionOptions = (
     // and none of its text, so a subagent's transcript would have no words in
     // it (spec 06 section 13.6).
     forwardSubagentText: true,
+    // Without this, the API sends a thinking block with no text in it, so a
+    // transcript could show that the agent thought but never what it thought.
+    // The flag asks for the API's summary of the thinking instead, which the
+    // agent's own text and its subagents' both carry (spec 06 section 10.1).
+    //
+    // The typed `thinking: { type: "adaptive", display: "summarized" }` would
+    // also turn thinking on, over a user's own `alwaysThinkingEnabled: false`
+    // or `MAX_THINKING_TOKENS=0`. The flag only changes what a thinking block
+    // shows, so thinking stays as the user set it. The `showThinkingSummaries`
+    // setting is not used: the CLI reads it only in its interactive screen,
+    // never in the stream a session reads.
+    extraArgs: { "thinking-display": "summarized" },
     // `perTaskStopAffordance` stays unset, so `interrupt()` also stops
     // background subagents (spec 06 section 13.4).
     model: formatModelArgument(ctx.modelArgument, spec.modelSelection.model),

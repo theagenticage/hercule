@@ -17,6 +17,7 @@ const buildItem = (itemId: string, kind: ThreadItem["kind"]): ThreadItem => ({
   target: "",
   result: "completed",
   todoSteps: [],
+  reasoningText: "",
 });
 
 const TURN: ThreadTurn = {
