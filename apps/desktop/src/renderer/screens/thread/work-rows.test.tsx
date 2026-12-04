@@ -25,6 +25,7 @@ const buildRow = (fields: Partial<WorkRow> & Pick<WorkRow, "key">): WorkRow => (
   output: "",
   outputIsCode: true,
   images: [],
+  reasoningText: "",
   steps: [],
   todoSteps: null,
   canOpen: false,

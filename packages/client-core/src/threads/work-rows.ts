@@ -77,6 +77,12 @@ export interface WorkRow {
    * for a group, and while the step runs or when it returned none.
    */
   readonly images: readonly ToolResultImage[];
+  /**
+   * What the agent thought, as Markdown, for a reasoning step
+   * (`WorkItem.reasoningText`). Empty for every other row, and for reasoning
+   * with no text.
+   */
+  readonly reasoningText: string;
   /** A group's steps, in order. Empty for a single step. */
   readonly steps: readonly WorkRow[];
   /**
@@ -87,7 +93,7 @@ export interface WorkRow {
   readonly todoSteps: readonly TodoStep[] | null;
   /**
    * Whether the row has something to open: it is a group, a todo list with
-   * steps, or a step that returned text or images.
+   * steps, a step that returned text or images, or reasoning with text.
    */
   readonly canOpen: boolean;
 }
@@ -260,11 +266,13 @@ const foldsWith = (first: WorkItem, next: WorkItem): boolean =>
  * - an `unknown` step that has a label is drawn with the question icon, the
  *   label as its words and no target, so a message nobody mapped is named
  *   rather than shown as "Step";
- * - reasoning names no target: its detail is the thought itself.
+ * - reasoning names no target and returns no output: what it thought is its
+ *   `reasoningText`, which the row opens to.
  */
 const buildStepRow = (item: WorkItem, key: string): WorkRow => {
   const words = chooseStepWords(item);
-  const output = readResultText(item.resultContent);
+  const isReasoning = item.kind === "reasoning";
+  const output = isReasoning ? "" : readResultText(item.resultContent);
   const images = readToolResultImages(item.resultContent);
   const isLabelled = item.kind === "unknown" && item.fallbackLabel !== "";
   return {
@@ -277,16 +285,18 @@ const buildStepRow = (item: WorkItem, key: string): WorkRow => {
         : item.kind === "todo_list"
           ? `${words.verb} ${summarizeTodoList(item.todoSteps).progress}`
           : words.verb,
-    target: item.kind === "reasoning" || isLabelled ? "" : item.target,
+    target: isReasoning || isLabelled ? "" : item.target,
     targetIsCode: item.targetIsCode,
     startedAt: item.startedAt,
     result: item.result,
     output,
     outputIsCode: item.kind !== "context_compaction" && item.kind !== "plan",
     images,
+    reasoningText: item.reasoningText,
     steps: [],
     todoSteps: item.kind === "todo_list" ? item.todoSteps : null,
-    canOpen: output !== "" || images.length > 0 || item.todoSteps.length > 0,
+    canOpen:
+      output !== "" || images.length > 0 || item.todoSteps.length > 0 || item.reasoningText !== "",
   };
 };
 
@@ -308,6 +318,7 @@ const buildRunRow = (run: readonly WorkItem[]): WorkRow => {
     output: "",
     outputIsCode: false,
     images: [],
+    reasoningText: "",
     steps: run.map((item) => buildStepRow(item, `step:${item.itemId}`)),
     todoSteps: null,
     canOpen: true,

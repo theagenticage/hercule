@@ -25,6 +25,7 @@ const ITEM: ThreadItem = {
   target: "ls -la",
   result: "completed",
   todoSteps: [],
+  reasoningText: "",
 };
 
 /** Builds a turn that completed after five seconds with no tool items. */

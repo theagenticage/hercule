@@ -26,6 +26,7 @@ const SPAWN_ITEM: ThreadItem = {
   target: "Find the flaky webhook test",
   result: "running",
   todoSteps: [],
+  reasoningText: "",
 };
 
 /** Renders the spawn lines of a stretch holding `items`, on screen, on `thread`. */

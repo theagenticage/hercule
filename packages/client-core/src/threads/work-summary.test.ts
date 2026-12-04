@@ -2,7 +2,8 @@
  * Tests the words on a work stretch's divider:
  *
  * - `summarizeWork(items)` counts the stretch's items by kind;
- * - `describeWorkStretch(block, now)` returns "Working for" or "Worked for";
+ * - `describeWorkStretch(block, now)` returns "Working for", "Worked for" or
+ *   "Thought for";
  * - `describePending(since, now)` returns "Working for" or "Starting…".
  */
 import { describe, expect, it } from "vitest";
@@ -30,6 +31,7 @@ const buildItem = (
   todoSteps: [],
   fallbackLabel: "",
   resultContent: undefined,
+  reasoningText: "",
   ...fields,
 });
 
@@ -152,8 +154,16 @@ describe("describeWorkStretch", () => {
     key: "work:c1",
     turnId: "t1",
     items: [buildItem("command_execution")],
+    reasoningOnlyText: null,
     startedAt: STARTED_AT,
     endedAt,
+  });
+
+  /** Builds a stretch of reasoning alone that ended at `endedAt`, or still runs. */
+  const buildThinkingBlock = (endedAt: string | null): WorkBlock => ({
+    ...buildBlock(endedAt),
+    items: [buildItem("reasoning", [], { reasoningText: "Look at the tests." })],
+    reasoningOnlyText: "Look at the tests.",
   });
 
   it("counts a running stretch from its start to now", () => {
@@ -168,6 +178,19 @@ describe("describeWorkStretch", () => {
     expect(describeWorkStretch(block, Date.parse(STARTED_AT) + 3_600_000)).toBe(
       "Worked for 2m 14s",
     );
+  });
+
+  it("says a stretch of reasoning alone thought, once it ended", () => {
+    const block = buildThinkingBlock("2026-09-30T09:00:04.000Z");
+
+    expect(describeWorkStretch(block, Date.parse(STARTED_AT) + 60_000)).toBe("Thought for 4s");
+  });
+
+  it("says a running stretch of reasoning alone is working, as the status line it replaces did", () => {
+    expect(describeWorkStretch(buildThinkingBlock(null), Date.parse(STARTED_AT) + 14_000)).toBe(
+      "Working for 14s",
+    );
+    expect(describePending(STARTED_AT, Date.parse(STARTED_AT) + 14_000)).toBe("Working for 14s");
   });
 });
 

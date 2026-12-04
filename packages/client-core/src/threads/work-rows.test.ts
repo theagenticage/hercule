@@ -24,6 +24,7 @@ const buildItem = (kind: WorkItem["kind"], fields: Partial<WorkItem> = {}): Work
   todoSteps: [],
   fallbackLabel: "",
   resultContent: undefined,
+  reasoningText: "",
   ...fields,
 });
 
@@ -84,6 +85,7 @@ describe("buildWorkRows", () => {
         output: "1 test failed",
         outputIsCode: true,
         images: [],
+        reasoningText: "",
         steps: [],
         todoSteps: null,
         canOpen: true,
@@ -95,6 +97,32 @@ describe("buildWorkRows", () => {
     const [row] = buildWorkRows([buildItem("reasoning", { target: "Let me look at the tests" })]);
 
     expect(row!.target).toBe("");
+  });
+
+  it("opens a reasoning step to what it thought, as Markdown, and to no output", () => {
+    const [row] = buildWorkRows([
+      buildItem("reasoning", { reasoningText: "**Plan**\n\nRead `a.ts`.", resultContent: "x" }),
+    ]);
+
+    expect(row).toMatchObject({
+      label: "Thought",
+      reasoningText: "**Plan**\n\nRead `a.ts`.",
+      output: "",
+      canOpen: true,
+    });
+  });
+
+  it("gives reasoning with no text nothing to open", () => {
+    const [row] = buildWorkRows([buildItem("reasoning", { resultContent: "x" })]);
+
+    expect(row).toMatchObject({ reasoningText: "", output: "", canOpen: false });
+  });
+
+  it("gives every row but reasoning an empty reasoning text", () => {
+    const rows = buildWorkRows([buildItem("command_execution"), buildItem("command_execution")]);
+
+    expect(rows[0]!.reasoningText).toBe("");
+    expect(rows[0]!.steps.map((step) => step.reasoningText)).toEqual(["", ""]);
   });
 
   it("uses a tool's name as a tool call's label", () => {

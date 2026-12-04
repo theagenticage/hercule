@@ -32,6 +32,8 @@ import {
   buildUnknownEventMessage,
   buildUserMessage,
   describeToolCallTarget,
+  isDrawnItem,
+  readReasoningOnlyText,
   type ThreadItem,
   type ThreadUserMessage,
 } from "./turns";
@@ -121,8 +123,17 @@ export interface WorkBlock {
   readonly kind: "work";
   readonly key: string;
   readonly turnId: string;
-  /** Never empty, and always holds an item other than reasoning. */
+  /**
+   * The stretch's drawn items (`isDrawnItem`), in the order they started.
+   * Never empty: a stretch with nothing to draw gets no block.
+   */
   readonly items: readonly WorkItem[];
+  /**
+   * The stretch's thinking, when every item is reasoning
+   * (`readReasoningOnlyText`). A screen then draws this text in place of a
+   * row per item. `null` when an item is not reasoning.
+   */
+  readonly reasoningOnlyText: string | null;
   /** The turn's start, or the end of the message before the stretch. */
   readonly startedAt: string;
   /**
@@ -396,7 +407,8 @@ const readWorkItemDetail = (
  *   message, placed where the message started. A message with no text gets
  *   a block only while it is open, since the agent may yet write it.
  * - A `work` block per stretch of items between two messages of a turn, once
- *   it holds an item other than reasoning.
+ *   it holds an item that is drawn: any item but reasoning with no text
+ *   (`isDrawnItem`).
  * - An `ending` block after a turn that was stopped, failed, or cut short. A
  *   turn is cut short when, before its `turn.completed`, its session exited,
  *   its session started again, another turn started, or the agent's records
@@ -656,6 +668,21 @@ export const buildThreadBlocks = (
         break;
       }
       case "content.delta": {
+        if (event.streamKind === "reasoning_text") {
+          // Looked up by id rather than by turn, like a completion: the store
+          // can flush an item's last deltas after the item, or its turn, ended.
+          // A delta for an item that never started is dropped, because nothing
+          // would say where in the stretch the thinking goes.
+          const work = workItems.get(event.itemId);
+          if (work === undefined) break;
+          const item = work.stretch.items[work.index]!;
+          work.stretch.items[work.index] = {
+            ...item,
+            reasoningText: item.reasoningText + event.delta,
+          };
+          break;
+        }
+        // A command's output is read whole from its completion.
         if (event.streamKind !== "assistant_text") break;
         // The adapters start an item before its text, but nothing in the
         // protocol requires it. A message is placed at its first text row
@@ -784,23 +811,28 @@ export const buildThreadBlocks = (
         });
         break;
       }
-      case "work":
-        if (slot.items.every((item) => item.kind === "reasoning")) break;
+      case "work": {
+        const drawn = slot.items.filter(isDrawnItem);
+        if (drawn.length === 0) break;
         blocks.push({
           kind: "work",
+          // Keyed by the stretch's first item, drawn or not, so the key stays
+          // the same when an earlier item's text lands later.
           key: `work:${slot.items[0]!.itemId}`,
           turnId: slot.turn.turnId,
           // Only a running item can wait on an open Request. An item the
           // harness already finished keeps its result.
-          items: slot.items.map((item) =>
+          items: drawn.map((item) =>
             awaitingItemIds.has(item.itemId) && item.result === "running"
               ? { ...item, result: "awaiting approval" as const }
               : item,
           ),
+          reasoningOnlyText: readReasoningOnlyText(drawn),
           startedAt: slot.startedAt,
           endedAt: slot.endedAt ?? slot.frozenAt,
         });
         break;
+      }
       case "ending":
         if (slot.turn.drawn && slot.endState !== "completed") {
           blocks.push({

@@ -133,6 +133,17 @@ describe("placeReviewComment", () => {
     });
   });
 
+  /** Runs `run` three times and returns the fastest run's time, in milliseconds. */
+  const measureFastestRun = (run: () => unknown): number => {
+    let fastest = Infinity;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const started = performance.now();
+      run();
+      fastest = Math.min(fastest, performance.now() - started);
+    }
+    return fastest;
+  };
+
   it("places an 1,800-line excerpt on a 300 KB patch of repeated short lines in milliseconds", () => {
     // 100,000 lines of "a", 300 KB with their markers and line feeds.
     const count = 100_000;
@@ -144,12 +155,20 @@ describe("placeReviewComment", () => {
     expect(excerpt.length).toBe(3599);
     const long = Array.from({ length: 3000 }, () => "a").join("\n");
     // About 20 ms here, most of it reading the patch; scanning every start took 274 ms.
-    let started = performance.now();
+    // The fastest of three runs is timed, so a machine busy with other tests
+    // does not fail it.
     const whole = placeReviewComment(patch, "new", excerpt, { line: 40_000, span: 1800 });
-    expect(performance.now() - started).toBeLessThan(100);
-    started = performance.now();
+    expect(
+      measureFastestRun(() =>
+        placeReviewComment(patch, "new", excerpt, { line: 40_000, span: 1800 }),
+      ),
+    ).toBeLessThan(100);
     const cut = placeReviewComment(patch, "new", cutExcerpt(long), { line: 20_000, span: 3000 });
-    expect(performance.now() - started).toBeLessThan(100);
+    expect(
+      measureFastestRun(() =>
+        placeReviewComment(patch, "new", cutExcerpt(long), { line: 20_000, span: 3000 }),
+      ),
+    ).toBeLessThan(100);
     expect(whole).toEqual({ kind: "placed", startLine: 40_000, endLine: 41_799 });
     expect(cut).toEqual({ kind: "placed", startLine: 20_000, endLine: 22_999 });
   });
