@@ -809,7 +809,7 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
           return {
             _tag: "loginResult",
             ok: false,
-            message: readTail(login.transcript(), "the login ended before saving credentials"),
+            message: "the login ended before saving credentials",
           };
         }
         return yield* finishLogin(login, outcome.exit);
