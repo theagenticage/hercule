@@ -52,7 +52,10 @@ const definition: HarnessDefinition = {
   runs: [
     {
       providerId: "google/google",
-      kinds: [{ kind: "subscription-per-machine", modelArgument: "{model}" }],
+      kinds: [
+        { kind: "subscription-per-machine", modelArgument: "{model}" },
+        { kind: "business-per-machine", modelArgument: "{model}", loginVariant: "business" },
+      ],
       models: "all",
     },
   ],

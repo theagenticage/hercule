@@ -1271,3 +1271,187 @@ describe("the lease of a login on the Harness Home", () => {
     expect(calls).toEqual(["release"]);
   });
 });
+
+describe("an interactive terminal login with onScreen and completeAfterCode", () => {
+  it("passes loginVariant, filters URLs by urlPattern, drives menus, and installs before stopping", async () => {
+    const { spawn, children } = createMachine();
+    let seenVariant: string | undefined;
+    let answeredPrompt = false;
+    let installed = false;
+    const adapter: HarnessAdapter = {
+      ...claudeCode,
+      login: {
+        methods: ["sign-in"],
+        build: (_ctx, binary, _method, loginVariant) => {
+          seenVariant = loginVariant;
+          return {
+            command: [binary],
+            env: {},
+            terminal: { cols: 200, rows: 40 },
+            urlPattern: /https:\/\/claude\.ai\/\S+/,
+            onScreen: ({ lines, write }) => {
+              if (!answeredPrompt && lines.some((l) => l.includes("Pick method"))) {
+                answeredPrompt = true;
+                write("\r");
+              }
+            },
+            completeAfterCode: Effect.succeed({
+              ok: true as const,
+              install: () =>
+                Effect.sync(() => {
+                  installed = true;
+                }),
+            }),
+          };
+        },
+      },
+    };
+    const driver = makeLogins(spawn);
+
+    const result = await run(
+      Effect.gen(function* () {
+        const starting = yield* Effect.forkChild(
+          driver.start(REQUEST, ACCOUNT_ID, adapter, CONTEXT, "sign-in", "business"),
+        );
+        yield* TestClock.adjust(Duration.zero);
+        yield* Effect.sync(() => {
+          children[0]!.says("See https://docs.example.com/help\r\nPick method\r\n");
+          children[0]!.says(`${URL_ONE}\r\n`);
+        });
+        const started = yield* Fiber.join(starting);
+        const submitted = yield* driver.submit(ACCOUNT_ID, "auth-code");
+        return {
+          started,
+          submitted,
+          stdin: children[0]!.stdin,
+          signals: children[0]!.signals,
+        };
+      }),
+    );
+
+    expect(seenVariant).toBe("business");
+    expect(installed).toBe(true);
+    expect(result.started).toEqual({ _tag: "loginUrl", url: URL_ONE });
+    expect(result.submitted).toEqual({ _tag: "loginResult", ok: true });
+    expect(result.stdin).toEqual(["\r", "auth-code\r"]);
+    expect(result.signals).toEqual(["SIGTERM"]);
+  });
+
+  it("fails when the child exits 0 before completeAfterCode saves a token", async () => {
+    const { spawn, children } = createMachine();
+    let installed = false;
+    const adapter: HarnessAdapter = {
+      ...claudeCode,
+      login: {
+        methods: ["sign-in"],
+        build: (_ctx, binary) => ({
+          command: [binary],
+          env: {},
+          terminal: { cols: 200, rows: 40 },
+          completeAfterCode: Effect.never.pipe(
+            Effect.as({
+              ok: true as const,
+              install: () =>
+                Effect.sync(() => {
+                  installed = true;
+                }),
+            }),
+          ),
+        }),
+      },
+    };
+    const driver = makeLogins(spawn);
+
+    const submitted = await run(
+      Effect.gen(function* () {
+        const starting = yield* Effect.forkChild(
+          driver.start(REQUEST, ACCOUNT_ID, adapter, CONTEXT, "sign-in"),
+        );
+        yield* TestClock.adjust(Duration.zero);
+        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\r\n`));
+        yield* Fiber.join(starting);
+        const submitting = yield* Effect.forkChild(driver.submit(ACCOUNT_ID, "auth-code"));
+        yield* TestClock.adjust(Duration.zero);
+        yield* Effect.sync(() => children[0]!.exit(0));
+        return yield* Fiber.join(submitting);
+      }),
+    );
+
+    expect(installed).toBe(false);
+    expect(submitted).toEqual({
+      _tag: "loginResult",
+      ok: false,
+      message: "the login ended before saving credentials",
+    });
+  });
+
+  it("fails and stops the child when completeAfterCode returns ok: false, and interrupts completion on refusal", async () => {
+    const { spawn, children } = createMachine();
+    let installed = false;
+    const refusingAdapter: HarnessAdapter = {
+      ...claudeCode,
+      login: {
+        methods: ["sign-in"],
+        build: (_ctx, binary) => ({
+          command: [binary],
+          env: {},
+          terminal: { cols: 200, rows: 40 },
+          refusal: /No licenses found/,
+          completeAfterCode: Effect.never.pipe(
+            Effect.as({
+              ok: true as const,
+              install: () =>
+                Effect.sync(() => {
+                  installed = true;
+                }),
+            }),
+          ),
+        }),
+      },
+    };
+    const failingAdapter: HarnessAdapter = {
+      ...claudeCode,
+      login: {
+        methods: ["sign-in"],
+        build: (_ctx, binary) => ({
+          command: [binary],
+          env: {},
+          terminal: { cols: 200, rows: 40 },
+          completeAfterCode: Effect.succeed({ ok: false as const, message: "disk full" }),
+        }),
+      },
+    };
+    const driver = makeLogins(spawn);
+
+    const refused = await run(
+      Effect.gen(function* () {
+        const starting = yield* Effect.forkChild(
+          driver.start(REQUEST, ACCOUNT_ID, refusingAdapter, CONTEXT, "sign-in"),
+        );
+        yield* TestClock.adjust(Duration.zero);
+        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\r\n`));
+        yield* Fiber.join(starting);
+        const submitting = yield* Effect.forkChild(driver.submit(ACCOUNT_ID, "auth-code"));
+        yield* TestClock.adjust(Duration.zero);
+        yield* Effect.sync(() => children[0]!.says("No licenses found\r\n"));
+        return yield* Fiber.join(submitting);
+      }),
+    );
+    expect(installed).toBe(false);
+    expect(refused._tag).toBe("loginFailed");
+
+    const failed = await run(
+      Effect.gen(function* () {
+        const starting = yield* Effect.forkChild(
+          driver.start(REQUEST, ACCOUNT_ID, failingAdapter, CONTEXT, "sign-in"),
+        );
+        yield* TestClock.adjust(Duration.zero);
+        yield* Effect.sync(() => children[1]!.says(`${URL_ONE}\r\n`));
+        yield* Fiber.join(starting);
+        return yield* driver.submit(ACCOUNT_ID, "auth-code");
+      }),
+    );
+    expect(failed).toEqual({ _tag: "loginFailed", message: "disk full" });
+    expect(children[1]!.signals).toEqual(["SIGTERM"]);
+  });
+});

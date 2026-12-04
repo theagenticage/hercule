@@ -213,8 +213,13 @@ export {
  *   wire, from `watermarkReport { watermark }` to `metricsReport { metrics }`.
  *   A peer on 20 cannot decode the new frames or the renamed report, so the
  *   two refuse each other at hello.
+ * - Version 22 added `LoginStart.loginVariant`, the harness-declared sign-in
+ *   flow for an account kind (such as Antigravity's `"business"` sign-in for
+ *   Google Workspace / Gemini Enterprise accounts). A runner on 21 would drop
+ *   the key and silently run personal OAuth for a business account, so the two
+ *   refuse each other at hello.
  */
-export const PROTOCOL_VERSION = 21;
+export const PROTOCOL_VERSION = 22;
 
 /**
  * The close code and reason the controller uses to end the connection of a
@@ -643,6 +648,12 @@ export const LoginStart = Schema.Struct({
   harnessId: Fact,
   harnessAccount: HarnessAccount,
   method: LoginMethod,
+  /**
+   * Which of the harness's own sign-in flows to run (such as `"business"` for
+   * Antigravity's Google Workspace / Gemini Enterprise sign-in), as declared on
+   * `HarnessKindSupport.loginVariant`. Absent means the harness's default flow.
+   */
+  loginVariant: Schema.optionalKey(Fact),
 });
 
 export type LoginStart = Schema.Schema.Type<typeof LoginStart>;

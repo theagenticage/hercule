@@ -44,6 +44,7 @@ import type { AdapterError, ModelDescriptor } from "@hercule/protocol";
 import { unobservedFolderProblems } from "../../folder-problems.testing";
 import { makeRecordedFolders, sweepRecordedFolders } from "../../recorded-folders";
 import type { Run } from "../process";
+import { TerminalScreen } from "../terminal-screen";
 import { cleanupHomes, createScratchHome, settle, waitUntil } from "../testing";
 import {
   buildLoginCommand,
@@ -206,7 +207,7 @@ describe("how the process is started", () => {
       ),
     );
     await Effect.runPromise(readAgyVersion(run, ctx, BINARY));
-    const login = buildLoginCommand(ctx, BINARY);
+    const login = buildLoginCommand(ctx, BINARY, "sign-in");
 
     const { HERCULE_AGY_HOOK_RULES, ...sessionEnv } = fake.spawns[0]!.env;
     expect(HERCULE_AGY_HOOK_RULES).toBeDefined();
@@ -322,7 +323,7 @@ describe("the login command", () => {
   it("signs in to the Harness Home on plain pipes, logging to a folder of its own that the login removes", () => {
     const home = createScratchHome("agy");
 
-    const login = buildLoginCommand(buildContext(home), BINARY);
+    const login = buildLoginCommand(buildContext(home), BINARY, "sign-in");
 
     const folder = login.scratchFolder!;
     expect(dirname(folder)).toBe(home);
@@ -342,6 +343,106 @@ describe("the login command", () => {
     expect(login.endsAtExit).toBe(true);
     expect(login.terminal).toBeUndefined();
   });
+
+  it("builds an interactive TUI login for business that drives menus through TerminalScreen and installs the validated gcp token once", async () => {
+    const home = createScratchHome("agy-biz");
+    const login = buildLoginCommand(buildContext(home), BINARY, "sign-in", "business");
+
+    const folder = login.scratchFolder!;
+    expect(dirname(folder)).toBe(home);
+    expect(login.command).toEqual([BINARY, "--log-file", join(folder, "agy.log")]);
+    expect(login.env.HOME).toBe(folder);
+    expect(login.terminal).toEqual({ cols: 1000, rows: 40 });
+    expect(login.endsAtExit).toBeUndefined();
+    expect(login.urlPattern?.test("https://antigravity.google/terms")).toBe(false);
+    expect(login.urlPattern?.test("https://accounts.google.com/o/oauth2/auth?x=1")).toBe(true);
+
+    const screen = new TerminalScreen(1000);
+    const written: Array<string> = [];
+    const failures: Array<string> = [];
+    const feed = (chunk: string) => {
+      screen.feed(chunk);
+      login.onScreen?.({
+        lines: screen.readLines(),
+        write: (text) => written.push(text),
+        fail: (message) => failures.push(message),
+      });
+    };
+
+    feed("Select login method:\r\n> 1. Google OAuth\r\n  2. Use a Google Cloud project\r\n");
+    feed("\x1b[2A  1. Google OAuth\r\n> 2. Use a Google Cloud project\r\n");
+    feed("Google Cloud sign-in method:\r\n> 1. Continue with Google Cloud\r\n");
+    expect(written).toEqual(["\x1b[B", "\r", "\r"]);
+
+    // Wrong highlighted billing option does not press Enter; highlighted Subscription does.
+    feed("Select billing model:\r\n> 1. Pay as you go\r\n  2. Subscription\r\n");
+    expect(written).toHaveLength(3);
+    feed("\x1b[2A  1. Pay as you go\r\n> 2. Subscription\r\n");
+    feed("Select subscription:\r\n> 1. Gemini Enterprise Plus\r\n");
+    expect(written).toEqual(["\x1b[B", "\r", "\r", "\r", "\r"]);
+    expect(failures).toEqual([]);
+
+    const sourcePath = join(folder, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    mkdirSync(dirname(sourcePath), { recursive: true });
+    const finalToken = JSON.stringify({
+      token: { access_token: "a", refresh_token: "r", expiry: "2030-01-01T00:00:00Z" },
+      auth_method: "gcp",
+      id_token_email: "work@example.com",
+      project_id: "proj-1",
+      region: "global",
+      user_tier: "gcp-ge-plus-tier",
+    });
+    writeFileSync(sourcePath, finalToken);
+
+    const completed = await Effect.runPromise(login.completeAfterCode!);
+    expect(completed.ok).toBe(true);
+    if (completed.ok) {
+      await Effect.runPromise(completed.install());
+    }
+    expect(readFileSync(join(home, "antigravity-acp", "antigravity-oauth-token"), "utf8")).toBe(
+      finalToken,
+    );
+    expect(login.refusal?.test("No licenses found. Please enter project ID manually.")).toBe(true);
+  });
+
+  it("refuses instead of silently picking when multiple Gemini Enterprise subscriptions are listed", () => {
+    const home = createScratchHome("agy-biz-multi");
+    const login = buildLoginCommand(buildContext(home), BINARY, "sign-in", "business");
+    const written: Array<string> = [];
+    const failures: Array<string> = [];
+
+    login.onScreen?.({
+      lines: [
+        "Select subscription:",
+        "> 1. Gemini Enterprise Standard (proj-a)",
+        "  2. Gemini Enterprise Plus (proj-b)",
+      ],
+      write: (text) => written.push(text),
+      fail: (message) => failures.push(message),
+    });
+
+    expect(written).toEqual([]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("multiple Gemini Enterprise subscriptions");
+  });
+
+  it("fails immediately when the scratch token path is a symlink instead of polling forever", async () => {
+    const home = createScratchHome("agy-biz-link");
+    const login = buildLoginCommand(buildContext(home), BINARY, "sign-in", "business");
+    const sourcePath = join(
+      login.scratchFolder!,
+      ".gemini",
+      "antigravity-cli",
+      "antigravity-oauth-token",
+    );
+    mkdirSync(dirname(sourcePath), { recursive: true });
+    const target = join(home, "elsewhere");
+    writeFileSync(target, "{}");
+    symlinkSync(target, sourcePath);
+
+    const completed = await Effect.runPromise(login.completeAfterCode!);
+    expect(completed.ok).toBe(false);
+  });
 });
 
 describe("the login command's folder", () => {
@@ -353,7 +454,7 @@ describe("the login command's folder", () => {
       recordedFolders: makeRecordedFolders(recordsDir, OWNER, unobservedFolderProblems),
     };
 
-    const login = buildLoginCommand(ctx, BINARY);
+    const login = buildLoginCommand(ctx, BINARY, "sign-in");
     expect(readdirSync(recordsDir)).toHaveLength(1);
     await Effect.runPromise(sweepRecordedFolders(recordsDir, OWNER, unobservedFolderProblems));
 
@@ -450,6 +551,57 @@ describe("checkAccountUsable", () => {
 describe("a refused authenticate", () => {
   it("is not signed in when agy asks for the login and its log has no network error", async () => {
     const { home, fake } = setUp({ scripts: { authenticate: RUN_LOGIN } });
+
+    const error = await runAndReadFailure(open(fake, home));
+
+    expect(error).toBeInstanceOf(HarnessLoginMissing);
+    expect(error.message).toBe("Antigravity is not signed in on this runner.");
+  });
+
+  it("authenticates with oauth-business and decodes the gcp-ge-plus-tier plan when the token file has auth_method gcp", async () => {
+    const { home, fake } = setUp({
+      scripts: {
+        authenticate: answerWith({
+          _meta: {
+            antigravity: {
+              tier: { name: "gcp-ge-plus-tier", id: "gcp-ge-plus-tier", upgradeUri: "" },
+            },
+          },
+        }),
+      },
+    });
+    writeFileSync(
+      join(home, "antigravity-acp", "antigravity-oauth-token"),
+      JSON.stringify({
+        auth_method: "gcp",
+        id_token_email: "work@example.com",
+        user_tier: "gcp-ge-plus-tier",
+      }),
+    );
+
+    const agy = await Effect.runPromise(Effect.scoped(open(fake, home)));
+
+    expect(agy.planLabel).toBe("gcp-ge-plus-tier");
+    expect(
+      fake.spawns[0]!.harness.received.find((request) => request.method === "authenticate")?.params,
+    ).toEqual({
+      methodId: "oauth-business",
+    });
+  });
+
+  it("treats oauth-business browser-unavailable refusal as not signed in when there is no network error", async () => {
+    const { home, fake } = setUp({
+      scripts: {
+        authenticate: refuse(
+          -32603,
+          "No browser is available here (this is a remote (SSH) session, so the browser's sign-in redirect can't reach this machine). Use a Gemini API key or Gemini Enterprise Agent Platform instead.",
+        ),
+      },
+    });
+    writeFileSync(
+      join(home, "antigravity-acp", "antigravity-oauth-token"),
+      JSON.stringify({ auth_method: "gcp", id_token_email: "work@example.com" }),
+    );
 
     const error = await runAndReadFailure(open(fake, home));
 

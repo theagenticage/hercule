@@ -23,7 +23,13 @@ import type {
 } from "@hercule/acp";
 import { ANTIGRAVITY_VERSION, VERSION } from "@hercule/home/version";
 import { ResumeTranscriptMissing } from "@hercule/protocol";
-import type { AccessMode, AdapterError, AdapterFailed, ModelDescriptor } from "@hercule/protocol";
+import type {
+  AccessMode,
+  AdapterError,
+  AdapterFailed,
+  LoginMethod,
+  ModelDescriptor,
+} from "@hercule/protocol";
 import { locateCompiledBinary } from "@hercule/home";
 import { quoteShellWord } from "../../credentials";
 import { SESSION_MARKS_DIR_VARIABLE } from "../../edit-marks/mark-format";
@@ -36,19 +42,22 @@ import {
 } from "../adapter-error-builders";
 import { RecordNotRemoved } from "../../recorded-folders";
 import type { HarnessRunnerContext } from "../index";
-import type { LoginCommand } from "../login";
+import type { LoginCommand, LoginCompletion } from "../login";
 import { isExecutableNotFound, stopChild } from "../process";
 import { keepStderrTail } from "../stderr-tail";
 import type { CheckedFramedChild, Run } from "../process";
-import { describeFileFailure } from "../session-files";
+import { describeFileFailure, isMissingPath } from "../session-files";
 import { truncateFact } from "../text";
 import {
   ANTIGRAVITY_NAME,
   APP_DATA_DIR,
+  TOKEN_FILE,
+  TOKEN_FILE_LIMIT,
   listGuardedHomePaths,
   readLoginFile,
   readRegularFile,
   resetOwnedHomePaths,
+  writeLoginFile,
 } from "./harness-home";
 import { HOOK_RULES_VARIABLE, buildHooksFile, encodeHookRules } from "./pre-tool-hook";
 import type { HookRules } from "./pre-tool-hook";
@@ -327,6 +336,22 @@ export const buildAgyEnv = (
 };
 
 /**
+ * Returns the environment for an `agy` command that takes no `--gemini-dir`
+ * (such as `agy usage` or the interactive Business sign-in): `buildAgyEnv`
+ * with `HOME` pointed at `home` and all `XDG_*` variables removed, because on
+ * Linux `XDG_CONFIG_HOME` / `XDG_DATA_HOME` would redirect `agy` outside that
+ * private `HOME`.
+ */
+export const buildIsolatedHomeEnv = (
+  ctx: HarnessRunnerContext,
+  home: string,
+): Record<string, string | undefined> => ({
+  ...Object.fromEntries(
+    Object.entries(buildAgyEnv(ctx)).filter(([name]) => !name.startsWith("XDG_")),
+  ),
+  HOME: home,
+});
+/**
  * Returns the flags that tie an `agy` process to one account and one log:
  * where `agy` keeps everything, the folder in it, and the log file. Without
  * `--log-file` `agy` keeps its log in the Harness Home for good, with the
@@ -375,20 +400,236 @@ const makeSessionLogFolder = (
       ),
   );
 
+/** The harness-declared `loginVariant` for Google Workspace / Gemini Enterprise sign-in. */
+const BUSINESS_LOGIN_VARIANT = "business";
+
+/** Terminal size for the interactive `agy` Business sign-in: wide enough that the OAuth URL never wraps. */
+const BUSINESS_LOGIN_TERMINAL = { cols: 1000, rows: 40 } as const;
+
+/** How often `waitForBusinessToken` checks whether `agy` has saved the completed Business token. */
+const BUSINESS_TOKEN_POLL_INTERVAL = Duration.millis(150);
+
+/** Matches only Google's OAuth authorization URL so earlier menu links cannot be captured. */
+const GOOGLE_OAUTH_URL = /https:\/\/accounts\.google\.com\/\S+/;
+
+/** Matches TUI error lines that end a Business sign-in after the authorization code is pasted. */
+const BUSINESS_LOGIN_REFUSAL =
+  /Authentication failed|couldn't complete sign-in|Sign-in timed out|No licenses found|couldn't fetch Gemini Enterprise licenses|failed to select Gemini Enterprise license/i;
+
+const CompletedBusinessToken = Schema.fromJsonString(
+  Schema.Struct({
+    auth_method: Schema.Literal("gcp"),
+    user_tier: Schema.NonEmptyString,
+  }),
+);
+const decodeCompletedBusinessToken = Schema.decodeUnknownOption(CompletedBusinessToken);
+
 /**
- * Builds the command that signs the account in. `agy` prints a link, reads one
- * code from stdin and exits: with 0 when it signed in, with a non-zero code
- * when the code was refused. The exit alone decides (`endsAtExit`).
- *
- * The command logs to a folder of its own in the Harness Home, which is the
- * command's `scratchFolder`. The folder is in the Harness Home, not in the
- * system's temporary folder, because the `agy` processes of an account keep
- * nothing outside its Harness Home. The runner records the folder, so a runner
- * that crashes during the sign-in removes it at its next start. The caller
- * must start the command, which removes the folder when the login ends.
- * Throws when the folder cannot be made.
+ * Reads `path` once and returns its raw text when it holds a completed
+ * Business token (`auth_method === "gcp"` and non-empty `user_tier`),
+ * `undefined` when the file is missing or not yet complete, or a user-facing
+ * failure message on a permanent file error (such as a symlink or permission
+ * error).
  */
-export const buildLoginCommand = (ctx: HarnessRunnerContext, binary: string): LoginCommand => {
+const readCompletedBusinessToken = async (
+  path: string,
+): Promise<
+  | { readonly kind: "pending" }
+  | { readonly kind: "ready"; readonly content: string }
+  | { readonly kind: "error"; readonly message: string }
+> => {
+  try {
+    const { text, isTruncated } = await readRegularFile(path, TOKEN_FILE_LIMIT);
+    if (isTruncated) {
+      return {
+        kind: "error",
+        message: `Could not read the ${ANTIGRAVITY_NAME} sign-in on this runner: ${TOKEN_FILE} exceeded ${String(TOKEN_FILE_LIMIT)} bytes.`,
+      };
+    }
+    return Option.isSome(decodeCompletedBusinessToken(text))
+      ? { kind: "ready", content: text }
+      : { kind: "pending" };
+  } catch (error) {
+    if (isMissingPath(error)) return { kind: "pending" };
+    return {
+      kind: "error",
+      message: `Could not read the ${ANTIGRAVITY_NAME} sign-in on this runner: ${describeFileFailure(error)}`,
+    };
+  }
+};
+
+/**
+ * Polls `sourcePath` until `agy` writes a completed Business token, returning
+ * an install callback that writes those exact validated bytes into `home`
+ * while the Harness Home lease is still held. Interrupted cleanly if another
+ * outcome wins the login race.
+ */
+const waitForBusinessToken = (
+  home: string,
+  sourcePath: string,
+  stageDir: string,
+): Effect.Effect<LoginCompletion> =>
+  Effect.gen(function* () {
+    for (;;) {
+      const state = yield* Effect.promise(() => readCompletedBusinessToken(sourcePath));
+      if (state.kind === "ready") {
+        const content = state.content;
+        return {
+          ok: true as const,
+          install: () =>
+            Effect.tryPromise({
+              try: () => writeLoginFile(home, content, stageDir),
+              catch: (error) =>
+                `Could not save the ${ANTIGRAVITY_NAME} sign-in on this runner: ${describeFileFailure(error)}`,
+            }),
+        };
+      }
+      if (state.kind === "error") {
+        return { ok: false as const, message: state.message };
+      }
+      yield* Effect.sleep(BUSINESS_TOKEN_POLL_INTERVAL);
+    }
+  });
+
+/**
+ * One ordered step in the interactive `agy` 1.5.22 Business sign-in TUI.
+ * `TerminalScreen.readLines()` holds the screen history, so steps advance
+ * strictly in order and match explicit highlighted selections (`>` / `›` / `❯`).
+ */
+interface BusinessLoginStep {
+  readonly match: (lines: ReadonlyArray<string>) => boolean;
+  readonly keys: string;
+}
+
+/** Matches a highlighted menu row in `agy`'s TUI (such as `> 2. Use a Google Cloud project`). */
+const HIGHLIGHT = "[>›❯]";
+const HIGHLIGHTED_GCP_PROJECT = new RegExp(`${HIGHLIGHT}\\s*2\\.\\s*Use a Google Cloud project`);
+const HIGHLIGHTED_CONTINUE_GCP = new RegExp(`${HIGHLIGHT}\\s*1\\.\\s*Continue with Google Cloud`);
+const HIGHLIGHTED_SUBSCRIPTION_BILLING = new RegExp(`${HIGHLIGHT}.*subscription`, "i");
+const HIGHLIGHTED_FIRST_SUBSCRIPTION = new RegExp(`${HIGHLIGHT}\\s*1\\.`);
+const SECOND_SUBSCRIPTION_OPTION = /^\s*(?:[>›❯]\s*)?2\.\s+\S/;
+
+/**
+ * Returns the lines that appear after the last `heading` in the terminal
+ * history, so earlier menus in `TerminalScreen.readLines()` cannot match a
+ * later step.
+ */
+const linesAfterLastHeading = (
+  lines: ReadonlyArray<string>,
+  heading: string,
+): ReadonlyArray<string> => {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (lines[index]!.includes(heading)) return lines.slice(index + 1);
+  }
+  return [];
+};
+
+const BUSINESS_LOGIN_STEPS: ReadonlyArray<BusinessLoginStep> = [
+  {
+    match: (lines) =>
+      lines.some((line) => line.includes("Use a Google Cloud project")) &&
+      !lines.some((line) => HIGHLIGHTED_GCP_PROJECT.test(line)),
+    keys: "\x1b[B",
+  },
+  {
+    match: (lines) => lines.some((line) => HIGHLIGHTED_GCP_PROJECT.test(line)),
+    keys: "\r",
+  },
+  {
+    match: (lines) =>
+      linesAfterLastHeading(lines, "Google Cloud sign-in method").some((line) =>
+        HIGHLIGHTED_CONTINUE_GCP.test(line),
+      ),
+    keys: "\r",
+  },
+  {
+    match: (lines) =>
+      linesAfterLastHeading(lines, "Select billing model").some((line) =>
+        HIGHLIGHTED_SUBSCRIPTION_BILLING.test(line),
+      ),
+    keys: "\r",
+  },
+  {
+    match: (lines) =>
+      linesAfterLastHeading(lines, "Select subscription").some((line) =>
+        HIGHLIGHTED_FIRST_SUBSCRIPTION.test(line),
+      ),
+    keys: "\r",
+  },
+];
+
+/**
+ * Builds the interactive TUI command that signs a Google Workspace / Gemini
+ * Enterprise account in (tested with `agy` 1.5.22). `agy acp --login` only
+ * supports personal consumer OAuth, so Business sign-in runs top-level `agy`
+ * in a pseudo-terminal with a private `HOME`, navigates the Google Cloud
+ * sign-in and license menus, and installs the saved `antigravity-oauth-token`
+ * into the account's Harness Home.
+ */
+const buildBusinessLoginCommand = (ctx: HarnessRunnerContext, binary: string): LoginCommand => {
+  const scratchFolder = ctx.recordedFolders.make(ctx.home, LOG_FOLDER_PREFIX);
+  const sourceTokenPath = join(scratchFolder, ".gemini", "antigravity-cli", TOKEN_FILE);
+  const env: Record<string, string | undefined> = {
+    ...buildIsolatedHomeEnv(ctx, scratchFolder),
+    TERM: "xterm-256color",
+  };
+  let stepIndex = 0;
+
+  return {
+    command: [binary, "--log-file", join(scratchFolder, LOG_NAME)],
+    env,
+    terminal: BUSINESS_LOGIN_TERMINAL,
+    urlPattern: GOOGLE_OAUTH_URL,
+    refusal: BUSINESS_LOGIN_REFUSAL,
+    scratchFolder,
+    removeScratchFolder: () => ctx.recordedFolders.remove(scratchFolder),
+    onScreen: ({ lines, write, fail }) => {
+      const subscriptionLines = linesAfterLastHeading(lines, "Select subscription");
+      if (subscriptionLines.some((line) => SECOND_SUBSCRIPTION_OPTION.test(line))) {
+        fail(
+          "This Google account has multiple Gemini Enterprise subscriptions, so Hercule cannot pick one automatically.",
+        );
+        return;
+      }
+      // If step 0 is already skipped because item 2 came up highlighted, advance directly to step 1.
+      if (stepIndex === 0 && lines.some((line) => HIGHLIGHTED_GCP_PROJECT.test(line))) {
+        stepIndex = 1;
+      }
+      const step = BUSINESS_LOGIN_STEPS[stepIndex];
+      if (step !== undefined && step.match(lines)) {
+        stepIndex += 1;
+        write(step.keys);
+      }
+    },
+    completeAfterCode: waitForBusinessToken(ctx.home, sourceTokenPath, scratchFolder),
+  };
+};
+
+/**
+ * Builds the command that signs the account in.
+ *
+ * - For the default sign-in flow (`loginVariant` absent), `agy acp --login`
+ *   prints a link, reads one code from stdin and exits: with 0 when it signed
+ *   in, with a non-zero code when the code was refused. The exit alone decides
+ *   (`endsAtExit`).
+ * - For `loginVariant: "business"`, top-level `agy` runs in a pseudo-terminal
+ *   (`buildBusinessLoginCommand`).
+ *
+ * Both commands keep their logs and scratch files in a folder of their own in
+ * the Harness Home, which is the command's `scratchFolder`. The runner records
+ * the folder, so a runner that crashes during the sign-in removes it at its
+ * next start. The caller must start the command, which removes the folder when
+ * the login ends. Throws when the folder cannot be made.
+ */
+export const buildLoginCommand = (
+  ctx: HarnessRunnerContext,
+  binary: string,
+  _method: LoginMethod,
+  loginVariant?: string,
+): LoginCommand => {
+  if (loginVariant === BUSINESS_LOGIN_VARIANT) {
+    return buildBusinessLoginCommand(ctx, binary);
+  }
   const logFolder = ctx.recordedFolders.make(ctx.home, LOG_FOLDER_PREFIX);
   return {
     command: [binary, "acp", "--login", ...buildAccountFlags(ctx.home, logFolder)],
@@ -566,12 +807,33 @@ const readWorkerLogSignals = (folder: string): Effect.Effect<WorkerLogSignals, A
       ),
   });
 
+/** The ACP `authenticate` method id `agy` expects for each stored `auth_method`. */
+type AgyAuthMethodId = "oauth-personal" | "oauth-business";
+
+/** Returns the ACP `authenticate` method id that matches a token file's `auth_method`. */
+const chooseAuthMethodId = (authMethod: string | undefined): AgyAuthMethodId =>
+  authMethod === "gcp" ? "oauth-business" : "oauth-personal";
+
 /**
- * Sends `authenticate` and returns the reply. Fails with the error `failOpening`
- * builds for any failure, except the refusal that tells the user to run
- * `agy acp --login`: the error -32603 with that text. `agy` gives that exact
- * reply for no login, a login Google refused, and an expired login with no
- * network. The worker logs in `folder` tell them apart (see
+ * Checks whether an `authenticate` refusal means `agy` found no usable login
+ * (missing token, refused token, or expired token with no network).
+ *
+ * - `oauth-personal` answers -32603 naming `agy acp --login`.
+ * - `oauth-business` answers -32603 naming `No browser is available here`,
+ *   because `agy acp --login` does not cover business accounts.
+ */
+const isAuthLoginRefused = (error: AcpError, methodId: AgyAuthMethodId): boolean =>
+  error.reason === "refused" &&
+  error.code === -32603 &&
+  ((error.harnessMessage ?? "").includes("agy acp --login") ||
+    (methodId === "oauth-business" &&
+      (error.harnessMessage ?? "").includes("No browser is available here")));
+
+/**
+ * Sends `authenticate` with `methodId` and returns the reply. Fails with the
+ * error `failOpening` builds for any failure, except a missing/refused-login
+ * refusal (`isAuthLoginRefused`), which `agy` also returns for an expired
+ * login with no network. The worker logs in `folder` tell them apart (see
  * `readWorkerLogSignals`):
  *
  * - A log with the network error: an `AdapterFailed` asking the user to check
@@ -583,14 +845,13 @@ const readWorkerLogSignals = (folder: string): Effect.Effect<WorkerLogSignals, A
  */
 const authenticateAccount = (
   connection: AcpConnection,
+  methodId: AgyAuthMethodId,
   folder: string,
   failOpening: (error: AcpError) => Effect.Effect<never, AdapterError>,
 ) =>
-  connection.authenticate("oauth-personal").pipe(
+  connection.authenticate(methodId).pipe(
     Effect.catch((error) =>
-      error.reason === "refused" &&
-      error.code === -32603 &&
-      (error.harnessMessage ?? "").includes("agy acp --login")
+      isAuthLoginRefused(error, methodId)
         ? Effect.flatMap(readWorkerLogSignals(folder), (signals) => {
             if (signals.workers.length === 0) {
               return Effect.fail(
@@ -674,8 +935,9 @@ export const openSignedInAgy = (
   },
 ): Effect.Effect<SignedInAgy, AdapterError, Scope.Scope> =>
   Effect.gen(function* () {
-    if ((yield* readLoginFile(ctx.home)) === undefined)
-      return yield* Effect.fail(buildHarnessLoginMissing(ANTIGRAVITY_NAME));
+    const login = yield* readLoginFile(ctx.home);
+    if (login === undefined) return yield* Effect.fail(buildHarnessLoginMissing(ANTIGRAVITY_NAME));
+    const authMethodId = chooseAuthMethodId(login.authMethod);
 
     // What `agy` is asked in every conversation of this process.
     const request: NewSessionRequest =
@@ -790,7 +1052,7 @@ export const openSignedInAgy = (
       );
     }
 
-    const reply = yield* authenticateAccount(connection, folder, failOpening);
+    const reply = yield* authenticateAccount(connection, authMethodId, folder, failOpening);
 
     /**
      * Requires that a worker started after `workersBefore` was read uses the

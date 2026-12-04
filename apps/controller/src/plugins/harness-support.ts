@@ -27,6 +27,8 @@ interface HarnessSupport {
   readonly credentialVariable: string | undefined;
   /** The name of the Secret that holds the account's credential, or absent when the login is in the Harness Home. */
   readonly credentialSecretName: string | undefined;
+  /** The harness-declared sign-in flow for this account kind, or absent for the harness's default flow. */
+  readonly loginVariant: string | undefined;
 }
 
 /**
@@ -134,6 +136,7 @@ export const decideProviderAccountHarness = (
       modelArgument: supportedKind.modelArgument,
       credentialVariable: supportedKind.credentialVariable,
       credentialSecretName: findCredentialSecretName(kind),
+      loginVariant: supportedKind.loginVariant,
     },
   };
 };

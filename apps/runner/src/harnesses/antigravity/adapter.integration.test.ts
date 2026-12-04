@@ -248,7 +248,9 @@ const countSummaryRows = (home: string): Record<string, number> => {
   const names = readdirSync(appData).filter((name) => name.startsWith("conversation_summaries.db"));
   expect(names).toContain("conversation_summaries.db");
   for (const name of names) copyFileSync(join(appData, name), join(copyFolder, name));
-  const database = new Database(join(copyFolder, "conversation_summaries.db"), { readonly: true });
+  // Open the disposable copy read-write: SQLite refuses `{ readonly: true }`
+  // on a WAL-mode database when it needs to create or recover the `-shm` index.
+  const database = new Database(join(copyFolder, "conversation_summaries.db"));
   try {
     const tables = database
       .query<{ name: string }, []>(
@@ -485,7 +487,7 @@ describe.skipIf(pinnedBinary === undefined)("a real agy with a made-up login", (
     async ({ setting, updates }) => {
       const account = makeAccount();
       const env: Record<string, string | undefined> = {
-        ...buildLoginCommand(account.ctx, binary).env,
+        ...buildLoginCommand(account.ctx, binary, "sign-in").env,
       };
       // Starts from the adapter's own environment and sets only the switch.
       if (setting === undefined) delete env["AGY_CLI_DISABLE_AUTO_UPDATE"];
