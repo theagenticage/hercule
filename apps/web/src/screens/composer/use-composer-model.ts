@@ -32,7 +32,11 @@ import {
   type ThreadPicks,
   type UploadQueue,
 } from "@hercule/client-core";
-import type { SessionInputPayload, SessionSpawnInput } from "@hercule/contract";
+import type {
+  ReviewCommentContextReference,
+  SessionInputPayload,
+  SessionSpawnInput,
+} from "@hercule/contract";
 import {
   readLastOpenProfileId,
   readRecentModels,
@@ -87,7 +91,11 @@ export interface ComposerModel {
   readonly recordThreadChoice: (choice: ThreadChoice) => void;
   /** Remembers on this device that the user opened the profile `profileId` in the model menu. */
   readonly rememberOpenProfile: (profileId: string) => void;
-  readonly submit: () => void;
+  /**
+   * Sends the message, or starts the draft. An active thread's message
+   * carries `context`, the Review Comments included in it, when given.
+   */
+  readonly submit: (context?: readonly ReviewCommentContextReference[]) => void;
   readonly stop: () => void;
 }
 
@@ -208,6 +216,9 @@ export function useComposerModel(
       }));
       clearSentShelf(sent.shelf);
       void queryClient.invalidateQueries({ queryKey: queryKeys.inputs(sent.id) });
+      // The comments it carried are sent now, so they leave the chips at once.
+      if (sent.payload.context !== undefined)
+        void queryClient.invalidateQueries({ queryKey: queryKeys.reviewComments(sent.id) });
       onSend?.();
     },
     onError: (error, sent) => {
@@ -282,7 +293,7 @@ export function useComposerModel(
       setLastOpenProfileId(profileId);
       rememberOpenProfile(profileId);
     },
-    submit: () => {
+    submit: (context) => {
       // A second Enter or click before the first send settles is ignored, so
       // one message is never sent twice.
       if (sendingRef.current || spawn.isPending || input.isPending) return;
@@ -306,7 +317,7 @@ export function useComposerModel(
         case "input":
           return input.mutate({
             id: sent.sessionId,
-            payload: sent.payload,
+            payload: context === undefined ? sent.payload : { ...sent.payload, context },
             shelf,
             picks,
             recent,

@@ -3,8 +3,16 @@
  * integration tests share. They share one copy so that a field added to a
  * record reaches every test. Each test spreads its own overrides over these.
  */
-import type { Session, SessionRequest, Subagent } from "@hercule/contract";
-import type { Handler } from "../../../../app/testing";
+import { buildRunner } from "@hercule/client-core/threads/testing";
+import type {
+  Profile,
+  ProviderAccount,
+  Runner,
+  Session,
+  SessionRequest,
+  Subagent,
+} from "@hercule/contract";
+import { buildCatalogFields, type Handler } from "../../../../app/testing";
 
 export const SESSION_ID = "01a06d02-b100-7000-8000-000000000001";
 
@@ -118,4 +126,81 @@ export const buildController = (
     "GET /api/v1/assistants": { body: { items: [] } },
     ...extra,
   };
+};
+
+/**
+ * Fixtures for the composer: a Provider Account, a runner and a profile with
+ * `SESSION`'s ids, which a started thread's read-only fields and model menu
+ * read.
+ */
+export const buildProviderAccountSnapshot = (
+  runnerId: string,
+  identity: string,
+  planLabel: string,
+  models: ProviderAccount["snapshots"][number]["models"],
+): ProviderAccount["snapshots"][number] => ({
+  runnerId,
+  harnessId: "claude-code/claude-code",
+  probedAt: "2026-09-08T09:50:00.000Z",
+  harnessVersion: "3.0.0",
+  versionVerdict: "ok",
+  auth: { status: "ok", identity, planLabel },
+  models,
+});
+
+export const SNAPSHOTS_STARTED = [
+  buildProviderAccountSnapshot(SESSION.runnerId, "rogier@example.com", "Claude Max", [
+    {
+      slug: "claude-sonnet-5",
+      name: "Claude Sonnet 5",
+      imageInput: { maxBytes: null },
+      isDefault: true,
+      options: [],
+    },
+    { slug: "claude-opus-5", name: "Claude Opus 5", imageInput: { maxBytes: null }, options: [] },
+  ]),
+];
+
+export const ACCOUNT_STARTED: ProviderAccount = {
+  id: SESSION.providerAccountId,
+  providerId: "anthropic/anthropic",
+  kind: "subscription-per-machine",
+  label: "personal",
+  identity: "rogier@example.com",
+  planLabel: "Claude Max",
+  defaultHarnessId: "claude-code/claude-code",
+  expiresAt: null,
+  usage: [],
+  failure: null,
+  snapshots: SNAPSHOTS_STARTED,
+  ...buildCatalogFields(SNAPSHOTS_STARTED),
+  createdAt: "2026-09-08T09:00:00.000Z",
+  updatedAt: "2026-09-08T09:00:00.000Z",
+};
+
+export const RUNNER_STARTED: Runner = {
+  id: SESSION.runnerId,
+  name: "moss",
+  connectivity: "online",
+  lifecycle: "active",
+  reserved: false,
+  version: "0.4.2",
+  labels: [],
+  // Claude Code and Codex installed, so the accounts of the tests are ready here.
+  facts: buildRunner("", "").facts,
+  metrics: null,
+  diskUsage: null,
+  problems: [],
+  maxConcurrentSessions: 4,
+  diskWatermarkBytes: 10 * 1024 * 1024 * 1024,
+  lastSeenAt: "2026-09-08T09:50:00.000Z",
+};
+
+export const PROFILE_STARTED: Profile = {
+  id: SESSION.permissionProfileId,
+  name: "unrestricted",
+  grants: [],
+  shipped: true,
+  createdAt: "2026-09-08T09:00:00.000Z",
+  updatedAt: "2026-09-08T09:00:00.000Z",
 };

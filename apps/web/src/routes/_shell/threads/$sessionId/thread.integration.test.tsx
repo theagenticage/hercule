@@ -25,7 +25,6 @@ import {
 } from "@hercule/client-core";
 import { buildMcpServerViews } from "@hercule/client-core/mcp-servers";
 import { describeThreadServers } from "@hercule/client-core/mcp-servers/first-screen";
-import { buildRunner } from "@hercule/client-core/threads/testing";
 import type {
   Assistant,
   Input,
@@ -49,7 +48,6 @@ import {
   buildSubagentTapTopic,
 } from "@hercule/contract";
 import {
-  buildCatalogFields,
   buildErrorBody,
   buildMainProfile,
   fakeMainScrollGeometry,
@@ -82,10 +80,14 @@ import {
   readSubmenuSwitches,
 } from "../../../../app/testing-mcp-servers";
 import {
+  ACCOUNT_STARTED,
+  PROFILE_STARTED,
+  RUNNER_STARTED,
   SESSION,
   SESSION_ID,
   ZONE,
   buildController,
+  buildProviderAccountSnapshot,
   buildSession,
   buildSubagent,
 } from "./-fixtures";
@@ -102,59 +104,6 @@ vi.mock("@hercule/client-core/mcp-servers", async (importOriginal) => {
   const original = await importOriginal<typeof import("@hercule/client-core/mcp-servers")>();
   return { ...original, buildMcpServerViews: vi.fn(original.buildMcpServerViews) };
 });
-
-/**
- * Fixtures for the composer tests:
- * - A Provider Account, a runner and a profile with `SESSION`'s ids,
- *   which the started thread's read-only fields and model menu read.
- * - A second account, runner and profile, which exist only to prove that
- *   they never show up in a started thread's read-only fields or its
- *   other-account groups.
- */
-const buildProviderAccountSnapshot = (
-  runnerId: string,
-  identity: string,
-  planLabel: string,
-  models: ProviderAccount["snapshots"][number]["models"],
-): ProviderAccount["snapshots"][number] => ({
-  runnerId,
-  harnessId: "claude-code/claude-code",
-  probedAt: "2026-09-08T09:50:00.000Z",
-  harnessVersion: "2.1.263",
-  versionVerdict: "ok",
-  auth: { status: "ok", identity, planLabel },
-  models,
-});
-
-const SNAPSHOTS_STARTED = [
-  buildProviderAccountSnapshot(SESSION.runnerId, "rogier@example.com", "Claude Max", [
-    {
-      slug: "claude-sonnet-5",
-      name: "Claude Sonnet 5",
-      imageInput: { maxBytes: null },
-      isDefault: true,
-      options: [],
-    },
-    { slug: "claude-opus-5", name: "Claude Opus 5", imageInput: { maxBytes: null }, options: [] },
-  ]),
-];
-
-const ACCOUNT_STARTED: ProviderAccount = {
-  id: SESSION.providerAccountId,
-  providerId: "anthropic/anthropic",
-  kind: "subscription-per-machine",
-  label: "personal",
-  identity: "rogier@example.com",
-  planLabel: "Claude Max",
-  defaultHarnessId: "claude-code/claude-code",
-  expiresAt: null,
-  usage: [],
-  failure: null,
-  snapshots: SNAPSHOTS_STARTED,
-  ...buildCatalogFields(SNAPSHOTS_STARTED),
-  createdAt: "2026-09-08T09:00:00.000Z",
-  updatedAt: "2026-09-08T09:00:00.000Z",
-};
 
 /**
  * The same descriptor `new.integration.test.tsx` uses, for the model option
@@ -196,6 +145,11 @@ const ACCOUNT_OPTIONS: ProviderAccount = {
   ],
 };
 
+/**
+ * A second account, and below it a second runner and profile, beside the
+ * shared ones (`-fixtures.ts`), which exist only to prove that they never
+ * show up in a started thread's read-only fields or its other-account groups.
+ */
 const ACCOUNT_OTHER: ProviderAccount = {
   ...ACCOUNT_STARTED,
   id: "01a06d02-1000-7000-8000-000000000099",
@@ -215,37 +169,10 @@ const ACCOUNT_OTHER: ProviderAccount = {
   ],
 };
 
-const RUNNER_STARTED: Runner = {
-  id: SESSION.runnerId,
-  name: "moss",
-  connectivity: "online",
-  lifecycle: "active",
-  reserved: false,
-  version: "0.4.2",
-  labels: [],
-  // Claude Code and Codex installed, so the accounts of the tests are ready here.
-  facts: buildRunner("", "").facts,
-  metrics: null,
-  diskUsage: null,
-  problems: [],
-  maxConcurrentSessions: 4,
-  diskWatermarkBytes: 10 * 1024 * 1024 * 1024,
-  lastSeenAt: "2026-09-08T09:50:00.000Z",
-};
-
 const RUNNER_OTHER: Runner = {
   ...RUNNER_STARTED,
   id: "01a06d02-3000-7000-8000-000000000099",
   name: "cove",
-};
-
-const PROFILE_STARTED: Profile = {
-  id: SESSION.permissionProfileId,
-  name: "unrestricted",
-  grants: [],
-  shipped: true,
-  createdAt: "2026-09-08T09:00:00.000Z",
-  updatedAt: "2026-09-08T09:00:00.000Z",
 };
 
 const PROFILE_OTHER: Profile = {

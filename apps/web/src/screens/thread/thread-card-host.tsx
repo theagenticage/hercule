@@ -204,6 +204,8 @@ export function ThreadCardHost({
             id={popoverId}
             popover="auto"
             aria-label="Thread card"
+            // An open comment form takes Esc before the card does (changes/draft-escape.ts).
+            data-thread-card=""
             onBeforeToggle={(event) => {
               if (event.newState === "open") placeUnderToggle(event.currentTarget);
             }}

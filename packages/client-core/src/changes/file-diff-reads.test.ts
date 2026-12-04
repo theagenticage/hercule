@@ -1,9 +1,9 @@
 /**
- * Tests the Changes surface's read limit, `createReadLimit`, and the check
- * that a held File Diff may be older than the list, `isFileDiffBehind`.
+ * Tests the File Diff reads' limit, `createReadLimit`, and the check that a
+ * held File Diff may be older than the list, `isFileDiffBehind`.
  */
 import { describe, expect, it, vi } from "vitest";
-import { createReadLimit, isFileDiffBehind, type ReadFileDiff } from "./changes-queries";
+import { createReadLimit, isFileDiffBehind, type ReadFileDiff } from "./file-diff-reads";
 
 /** Returns a task that runs until `release` is called, and the call that releases it. */
 const holdTask = () => {

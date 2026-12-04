@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useContext,
   useId,
   useRef,
@@ -8,9 +10,10 @@ import {
   type PointerEvent,
 } from "react";
 import { flushSync } from "react-dom";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { useRouteContext } from "@tanstack/react-router";
 import {
   MIN_SIDE_PANE_WIDTH,
-  SIDE_PANE_SURFACES,
   closeSidePane,
   closeSidePaneTab,
   findDefaultSidePaneWidth,
@@ -21,12 +24,51 @@ import {
   toggleSidePaneMaximized,
   type SidePaneTab,
 } from "@hercule/client-core";
-import { keySidePaneTab } from "@hercule/client-core/side-pane-surfaces";
+import {
+  keySidePaneTab,
+  listSidePaneSurfaces,
+  nameChangesCheckouts,
+  type SidePaneSurface,
+} from "@hercule/client-core/side-pane-surfaces";
+import { pickWaitingComments } from "@hercule/client-core/thread-card";
+import type { Resource, Workspace } from "@hercule/contract";
 import { Popover, PopoverContent, PopoverTrigger, cn } from "@hercule/ui";
+import {
+  resourcesQuery,
+  reviewCommentsQuery,
+  sessionQuery,
+  workspacesQuery,
+} from "../../app/screen-queries";
 import { SidePaneSlotContext } from "../../app/side-pane-slot";
+import { CommentBubble } from "../comment-bubble";
 import { SubagentsSurface } from "../subagents/subagents-surface";
+import { useDocumentVisible } from "../use-document-visible";
 import { SurfaceChooser, findSurfaceForKey } from "./surface-chooser";
 import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
+
+/**
+ * The Changes surface, loaded the first time a Changes tab opens, together
+ * with the diff's library and its highlighter, so a diff is coloured in its
+ * first paint and none of it is on the first paint of the app (spec 14
+ * §Change views on the thread surface, Budget).
+ */
+const ChangesSurface = lazy(() =>
+  import("../changes/changes-surface").then(async (module) => {
+    await module.preloadDiffHighlighter();
+    return { default: module.ChangesSurface };
+  }),
+);
+
+/** A page of a list read, of which the pane reads only the items. */
+interface Listed<Item> {
+  readonly items: readonly Item[];
+}
+
+/** What the pane names checkouts by before the resources are read. */
+const NO_RESOURCES: readonly Resource[] = [];
+
+/** Keeps the resources of a page of them. */
+const pickResources = (page: Listed<Resource>): readonly Resource[] => page.items;
 
 /** How far one arrow key press moves the pane's edge, in pixels. */
 const KEYBOARD_STEP = 16;
@@ -54,7 +96,11 @@ const focusPaneToggle = (): void => {
  *
  * Renders nothing while the pane is closed. While it holds no tab it shows
  * "Open a surface", and leaves out its "+", which would list the same
- * entries. Its tab bar ends with a button that maximizes the pane, or
+ * entries. Both offer the thread's Changes, one per checkout of its
+ * workspace, the first with the key C, when it has one, and Subagents
+ * (`listSidePaneSurfaces`). A Changes tab names its checkout's repository
+ * when the workspace has several, and carries the count of the thread's
+ * Review Comments on that checkout's diff that wait on the user. Its tab bar ends with a button that maximizes the pane, or
  * returns it to the split, and one that closes it. Maximized, the pane covers
  * the main column (`SidePaneSlot`) and has no edge to drag; Esc returns it to
  * the split (the thread's layout route listens for it).
@@ -76,7 +122,30 @@ export function SidePane({
   readonly sessionId: string;
   readonly openSubagentId: string | undefined;
 }): JSX.Element | null {
+  const { client } = useRouteContext({ from: "/_shell" });
+  const visible = useDocumentVisible();
   const { layout, changeLayout } = useSidePaneLayout(workKey);
+  // Only the fields the pane draws, so the session's once-a-second push draws nothing here.
+  const workspaceId = useSuspenseQuery({
+    ...sessionQuery(client, sessionId),
+    select: (session) => session.workspaceId,
+  }).data;
+  const workspace = useQuery({
+    ...workspacesQuery(client),
+    select: (page: Listed<Workspace>) => page.items.find((each) => each.id === workspaceId),
+  }).data;
+  const resources =
+    useQuery({ ...resourcesQuery(client), select: pickResources }).data ?? NO_RESOURCES;
+  // Only the comments that wait on the user, so writing or sending one draws nothing.
+  const waitingComments = useQuery({
+    ...reviewCommentsQuery(client, sessionId),
+    select: pickWaitingComments,
+    enabled: layout.open,
+    subscribed: visible,
+  }).data;
+  // The Entity surface comes with slice 6d of #1390; until then the pane offers no entity.
+  const surfaces = listSidePaneSurfaces(workspace, []);
+  const checkoutNames = nameChangesCheckouts(workspace, resources);
   const [storedWidth, storeWidth] = useSidePaneWidth();
   // The width while the user drags, stored only when the drag ends, so a
   // drag does not write to storage on every pointer move.
@@ -190,7 +259,14 @@ export function SidePane({
             {layout.tabs.map((tab) => (
               <SurfaceTab
                 key={keySidePaneTab(tab)}
-                tab={tab}
+                name={nameSidePaneTab(tab, checkoutNames)}
+                waiting={
+                  tab.kind === "changes"
+                    ? (waitingComments ?? []).filter(
+                        (comment) => comment.checkoutId === tab.checkoutId,
+                      ).length
+                    : 0
+                }
                 selected={shown !== undefined && isSameSidePaneTab(tab, shown)}
                 panelId={panelId}
                 onSelect={() => {
@@ -202,7 +278,9 @@ export function SidePane({
               />
             ))}
           </div>
-          {shown === undefined ? null : <SurfacePicker onPick={openTab} />}
+          {shown === undefined ? null : (
+            <SurfacePicker surfaces={surfaces} checkoutNames={checkoutNames} onPick={openTab} />
+          )}
           <span className="ml-auto flex items-center gap-0.5">
             <MaximizeButton
               maximized={maximized}
@@ -224,19 +302,33 @@ export function SidePane({
       </div>
       {shown === undefined ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          <SurfaceChooser surfaces={SIDE_PANE_SURFACES} onPick={openTabFromChooser} />
+          <SurfaceChooser
+            surfaces={surfaces}
+            checkoutNames={checkoutNames}
+            onPick={openTabFromChooser}
+          />
         </div>
       ) : (
         <div
           id={panelId}
           role="tabpanel"
-          aria-label={nameSidePaneTab(shown)}
+          aria-label={nameSidePaneTab(shown, checkoutNames)}
           className="flex min-h-0 flex-1 flex-col"
         >
-          {/* The Changes and Entity surfaces come with slices 6c and 6d of #1390;
-              until then nothing on the web opens their tabs. */}
+          {/* The Entity surface comes with slice 6d of #1390; until then an Entity tab,
+              which nothing on the web opens, shows nothing. */}
           {shown.kind === "subagents" ? (
             <SubagentsSurface sessionId={sessionId} openSubagentId={openSubagentId} />
+          ) : shown.kind === "changes" ? (
+            // Nothing is drawn while the surface's code loads, which happens once.
+            <Suspense fallback={null}>
+              <ChangesSurface
+                key={keySidePaneTab(shown)}
+                workspaceId={shown.workspaceId}
+                checkoutId={shown.checkoutId}
+                sessionId={sessionId}
+              />
+            </Suspense>
           ) : null}
         </div>
       )}
@@ -244,21 +336,26 @@ export function SidePane({
   );
 }
 
-/** Renders one surface's tab: its name, which shows the surface, and its close button. */
+/**
+ * Renders one surface's tab: its `name`, which shows the surface, the count
+ * of the `waiting` Review Comments on a Changes tab's diff, and its close
+ * button.
+ */
 function SurfaceTab({
-  tab,
+  name,
+  waiting,
   selected,
   panelId,
   onSelect,
   onClose,
 }: {
-  readonly tab: SidePaneTab;
+  readonly name: string;
+  readonly waiting: number;
   readonly selected: boolean;
   readonly panelId: string;
   readonly onSelect: () => void;
   readonly onClose: () => void;
 }): JSX.Element {
-  const name = nameSidePaneTab(tab);
   return (
     <span
       className={cn(
@@ -274,9 +371,11 @@ function SurfaceTab({
         aria-selected={selected}
         aria-controls={panelId}
         onClick={onSelect}
-        className="min-w-0 cursor-pointer truncate rounded-control focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live"
+        title={name}
+        className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-control focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live"
       >
-        {name}
+        <span className="min-w-0 truncate">{name}</span>
+        <CommentBubble count={waiting} />
       </button>
       <CloseButton label={`Close ${name}`} onClose={onClose} />
     </span>
@@ -284,10 +383,19 @@ function SurfaceTab({
 }
 
 /**
- * Renders the "+" button and the menu it opens, which lists the surfaces the
- * pane can show. While the menu is open, a surface's key opens it too.
+ * Renders the "+" button and the menu it opens, which lists `surfaces`, the
+ * surfaces the pane can show, a Changes entry named by its checkout in
+ * `checkoutNames`. While the menu is open, a surface's key opens it too.
  */
-function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void }): JSX.Element {
+function SurfacePicker({
+  surfaces,
+  checkoutNames,
+  onPick,
+}: {
+  readonly surfaces: readonly SidePaneSurface[];
+  readonly checkoutNames: ReadonlyMap<string, string>;
+  readonly onPick: (tab: SidePaneTab) => void;
+}): JSX.Element {
   const [open, setOpen] = useState(false);
   const pick = (tab: SidePaneTab): void => {
     setOpen(false);
@@ -310,7 +418,7 @@ function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void
         align="start"
         className="flex w-52 flex-col p-1"
         onKeyDown={(event) => {
-          const tab = findSurfaceForKey(event.nativeEvent, SIDE_PANE_SURFACES);
+          const tab = findSurfaceForKey(event.nativeEvent, surfaces);
           if (tab === undefined) return;
           event.preventDefault();
           pick(tab);
@@ -320,18 +428,23 @@ function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void
           <span className="px-2 pt-1.5 pb-1 text-label font-emph tracking-[0.1em] text-faint uppercase">
             Open a surface
           </span>
-          {SIDE_PANE_SURFACES.map((each) => (
+          {surfaces.map((each) => (
             <button
               key={keySidePaneTab(each.tab)}
               type="button"
               role="menuitem"
+              aria-keyshortcuts={each.key}
               onClick={() => {
                 pick(each.tab);
               }}
               className="flex cursor-pointer items-center rounded-control px-2 py-1 text-left text-ink outline-none hover:bg-line-soft focus-visible:bg-line-soft"
             >
-              <span className="flex-1">{nameSidePaneTab(each.tab)}</span>
-              <kbd className="font-mono text-fine text-faint">{each.key}</kbd>
+              <span className="min-w-0 flex-1 truncate">
+                {nameSidePaneTab(each.tab, checkoutNames)}
+              </span>
+              {each.key === undefined ? null : (
+                <kbd className="font-mono text-fine text-faint">{each.key}</kbd>
+              )}
             </button>
           ))}
         </div>

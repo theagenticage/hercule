@@ -251,11 +251,8 @@ describe("the fence around the syntax highlighter", () => {
   });
 });
 
-/** The starts of the messages of the fences around the desktop app's diff library and its worker. */
-const diffsFenceMessages = [
-  "@pierre/diffs is imported only in",
-  "The desktop app starts no worker",
-];
+/** The starts of the messages of the fences around the apps' diff library and its worker. */
+const diffsFenceMessages = ["@pierre/diffs is imported only in", "Neither app starts a worker"];
 
 /** Lints `code` as the file at `filePath` and returns the line of each report of the diff library's fences. */
 const lintDiffsFenceLines = async (code: string, filePath: string): Promise<number[]> => {
@@ -266,7 +263,7 @@ const lintDiffsFenceLines = async (code: string, filePath: string): Promise<numb
     .map((message) => message.line);
 };
 
-describe("the fences around the desktop app's diff library", () => {
+describe("the fences around the apps' diff library", () => {
   const code = [
     'import { parsePatchFiles } from "@pierre/diffs";',
     'import { FileDiff } from "@pierre/diffs/react";',
@@ -284,5 +281,17 @@ describe("the fences around the desktop app's diff library", () => {
     expect(
       await lintDiffsFenceLines(code, "apps/desktop/src/renderer/screens/changes/diff-view.tsx"),
     ).toEqual([3, 4]);
+  });
+
+  it("refuses every import of the library in any other web app file, the worker by both fences", async () => {
+    expect(await lintDiffsFenceLines(code, "apps/web/src/screens/changes/diff-file.tsx")).toEqual([
+      1, 2, 3, 4, 4,
+    ]);
+  });
+
+  it("allows the web app's adapter a static import, and still refuses its import() and the worker", async () => {
+    expect(await lintDiffsFenceLines(code, "apps/web/src/screens/changes/diff-view.tsx")).toEqual([
+      3, 4,
+    ]);
   });
 });

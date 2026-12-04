@@ -1,10 +1,18 @@
 /**
- * The context block under a message the user sent: the text that told the
- * agent about things (External Entities) at the start of its prompt. The
- * bubble holds the user's words; the block is kept out of the way, folded.
+ * The blocks under a message the user sent, each folded so the bubble holds
+ * only the user's words:
+ *
+ * - the context block: the text that told the agent about things (External
+ *   Entities) at the start of its prompt, read only on the session's first
+ *   message;
+ * - the review block: the Review Comments the message carried, read on any
+ *   message (`splitPromptContext`, through `@hercule/client-core`).
  */
 import type { JSX, ReactNode } from "react";
-import type { PromptContextBlock } from "@hercule/contract";
+import { describeCommentLines } from "@hercule/client-core/changes";
+import type { PromptContextBlock, ReviewContextBlock } from "@hercule/contract";
+import { countComments } from "../review/count-comments";
+import { Excerpt } from "../review/excerpt";
 
 // The same disclosure chevron as a details block in markdown: two borders, so
 // Safari's own marker never shows.
@@ -35,23 +43,71 @@ export function MessageContext({ context }: { readonly context: PromptContextBlo
 }
 
 /**
- * Draws a message's bubble and, when the message carries a context block, the
- * folded block under it, on the right like the bubble. Returns the bubble
- * alone when there is no block, so a message without context keeps its layout.
+ * Returns who wrote a sent comment, as its card names them: nothing for the
+ * user, "Finding" for a session, and the reviewer's name for a comment that
+ * quotes an outside review thread.
+ */
+const nameAuthor = (author: string): string | undefined =>
+  author === "user" ? undefined : author.startsWith("session:") ? "Finding" : author;
+
+/**
+ * Draws the Review Comments a message carried, folded until the reader opens
+ * it: "Review · N comments", then a card per comment as it was sent, with its
+ * file and lines, who wrote it when not the user, the lines it quotes and its
+ * text.
+ */
+export function ReviewFold({ review }: { readonly review: ReviewContextBlock }): JSX.Element {
+  return (
+    <details className="max-w-[80%]">
+      <summary className={SUMMARY}>Review · {countComments(review.comments.length)}</summary>
+      <ol className="mt-1 flex w-full flex-col gap-1.5">
+        {review.comments.map((comment) => {
+          const author = nameAuthor(comment.author);
+          return (
+            <li
+              key={comment.id}
+              className="rounded-card border border-line-soft bg-surface px-3 py-2 text-row text-ink"
+            >
+              <p className="flex items-center gap-2 text-meta">
+                <span className="min-w-0 truncate font-mono text-fine text-muted">
+                  {comment.path}:{describeCommentLines(comment)}
+                </span>
+                {author === undefined ? null : (
+                  <span className="shrink-0 text-faint">{author}</span>
+                )}
+              </p>
+              <Excerpt excerpt={comment.excerpt} firstLine={comment.startLine} />
+              <p className="mt-1.5 wrap-break-word whitespace-pre-wrap">{comment.body}</p>
+            </li>
+          );
+        })}
+      </ol>
+    </details>
+  );
+}
+
+/**
+ * Draws a message's bubble and, under it on the right like the bubble, the
+ * folded context block and the folded review block, each when the message
+ * carries one. Returns the bubble alone when there is neither, so a plain
+ * message keeps its layout.
  */
 export function WithMessageContext({
   context,
+  review,
   children,
 }: {
   readonly context: PromptContextBlock | undefined;
+  readonly review: ReviewContextBlock | undefined;
   /** The message's bubble. */
   readonly children: ReactNode;
 }): JSX.Element {
-  if (context === undefined) return <>{children}</>;
+  if (context === undefined && review === undefined) return <>{children}</>;
   return (
     <div className="flex w-full flex-col items-end gap-1">
       {children}
-      <MessageContext context={context} />
+      {context === undefined ? null : <MessageContext context={context} />}
+      {review === undefined ? null : <ReviewFold review={review} />}
     </div>
   );
 }

@@ -1,17 +1,13 @@
 /**
  * "Open a surface": what the side pane shows while it holds no tab, in its
  * middle (spec 14 §Change views on the thread surface). It lists the
- * surfaces the "+" menu lists, with the same keys.
+ * surfaces the "+" menu lists (`listSidePaneSurfaces`), with the same keys.
  */
 import { useEffect, useId, type JSX } from "react";
 import { nameSidePaneTab, type SidePaneTab } from "@hercule/client-core";
 import { keySidePaneTab, type SidePaneSurface } from "@hercule/client-core/side-pane-surfaces";
+import { isTextField } from "../text-field";
 import { hasOpenOverlay } from "./has-open-overlay";
-
-/** Checks whether `target`, the element a key press lands on, is a field the user types into. */
-const isTextField = (target: EventTarget | null): boolean =>
-  target instanceof HTMLElement &&
-  (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
 /**
  * Returns the tab of `surfaces` whose key `event` presses, or undefined when
@@ -31,15 +27,18 @@ export const findSurfaceForKey = (
 
 /**
  * Renders "Open a surface": a plain centred list of `surfaces`, each its name
- * and its key, at most 320px wide. A press of a row, or of its key anywhere
+ * and its key, at most 320px wide. A Changes entry is named by its checkout
+ * in `checkoutNames` when the work spans several. A press of a row, or of its key anywhere
  * on the page while the list shows and nothing is open over the page
  * (`hasOpenOverlay`), calls `onPick` with the row's tab.
  */
 export function SurfaceChooser({
   surfaces,
+  checkoutNames,
   onPick,
 }: {
   readonly surfaces: readonly SidePaneSurface[];
+  readonly checkoutNames: ReadonlyMap<string, string>;
   readonly onPick: (tab: SidePaneTab) => void;
 }): JSX.Element {
   const headingId = useId();
@@ -77,7 +76,9 @@ export function SurfaceChooser({
           }}
           className="flex cursor-pointer items-center rounded-control px-2 py-1.5 text-left text-row text-ink hover:bg-line-soft focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live"
         >
-          <span className="flex-1">{nameSidePaneTab(each.tab)}</span>
+          <span className="min-w-0 flex-1 truncate">
+            {nameSidePaneTab(each.tab, checkoutNames)}
+          </span>
           {each.key === undefined ? null : (
             <kbd className="font-mono text-fine text-faint">{each.key}</kbd>
           )}

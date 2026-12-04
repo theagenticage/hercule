@@ -27,7 +27,10 @@ const UNUSED_DIFF_MODULE_ID = "\0unused-diff-module";
  * Resolves each of `UNUSED_DIFF_MODULES`, when `@pierre/diffs` imports it, to
  * a module that fails as it loads, so the build leaves the module out. Should
  * a change make the library load one, its `import()` rejects with the reason
- * and the diff draws plain, instead of the app shipping Shiki unnoticed.
+ * and the diff draws plain, instead of the app shipping Shiki unnoticed. The
+ * web app's build has the same plugin (apps/web/vite.config.ts); the two
+ * configs are separate TypeScript programs, so each keeps its copy, and a
+ * change to the list goes in both.
  */
 const leaveOutUnusedDiffModules = (): Plugin => ({
   name: "hercule:leave-out-unused-diff-modules",

@@ -48,6 +48,7 @@ export function SendingMessages({
           input={input}
           text={sentTexts[index]!.text}
           context={sentTexts[index]!.context}
+          review={sentTexts[index]!.review}
         />
       ))}
     </div>
@@ -59,18 +60,22 @@ function SendingMessage({
   input,
   text,
   context,
+  review,
 }: {
   readonly input: Input;
   /** The user's words, apart from the context block. */
   readonly text: string;
   /** The context block the controller appended to the session's first message, when there is one. */
   readonly context: SentText["context"];
+  /** The Review Comments the message carries, when its text ends in their block. */
+  readonly review: SentText["review"];
 }): JSX.Element | null {
   const { images, observe } = useAttachmentImages(input.attachments);
   const senderSessionId = readInputSender(input);
-  if (text === "" && images.length === 0 && context === undefined) return null;
+  if (text === "" && images.length === 0 && context === undefined && review === undefined)
+    return null;
   const bubble = (
-    <WithMessageContext context={context}>
+    <WithMessageContext context={context} review={review}>
       {text === "" && images.length === 0 ? null : (
         <MessageBubble
           text={text}
