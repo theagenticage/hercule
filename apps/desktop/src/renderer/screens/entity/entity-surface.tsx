@@ -10,13 +10,14 @@
  * one (a pull request).
  */
 import { Suspense, lazy, type JSX } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
+import { readErrorMessage } from "@hercule/client-core";
 import { explainEntityReadFailure, explainUnreadableEntity } from "@hercule/client-core/changes";
 import type { TaskLinkedEntity } from "@hercule/contract";
 import { ageClock } from "../../app/age-clock";
-import { entityBlocksQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
+import { entitySurfaceBlocksQuery, readSourceAgain } from "../changes/changes-queries";
 import { useEntityPush } from "../changes/use-entity-push";
 import { InboxBlocks } from "../inbox/inbox-blocks";
 import { EntityHead, EntityNotice } from "./entity-head";
@@ -37,23 +38,49 @@ const EntityReview = lazy(() =>
 );
 
 /**
- * Renders the linked thing `entity`, the one the tab `entityId` opens, beside
- * the thread `sessionId`: in Review mode when it has a change review, in
- * Reference mode otherwise. When the work no longer links it, so its record
- * is not among what the Task links, the surface says so.
+ * What the pane knows of the entity a tab opens, from what the work's Task
+ * links (`externalEntity.listForTask`): its record, that the Task does not
+ * link it, that the links are being read, or why they could not be read.
+ */
+export type LinkedEntityRead =
+  | { readonly kind: "linked"; readonly entity: TaskLinkedEntity }
+  | { readonly kind: "unlinked" }
+  | { readonly kind: "reading" }
+  | { readonly kind: "failed"; readonly error: Error; readonly retry: () => void };
+
+/**
+ * Renders the linked thing the tab `entityId` opens, as `linked` reads it,
+ * beside the thread `sessionId`: in Review mode when it has a change review,
+ * in Reference mode otherwise. Only once the Task's links are read and do
+ * not hold it does the surface say the work no longer links it; while they
+ * are read it says so, and when that read failed it says why, with Retry.
  */
 export function EntitySurface({
   entityId,
-  entity,
+  linked,
   sessionId,
 }: {
   readonly entityId: string;
-  readonly entity: TaskLinkedEntity | undefined;
+  readonly linked: LinkedEntityRead;
   readonly sessionId: string;
 }): JSX.Element {
+  const entity = linked.kind === "linked" ? linked.entity : undefined;
   return (
     <section className="changes entity" aria-label="Entity" data-entity-id={entityId}>
-      {entity === undefined ? (
+      {linked.kind === "reading" ? (
+        <EntityNotice title="Reading what this work links…" />
+      ) : linked.kind === "failed" ? (
+        <EntityNotice
+          title="Could not read what this work links"
+          detail={readErrorMessage(linked.error)}
+          alert
+          action={
+            <button type="button" className="btn btn--sm btn--quiet" onClick={linked.retry}>
+              Retry
+            </button>
+          }
+        />
+      ) : entity === undefined ? (
         <EntityNotice
           title="Not linked to this work"
           detail="The work's Task no longer links this thing, so it cannot be shown here. Close the tab."
@@ -74,23 +101,26 @@ export function EntitySurface({
  * Renders Reference mode: the head from what Hercule stores of `entity`, then
  * the blocks its source shows of it (`externalEntity.readBlocks`), in the
  * plugin's order, drawn by the Inbox's blocks. The blocks are read when the
- * tab opens, on Refresh, and when a push names the thing; a thing no
+ * tab opens, on Refresh, and when a push names the thing, after a first read
+ * still on its way when that happens (`readSourceAgain`); a thing no
  * Connection can read is not read at all. A read that fails says why, and
  * how long to wait when the source asked to, and is not tried again on its
  * own.
  */
 function EntityReference({ entity }: { readonly entity: TaskLinkedEntity }): JSX.Element {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const queryClient = useQueryClient();
   const visible = useWindowVisible();
   const timezone = useDisplayTimezone();
   const unreadable = explainUnreadableEntity(entity);
+  const blocksQuery = entitySurfaceBlocksQuery(client, entity.id);
   const blocks = useQuery({
-    ...entityBlocksQuery(client, entity.id),
+    ...blocksQuery,
     enabled: unreadable === undefined,
     subscribed: visible,
   });
   const refresh = (): void => {
-    void blocks.refetch();
+    void readSourceAgain(queryClient, blocksQuery.queryKey);
   };
   useEntityPush(unreadable === undefined ? [entity.id] : [], refresh);
 

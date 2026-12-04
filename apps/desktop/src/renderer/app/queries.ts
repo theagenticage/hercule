@@ -60,6 +60,7 @@ import {
   type TranscriptRow,
 } from "@hercule/contract";
 import type { Bridge } from "../../ipc/bridge";
+import { entityBlocksKey } from "./source-staleness";
 import type { ThreadCopies } from "./thread-copies";
 import { buildThumbnail } from "./thumbnails";
 
@@ -963,7 +964,7 @@ export const projectMatchQuery = (client: HerculeClient, ids: readonly string[])
  */
 export const entityBlocksQuery = (client: HerculeClient, id: string) =>
   queryOptions({
-    queryKey: ["external-entity-blocks", id],
+    queryKey: entityBlocksKey(id),
     queryFn: ({ signal }) => client.externalEntity.readBlocks({ params: { id } }, { signal }),
     retry: false,
     staleTime: Infinity,

@@ -11,6 +11,7 @@ import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
 import {
   countOpenThreadsByPath,
+  explainEntityReadFailure,
   explainMissingBranch,
   explainUnreadableChanges,
   findThreadComment,
@@ -39,7 +40,11 @@ import { takeReviewCommentReveal, useWantedReviewComment } from "../review/revea
 import { useReviewCommentActions, useReviewComments } from "../review/use-review-comments";
 import { ChangesToolbar } from "./changes-toolbar";
 import { CommentCard } from "./comment-card";
-import { entityReviewThreadsQuery, workspaceChangesQuery } from "./changes-queries";
+import {
+  entityReviewThreadsQuery,
+  readSourceAgain,
+  workspaceChangesQuery,
+} from "./changes-queries";
 import { DiffFile, estimateDiffRows } from "./diff-file";
 import type { FileThread } from "./diff-file-card";
 import { ReviewThreadCard } from "./review-thread-card";
@@ -243,9 +248,7 @@ export function ChangesSurface({
   const unlistedThreads =
     read === undefined ? NO_THREADS : overlay.filter((each) => !paths.includes(each.thread.path));
   const refreshThreads = (entityId: string): void => {
-    void queryClient.refetchQueries({
-      queryKey: entityReviewThreadsQuery(client, entityId).queryKey,
-    });
+    void readSourceAgain(queryClient, entityReviewThreadsQuery(client, entityId).queryKey);
   };
   useEntityPush(
     reviews.map((entity) => entity.id),
@@ -532,12 +535,14 @@ export function ChangesSurface({
       )}
       {reviews.map((entity, index) => {
         const threads = threadReads[index];
-        return threads?.isError === true ? (
+        if (threads?.isError !== true) return null;
+        // Worded as the entity's own tab words it, with how long to wait when the source asked.
+        const failure = explainEntityReadFailure(threads.error);
+        return (
           <p key={entity.id} className="changes-cut" role="alert">
-            The review threads of {entity.identifier} could not be read:{" "}
-            {readErrorMessage(threads.error)}
+            The review threads of {entity.identifier}: {failure.title}. {failure.detail}
           </p>
-        ) : null;
+        );
       })}
       {read?.truncated === true ? (
         <p className="changes-cut">

@@ -207,6 +207,10 @@ button.entity-fold-head:hover {
   justify-content: center;
   padding: 10px 0 4px;
 }
+/* A notice's action, such as Retry: 8px under its words, with the notice's gap. */
+.entity-notice-action {
+  margin-top: 4px;
+}
 
 /* The Review Threads (entity-threads.tsx): a fold's box with a head that
    holds "Add all to message", then one row per open thread and the resolved

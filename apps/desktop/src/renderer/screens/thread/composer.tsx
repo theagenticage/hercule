@@ -5,6 +5,7 @@ import {
   useQuery,
   useQueryClient,
   useSuspenseQuery,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import {
@@ -37,7 +38,11 @@ import {
   countCommentsOverLimit,
   listIncludedComments,
 } from "@hercule/client-core/changes";
-import type { SessionInputPayload } from "@hercule/contract";
+import type {
+  ReviewComment,
+  ReviewCommentContextReference,
+  SessionInputPayload,
+} from "@hercule/contract";
 import {
   harnessesQuery,
   modelProfilesQuery,
@@ -45,6 +50,7 @@ import {
   providerAccountsQuery,
   providersQuery,
   resourcesQuery,
+  reviewCommentsQuery,
   runnersQuery,
   sessionQuery,
   readSkillsIfStale,
@@ -54,6 +60,7 @@ import {
 } from "../../app/queries";
 import { readRecentModels, rememberRecentModel } from "../../app/recent-models";
 import { useShownRequestId } from "../../app/request-drafts";
+import { useWindowVisible } from "../../app/window-visibility";
 import { BranchIcon } from "../../icons/branch";
 import { LaptopIcon } from "../../icons/laptop";
 import { ShieldIcon } from "../../icons/shield";
@@ -70,7 +77,7 @@ import { ModelPick, OptionsPick } from "./composer-picks";
 import { PlusMenu } from "./plus-menu";
 import { QueuedInputs } from "./queued-inputs";
 import { ReviewChips } from "../review/review-chips";
-import { reviewCommentMutationKey, useReviewComments } from "../review/use-review-comments";
+import { reviewCommentMutationKey } from "../review/use-review-comments";
 import { useHasSidePane } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
 
@@ -84,6 +91,34 @@ import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
  */
 const SERVERS_WORK_WHILE_ANSWERING = true;
 const SERVERS_OFF_WHILE_ANSWERING = "Not while answering a question";
+
+/** What a thread holds before its comments are read. */
+const NO_COMMENTS: readonly ReviewComment[] = [];
+
+/**
+ * Marks the comments `context` carried with the input `inputId` of the
+ * thread `sessionId` as sent in the thread's list, and reads the list again.
+ * Resolves once the read has answered. A read already on its way is
+ * cancelled first, so it cannot answer with them still included.
+ */
+const settleSentComments = async (
+  queryClient: QueryClient,
+  sessionId: string,
+  context: readonly ReviewCommentContextReference[],
+  inputId: string,
+): Promise<void> => {
+  const queryKey = queryKeys.reviewComments(sessionId);
+  const sentIds = new Set(context.map((reference) => reference.commentId));
+  await queryClient.cancelQueries({ queryKey });
+  queryClient.setQueryData<readonly ReviewComment[]>(queryKey, (held) =>
+    held?.map((comment) =>
+      sentIds.has(comment.id) && comment.state !== "sent"
+        ? { ...comment, state: "sent", sentInputId: inputId, sentBy: "user" }
+        : comment,
+    ),
+  );
+  await queryClient.invalidateQueries({ queryKey });
+};
 
 /** What one send carried: the request, and the images and picks it was built from. */
 interface SentSubmission {
@@ -230,7 +265,13 @@ export function ThreadComposer({
       client.session.input({ params: { id: sessionId }, payload: sent.payload }),
     // Registered here rather than passed to `mutate`, so it also runs when
     // the user has left the thread before the send returns.
-    onSuccess: async (_session, sent) => {
+    onSuccess: async (answer, sent) => {
+      // The comments it carried are sent now: they leave the chips at once, and the send ends,
+      // so Send opens again, only once the thread's comments are read again. A read already on
+      // its way, which may hold them as included, is cancelled first, so no chip comes back
+      // that a second message could carry again.
+      if (sent.payload.context !== undefined)
+        await settleSentComments(queryClient, sessionId, sent.payload.context, answer.inputId);
       // The picks are cleared only once the session with the new model is in
       // the cache, so the pill never shows the old model in between.
       await queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
@@ -240,9 +281,6 @@ export function ThreadComposer({
         picks: sent.picks,
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.inputs(sessionId) });
-      // The comments it carried are sent now, so they leave the chips at once.
-      if (sent.payload.context !== undefined)
-        void queryClient.invalidateQueries({ queryKey: queryKeys.reviewComments(sessionId) });
       if (sent.recent !== null) rememberRecentModel(controller.url, sent.recent);
     },
     // Kept in the pending submission rather than read from `input.error`: a
@@ -283,16 +321,23 @@ export function ThreadComposer({
     enabled: readOnly === null,
   });
   // The comments included in the next message go with it, so a message of comments alone sends.
-  // While a chip's or a card's write is on its way, Send waits, so the message never carries
-  // the comments as they were before it; and past the most one message carries, it waits too,
-  // as the chips' row says.
-  const included = listIncludedComments(useReviewComments(sessionId));
+  // Send waits until the thread's comments are read, so a message never leaves without a chip
+  // it should carry; a read that failed says so, with Retry. While a chip's or a card's write
+  // is on its way, Send waits, so the message never carries the comments as they were before
+  // it; and past the most one message carries, it waits too, as the chips' row says.
+  const comments = useQuery({
+    ...reviewCommentsQuery(client, sessionId),
+    subscribed: useWindowVisible(),
+  });
+  const commentsRead = comments.data !== undefined;
+  const included = listIncludedComments(comments.data ?? NO_COMMENTS);
   const writingComments = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId) }) > 0;
   const hasSidePane = useHasSidePane();
   const canSend =
     readOnly === null &&
     !sending &&
     !images.sendBlocked &&
+    commentsRead &&
     !writingComments &&
     countCommentsOverLimit(included) === 0 &&
     (holdsMessageContent(pending.message) || included.length > 0);
@@ -372,7 +417,23 @@ export function ThreadComposer({
       aboveField={
         // While the composer answers a question, the answer carries no comments. With no chip,
         // nothing is passed, so the card keeps no room for a row it does not draw.
-        answer === null && included.length > 0 ? (
+        answer === null && !commentsRead && comments.error !== null ? (
+          <p className="composer-review-failure" role="alert">
+            <span>
+              Could not read this thread's review comments, so the message waits:{" "}
+              {readErrorMessage(comments.error)}
+            </span>
+            <button
+              type="button"
+              className="btn btn--sm btn--quiet"
+              onClick={() => {
+                void comments.refetch();
+              }}
+            >
+              Retry
+            </button>
+          </p>
+        ) : answer === null && included.length > 0 ? (
           <ReviewChips
             sessionId={sessionId}
             workKey={hasSidePane ? resolveWorkKey(session) : undefined}
