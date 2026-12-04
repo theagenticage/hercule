@@ -288,4 +288,25 @@ describe("WorkRowList", () => {
     await userEvent.click(row);
     expect(document.querySelector(".work-todo")).toBeNull();
   });
+
+  it("opens a Thought row to what the agent thought, drawn as Markdown", async () => {
+    const thought = buildRow({
+      key: "row:r",
+      icon: "sparkle",
+      label: "Thought",
+      target: "",
+      reasoningText: "**Plan**\n\nRead `payment.ts`.",
+      canOpen: true,
+    });
+    render(<RowsWithOpenKeys rows={[thought]} />);
+
+    const row = screen.getByRole("button", { name: "Thought" });
+    expect(row.textContent).toBe("Thought09:04");
+    expect(document.querySelector(".work-output-text.is-markdown")).toBeNull();
+
+    await userEvent.click(row);
+    const box = document.querySelector<HTMLElement>(".work-output-text.is-markdown")!;
+    expect(within(box).getByText("Plan").tagName).toBe("STRONG");
+    expect(within(box).getByText("payment.ts").tagName).toBe("CODE");
+  });
 });

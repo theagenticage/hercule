@@ -246,6 +246,89 @@ button.work-row:hover > .ic {
   white-space: pre-wrap;
   overflow-wrap: break-word;
 }
+/* What the agent thought (`ReasoningText`, work-rows.tsx): Markdown in the
+   same box as a prose output, at the rows' 12px in the muted ink. Markdown's
+   own rules (markdown.css) size a message at 14px, and reach only a
+   message's container, so the elements inside take these rules instead: the
+   rows' type for headings, a 6px rhythm between blocks, and lists, inline
+   code and fences at the box's own size. The box keeps its rows' line height
+   and scrolls down past ten lines. */
+.work-output-text.is-markdown {
+  max-height: calc(16px + 16 * var(--t-12));
+  font-family: inherit;
+  font-size: var(--t-12);
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.work-output-text.is-markdown :is(p, ul, ol, blockquote, details, .table-scroll, hr, .code-block) {
+  margin: 0 0 6px;
+}
+.work-output-text.is-markdown > :last-child {
+  margin-bottom: 0;
+}
+.work-output-text.is-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 10px 0 4px;
+  color: var(--ink);
+  font-size: inherit;
+  font-weight: var(--w-bold);
+  line-height: inherit;
+}
+.work-output-text.is-markdown > :is(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: 0;
+}
+.work-output-text.is-markdown strong {
+  color: var(--ink);
+  font-weight: var(--w-bold);
+}
+/* The box sits inside the rows' list, so a list in it would take a nested
+   list's marker; it takes a top-level list's instead. */
+.work-output-text.is-markdown :is(ul, ol) {
+  padding-left: 18px;
+}
+.work-output-text.is-markdown ul {
+  list-style: disc;
+}
+.work-output-text.is-markdown ol {
+  list-style: decimal;
+}
+.work-output-text.is-markdown li > :is(ul, ol) {
+  margin-bottom: 0;
+}
+.work-output-text.is-markdown blockquote {
+  padding-left: 10px;
+  box-shadow: inset 2px 0 0 var(--line);
+}
+.work-output-text.is-markdown hr {
+  height: 1px;
+  border: 0;
+  background: var(--line-soft);
+}
+.work-output-text.is-markdown code {
+  padding: 1px 4px;
+  border-radius: var(--r-xs);
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-11);
+}
+.work-output-text.is-markdown pre code {
+  padding: 0;
+  background: none;
+}
+.work-output-text.is-markdown .code-block-text {
+  font-size: var(--t-11);
+}
+/* A stretch of reasoning alone opens straight to its text, below the
+   divider at the rows' indent, with the gap the rows leave above them. */
+.work-thought {
+  margin: 6px 0 0 46px;
+  user-select: text;
+}
+.work-thought > .work-output {
+  margin: 0;
+}
+
 /* The steps of an open todo list (work-rows.tsx), one line each, starting at
    the label column like a group's steps. A line is a 16px slot for the mark
    and the text, 8px apart as in a row, and as tall as a row: 4px of air above

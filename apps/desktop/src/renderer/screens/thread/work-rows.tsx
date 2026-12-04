@@ -3,8 +3,8 @@
  * step or group of steps, from `buildWorkRows`. A row is its icon, its label
  * and target, its result when that is not "completed", the time it started,
  * shown while the pointer is on the row, and a chevron when there is
- * something to open: a group's steps, a todo list's steps, or a step's output
- * and images.
+ * something to open: a group's steps, a todo list's steps, a step's output
+ * and images, or what a "Thought" step thought.
  *
  * The book draws no expanded stretch, so the rows are built from its parts:
  * the divider's type and inks, the icons, and the code block's sunken box
@@ -33,6 +33,7 @@ import { SparkleIcon } from "../../icons/sparkle";
 import { TasksIcon } from "../../icons/tasks";
 import { TerminalIcon } from "../../icons/terminal";
 import { ToolResultImages } from "../attachments/tool-result-images";
+import { Markdown } from "../session/markdown";
 import { formatBlockTime } from "../session/messages";
 
 /** The icon each `WorkRowIcon` name is drawn with. */
@@ -57,7 +58,7 @@ const WORK_ROW_ICONS: Record<WorkRowIcon, (props: IconProps) => JSX.Element> = {
 
 /**
  * Renders `rows` as a list, and below each open row its steps, its todo list,
- * or its output and images.
+ * what it thought, or its output and images.
  *
  * - `openKeys` holds the keys of the rows the reader opened. It belongs to
  *   the transcript, so a row stays open while its stretch scrolls out of the
@@ -110,6 +111,8 @@ export function WorkRowList({
               />
             ) : row.todoSteps !== null ? (
               <TodoStepList steps={row.todoSteps} />
+            ) : row.reasoningText !== "" ? (
+              <ReasoningText text={row.reasoningText} />
             ) : (
               <WorkRowOutput text={row.output} isCode={row.outputIsCode} images={row.images} />
             )}
@@ -232,6 +235,22 @@ function WorkRowOutput({
         <pre className={isCode ? "work-output-text" : "work-output-text is-prose"}>{text}</pre>
       )}
       {images.length === 0 ? null : <ToolResultImages images={images} />}
+    </div>
+  );
+}
+
+/**
+ * Renders what the agent thought, as Markdown, in the box an output is drawn
+ * in: the UI face at the rows' 12px in the muted ink, scrolling down past ten
+ * lines or so. An open "Thought" row draws it, and so does the divider of a
+ * stretch of reasoning alone, in place of its rows.
+ */
+export function ReasoningText({ text }: { readonly text: string }): JSX.Element {
+  return (
+    <div className="work-output">
+      <div className="work-output-text is-markdown">
+        <Markdown text={text} />
+      </div>
     </div>
   );
 }

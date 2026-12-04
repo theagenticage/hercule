@@ -44,7 +44,7 @@ import { Mark } from "../../marks";
 import { Markdown } from "../session/markdown";
 import { AgentFace, formatBlockTime, OpenMessageText } from "../session/messages";
 import type { AttachOpenParagraph } from "../session/use-session-live";
-import { WorkRowList } from "./work-rows";
+import { ReasoningText, WorkRowList } from "./work-rows";
 
 /**
  * Renders a message the agent wrote: the face, then the meta line "Claude
@@ -174,6 +174,10 @@ export const PendingLine = memo(function PendingLine({
  * The rows are built only while the stretch is expanded, so a collapsed
  * stretch does no work for them.
  *
+ * A stretch of reasoning alone (`WorkBlock.reasoningOnlyText`) reads "Thought
+ * for 4s ›" once it ended, and opens straight to what the agent thought, with
+ * no "Thought" row in between: the row would only repeat the divider.
+ *
  * The button's name is its whole text, the summary included, with commas
  * where the book puts a gap and without the chevron, which a screen reader
  * would read out as a symbol.
@@ -231,7 +235,11 @@ export const WorkDivider = memo(function WorkDivider({
           ))}
         </span>
       </button>
-      {expanded ? (
+      {!expanded ? null : block.reasoningOnlyText !== null ? (
+        <div className="work-thought">
+          <ReasoningText text={block.reasoningOnlyText} />
+        </div>
+      ) : (
         <WorkRowList
           rows={buildWorkRows(block.items)}
           openKeys={openKeys}
@@ -239,7 +247,7 @@ export const WorkDivider = memo(function WorkDivider({
           timezone={timezone}
           today={today}
         />
-      ) : null}
+      )}
     </>
   );
 });

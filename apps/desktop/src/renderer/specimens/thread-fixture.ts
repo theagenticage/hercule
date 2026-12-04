@@ -533,6 +533,62 @@ const FIX_STEPS_WITH_RESULTS: ReadonlyArray<TranscriptStep> = [
   }),
 ];
 
+/**
+ * Returns the steps of a reasoning item that runs from `from` to `to`
+ * seconds, with `text` as what it thought: its start, its text, and its
+ * completion.
+ */
+const runReasoning = (
+  [from, to]: readonly [number, number],
+  itemId: string,
+  text: string,
+): TranscriptStep[] => [
+  [from, { _tag: "item.started", turnId: TURN_ID, itemId, kind: "reasoning" }],
+  [
+    to,
+    { _tag: "content.delta", turnId: TURN_ID, itemId, streamKind: "reasoning_text", delta: text },
+  ],
+  [to, { _tag: "item.completed", turnId: TURN_ID, itemId, kind: "reasoning", status: "completed" }],
+];
+
+/**
+ * The Fix thread's first turn with what the agent thought: a stretch of
+ * reasoning alone, a short message, then a stretch that starts with
+ * reasoning in Markdown (bold, inline code, a list and two paragraphs)
+ * before the reads. It ends with the cause, and the turn completes.
+ */
+const FIX_STEPS_THINKING: ReadonlyArray<TranscriptStep> = [
+  ...FIX_STEPS.slice(0, 3),
+  ...runReasoning(
+    [1, 3],
+    "it-think-1",
+    "The failures started with deploy #1289, which bumped the Stripe SDK to v14. " +
+      "The cause is most likely in how the checkout reads the result of a payment.",
+  ),
+  ...runItem(
+    [3, 4],
+    "it-plan-note",
+    "assistant_message",
+    undefined,
+    "I'll read the checkout code first.",
+  ),
+  ...runReasoning(
+    [4, 5],
+    "it-think-2",
+    [
+      "**Where to look.** The SDK's changelog says `confirmPayment` now returns early for cards that need 3\u2011D Secure. Three places read its result:",
+      "",
+      "- `handlePaymentResult` in `payment.ts`",
+      "- the modal in `3ds-modal.tsx`",
+      "- the retry in `checkout.tsx`",
+      "",
+      "If `handlePaymentResult` only knows `succeeded`, every card that needs the extra step reads as declined.",
+    ].join("\n"),
+  ),
+  ...FIX_STEPS.slice(3).filter(([seconds]) => seconds <= 140),
+  [141, { _tag: "turn.completed", turnId: TURN_ID, state: "completed" }],
+];
+
 /** The message the user queued behind the turn, four minutes ago. */
 export const QUEUED_INPUT: Input = {
   id: "in-apple-pay",
@@ -573,6 +629,14 @@ export const FIX_THREAD_COMPACTING: ThreadScreenRecords = {
   ...FIX_THREAD,
   session: { ...FIX_SESSION, openRequests: [] },
   transcript: buildTranscript(FIX_STEPS_COMPACTING),
+};
+
+/** The Fix thread with what its agent thought, for the thread specimen's `?state=thinking`. */
+export const FIX_THREAD_THINKING: ThreadScreenRecords = {
+  ...FIX_THREAD,
+  session: { ...FIX_SESSION, status: "idle", openRequests: [] },
+  transcript: buildTranscript(FIX_STEPS_THINKING),
+  queuedInputs: [],
 };
 
 /** The Fix thread with results in its first stretch, for the thread specimen's `?state=steps`. */

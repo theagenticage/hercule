@@ -663,6 +663,7 @@ export {
   type PendingBlock,
   type ThreadBlock,
   type WorkBlock,
+  type WorkItem,
 } from "./threads/blocks";
 export { MAX_UNBROKEN_CODE_WORD, splitCodeSpans } from "./threads/code-spans";
 export { applyThreadChoice, type ThreadChoice } from "./threads/thread-choice";
@@ -1007,7 +1008,9 @@ export {
 export { splitSendingTexts, type SentText } from "./threads/first-message";
 export {
   buildTurns,
+  isDrawnItem,
   mayBeRunningTurn,
+  readReasoningOnlyText,
   type RuntimeNote,
   type ThreadItem,
   type ThreadTurn,
