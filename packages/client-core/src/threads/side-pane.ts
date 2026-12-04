@@ -151,16 +151,6 @@ export const toggleSidePane = (layout: SidePaneLayout): SidePaneLayout =>
   layout.open ? closeSidePane(layout) : { ...layout, open: true };
 
 /**
- * Returns `layout` toggled as `toggleSidePane` does, except that a pane that
- * holds no tab opens on Subagents. The web app has no "Open a surface", so
- * its pane never opens empty (spec 14 §The side pane).
- */
-export const toggleSidePaneWithoutChooser = (layout: SidePaneLayout): SidePaneLayout =>
-  !layout.open && layout.tabs.length === 0
-    ? openSidePaneTab(layout, SUBAGENTS_TAB)
-    : toggleSidePane(layout);
-
-/**
  * Returns `layout` with the pane closed if it already shows `tab`, and
  * otherwise open on `tab`. The tally pill toggles the Subagents tab this way.
  */
@@ -232,10 +222,11 @@ const readStoredTab = (value: unknown): SidePaneTab | undefined =>
 /**
  * Parses a stored layout. Returns `CLOSED_SIDE_PANE` for nothing stored and
  * for anything that is not a layout, so a bad value closes the pane instead
- * of breaking the thread, and for a layout with no tab it knows. It reads a
- * layout an older version stored too, whose tabs were surface names under
- * `surfaces`, drops each tab it does not know, and keeps a tab stored twice
- * once.
+ * of breaking the thread, and for a layout whose tabs it knows none of. An
+ * open pane stored with no tab at all, which showed "Open a surface", reads
+ * back as that. It reads a layout an older version stored too, whose tabs
+ * were surface names under `surfaces`, drops each tab it does not know, and
+ * keeps a tab stored twice once.
  */
 export const parseSidePaneLayout = (raw: string | null): SidePaneLayout => {
   if (raw === null) return CLOSED_SIDE_PANE;
@@ -253,7 +244,11 @@ export const parseSidePaneLayout = (raw: string | null): SidePaneLayout => {
   const known = stored
     .flatMap((each) => readStoredTab(each) ?? [])
     .filter((tab, index, all) => all.findIndex((each) => isSameSidePaneTab(each, tab)) === index);
-  if (known.length === 0) return CLOSED_SIDE_PANE;
+  if (known.length === 0) {
+    return open && stored.length === 0
+      ? { ...CLOSED_SIDE_PANE, open, maximized: maximized === true }
+      : CLOSED_SIDE_PANE;
+  }
   const shownTab = readStoredTab(shown);
   const kept =
     shownTab === undefined ? undefined : known.find((each) => isSameSidePaneTab(each, shownTab));

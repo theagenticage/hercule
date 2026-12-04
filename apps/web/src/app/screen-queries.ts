@@ -70,6 +70,36 @@ export const taskQuery = (client: HerculeClient, id: string) =>
   });
 
 /**
+ * Reads the External Entities one Task links, in link order, for a thread's
+ * card. Its key sits under `queryKeys.externalEntity()`, so an
+ * `externalEntity` push and a plain `task` push read it again.
+ */
+export const taskLinkedEntitiesQuery = (client: HerculeClient, taskId: string) =>
+  queryOptions({
+    queryKey: queryKeys.taskLinkedEntities(taskId),
+    queryFn: async () => (await client.externalEntity.listForTask({ params: { taskId } })).items,
+    retry: false,
+  });
+
+/**
+ * Reads every Review Comment of one session that is not dismissed: open,
+ * included in the next message, or sent. A thread's card counts the open ones
+ * (`pickWaitingComments`). The `reviewComment` live topic reads it again.
+ */
+export const reviewCommentsQuery = (client: HerculeClient, sessionId: string) =>
+  queryOptions({
+    queryKey: queryKeys.reviewComments(sessionId),
+    queryFn: () =>
+      readEveryPage((page) =>
+        client.reviewComment.query({
+          params: { id: sessionId },
+          query: { ...page, state: ["open", "included", "sent"] },
+        }),
+      ),
+    retry: false,
+  });
+
+/**
  * Reads every project in a single page, for the project pickers. There are few
  * projects. If a task's project is not in the page, the task shows the project
  * id instead of claiming it has no project.

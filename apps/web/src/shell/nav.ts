@@ -32,13 +32,15 @@ export const ORCHESTRATION_NAV: readonly (NavItem | typeof SEPARATOR)[] = [
 ];
 
 /**
- * The ten Settings screens, in the order the screen lists them. MCP servers
+ * The eleven Settings screens, in the order the screen lists them. Thread card
+ * follows Threads, whose card it sets. MCP servers
  * follows Assistants, where the desktop app puts it after Skills: both are
  * controller state the crew works with, and the web app has no Skills screen.
  */
 export const SETTINGS_NAV: readonly { readonly to: string; readonly label: string }[] = [
   { to: "/settings/profile", label: "Profile" },
   { to: "/settings/threads", label: "Threads" },
+  { to: "/settings/thread-card", label: "Thread card" },
   { to: "/settings/assistants", label: "Assistants" },
   { to: "/settings/mcp-servers", label: "MCP servers" },
   { to: "/settings/identities", label: "Identities" },

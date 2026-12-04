@@ -471,9 +471,10 @@ describe("pickCardSession", () => {
 
 describe("decideThreadCardPlacement", () => {
   it("is inline from the column's width plus 342px while the side pane is closed", () => {
-    expect(decideThreadCardPlacement(hasThreadCardRoom(1102), false)).toBe("inline");
-    expect(decideThreadCardPlacement(hasThreadCardRoom(1101), false)).toBe("floating");
-    expect(decideThreadCardPlacement(hasThreadCardRoom(1600), true)).toBe("floating");
+    expect(decideThreadCardPlacement(hasThreadCardRoom(1102, 760), false)).toBe("inline");
+    expect(decideThreadCardPlacement(hasThreadCardRoom(1101, 760), false)).toBe("floating");
+    expect(decideThreadCardPlacement(hasThreadCardRoom(1141, 800), false)).toBe("floating");
+    expect(decideThreadCardPlacement(hasThreadCardRoom(1600, 760), true)).toBe("floating");
   });
 });
 

@@ -35,6 +35,7 @@ import { Route as ShellSettingsPluginsRouteImport } from './routes/_shell/settin
 import { Route as ShellSettingsProfileRouteImport } from './routes/_shell/settings/profile'
 import { Route as ShellSettingsSecretsRouteImport } from './routes/_shell/settings/secrets'
 import { Route as ShellSettingsSystemRouteImport } from './routes/_shell/settings/system'
+import { Route as ShellSettingsThreadCardRouteImport } from './routes/_shell/settings/thread-card'
 import { Route as ShellSettingsThreadsRouteImport } from './routes/_shell/settings/threads'
 import { Route as ShellTasksIndexRouteImport } from './routes/_shell/tasks/index'
 import { Route as ShellThreadsSessionIdRouteRouteImport } from './routes/_shell/threads/$sessionId/route'
@@ -178,6 +179,11 @@ const ShellSettingsSystemRoute = ShellSettingsSystemRouteImport.update({
   path: '/system',
   getParentRoute: () => ShellSettingsRoute,
 } as any)
+const ShellSettingsThreadCardRoute = ShellSettingsThreadCardRouteImport.update({
+  id: '/thread-card',
+  path: '/thread-card',
+  getParentRoute: () => ShellSettingsRoute,
+} as any)
 const ShellSettingsThreadsRoute = ShellSettingsThreadsRouteImport.update({
   id: '/threads',
   path: '/threads',
@@ -261,6 +267,7 @@ export interface FileRoutesByFullPath {
   '/settings/profile': typeof ShellSettingsProfileRoute
   '/settings/secrets': typeof ShellSettingsSecretsRoute
   '/settings/system': typeof ShellSettingsSystemRoute
+  '/settings/thread-card': typeof ShellSettingsThreadCardRoute
   '/settings/threads': typeof ShellSettingsThreadsRoute
   '/threads/new': typeof ShellThreadsNewRoute
   '/workflows/$workflowId': typeof ShellWorkflowsWorkflowIdRoute
@@ -297,6 +304,7 @@ export interface FileRoutesByTo {
   '/settings/profile': typeof ShellSettingsProfileRoute
   '/settings/secrets': typeof ShellSettingsSecretsRoute
   '/settings/system': typeof ShellSettingsSystemRoute
+  '/settings/thread-card': typeof ShellSettingsThreadCardRoute
   '/settings/threads': typeof ShellSettingsThreadsRoute
   '/threads/new': typeof ShellThreadsNewRoute
   '/workflows/$workflowId': typeof ShellWorkflowsWorkflowIdRoute
@@ -337,6 +345,7 @@ export interface FileRoutesById {
   '/_shell/settings/profile': typeof ShellSettingsProfileRoute
   '/_shell/settings/secrets': typeof ShellSettingsSecretsRoute
   '/_shell/settings/system': typeof ShellSettingsSystemRoute
+  '/_shell/settings/thread-card': typeof ShellSettingsThreadCardRoute
   '/_shell/settings/threads': typeof ShellSettingsThreadsRoute
   '/_shell/threads/new': typeof ShellThreadsNewRoute
   '/_shell/workflows/$workflowId': typeof ShellWorkflowsWorkflowIdRoute
@@ -377,6 +386,7 @@ export interface FileRouteTypes {
     | '/settings/profile'
     | '/settings/secrets'
     | '/settings/system'
+    | '/settings/thread-card'
     | '/settings/threads'
     | '/threads/new'
     | '/workflows/$workflowId'
@@ -413,6 +423,7 @@ export interface FileRouteTypes {
     | '/settings/profile'
     | '/settings/secrets'
     | '/settings/system'
+    | '/settings/thread-card'
     | '/settings/threads'
     | '/threads/new'
     | '/workflows/$workflowId'
@@ -452,6 +463,7 @@ export interface FileRouteTypes {
     | '/_shell/settings/profile'
     | '/_shell/settings/secrets'
     | '/_shell/settings/system'
+    | '/_shell/settings/thread-card'
     | '/_shell/settings/threads'
     | '/_shell/threads/new'
     | '/_shell/workflows/$workflowId'
@@ -662,6 +674,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShellSettingsSystemRouteImport
       parentRoute: typeof ShellSettingsRoute
     }
+    '/_shell/settings/thread-card': {
+      id: '/_shell/settings/thread-card'
+      path: '/thread-card'
+      fullPath: '/settings/thread-card'
+      preLoaderRoute: typeof ShellSettingsThreadCardRouteImport
+      parentRoute: typeof ShellSettingsRoute
+    }
     '/_shell/settings/threads': {
       id: '/_shell/settings/threads'
       path: '/threads'
@@ -751,6 +770,7 @@ interface ShellSettingsRouteChildren {
   ShellSettingsProfileRoute: typeof ShellSettingsProfileRoute
   ShellSettingsSecretsRoute: typeof ShellSettingsSecretsRoute
   ShellSettingsSystemRoute: typeof ShellSettingsSystemRoute
+  ShellSettingsThreadCardRoute: typeof ShellSettingsThreadCardRoute
   ShellSettingsThreadsRoute: typeof ShellSettingsThreadsRoute
   ShellSettingsIndexRoute: typeof ShellSettingsIndexRoute
   ShellSettingsMcpServersIdRoute: typeof ShellSettingsMcpServersIdRoute
@@ -766,6 +786,7 @@ const ShellSettingsRouteChildren: ShellSettingsRouteChildren = {
   ShellSettingsProfileRoute: ShellSettingsProfileRoute,
   ShellSettingsSecretsRoute: ShellSettingsSecretsRoute,
   ShellSettingsSystemRoute: ShellSettingsSystemRoute,
+  ShellSettingsThreadCardRoute: ShellSettingsThreadCardRoute,
   ShellSettingsThreadsRoute: ShellSettingsThreadsRoute,
   ShellSettingsIndexRoute: ShellSettingsIndexRoute,
   ShellSettingsMcpServersIdRoute: ShellSettingsMcpServersIdRoute,

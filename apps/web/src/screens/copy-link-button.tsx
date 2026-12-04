@@ -27,7 +27,7 @@ export function CopyLinkButton({
   return (
     <button
       type="button"
-      className="rounded-control border border-line-soft px-2 py-1 text-micro text-muted hover:text-ink hover:border-line focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live"
+      className="rounded-control border border-line-soft px-2 py-[3px] text-fine whitespace-nowrap text-muted hover:text-ink hover:border-line focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live"
       aria-label={text}
       title="Copy link"
       onClick={() => {
