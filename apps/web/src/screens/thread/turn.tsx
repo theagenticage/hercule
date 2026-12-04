@@ -3,7 +3,8 @@
  *
  * - a centred time separator, when the screen passes one;
  * - each message sent into the turn, with its images, as its own
- *   right-aligned bubble in transcript order. `hidesOpeningMessage` leaves
+ *   right-aligned bubble in transcript order, with the Review Comments it
+ *   carried folded under it, whichever message it is. `hidesOpeningMessage` leaves
  *   out the message that opened the turn, and only that one. A message
  *   steered into the running turn is marked "steered", and a message another
  *   session's agent sent names its sender under the bubble;
@@ -88,13 +89,19 @@ export function Turn({
  * its bubble: "steered" for a message steered into the running turn, and
  * "Sent by" and its sender for a message another session's agent sent, both
  * on the line when both hold. A message with neither text nor images draws
- * nothing.
+ * nothing. A message of review comments alone draws only their fold.
  */
 function UserMessage({ message }: { readonly message: ThreadUserMessage }): JSX.Element | null {
   const { images, observe } = useAttachmentImages(message.attachments);
-  if (message.text === "" && images.length === 0 && message.context === undefined) return null;
+  if (
+    message.text === "" &&
+    images.length === 0 &&
+    message.context === undefined &&
+    message.review === undefined
+  )
+    return null;
   const bubble = (
-    <WithMessageContext context={message.context}>
+    <WithMessageContext context={message.context} review={message.review}>
       {message.text === "" && images.length === 0 ? null : (
         <MessageBubble
           text={message.text}

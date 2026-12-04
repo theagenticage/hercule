@@ -4,9 +4,10 @@
  * (`ThreadCardHost`). Each row is one line; its tooltip is
  * `describeCardRow`'s sentence.
  *
- * Until the web app has the Changes and Entity surfaces (slices 6c and 6d of
- * #1390), a Changes row opens nothing and an entity's row opens the entity at
- * its source, and only when its url is a web address (`isWebUrl`).
+ * A Changes row opens that checkout's Changes tab in the side pane. Until the
+ * web app has the Entity surface (slice 6d of #1390), an entity's row opens
+ * the entity at its source, and only when its url is a web address
+ * (`isWebUrl`).
  */
 import { useState, type JSX, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -31,6 +32,7 @@ import {
 } from "@hercule/client-core/thread-card";
 import { TaskGlyph, cn } from "@hercule/ui";
 import { subagentsQuery } from "../../app/screen-queries";
+import { CommentBubble } from "../comment-bubble";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
 import { useLinkedUnfolded } from "./thread-card-state";
 
@@ -119,16 +121,6 @@ function StateDot({ working }: { readonly working: boolean }): JSX.Element {
   );
 }
 
-/** How many Review Comments wait on the user, in the attention hue; nothing for none. */
-function Waiting({ count }: { readonly count: number }): JSX.Element | null {
-  return count === 0 ? null : (
-    <span className="flex shrink-0 items-center gap-1 font-mono text-fine text-attn tabular-nums">
-      <span className="size-1.5 rounded-full bg-attn" aria-hidden="true" />
-      {count}
-    </span>
-  );
-}
-
 /** The label of a row, cut at its end when it is too long. */
 function Label({ children }: { readonly children: ReactNode }): JSX.Element {
   return <span className="min-w-0 flex-1 truncate">{children}</span>;
@@ -200,22 +192,45 @@ const openSubagentsTab = ({ workKey, onOpened }: CardActions): void => {
   onOpened();
 };
 
-/** The row of a checkout's Changes: its name, the comments that wait on the user, and its totals. */
-function ChangesRow({ row }: { readonly row: ChangesCardRow }): JSX.Element {
+/**
+ * The row of a checkout's Changes: its name, the comments that wait on the
+ * user, and its totals. It opens the checkout's Changes tab in the side pane.
+ */
+function ChangesRow({
+  row,
+  actions,
+}: {
+  readonly row: ChangesCardRow;
+  readonly actions: CardActions;
+}): JSX.Element {
   return (
     <Row
       press={
-        <span className={PRESS} title={describeCardRow(row)}>
+        <button
+          type="button"
+          title={describeCardRow(row)}
+          onClick={() => {
+            changeSidePaneLayout(actions.workKey, (layout) =>
+              openSidePaneTab(layout, {
+                kind: "changes",
+                workspaceId: row.workspaceId,
+                checkoutId: row.checkoutId,
+              }),
+            );
+            actions.onOpened();
+          }}
+          className={cn(PRESS, PRESSABLE)}
+        >
           <Glyph name="changes" />
           <Label>{row.repoName === undefined ? "Changes" : `Changes · ${row.repoName}`}</Label>
-          <Waiting count={row.waiting} />
+          <CommentBubble count={row.waiting} />
           {row.totals === undefined ? null : (
             <span className="shrink-0 font-mono text-fine tabular-nums">
               <span className="text-ok">+{row.totals.additions}</span>{" "}
               <span className="text-fail">−{row.totals.deletions}</span>
             </span>
           )}
-        </span>
+        </button>
       }
     />
   );
@@ -380,7 +395,7 @@ function SiblingRow({
             <StateDot working={row.state === "working"} />
             <Label>{row.label}</Label>
             <Signal row={row} />
-            <Waiting count={row.findings} />
+            <CommentBubble count={row.findings} />
             <SubagentMark total={total} running={running} />
           </Link>
         }
@@ -678,7 +693,7 @@ export function ThreadCard({
         <Group>
           {card.active.map((row) =>
             row.kind === "changes" ? (
-              <ChangesRow key={row.checkoutId} row={row} />
+              <ChangesRow key={row.checkoutId} row={row} actions={actions} />
             ) : (
               <EntityRow key={row.entity.id} row={row} actions={actions} />
             ),

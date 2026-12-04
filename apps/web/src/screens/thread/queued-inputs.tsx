@@ -9,17 +9,20 @@ import {
   readInputSender,
   splitQueuedInputs,
 } from "@hercule/client-core";
+import { listCarriedCommentIds } from "@hercule/client-core/changes";
 import type { Input } from "@hercule/contract";
 import { Button, useBlobImageSource, type LightboxImage } from "@hercule/ui";
 import { inputsQuery, sessionQuery } from "../../app/screen-queries";
 import { ActorLink } from "../actor-link";
+import { QueuedReviewChips } from "../review/review-chips";
 import { useAttachmentImages } from "../use-attachment-images";
 import { useSenderReading } from "./use-sender-reading";
 
 /**
  * The list of waiting messages above the composer, each with Cancel, and
  * with Steer while a turn runs (`canSteerQueuedInputs`), and with small
- * thumbnails of its images before its text. A message another session's
+ * thumbnails of its images before its text, and a quiet chip under it for
+ * each Review Comment it carries. A message another session's
  * agent queued starts with "From" and its sender, set apart from the message
  * by a "·", so it never looks like one the owner queued; the owner can steer
  * or cancel it all the same.
@@ -94,6 +97,7 @@ function QueuedRow({
   const failure = steer.error ?? cancel.error;
   const { images, observe } = useAttachmentImages(row.attachments);
   const senderSessionId = readInputSender(row);
+  const carried = listCarriedCommentIds(row);
 
   return (
     <div className="flex flex-col gap-1 rounded-control border border-line-soft bg-surface px-3 py-2">
@@ -122,6 +126,8 @@ function QueuedRow({
           </Button>
         ) : null}
       </div>
+      {/* Only a row that carries comments reads the thread's comments. */}
+      {carried.length === 0 ? null : <QueuedReviewChips sessionId={sessionId} ids={carried} />}
       {row.reason === null ? null : <p className="text-fine text-faint">{row.reason}</p>}
       {failure === null ? null : (
         <p className="text-fine text-fail" role="alert">

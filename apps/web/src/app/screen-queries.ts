@@ -84,17 +84,21 @@ export const taskLinkedEntitiesQuery = (client: HerculeClient, taskId: string) =
 /**
  * Reads every Review Comment of one session that is not dismissed: open,
  * included in the next message, or sent. A thread's card counts the open ones
- * (`pickWaitingComments`). The `reviewComment` live topic reads it again.
+ * (`pickWaitingComments`), the Changes surface draws them in its margin and
+ * the composer the included ones as chips. The `reviewComment` live topic
+ * reads it again.
  */
 export const reviewCommentsQuery = (client: HerculeClient, sessionId: string) =>
   queryOptions({
     queryKey: queryKeys.reviewComments(sessionId),
-    queryFn: () =>
+    // A cancelled read stops between pages too: a write that settles cancels
+    // the read on its way before it reads the list again (`settleComments`).
+    queryFn: ({ signal }) =>
       readEveryPage((page) =>
-        client.reviewComment.query({
-          params: { id: sessionId },
-          query: { ...page, state: ["open", "included", "sent"] },
-        }),
+        client.reviewComment.query(
+          { params: { id: sessionId }, query: { ...page, state: ["open", "included", "sent"] } },
+          { signal },
+        ),
       ),
     retry: false,
   });

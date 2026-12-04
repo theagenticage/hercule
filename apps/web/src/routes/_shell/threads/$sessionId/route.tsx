@@ -102,7 +102,9 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
  * - `subagent` refetches the session's subagents when one starts or changes.
  * - On the thread's own page, which draws the Thread Card, `task`,
  *   `externalEntity` and `reviewComment` read again what the card draws,
- *   while the page can be seen (`useDocumentVisible`).
+ *   while the page can be seen (`useDocumentVisible`). `reviewComment` is
+ *   held too while the side pane shows a Changes tab, whose margin draws
+ *   the comments, on any of the thread's pages.
  *
  * While the tab can be seen, it also reports attention to the thread, so the
  * things its Task links and the pull requests of its branches are read again
@@ -139,7 +141,10 @@ function ThreadLayout(): JSX.Element {
   const cardLive = showsCard && visible;
   useLiveInvalidation(live, queryClient, "task", cardLive);
   useLiveInvalidation(live, queryClient, "externalEntity", cardLive);
-  useLiveInvalidation(live, queryClient, "reviewComment", cardLive);
+  // The Changes surface and the composer's chips read the comments too, so they stay current
+  // while a Changes tab shows, on a subagent's page as well.
+  const changesShown = layout.open && layout.shown?.kind === "changes";
+  useLiveInvalidation(live, queryClient, "reviewComment", visible && (showsCard || changesShown));
   useEntityAttention(client, { kind: "thread", id: sessionId });
 
   useEffect(() => {
