@@ -59,3 +59,23 @@ globalThis.IntersectionObserver = class {
     return [];
   }
 };
+
+/**
+ * jsdom has no popover API. The floating Thread Card closes itself with
+ * `hidePopover`, so a test that renders it would fail without these. The
+ * stubs only keep the open state, as a browser does: jsdom draws nothing, so
+ * a test reads what the popover holds rather than whether it shows.
+ */
+const openPopovers = new WeakSet<HTMLElement>();
+HTMLElement.prototype.togglePopover = function (this: HTMLElement, force?: boolean) {
+  const open = force ?? !openPopovers.has(this);
+  if (open) openPopovers.add(this);
+  else openPopovers.delete(this);
+  return open;
+};
+HTMLElement.prototype.showPopover = function (this: HTMLElement) {
+  openPopovers.add(this);
+};
+HTMLElement.prototype.hidePopover = function (this: HTMLElement) {
+  openPopovers.delete(this);
+};

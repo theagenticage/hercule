@@ -307,16 +307,14 @@ export const SIBLING_SUBAGENT_ROWS = 6;
  */
 export const THREAD_CARD_ROOM = 342;
 
-/** The transcript column's width, as transcript.css draws it. */
-export const TRANSCRIPT_COLUMN_WIDTH = 760;
-
 /**
  * Checks whether a main pane `mainPaneWidth` wide has room for the card
- * inline: the transcript column's width plus `THREAD_CARD_ROOM`, 1102px for
- * the 760px column.
+ * inline beside a transcript column `columnWidth` wide: the column's width
+ * plus `THREAD_CARD_ROOM`, 1102px for the desktop app's 760px column and
+ * 1142px for the web app's 800px one.
  */
-export const hasThreadCardRoom = (mainPaneWidth: number): boolean =>
-  mainPaneWidth >= TRANSCRIPT_COLUMN_WIDTH + THREAD_CARD_ROOM;
+export const hasThreadCardRoom = (mainPaneWidth: number, columnWidth: number): boolean =>
+  mainPaneWidth >= columnWidth + THREAD_CARD_ROOM;
 
 /**
  * Returns where the card goes: `inline` beside the transcript when the main

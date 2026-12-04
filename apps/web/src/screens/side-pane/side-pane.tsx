@@ -1,12 +1,13 @@
 import {
   useContext,
   useId,
+  useRef,
   useState,
   type JSX,
   type KeyboardEvent,
   type PointerEvent,
-  type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   MIN_SIDE_PANE_WIDTH,
   SIDE_PANE_SURFACES,
@@ -17,47 +18,108 @@ import {
   isSameSidePaneTab,
   nameSidePaneTab,
   openSidePaneTab,
+  toggleSidePaneMaximized,
   type SidePaneTab,
 } from "@hercule/client-core";
+import { keySidePaneTab } from "@hercule/client-core/side-pane-surfaces";
 import { Popover, PopoverContent, PopoverTrigger, cn } from "@hercule/ui";
 import { SidePaneSlotContext } from "../../app/side-pane-slot";
+import { SubagentsSurface } from "../subagents/subagents-surface";
+import { SurfaceChooser, findSurfaceForKey } from "./surface-chooser";
 import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
 
 /** How far one arrow key press moves the pane's edge, in pixels. */
 const KEYBOARD_STEP = 16;
 
+/** Moves the focus to the tab `pane` shows. */
+const focusShownTab = (pane: HTMLElement): void => {
+  pane.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+};
+
 /**
- * The thread's side pane, to the right of the main pane: a container of
- * surfaces shown as tabs, of which Subagents is the only one (spec 14
- * §Subagents on the thread surface). The thread's layout route puts it in
- * the shell's side-pane slot, so it stays as it was while the main pane
- * moves between the thread's page and its subagents' pages.
+ * Moves the focus to the header's side pane toggle, as a tool pane does when
+ * it closes with the focus inside it (docs/design-language.md §The split).
+ */
+const focusPaneToggle = (): void => {
+  document.querySelector<HTMLElement>("[data-side-pane-toggle]")?.focus();
+};
+
+/**
+ * The side pane of the work `workKey`, to the right of the main pane: a
+ * container of surfaces shown as tabs (spec 14 §Subagents on the thread
+ * surface and §Change views on the thread surface). The thread's layout
+ * route puts it in the shell's side-pane slot, so it stays as it was while
+ * the main pane moves between the thread's pages and between the sibling
+ * threads of its work.
  *
- * Renders nothing while the pane is closed. The user resizes it by dragging
- * its left edge, or with the arrow keys once that edge has focus. The pane
- * is never dragged so wide that the main pane is left narrower than
- * `MIN_MAIN_PANE_WIDTH`.
+ * Renders nothing while the pane is closed. While it holds no tab it shows
+ * "Open a surface", and leaves out its "+", which would list the same
+ * entries. Its tab bar ends with a button that maximizes the pane, or
+ * returns it to the split, and one that closes it. Maximized, the pane covers
+ * the main column (`SidePaneSlot`) and has no edge to drag; Esc returns it to
+ * the split (the thread's layout route listens for it).
+ *
+ * `sessionId` is the open thread, whose subagents the Subagents surface
+ * lists, and `openSubagentId` the subagent whose page is open in the main
+ * pane, whose row the surface marks.
+ *
+ * The user resizes it by dragging its left edge, or with the arrow keys once
+ * that edge has focus. The pane is never dragged so wide that the main pane is
+ * left narrower than `MIN_MAIN_PANE_WIDTH`.
  */
 export function SidePane({
-  children,
+  workKey,
+  sessionId,
+  openSubagentId,
 }: {
-  /** The shown surface. */
-  readonly children: ReactNode;
+  readonly workKey: string;
+  readonly sessionId: string;
+  readonly openSubagentId: string | undefined;
 }): JSX.Element | null {
-  const { layout, changeLayout } = useSidePaneLayout();
+  const { layout, changeLayout } = useSidePaneLayout(workKey);
   const [storedWidth, storeWidth] = useSidePaneWidth();
   // The width while the user drags, stored only when the drag ends, so a
   // drag does not write to storage on every pointer move.
   const [dragWidth, setDragWidth] = useState<number | undefined>(undefined);
   const available = useContext(SidePaneSlotContext).availableWidth;
+  const paneRef = useRef<HTMLElement>(null);
   const panelId = useId();
-  if (!layout.open || layout.shown === undefined) return null;
+  if (!layout.open) return null;
 
-  const shown = layout.shown;
+  const { shown, maximized } = layout;
   const width = fitSidePaneWidth(
     dragWidth ?? storedWidth ?? findDefaultSidePaneWidth(shown),
     available,
   );
+
+  const openTab = (tab: SidePaneTab): void => {
+    changeLayout((current) => openSidePaneTab(current, tab));
+  };
+  /**
+   * Opens `tab` from "Open a surface", whose button goes with it, and moves
+   * the focus to the tab, unless the user's focus is somewhere else on the
+   * page, as after a key pressed in the transcript.
+   */
+  const openTabFromChooser = (tab: SidePaneTab): void => {
+    const focused = document.activeElement;
+    const ownsFocus = focused === document.body || paneRef.current!.contains(focused);
+    flushSync(() => {
+      openTab(tab);
+    });
+    if (ownsFocus) focusShownTab(paneRef.current!);
+  };
+  /**
+   * Closes `tab`, whose close button goes with it, and moves the focus to the
+   * tab shown next, or, when it was the last and the pane closes, to the
+   * header's toggle.
+   */
+  const closeTab = (tab: SidePaneTab): void => {
+    flushSync(() => {
+      changeLayout((current) => closeSidePaneTab(current, tab));
+    });
+    if (paneRef.current === null) focusPaneToggle();
+    else focusShownTab(paneRef.current);
+  };
 
   const startDrag = (event: PointerEvent<HTMLDivElement>): void => {
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -92,27 +154,34 @@ export function SidePane({
 
   return (
     <aside
+      ref={paneRef}
       aria-label="Side pane"
-      style={{ width }}
-      className="relative flex shrink-0 flex-col border-l border-line-soft bg-surface"
+      style={maximized ? undefined : { width }}
+      className={cn(
+        "relative flex flex-col bg-surface",
+        maximized ? "min-w-0 flex-1" : "shrink-0 border-l border-line-soft",
+      )}
     >
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize the side pane"
-        aria-valuenow={width}
-        aria-valuemin={MIN_SIDE_PANE_WIDTH}
-        // How wide the pane may grow is known only once the shell is measured.
-        aria-valuemax={
-          available === undefined
-            ? undefined
-            : fitSidePaneWidth(Number.POSITIVE_INFINITY, available)
-        }
-        tabIndex={0}
-        onPointerDown={startDrag}
-        onKeyDown={resizeWithKeys}
-        className="absolute inset-y-0 -left-[3px] z-20 w-[6px] cursor-col-resize outline-none hover:bg-line-soft focus-visible:bg-live/40"
-      />
+      {/* A maximized pane has nothing beside it to resize against. */}
+      {maximized ? null : (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the side pane"
+          aria-valuenow={width}
+          aria-valuemin={MIN_SIDE_PANE_WIDTH}
+          // How wide the pane may grow is known only once the shell is measured.
+          aria-valuemax={
+            available === undefined
+              ? undefined
+              : fitSidePaneWidth(Number.POSITIVE_INFINITY, available)
+          }
+          tabIndex={0}
+          onPointerDown={startDrag}
+          onKeyDown={resizeWithKeys}
+          className="absolute inset-y-0 -left-[3px] z-20 w-[6px] cursor-col-resize outline-none hover:bg-line-soft focus-visible:bg-live/40"
+        />
+      )}
       {/* The same insets and height as the thread's header row, so the tabs
           sit on the title's line across the split. */}
       <div className="shrink-0 px-4 pt-[22px] pb-3">
@@ -120,42 +189,57 @@ export function SidePane({
           <div role="tablist" aria-label="Surfaces" className="flex min-w-0 items-center gap-1.5">
             {layout.tabs.map((tab) => (
               <SurfaceTab
-                key={JSON.stringify(tab)}
+                key={keySidePaneTab(tab)}
                 tab={tab}
-                selected={isSameSidePaneTab(tab, shown)}
+                selected={shown !== undefined && isSameSidePaneTab(tab, shown)}
                 panelId={panelId}
                 onSelect={() => {
-                  changeLayout((current) => openSidePaneTab(current, tab));
+                  openTab(tab);
                 }}
                 onClose={() => {
-                  changeLayout((current) => closeSidePaneTab(current, tab));
+                  closeTab(tab);
                 }}
               />
             ))}
           </div>
-          <SurfacePicker
-            onPick={(tab) => {
-              changeLayout((current) => openSidePaneTab(current, tab));
-            }}
-          />
-          <span className="ml-auto flex">
+          {shown === undefined ? null : <SurfacePicker onPick={openTab} />}
+          <span className="ml-auto flex items-center gap-0.5">
+            <MaximizeButton
+              maximized={maximized}
+              onToggle={() => {
+                changeLayout(toggleSidePaneMaximized);
+              }}
+            />
             <CloseButton
               label="Close the side pane"
               onClose={() => {
-                changeLayout(closeSidePane);
+                flushSync(() => {
+                  changeLayout(closeSidePane);
+                });
+                focusPaneToggle();
               }}
             />
           </span>
         </div>
       </div>
-      <div
-        id={panelId}
-        role="tabpanel"
-        aria-label={nameSidePaneTab(shown)}
-        className="flex min-h-0 flex-1 flex-col"
-      >
-        {children}
-      </div>
+      {shown === undefined ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <SurfaceChooser surfaces={SIDE_PANE_SURFACES} onPick={openTabFromChooser} />
+        </div>
+      ) : (
+        <div
+          id={panelId}
+          role="tabpanel"
+          aria-label={nameSidePaneTab(shown)}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          {/* The Changes and Entity surfaces come with slices 6c and 6d of #1390;
+              until then nothing on the web opens their tabs. */}
+          {shown.kind === "subagents" ? (
+            <SubagentsSurface sessionId={sessionId} openSubagentId={openSubagentId} />
+          ) : null}
+        </div>
+      )}
     </aside>
   );
 }
@@ -226,10 +310,10 @@ function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void
         align="start"
         className="flex w-52 flex-col p-1"
         onKeyDown={(event) => {
-          const chosen = SIDE_PANE_SURFACES.find((each) => each.key === event.key.toUpperCase());
-          if (chosen === undefined) return;
+          const tab = findSurfaceForKey(event.nativeEvent, SIDE_PANE_SURFACES);
+          if (tab === undefined) return;
           event.preventDefault();
-          pick(chosen.tab);
+          pick(tab);
         }}
       >
         <div role="menu" aria-label="Open a surface" className="flex flex-col">
@@ -238,7 +322,7 @@ function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void
           </span>
           {SIDE_PANE_SURFACES.map((each) => (
             <button
-              key={each.key}
+              key={keySidePaneTab(each.tab)}
               type="button"
               role="menuitem"
               onClick={() => {
@@ -253,6 +337,50 @@ function SurfacePicker({ onPick }: { readonly onPick: (tab: SidePaneTab) => void
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/**
+ * Renders the button that maximizes the pane, or returns it to the split:
+ * four corners pointing out, or in while the pane is maximized.
+ */
+function MaximizeButton({
+  maximized,
+  onToggle,
+}: {
+  readonly maximized: boolean;
+  readonly onToggle: () => void;
+}): JSX.Element {
+  const title = maximized ? "Return to the split" : "Maximize the side pane";
+  return (
+    <button
+      type="button"
+      aria-label="Maximize the side pane"
+      aria-pressed={maximized}
+      title={title}
+      onClick={onToggle}
+      className={cn(
+        "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-control hover:bg-line-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live",
+        maximized ? "text-ink" : "text-faint",
+      )}
+    >
+      <svg
+        viewBox="0 0 12 12"
+        className="size-3"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        {maximized ? (
+          <path d="M4.5 1.5v3h-3M7.5 1.5v3h3M4.5 10.5v-3h-3M7.5 10.5v-3h3" />
+        ) : (
+          <path d="M1.5 4.5v-3h3M10.5 4.5v-3h-3M1.5 7.5v3h3M10.5 7.5v3h-3" />
+        )}
+      </svg>
+    </button>
   );
 }
 

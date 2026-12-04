@@ -37,6 +37,9 @@ import "./thread-split.css";
  */
 const SidePane = lazy(() => import("./side-pane").then((module) => ({ default: module.SidePane })));
 
+/** The transcript column's width, as session/transcript.css draws it. */
+const TRANSCRIPT_COLUMN_WIDTH = 760;
+
 /**
  * Returns whether a press of Esc should leave the maximized pane: one that
  * nothing else took, while no popover and no dialog is open, which Esc
@@ -105,7 +108,7 @@ export function ThreadSplit({
     const split = splitRef.current!;
     // With the side pane closed, the main pane is as wide as the split.
     const measure = (): void => {
-      setHasCardRoom(hasThreadCardRoom(split.offsetWidth));
+      setHasCardRoom(hasThreadCardRoom(split.offsetWidth, TRANSCRIPT_COLUMN_WIDTH));
     };
     measure();
     // Moving the card inside the observer's callback would resize what other

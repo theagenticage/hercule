@@ -56,7 +56,9 @@ export function Lip({
   const [room, setRoom] = useState(0);
 
   return (
-    <div className="mx-3.5 -mt-2 flex items-center gap-0.5 rounded-b-[10px] border border-t-0 border-line-soft bg-surface px-3 pt-[13px] pb-[5px] text-fine text-muted">
+    // The Thread Card says where the work is too: one place is enough while the card
+    // shows inline beside the thread (`ThreadCardHost`).
+    <div className="mx-3.5 -mt-2 flex items-center gap-0.5 rounded-b-[10px] border border-t-0 border-line-soft bg-surface px-3 pt-[13px] pb-[5px] text-fine text-muted group-data-[inline-card]/thread:invisible">
       <WorkspaceSelector
         menu={menu}
         locked={workspace.locked}
