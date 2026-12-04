@@ -75,10 +75,16 @@ const TAB_COLUMNS = 2;
  * - A wrapped line hangs 2ch past its own indentation: `--diff-indent` is
  *   the width of the line's leading whitespace, which `markLineIndents`
  *   sets on each line.
- * - An added or removed line's band, and its number's, name the hue only:
- *   the library mixes that hue into the code's fill itself (12% in light,
- *   20% in dark), so a colour already mixed here would be mixed twice and
- *   barely show.
+ * - A changed or selected line takes the hue itself, not a tint of it: the
+ *   library mixes `--diffs-bg-addition-override`, `--diffs-bg-deletion-override`,
+ *   their `-number-` twins and both selection overrides into `--diffs-bg`
+ *   on its own (12% on a light theme and 20% on a dark one for a line, 9%
+ *   and 15% for its number), so a colour mixed here would be mixed twice
+ *   and all but vanish. A changed word keeps the library's own fill, its
+ *   hue at 15% or 20% over the line's band.
+ * - `--diffs-bg-deletion` is the gaps in a deleted line's dashed bar, which
+ *   would otherwise be the deletion hue, full, and draw a solid bar like an
+ *   added line's: transparent, they show the number's band.
  * - A diff the user can comment on keeps room between each line's number
  *   and its code for the gutter's "+", `--diff-utility-room`, which the
  *   file sets on such a diff's host (`DiffFileCard`).
@@ -104,26 +110,18 @@ const DIFF_CSS = `
   --diffs-bg-context-gutter-override: var(--diff-code-bg);
   --diffs-bg-buffer-override: color-mix(in oklab, var(--diff-code-bg) 94%, var(--ink));
   --diffs-bg-separator-override: color-mix(in oklab, var(--diff-code-bg) 95%, var(--ink));
-  --diffs-bg-hover-override: color-mix(in oklab, var(--diff-code-bg) 94%, var(--ink));
   --diffs-addition-color-override: var(--ok);
   --diffs-deletion-color-override: var(--fail);
   --diffs-modified-color-override: var(--live);
   --diffs-bg-addition-override: var(--ok);
   --diffs-bg-addition-number-override: var(--ok);
-  --diffs-bg-addition-emphasis-override: light-dark(
-    color-mix(in oklab, var(--ok) 18%, var(--diff-code-bg)),
-    color-mix(in oklab, var(--ok) 28%, var(--diff-code-bg))
-  );
   --diffs-bg-deletion-override: var(--fail);
   --diffs-bg-deletion-number-override: var(--fail);
-  --diffs-bg-deletion-emphasis-override: light-dark(
-    color-mix(in oklab, var(--fail) 20%, var(--diff-code-bg)),
-    color-mix(in oklab, var(--fail) 26%, var(--diff-code-bg))
-  );
+  --diffs-bg-deletion: transparent;
   --diffs-fg-number-addition-override: var(--ok);
   --diffs-fg-number-deletion-override: var(--fail);
-  --diffs-bg-selection-override: color-mix(in oklab, var(--live) 14%, var(--diff-code-bg));
-  --diffs-bg-selection-number-override: color-mix(in oklab, var(--live) 24%, var(--diff-code-bg));
+  --diffs-bg-selection-override: var(--live);
+  --diffs-bg-selection-number-override: var(--live);
   --diffs-selection-number-fg: var(--ink);
   background-color: var(--diff-code-bg) !important;
   color: var(--ink) !important;
