@@ -112,7 +112,7 @@ export function WorkRowList({
             ) : row.todoSteps !== null ? (
               <TodoStepList steps={row.todoSteps} />
             ) : row.reasoningText !== "" ? (
-              <ReasoningText texts={[row.reasoningText]} />
+              <ReasoningText parts={[{ key: row.key, text: row.reasoningText }]} />
             ) : (
               <WorkRowOutput text={row.output} isCode={row.outputIsCode} images={row.images} />
             )}
@@ -242,20 +242,24 @@ function WorkRowOutput({
 /**
  * Renders what the agent thought, as Markdown, in the box a prose output is
  * drawn in: the UI face at the rows' 12px in the muted ink, scrolling down past
- * ten lines or so. `texts` holds the text of each reasoning item, in order.
- * Each is drawn as Markdown of its own, so a fence or a list one item leaves
- * open never runs into the next. An open "Thought" row draws its one text, and
- * the divider of a stretch of reasoning alone draws every item's, in place of
- * its rows.
+ * ten lines or so. `parts` holds the text of each reasoning item, in order,
+ * keyed by something that names the item, so a part keeps its drawing when an
+ * earlier item's text lands. Each is drawn as Markdown of its own, so a fence
+ * or a list one item leaves open never runs into the next. An open "Thought"
+ * row draws its one text, and the divider of a stretch of reasoning alone
+ * draws every item's, in place of its rows.
  */
-export function ReasoningText({ texts }: { readonly texts: readonly string[] }): JSX.Element {
+export function ReasoningText({
+  parts,
+}: {
+  readonly parts: readonly { readonly key: string; readonly text: string }[];
+}): JSX.Element {
   return (
     <div className="work-output">
       <div className="work-output-text is-prose is-markdown">
-        {texts.map((text, index) => (
-          // The texts of one stretch keep their order, so the position names each.
-          <div key={index} className="work-thought-text">
-            <Markdown text={text} />
+        {parts.map((part) => (
+          <div key={part.key} className="work-thought-text">
+            <Markdown text={part.text} />
           </div>
         ))}
       </div>

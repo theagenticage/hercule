@@ -237,7 +237,9 @@ export const WorkDivider = memo(function WorkDivider({
       </button>
       {!expanded ? null : block.reasoningOnly ? (
         <div className="work-thought">
-          <ReasoningText texts={block.items.map((item) => item.reasoningText)} />
+          <ReasoningText
+            parts={block.items.map((item) => ({ key: item.itemId, text: item.reasoningText }))}
+          />
         </div>
       ) : (
         <WorkRowList

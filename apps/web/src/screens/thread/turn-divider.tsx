@@ -115,17 +115,17 @@ function QuietBox({
 }
 
 /**
- * Draws what the agent thought: each text in `texts` as Markdown of its own,
- * so a fence or a list one reasoning item leaves open never runs into the
- * next. Headings and bold text are in the ink, as on the desktop.
+ * Draws what the reasoning `items` thought: each item's text as Markdown of
+ * its own, so a fence or a list one item leaves open never runs into the
+ * next. Each is keyed by its item, so it keeps its drawing when an earlier
+ * item's text lands. Headings and bold text are in the ink, as on the desktop.
  */
-function ReasoningTexts({ texts }: { readonly texts: readonly string[] }): JSX.Element {
+function ReasoningTexts({ items }: { readonly items: readonly ThreadItem[] }): JSX.Element {
   return (
     <div className="space-y-3 [&_strong]:text-ink [&_:is(h1,h2,h3,h4,h5,h6)]:text-ink">
-      {texts.map((text, index) => (
-        // The texts of one turn keep their order, so the position names each.
-        <div key={index}>
-          <Markdown text={text} />
+      {items.map((item) => (
+        <div key={item.itemId}>
+          <Markdown text={item.reasoningText} />
         </div>
       ))}
     </div>
@@ -191,7 +191,7 @@ function ItemLine({ item }: { readonly item: ThreadItem }): JSX.Element {
   if (item.kind === "reasoning") {
     return (
       <DetailsLine line={line} label="Reasoning">
-        <ReasoningTexts texts={[item.reasoningText]} />
+        <ReasoningTexts items={[item]} />
       </DetailsLine>
     );
   }
@@ -241,7 +241,7 @@ export function TurnDivider({
       </button>
       {!open ? null : reasoningOnly ? (
         <QuietBox label="Reasoning" className="mt-1">
-          <ReasoningTexts texts={turn.items.map((item) => item.reasoningText)} />
+          <ReasoningTexts items={turn.items} />
         </QuietBox>
       ) : (
         <ul className="mt-1 flex flex-col gap-0.5 font-mono text-fine wrap-anywhere text-muted">

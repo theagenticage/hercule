@@ -515,15 +515,16 @@ const buildMissingMessageText = (
  * reasoning, so streaming both would double the item's text, and there is no
  * separate stream kind for summaries (spec 06 section 6.4).
  *
- * A channel arrives in parts, numbered by `summaryIndex` or `contentIndex`,
- * and each summary part usually opens with a bold header. The first delta of
- * a new part starts with a blank line, so two parts never run together as
+ * A channel arrives in parts, numbered by `summaryIndex` or `contentIndex`
+ * (`part`), and each summary part usually opens with a bold header. The first
+ * delta of a new part starts with a blank line, so two parts never run together as
  * "…run the tests.**Checking config**".
  */
 const buildReasoningDelta = (
   state: Normalizing,
   params: AgentMessageDeltaNotification,
   channel: Channel,
+  part: number,
 ): ReadonlyArray<HarnessEvent> => {
   const delta = readDelta(params);
   if (isLateTurn(state, delta.turnId)) {
@@ -532,7 +533,6 @@ const buildReasoningDelta = (
   }
   const held = state.reasoning.get(delta.itemId);
   if (held?.channel === "raw" && channel === "summary") return [];
-  const part = readReasoningPart(params, channel);
   state.reasoning.set(delta.itemId, { channel, part });
   const startsPart = held?.channel === channel && held.part !== part;
   return buildContentDelta(
@@ -540,18 +540,6 @@ const buildReasoningDelta = (
     startsPart ? { ...delta, delta: `\n\n${delta.delta}` } : delta,
     "reasoning_text",
   );
-};
-
-/**
- * Returns the part a reasoning delta belongs to: its `contentIndex` on the raw
- * channel, its `summaryIndex` on the summary channel. A delta without the
- * number is taken as part 0, so it never starts a part of its own.
- */
-const readReasoningPart = (params: AgentMessageDeltaNotification, channel: Channel): number => {
-  const part = (params as Record<string, unknown>)[
-    channel === "raw" ? "contentIndex" : "summaryIndex"
-  ];
-  return typeof part === "number" ? part : 0;
 };
 
 /** Codex's usage report for a thread: its whole total and its last model call. */
@@ -1289,9 +1277,10 @@ const NOTIFICATION_DECISIONS = {
     }
     return buildContentDelta(state, delta, "command_output");
   },
-  "item/reasoning/textDelta": (state, params) => buildReasoningDelta(state, params, "raw"),
+  "item/reasoning/textDelta": (state, params) =>
+    buildReasoningDelta(state, params, "raw", params.contentIndex),
   "item/reasoning/summaryTextDelta": (state, params) =>
-    buildReasoningDelta(state, params, "summary"),
+    buildReasoningDelta(state, params, "summary", params.summaryIndex),
   "turn/plan/updated": onPlanUpdated,
   "model/rerouted": (state, params) => [
     buildRuntimeMessage(
