@@ -219,17 +219,33 @@ describe("the Thread Card", () => {
     expect(findToggle().getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("opens only a web address at an entity's source", async () => {
-    await openApp(`/threads/${SESSION_ID}`, 1400);
+  it("opens an entity's tab from its row, and only a web address at the entity's source", async () => {
+    const user = userEvent.setup();
+    await openApp(`/threads/${SESSION_ID}`, 1400, {
+      handlers: {
+        [`GET /api/v1/external-entities/${ENTITIES[0]!.id}/blocks`]: { body: { blocks: [] } },
+        [`GET /api/v1/external-entities/${ENTITIES[0]!.id}/changes`]: {
+          body: { base: "a", head: "b", additions: 0, deletions: 0, files: [], truncated: false },
+        },
+        [`GET /api/v1/external-entities/${ENTITIES[0]!.id}/review-threads`]: {
+          body: { threads: [], truncated: false },
+        },
+      },
+    });
     const card = await screen.findByRole("complementary", { name: "Thread card" });
 
-    const safe = await within(card).findByRole("link", { name: /#1291/ });
+    const safe = await within(card).findByRole("link", { name: "Open #1291 at its source" });
     expect(safe.getAttribute("href")).toBe("https://github.com/acme/web/pull/1291");
     expect(safe.getAttribute("target")).toBe("_blank");
     expect(safe.getAttribute("rel")).toBe("noreferrer");
     // A plugin's url that is not a web address is drawn, never linked.
-    const unsafe = within(card).getByText("#1300");
-    expect(unsafe.closest("a")).toBeNull();
+    expect(within(card).getByText("#1300").closest("a")).toBeNull();
+    expect(within(card).queryByRole("link", { name: "Open #1300 at its source" })).toBeNull();
+
+    await user.click(within(card).getByRole("button", { name: /#1291/ }));
+    const pane = await screen.findByRole("complementary", { name: "Side pane" });
+    expect(within(pane).getByRole("tab", { name: "#1291", selected: true })).not.toBeNull();
+    expect(await within(pane).findByRole("region", { name: "Entity" })).not.toBeNull();
   });
 
   it("says the machine is not known when no runner record is held, rather than online", async () => {

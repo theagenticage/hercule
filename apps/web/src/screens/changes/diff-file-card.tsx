@@ -1,10 +1,11 @@
 /**
  * One file of a diff, as the Changes surface draws it (spec 14 §Change views
  * on the thread surface): its sticky header and, while it is unfolded, its
- * diff with the Review Comments on it. It reads nothing: the caller gives it
- * the file, its diff once read, and what the user can do with it, so a
- * checkout's file read from the runner (`DiffFile`) and, from slice 6d of
- * #1390, a pull request's file read from its source draw alike.
+ * diff with the Review Comments and outside review threads on it. It reads
+ * nothing: the caller gives it the file, its diff once read, and what the
+ * user can do with it, so a checkout's file read from the runner
+ * (`DiffFile`) and a pull request's file read from its source
+ * (`EntityReview`) draw alike.
  */
 import {
   useEffect,
@@ -20,15 +21,25 @@ import {
   describeCommentPlace,
   extractPatchLines,
   placeFileComments,
+  placeFileQuotes,
+  quoteReviewThread,
   readFirstSection,
   waitsOnUser,
 } from "@hercule/client-core/changes";
-import type { ChangedFile, FileDiff, ReviewComment, ReviewCommentAnchor } from "@hercule/contract";
+import type {
+  ChangedFile,
+  FileDiff,
+  ReviewComment,
+  ReviewCommentAnchor,
+  ReviewThread,
+} from "@hercule/contract";
 import { ChoiceInput, cn } from "@hercule/ui";
 import { CommentBubble } from "../comment-bubble";
+import { SourceMark } from "../source-mark";
 import { ChangeCounts, ChangeMark } from "./change-counts";
 import { CommentCard, DraftCommentForm } from "./comment-card";
 import { DiffView, type DiffLines, type DiffLook, type DiffNote } from "./diff-view";
+import { ReviewThreadCard, type ThreadEntity } from "./review-thread-card";
 
 /**
  * The comment being written in a file: a number no other form of the file
@@ -48,17 +59,35 @@ interface Draft {
 const LINES_NOT_IN_DIFF = "These lines are not all in the diff. Pick lines the diff shows.";
 
 /**
- * Returns the outdated strip's heading for `count` comments: on a diff with
- * a patch (`placeable`), the lines they quote are not in it; on one without,
- * such as a binary file, the diff is not shown.
+ * Returns the outdated strip's heading for `count` comments, or review
+ * threads with `threads`: on a diff with a patch (`placeable`), the lines
+ * they quote are not in it; on one without, such as a binary file, the diff
+ * is not shown.
  */
-const describeOutdated = (count: number, placeable: boolean): string => {
+const describeOutdated = (count: number, placeable: boolean, threads?: boolean): string => {
+  const noun = threads === true ? "review thread" : "comment";
   const one = count === 1;
   const what = placeable
-    ? `${one ? "quotes" : "quote"} lines that changed`
+    ? threads === true
+      ? `${one ? "quotes" : "quote"} lines this diff does not hold`
+      : `${one ? "quotes" : "quote"} lines that changed`
     : "cannot be shown on this diff";
-  return `${one ? "1 comment" : `${String(count)} comments`} ${what}.`;
+  return `${one ? `1 ${noun}` : `${String(count)} ${noun}s`} ${what}.`;
 };
+
+/**
+ * An outside review thread on a file, with the entity it is of and the
+ * session's Review Comment that already quotes it (`findThreadComment`).
+ */
+export interface FileThread {
+  readonly entity: ThreadEntity;
+  readonly thread: ReviewThread;
+  readonly comment: ReviewComment | undefined;
+}
+
+/** Returns "N open review threads", for the header's count of them. */
+const describeOpenThreads = (count: number): string =>
+  `${String(count)} open review ${count === 1 ? "thread" : "threads"}`;
 
 /** The most rows a placeholder makes room for, so a huge file does not push the rest far away. */
 const MAX_ESTIMATED_ROWS = 80;
@@ -128,6 +157,16 @@ const NOTE = "m-0 px-3.5 pt-3 pb-2 text-meta text-muted";
  * a diff read again with other lines, or `canComment` turning false closes
  * it. The card of the comment `focusCommentId` takes the focus once drawn,
  * and `onCommentFocused` is called.
+ *
+ * `threads` are the outside review threads on this file, placed by the lines
+ * they quote with the same engine (`quoteReviewThread`), never by their line
+ * numbers; one that matches nowhere goes to the outdated strip. The header
+ * counts `openThreads`, the file's open threads from the thread list alone,
+ * so a folded file, or one not read yet, shows them too, beside the source's
+ * mark (`SourceMark`) the thread cards carry, so it never reads as the
+ * attention count of the comments that wait on the user. The thread
+ * `focusThreadId`'s card takes the focus once drawn, and `onCommentFocused`
+ * is called.
  */
 export function DiffFileCard({
   sectionRef,
@@ -147,6 +186,9 @@ export function DiffFileCard({
   anchorFor,
   focusCommentId,
   onCommentFocused,
+  threads,
+  openThreads,
+  focusThreadId,
 }: {
   readonly sectionRef?: Ref<HTMLElement>;
   readonly file: ChangedFile;
@@ -165,6 +207,9 @@ export function DiffFileCard({
   readonly anchorFor: (lines: AnchorLines) => ReviewCommentAnchor;
   readonly focusCommentId: string | undefined;
   readonly onCommentFocused: () => void;
+  readonly threads: readonly FileThread[];
+  readonly openThreads: number;
+  readonly focusThreadId: string | undefined;
 }): JSX.Element {
   const foldRef = useRef<HTMLButtonElement>(null);
   const shown = diff ?? file;
@@ -210,6 +255,26 @@ export function DiffFileCard({
       : section === null
         ? { placed: [], outdated: comments }
         : placeFileComments(comments, section);
+  const placedThreads =
+    diff === undefined
+      ? file.binary
+        ? { placed: [], outdated: threads }
+        : undefined
+      : section === null
+        ? { placed: [], outdated: threads }
+        : placeFileQuotes(threads, section, (each) => quoteReviewThread(each.thread));
+  const renderThread = (each: FileThread, quoted: boolean): JSX.Element => (
+    <ReviewThreadCard
+      key={`thread:${each.thread.id}`}
+      sessionId={sessionId}
+      entity={each.entity}
+      thread={each.thread}
+      comment={each.comment}
+      quoted={quoted}
+      takeFocus={focusThreadId === each.thread.id}
+      onFocusTaken={onCommentFocused}
+    />
+  );
   const renderCard = (comment: ReviewComment, quoted: boolean): JSX.Element => (
     <CommentCard
       key={comment.id}
@@ -259,6 +324,12 @@ export function DiffFileCard({
       side: comment.anchor.side,
       line: endLine,
       content: renderCard(comment, false),
+    })),
+    ...(placedThreads?.placed ?? []).map(({ item, endLine }) => ({
+      key: `thread:${item.thread.id}`,
+      side: item.thread.side,
+      line: endLine,
+      content: renderThread(item, false),
     })),
   ];
   const waiting = comments.filter(waitsOnUser).length;
@@ -361,6 +432,17 @@ export function DiffFileCard({
           </span>
         )}
         <CommentBubble count={waiting} />
+        {openThreads === 0 ? null : (
+          <span
+            role="img"
+            aria-label={describeOpenThreads(openThreads)}
+            title={describeOpenThreads(openThreads)}
+            className="flex shrink-0 items-center gap-1 font-mono text-fine text-muted tabular-nums"
+          >
+            <SourceMark />
+            {openThreads}
+          </span>
+        )}
         {shown.binary ? null : (
           <ChangeCounts additions={shown.additions} deletions={shown.deletions} />
         )}
@@ -393,6 +475,18 @@ export function DiffFileCard({
                 {describeOutdated(placed.outdated.length, patch !== null)}
               </p>
               {placed.outdated.map((comment) => renderCard(comment, true))}
+            </div>
+          )}
+          {placedThreads === undefined || placedThreads.outdated.length === 0 ? null : (
+            <div
+              role="group"
+              aria-label="Outdated review threads"
+              className="border-b border-line-soft pt-1.5 pb-0.5"
+            >
+              <p className="mx-3.5 mt-1 mb-0.5 text-meta text-muted">
+                {describeOutdated(placedThreads.outdated.length, patch !== null, true)}
+              </p>
+              {placedThreads.outdated.map((each) => renderThread(each, true))}
             </div>
           )}
           {body}

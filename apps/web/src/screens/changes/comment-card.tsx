@@ -19,11 +19,11 @@ import { holdFormOpen } from "./draft-escape";
 import { focusCard } from "./focus-card";
 
 /** The box a card and a form share: the lit layer, a hairline and the card radius. */
-const CARD =
+export const CARD =
   "mx-3 mt-1.5 mb-2 max-w-[640px] rounded-card border px-3 pt-2 pb-2.5 font-sans text-row leading-[1.45] whitespace-normal select-text";
 
 /** A card's and a form's buttons: a step quieter than a page's, so the comment's text leads. */
-const CARD_BUTTON = "shrink-0 px-1.5 text-meta";
+export const CARD_BUTTON = "shrink-0 px-1.5 text-meta";
 
 /** Keeps a press on a form's button from moving the focus, so the field never blurs before the press acts. */
 const keepFocus = (event: { preventDefault: () => void }): void => {

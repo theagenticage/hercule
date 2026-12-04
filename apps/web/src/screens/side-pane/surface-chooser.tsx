@@ -25,20 +25,37 @@ export const findSurfaceForKey = (
   return surfaces.find((each) => each.key === event.key.toUpperCase())?.tab;
 };
 
+/** Renders the title of an Entity entry's entity, quieter than its identifier, or nothing. */
+export function SurfaceTitle({
+  tab,
+  titles,
+}: {
+  readonly tab: SidePaneTab;
+  readonly titles: ReadonlyMap<string, string>;
+}): JSX.Element | null {
+  const title = tab.kind === "entity" ? titles.get(tab.entityId) : undefined;
+  return title === undefined ? null : <span className="text-muted"> {title}</span>;
+}
+
 /**
  * Renders "Open a surface": a plain centred list of `surfaces`, each its name
  * and its key, at most 320px wide. A Changes entry is named by its checkout
- * in `checkoutNames` when the work spans several. A press of a row, or of its key anywhere
- * on the page while the list shows and nothing is open over the page
+ * in `checkoutNames` when the work spans several, and an Entity entry by its
+ * identifier in `entityNames`, followed by its title in `entityTitles`. A press of a row, or of its key anywhere on
+ * the page while the list shows and nothing is open over the page
  * (`hasOpenOverlay`), calls `onPick` with the row's tab.
  */
 export function SurfaceChooser({
   surfaces,
   checkoutNames,
+  entityNames,
+  entityTitles,
   onPick,
 }: {
   readonly surfaces: readonly SidePaneSurface[];
   readonly checkoutNames: ReadonlyMap<string, string>;
+  readonly entityNames: ReadonlyMap<string, string>;
+  readonly entityTitles: ReadonlyMap<string, string>;
   readonly onPick: (tab: SidePaneTab) => void;
 }): JSX.Element {
   const headingId = useId();
@@ -77,7 +94,8 @@ export function SurfaceChooser({
           className="flex cursor-pointer items-center rounded-control px-2 py-1.5 text-left text-row text-ink hover:bg-line-soft focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live"
         >
           <span className="min-w-0 flex-1 truncate">
-            {nameSidePaneTab(each.tab, checkoutNames)}
+            {nameSidePaneTab(each.tab, checkoutNames, entityNames)}
+            <SurfaceTitle tab={each.tab} titles={entityTitles} />
           </span>
           {each.key === undefined ? null : (
             <kbd className="font-mono text-fine text-faint">{each.key}</kbd>

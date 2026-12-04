@@ -4,7 +4,7 @@
  * in the next message, and under a queued input, one per comment it carries.
  */
 import type { JSX } from "react";
-import { openSidePaneTab, readErrorMessage } from "@hercule/client-core";
+import { openSidePaneTab, readErrorMessage, type SidePaneTab } from "@hercule/client-core";
 import {
   countCommentsOverLimit,
   decideChipRemoval,
@@ -48,9 +48,10 @@ function CommentGlyph(): JSX.Element {
  *
  * - pressing it opens the Changes of the comment's checkout in the side pane
  *   of the work `workKey` and shows the comment there, with its card
- *   focused. A comment on an External Entity's diff, which the web app draws
- *   from slice 6d of #1390, and a comment of a thread with no workspace
- *   (`workspaceId` undefined), open nothing;
+ *   focused, or, for a comment on an External Entity's diff, that entity's
+ *   tab and the comment there, which needs no workspace. A comment on a
+ *   checkout's diff of a thread with no workspace (`workspaceId` undefined)
+ *   opens nothing;
  * - its × takes the comment off the message: the user's own is deleted, and
  *   a session's goes back to the margin, `open` (`decideChipRemoval`).
  *
@@ -82,8 +83,13 @@ export function ReviewChips({
       </span>
       {included.map((comment) => {
         const { anchor } = comment;
-        const checkoutId = anchor.kind === "workspaceDiff" ? anchor.checkoutId : undefined;
-        const opens = checkoutId !== undefined && workspaceId !== undefined;
+        // A comment on an entity's diff opens that entity's tab, which needs no workspace.
+        const tab: SidePaneTab | undefined =
+          anchor.kind === "entityDiff"
+            ? { kind: "entity", entityId: anchor.entityId }
+            : workspaceId === undefined
+              ? undefined
+              : { kind: "changes", workspaceId, checkoutId: anchor.checkoutId };
         const place = describeCommentPlace(anchor);
         return (
           <span
@@ -93,12 +99,10 @@ export function ReviewChips({
           >
             <button
               type="button"
-              disabled={!opens}
+              disabled={tab === undefined}
               onClick={() => {
-                if (checkoutId === undefined || workspaceId === undefined) return;
-                changeSidePaneLayout(workKey, (layout) =>
-                  openSidePaneTab(layout, { kind: "changes", workspaceId, checkoutId }),
-                );
+                if (tab === undefined) return;
+                changeSidePaneLayout(workKey, (layout) => openSidePaneTab(layout, tab));
                 revealReviewComment(comment.id);
               }}
               className="flex h-full min-w-0 cursor-pointer items-center gap-1.5 rounded-l-control pr-1 pl-2 enabled:hover:bg-line-soft disabled:cursor-default focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-live"

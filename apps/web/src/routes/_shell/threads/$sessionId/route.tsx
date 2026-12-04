@@ -18,6 +18,7 @@ import {
   workspacesQuery,
 } from "../../../../app/screen-queries";
 import { SidePaneSlot } from "../../../../app/side-pane-slot";
+import { useSourceStaleness } from "../../../../screens/entity/use-source-staleness";
 import { ThreadDraftsProvider } from "../../../../app/thread-drafts";
 import { hasOpenOverlay } from "../../../../screens/side-pane/has-open-overlay";
 import { SidePane } from "../../../../screens/side-pane/side-pane";
@@ -102,9 +103,13 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
  * - `subagent` refetches the session's subagents when one starts or changes.
  * - On the thread's own page, which draws the Thread Card, `task`,
  *   `externalEntity` and `reviewComment` read again what the card draws,
- *   while the page can be seen (`useDocumentVisible`). `reviewComment` is
- *   held too while the side pane shows a Changes tab, whose margin draws
- *   the comments, on any of the thread's pages.
+ *   while the page can be seen (`useDocumentVisible`). They are held too
+ *   while the side pane is open, on any of the thread's pages: it offers the
+ *   entities the card promotes, and its tabs draw the comments.
+ *
+ * While the page can be seen, a push that names a linked thing marks what a
+ * closed Entity tab read of its source stale, so the tab reads it again when
+ * it opens (`useSourceStaleness`).
  *
  * While the tab can be seen, it also reports attention to the thread, so the
  * things its Task links and the pull requests of its branches are read again
@@ -136,15 +141,16 @@ function ThreadLayout(): JSX.Element {
   useLiveInvalidation(live, queryClient, "session");
   useLiveInvalidation(live, queryClient, "workspace");
   useLiveInvalidation(live, queryClient, "subagent");
-  // The card's own pushes are held only while someone can see the card.
+  // The card's own pushes are held only while someone can see the card, or the side pane,
+  // which offers the entities the card promotes and draws the comments on its tabs' diffs, on
+  // a subagent's page as well.
   const visible = useDocumentVisible();
-  const cardLive = showsCard && visible;
+  const cardLive = (showsCard || layout.open) && visible;
   useLiveInvalidation(live, queryClient, "task", cardLive);
   useLiveInvalidation(live, queryClient, "externalEntity", cardLive);
-  // The Changes surface and the composer's chips read the comments too, so they stay current
-  // while a Changes tab shows, on a subagent's page as well.
-  const changesShown = layout.open && layout.shown?.kind === "changes";
-  useLiveInvalidation(live, queryClient, "reviewComment", visible && (showsCard || changesShown));
+  useLiveInvalidation(live, queryClient, "reviewComment", cardLive);
+  // What closed Entity tabs read from a source goes stale on a push that names it.
+  useSourceStaleness(live, queryClient, visible);
   useEntityAttention(client, { kind: "thread", id: sessionId });
 
   useEffect(() => {

@@ -40,6 +40,7 @@ import {
   RUNNER_STARTED,
   SESSION_ID,
   buildController,
+  buildReviewCommentHandlers,
   buildSession,
 } from "./-fixtures";
 
@@ -272,63 +273,9 @@ const UNLISTED = buildComment("01a23c00-0000-7000-8000-0000000000f4", {
 const COMMENTS_PATH = `/api/v1/sessions/${SESSION_ID}/review-comments`;
 const INPUT_PATH = `/api/v1/sessions/${SESSION_ID}/input`;
 
-/** Returns the id the stubbed controller gives the `n`th comment it creates, from 1. */
-const buildCreatedId = (n: number): string =>
-  `01a23c00-0000-7000-8000-0000000c${String(n).padStart(4, "0")}`;
-
-/**
- * Plays the controller's Review Comments of the thread, which hold
- * `comments`: the list answers what the writes left; a create stores the
- * user's `included` comment; an update changes one; a delete removes one.
- */
-const buildCommentHandlers = (comments: ReviewComment[]): Readonly<Record<string, Handler>> => {
-  const at = "2026-09-10T09:20:00.000Z";
-  let created = 0;
-  const ids = [...comments.map((each) => each.id), ...[1, 2, 3].map(buildCreatedId)];
-  return {
-    [`GET ${COMMENTS_PATH}`]: () => ({
-      body: { items: comments.filter((each) => each.state !== "dismissed") },
-    }),
-    [`POST ${COMMENTS_PATH}`]: (call) => {
-      created += 1;
-      const payload = call.body as Pick<ReviewComment, "anchor" | "body">;
-      const comment: ReviewComment = {
-        id: buildCreatedId(created),
-        sessionId: SESSION_ID,
-        anchor: payload.anchor,
-        body: payload.body,
-        state: "included",
-        createdAt: at,
-        createdBy: "user",
-        updatedAt: at,
-      };
-      comments.push(comment);
-      return { body: comment };
-    },
-    ...Object.fromEntries(
-      ids.flatMap((id): [string, Handler][] => [
-        [
-          `PATCH /api/v1/review-comments/${id}`,
-          (call) => {
-            const index = comments.findIndex((each) => each.id === id);
-            comments[index] = { ...comments[index]!, ...(call.body as object), updatedAt: at };
-            return { body: comments[index] };
-          },
-        ],
-        [
-          `DELETE /api/v1/review-comments/${id}`,
-          () => {
-            comments.splice(
-              comments.findIndex((each) => each.id === id),
-              1,
-            );
-            return { body: {} };
-          },
-        ],
-      ]),
-    ),
-  };
-};
+/** Plays the controller's Review Comments of the thread, which hold `comments`. */
+const buildCommentHandlers = (comments: ReviewComment[]): Readonly<Record<string, Handler>> =>
+  buildReviewCommentHandlers(SESSION_ID, comments);
 
 /** Returns a handler whose answer waits until the test gives it, and the call that gives it. */
 const holdAnswer = () => {
