@@ -1,6 +1,7 @@
 package dev.hercule.android.ui.thread
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -18,6 +20,9 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -248,8 +253,8 @@ private fun Transcript(state: ThreadUiState, onOpenSender: (SenderLink) -> Unit,
                     sender = (block as? UserBlock)?.senderSessionId?.let { state.senders[it] ?: MessageSender.Unread } ?: MessageSender.Owner,
                     onOpenSender = onOpenSender,
                     now = if (usesNow) state.now else null,
-                    open = block.key in opened,
-                    onToggle = { opened = if (block.key in opened) opened - block.key else opened + block.key },
+                    openKeys = (block as? WorkBlock)?.let { readOpenKeys(it, opened) } ?: emptySet(),
+                    onToggle = { key -> opened = if (key in opened) opened - key else opened + key },
                 )
             }
         }
@@ -262,7 +267,8 @@ private fun Transcript(state: ThreadUiState, onOpenSender: (SenderLink) -> Unit,
  * agent's message is signed with the thread's [face] and
  * [title], as the book signs it; times are written in [zone]. A user message shows its [sender],
  * whose name calls [onOpenSender] with its link when tapped. [now] is given only to the blocks
- * that show an age or a running duration. [open] and [onToggle] belong to a work stretch's divider.
+ * that show an age or a running duration. [openKeys] and [onToggle] belong to a work stretch: the
+ * keys of its divider and its "Thought" rows the user opened, and how one is opened or shut.
  */
 @Composable
 private fun TranscriptRow(
@@ -276,8 +282,8 @@ private fun TranscriptRow(
     sender: MessageSender,
     onOpenSender: (SenderLink) -> Unit,
     now: Instant?,
-    open: Boolean,
-    onToggle: () -> Unit,
+    openKeys: Set<String>,
+    onToggle: (String) -> Unit,
 ) {
     when (block) {
         is UserBlock -> {
@@ -310,7 +316,7 @@ private fun TranscriptRow(
                 )
             }
         }
-        is WorkBlock -> WorkDivider(block, checkNotNull(now), open, onToggle)
+        is WorkBlock -> WorkDivider(block, checkNotNull(now), openKeys, onToggle, cache, sessionId)
         is WaitingBlock -> StatusLine(
             BureauIcons.WaitingMark,
             "Waiting on you since ${formatClockTime(block.openedAt, zone)} · ${formatAge(block.openedAt, checkNotNull(now))}",
@@ -328,42 +334,97 @@ private fun TranscriptRow(
 }
 
 /**
+ * Returns the keys in [opened] that belong to [block]: its own, and the "Thought" rows of its
+ * items ([buildThoughtKey]). It is the empty set, one instance, for a block nobody opened, so
+ * such a row is skipped when another block opens.
+ */
+private fun readOpenKeys(block: WorkBlock, opened: List<String>): Set<String> {
+    if (opened.isEmpty()) return emptySet()
+    val keys = opened.filter { key -> key == block.key || block.items.any { buildThoughtKey(it.itemId) == key } }
+    return if (keys.isEmpty()) emptySet() else keys.toSet()
+}
+
+/** Returns the key under which the transcript keeps a "Thought" row of item [itemId] open. */
+private fun buildThoughtKey(itemId: String): String = "thought-$itemId"
+
+/**
  * Draws a work stretch's divider, the book's `.worked`: "Worked for 2m 14s ›", the stretch's
- * summary, and a hairline filling the rest of the line. A tap opens it to one row per item.
+ * summary, and a hairline filling the rest of the line. A tap opens it to one row per item. A
+ * stretch of reasoning alone reads "Thought for 4s ›" once it ended, and opens straight to what
+ * the agent thought, with no "Thought" row in between. [openKeys] holds the keys of the divider
+ * and the rows the user opened, and [onToggle] opens or shuts the one with the key it is passed.
+ * What the agent thought is parsed only while it is open, and kept in [cache] under the session
+ * [sessionId].
  */
 @Composable
-private fun WorkDivider(block: WorkBlock, now: Instant, open: Boolean, onToggle: () -> Unit) {
+private fun WorkDivider(block: WorkBlock, now: Instant, openKeys: Set<String>, onToggle: (String) -> Unit, cache: DocumentCache?, sessionId: String) {
     val colors = bureauColors
-    val duration = formatDuration((block.endedAt ?: now) - block.startedAt)
+    val open = block.key in openKeys
+    val thinking = block.reasoningOnlyText
+    val what = if (thinking == null) "steps" else "thinking"
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
-            Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (open) "Hide the steps" else "Show the steps", onClick = onToggle),
+            Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (open) "Hide the $what" else "Show the $what", onClick = { onToggle(block.key) }),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    if (block.endedAt == null) "Working for $duration" else "Worked for $duration",
-                    style = buildUiTextStyle(12.sp, MediumWeight),
-                    color = colors.muted,
-                )
+                Text(describeWorkStretch(block, now), style = buildUiTextStyle(12.sp, MediumWeight), color = colors.muted)
                 BureauIcon(if (open) BureauIcons.ChevronDown else BureauIcons.ChevronRight, colors.muted, size = 12.dp)
             }
             Text(summarizeWork(block.items).joinToString(", "), style = buildUiTextStyle(12.sp), color = colors.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Hairline(Modifier.weight(1f))
         }
         if (open) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { block.items.forEach { WorkItemRow(it) } }
+            if (thinking != null) {
+                ThoughtBox(thinking, cache, sessionId, block.key)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    block.items.forEach { item ->
+                        val thoughtKey = buildThoughtKey(item.itemId)
+                        WorkItemRow(item, thoughtKey in openKeys, onToggle = { onToggle(thoughtKey) })
+                        if (thoughtKey in openKeys && item.reasoningText.isNotEmpty()) {
+                            Box(Modifier.padding(start = 22.dp)) { ThoughtBox(item.reasoningText, cache, sessionId, item.itemId) }
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+/**
+ * Draws what the agent thought, as Markdown, in the desktop's output box: the sunken colour inside
+ * a hairline, the text at 12 sp in the muted ink ([MessageAuthor.Thought]), scrolling down past
+ * about ten lines. It is parsed here, while it is open, and kept in [cache] under [sessionId] and
+ * [id], so the screen never parses a thought nobody opened.
+ */
+@Composable
+private fun ThoughtBox(text: String, cache: DocumentCache?, sessionId: String, id: String) {
+    val colors = bureauColors
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            // Ten lines of 12 sp at line height 1.4, and the padding.
+            .heightIn(max = 184.dp)
+            .background(colors.sunken, shape)
+            .border(1.dp, colors.lineSoft, shape)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        MessageMarkdown(text, MessageAuthor.Thought, parsed = null, cache = cache, cacheKey = buildDocumentKey(sessionId, "thought-$id", MessageAuthor.Thought))
     }
 }
 
 /**
  * Draws one item of an opened work stretch: an icon for its kind, its verb, and its target, as
  * code for a command or a path. A kind this build does not know gets the generic "Step" row.
+ * Reasoning with text is a "Thought" row the user taps to show or hide what the agent thought,
+ * which is [open] when shown; [onToggle] shows or hides it.
  */
 @Composable
-private fun WorkItemRow(item: WorkItem) {
+private fun WorkItemRow(item: WorkItem, open: Boolean, onToggle: () -> Unit) {
     val colors = bureauColors
     val (icon, verb) = when (item.kind) {
         ItemKind.CommandExecution -> BureauIcons.Terminal to "Ran"
@@ -376,10 +437,17 @@ private fun WorkItemRow(item: WorkItem) {
         ItemKind.Plan -> BureauIcons.Check to "Planned"
         ItemKind.ContextCompaction -> BureauIcons.Memory to "Compacted the context"
         ItemKind.Error -> BureauIcons.Close to "Error"
+        ItemKind.Reasoning -> BureauIcons.Sparkle to "Thought"
         else -> BureauIcons.Question to "Step"
     }
     val failed = item.status == ItemStatus.Failed || item.status == ItemStatus.Declined
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+    val canOpen = item.reasoningText.isNotEmpty()
+    val rowModifier = if (canOpen) {
+        Modifier.clickable(role = Role.Button, onClickLabel = if (open) "Hide the thinking" else "Show the thinking", onClick = onToggle)
+    } else {
+        Modifier
+    }
+    Row(rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
         Box(Modifier.padding(top = 2.dp)) { BureauIcon(icon, if (failed) colors.failInk else colors.faint, size = 14.dp) }
         val runs = buildList {
             add(TextRun(if (item.target.isEmpty()) verb else "$verb ", false))
@@ -394,6 +462,7 @@ private fun WorkItemRow(item: WorkItem) {
             Modifier.weight(1f),
             maxLines = 2,
         )
+        if (canOpen) Box(Modifier.padding(top = 2.dp)) { BureauIcon(if (open) BureauIcons.ChevronDown else BureauIcons.ChevronRight, colors.faint, size = 12.dp) }
     }
 }
 

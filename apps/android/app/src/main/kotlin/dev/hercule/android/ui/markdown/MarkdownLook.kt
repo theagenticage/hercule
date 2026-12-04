@@ -5,6 +5,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hercule.android.theme.BoldWeight
@@ -63,17 +65,33 @@ internal data class MarkdownLook(
     val checkbox: CheckboxColors,
     /** The inline code chip's background, `color-mix(in oklab, var(--ink) 6%, transparent)`. */
     val chip: Color,
+    /** A heading's text, before it takes the colour around it. */
+    val heading: TextStyle,
+    /** Inline code's size, and its chip's padding on each side and its corner radius. */
+    val inlineCodeSize: TextUnit,
+    val inlineCodeInset: Dp,
 )
 
-/** Returns the [MarkdownLook] of the theme in use. */
+/**
+ * Returns the [MarkdownLook] of the theme in use for markdown in [container]. A message is drawn
+ * at the sizes above. What the agent thought ([MarkdownContainer.Thought]) is drawn as the
+ * desktop draws it in a work stretch's box: the UI face at 12 sp in the muted ink, headings bold
+ * at the same 12 sp, and inline code and code blocks at 11 sp, so nothing in it reads louder than
+ * the rows around it. The spacing between blocks stays a message's.
+ */
 @Composable
 @ReadOnlyComposable
-internal fun readMarkdownLook(): MarkdownLook {
+internal fun readMarkdownLook(container: MarkdownContainer = MarkdownContainer.AgentMessage): MarkdownLook {
     val colors = bureauColors
+    val thought = container == MarkdownContainer.Thought
     return MarkdownLook(
-        body = buildUiTextStyle(15.sp, lineHeight = 1.5f).copy(color = colors.ink),
-        small = buildUiTextStyle(14.sp, lineHeight = 1.5f),
-        codeBlock = buildMonoTextStyle(11.5.sp, lineHeight = 1.6f).copy(color = colors.ink),
+        body = if (thought) {
+            buildUiTextStyle(12.sp, lineHeight = 1.4f).copy(color = colors.muted)
+        } else {
+            buildUiTextStyle(15.sp, lineHeight = 1.5f).copy(color = colors.ink)
+        },
+        small = buildUiTextStyle(if (thought) 12.sp else 14.sp, lineHeight = if (thought) 1.4f else 1.5f),
+        codeBlock = buildMonoTextStyle(if (thought) 11.sp else 11.5.sp, lineHeight = 1.6f).copy(color = if (thought) colors.muted else colors.ink),
         muted = colors.muted,
         faint = colors.faint,
         ink = colors.ink,
@@ -82,6 +100,9 @@ internal fun readMarkdownLook(): MarkdownLook {
         sunken = colors.sunken,
         checkbox = if (LocalDarkTheme.current) DARK_CHECKBOX else LIGHT_CHECKBOX,
         chip = colors.ink.copy(alpha = 0.06f),
+        heading = if (thought) buildUiTextStyle(12.sp, BoldWeight, lineHeight = 1.4f) else buildUiTextStyle(15.sp, BoldWeight, lineHeight = 1.45f),
+        inlineCodeSize = if (thought) 11.sp else 12.5.sp,
+        inlineCodeInset = if (thought) 4.dp else 5.dp,
     )
 }
 
@@ -97,12 +118,12 @@ private val LIGHT_CHECKBOX = CheckboxColors(fill = Color(0xFFD0D0D0), tick = Col
 
 private val DARK_CHECKBOX = CheckboxColors(fill = Color(0xFF757575), tick = Color(0xFF3B3B3B), empty = Color(0xFF3B3B3B), rim = Color(0xFF626262))
 
-/** Returns a heading's style, the desktop's `font-size: var(--t-14); line-height: 1.45`, bold, in [color]. */
-internal fun buildHeadingStyle(color: Color): TextStyle = buildUiTextStyle(15.sp, BoldWeight, lineHeight = 1.45f).copy(color = color)
+/** Returns a heading's style in [color]: for a message, the desktop's `font-size: var(--t-14); line-height: 1.45`, bold. */
+internal fun MarkdownLook.buildHeadingStyle(color: Color): TextStyle = heading.copy(color = color)
 
 /**
  * Returns how inline code is drawn inside text of [color]: the book's `code`, Recursive at
  * 12.5 sp on a rounded chip, padded 5 dp on each side. The code takes the colour of the text
  * around it, as CSS gives `code` no colour of its own.
  */
-internal fun MarkdownLook.buildCodeStyle(color: Color) = InlineCodeStyle(12.5.sp, color, chip, padding = 5.dp, radius = 5.dp)
+internal fun MarkdownLook.buildCodeStyle(color: Color) = InlineCodeStyle(inlineCodeSize, color, chip, padding = inlineCodeInset, radius = inlineCodeInset)

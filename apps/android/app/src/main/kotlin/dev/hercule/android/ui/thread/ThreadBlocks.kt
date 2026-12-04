@@ -39,9 +39,11 @@ sealed interface ThreadBlock {
 data class UserBlock(override val key: String, val text: String, val at: Instant, val senderSessionId: String? = null) : ThreadBlock
 
 /**
- * The items of one turn between two messages. [startedAt] is the turn's start or the end of the
- * message before; [endedAt] is the start of the message after, the end of the turn, or the
- * moment a Request the agent waits on opened, and null while the stretch still runs.
+ * The items of one turn between two messages that are drawn ([isDrawnItem]). [startedAt] is the
+ * turn's start or the end of the message before; [endedAt] is the start of the message after,
+ * the end of the turn, or the moment a Request the agent waits on opened, and null while the
+ * stretch still runs. [reasoningOnlyText] is the stretch's thinking when every item is reasoning
+ * ([readReasoningOnlyText]), which the screen draws in place of a row per item, and null otherwise.
  */
 @Immutable
 data class WorkBlock(
@@ -49,11 +51,14 @@ data class WorkBlock(
     val items: List<WorkItem>,
     val startedAt: Instant,
     val endedAt: Instant?,
+    val reasoningOnlyText: String? = null,
 ) : ThreadBlock
 
 /**
  * One item of a work stretch: its [kind], what it acted on ([target], code when [targetIsCode]),
- * the files it named ([paths]), and how it ended, or null while it runs.
+ * the files it named ([paths]), and how it ended, or null while it runs. [reasoningText] is what
+ * a reasoning item thought, as Markdown: its `reasoning_text` deltas joined in order. It is
+ * empty while no text has landed, when the harness sent none, and for any other kind.
  */
 @Immutable
 data class WorkItem(
@@ -63,7 +68,43 @@ data class WorkItem(
     val targetIsCode: Boolean,
     val paths: List<String>,
     val status: ItemStatus?,
+    val reasoningText: String = "",
 )
+
+/**
+ * Checks whether the screen draws [item]. Every item is drawn except reasoning with no text,
+ * which would show only that the agent thought, as the divider's duration already does.
+ *
+ * Ported from `isDrawnItem` in packages/client-core/src/threads/turns.ts.
+ */
+fun isDrawnItem(item: WorkItem): Boolean = item.kind != ItemKind.Reasoning || item.reasoningText.isNotEmpty()
+
+/**
+ * Returns the text of [items] when they are all reasoning, joined by a blank line so each reads
+ * as its own paragraph, skipping the items with no text. Returns null when [items] is empty, when
+ * one is not reasoning, or when none has text.
+ *
+ * Ported from `readReasoningOnlyText` in packages/client-core/src/threads/turns.ts.
+ */
+fun readReasoningOnlyText(items: List<WorkItem>): String? {
+    if (items.isEmpty() || items.any { it.kind != ItemKind.Reasoning }) return null
+    val texts = items.map { it.reasoningText }.filter { it.isNotEmpty() }
+    return if (texts.isEmpty()) null else texts.joinToString("\n\n")
+}
+
+/**
+ * Returns the words on a work stretch's divider: "Working for 12s" while it runs, counted to
+ * [now], "Thought for 4s" once a stretch of reasoning alone ended, and "Worked for 2m 14s" once
+ * any other stretch ended. A running stretch of reasoning alone reads "Working for", as the
+ * desktop's status line before it does.
+ *
+ * Ported from `describeWorkStretch` in packages/client-core/src/threads/work-summary.ts.
+ */
+fun describeWorkStretch(block: WorkBlock, now: Instant): String {
+    val ended = block.endedAt ?: return "Working for ${formatDuration(now - block.startedAt)}"
+    val verb = if (block.reasoningOnlyText == null) "Worked" else "Thought"
+    return "$verb for ${formatDuration(ended - block.startedAt)}"
+}
 
 /**
  * A message the agent wrote, with the [model] its turn ran on. It is [open] while the agent is
@@ -107,7 +148,10 @@ data class EndingBlock(override val key: String, val state: TurnState, val durat
  *   `turn.started` until its `turn.completed`, the next turn's start, or the session's exit or
  *   restart;
  * - a [WorkBlock] per stretch of items between two messages of a turn, once it holds an item
- *   other than reasoning;
+ *   that is drawn ([isDrawnItem]). It is keyed by its first item, drawn or not, so its key stays
+ *   the same when an earlier reasoning item's text lands. A reasoning item's text is gathered
+ *   from its delta rows wherever they sit, so text the store flushed after the item ended still
+ *   attaches; a delta for an item that never started joins nothing;
  * - a [WaitingBlock] where a Request in [openRequests] opened that the agent waits on. An async
  *   question gets none: the agent keeps working, so the note would be false, and the question's
  *   text is already the agent's message above. It does not end the work stretch either;
@@ -128,6 +172,7 @@ fun buildThreadBlocks(
     val ordered = rows.sortedBy { it.position }
     val openIds = openRequests.map { it.requestId }.toSet()
     val texts = HashMap<String, StringBuilder>()
+    val reasoningTexts = HashMap<String, StringBuilder>()
     val statuses = HashMap<String, ItemStatus>()
     var runningTurnId: String? = null
     ordered.forEach { row ->
@@ -138,10 +183,13 @@ fun buildThreadBlocks(
             else -> Unit
         }
         when (val event = row.event) {
-            is HarnessEvent.ContentDelta ->
-                if (event.subagentId == null && event.streamKind == StreamKind.AssistantText) {
-                    texts.getOrPut(event.itemId) { StringBuilder() }.append(event.delta)
+            is HarnessEvent.ContentDelta -> if (event.subagentId == null) {
+                when (event.streamKind) {
+                    StreamKind.AssistantText -> texts.getOrPut(event.itemId) { StringBuilder() }.append(event.delta)
+                    StreamKind.ReasoningText -> reasoningTexts.getOrPut(event.itemId) { StringBuilder() }.append(event.delta)
+                    else -> Unit
                 }
+            }
             is HarnessEvent.ItemCompleted -> if (event.subagentId == null) statuses[event.itemId] = event.status
             else -> Unit
         }
@@ -155,12 +203,13 @@ fun buildThreadBlocks(
     var boundary: Instant? = null
     var stretch: BuildingStretch? = null
 
+    fun addStretch(building: BuildingStretch, endedAt: Instant?) {
+        val drawn = building.items.filter(::isDrawnItem)
+        if (drawn.isNotEmpty()) blocks += WorkBlock(building.key, drawn, building.startedAt, endedAt, readReasoningOnlyText(drawn))
+    }
+
     fun closeStretch(at: Instant) {
-        stretch?.let { building ->
-            if (building.items.any { it.kind != ItemKind.Reasoning }) {
-                blocks += WorkBlock(building.key, building.items.filter { it.kind != ItemKind.Reasoning }, building.startedAt, at)
-            }
-        }
+        stretch?.let { addStretch(it, at) }
         stretch = null
     }
 
@@ -194,7 +243,7 @@ fun buildThreadBlocks(
                     }
                     else -> {
                         val building = stretch ?: BuildingStretch("work-${event.itemId}", boundary ?: at).also { stretch = it }
-                        building.items += buildWorkItem(event, statuses[event.itemId])
+                        building.items += buildWorkItem(event, statuses[event.itemId], reasoningTexts[event.itemId]?.toString().orEmpty())
                     }
                 }
             }
@@ -228,10 +277,7 @@ fun buildThreadBlocks(
             else -> Unit
         }
     }
-    stretch?.let { building ->
-        val items = building.items.filter { it.kind != ItemKind.Reasoning }
-        if (items.isNotEmpty()) blocks += WorkBlock(building.key, items, building.startedAt, null)
-    }
+    stretch?.let { addStretch(it, null) }
     return blocks
 }
 
@@ -298,7 +344,8 @@ private class BuildingStretch(val key: String, val startedAt: Instant) {
 }
 
 /**
- * Builds the work item an `item.started` row starts. Every key of the detail is optional,
+ * Builds the work item an `item.started` row starts, with the [status] it ended with and, for
+ * reasoning, the [reasoningText] its deltas hold. Every key of the detail is optional,
  * because each harness spells its detail its own way:
  *
  * - a command reads `command`, else the tool input's `command`;
@@ -307,7 +354,7 @@ private class BuildingStretch(val key: String, val startedAt: Instant) {
  * - a search reads `pattern` and `path`, or `query`;
  * - anything else reads `description`, else the tool's `name`.
  */
-private fun buildWorkItem(event: HarnessEvent.ItemStarted, status: ItemStatus?): WorkItem {
+private fun buildWorkItem(event: HarnessEvent.ItemStarted, status: ItemStatus?, reasoningText: String): WorkItem {
     val detail = readDetailObject(event.detail)
     val input = detail?.get("input") as? JsonObject
     val paths = when (event.kind) {
@@ -329,9 +376,11 @@ private fun buildWorkItem(event: HarnessEvent.ItemStarted, status: ItemStatus?):
             listOfNotNull(pattern, path).joinToString(" in ") to true
         }
         ItemKind.WebSearch -> (readText(detail, "query") ?: readText(input, "query")).orEmpty() to false
+        // Its detail is the thought itself, which the row opens to.
+        ItemKind.Reasoning -> "" to false
         else -> (readText(detail, "description") ?: readText(input, "description") ?: readText(detail, "name")).orEmpty() to false
     }
-    return WorkItem(event.itemId, event.kind, target, isCode, paths, status)
+    return WorkItem(event.itemId, event.kind, target, isCode, paths, status, if (event.kind == ItemKind.Reasoning) reasoningText else "")
 }
 
 /**

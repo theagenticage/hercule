@@ -335,6 +335,84 @@ class ThreadBlocksTest {
         assertEquals(listOf("Too many requests", "rate_limit"), blocks.map { (it as ErrorBlock).message })
     }
 
+    @Test
+    fun `draws no stretch for reasoning with no text, and keys a stretch by its first item when a tool joins`() {
+        val thinking = listOf(
+            HarnessEvent.TurnStarted(turnId = "t", model = null),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "r1", kind = ItemKind.Reasoning),
+        )
+        assertEquals(emptyList(), buildThreadBlocks(toRows(thinking), emptyList()).filterIsInstance<WorkBlock>())
+
+        val working = thinking + HarnessEvent.ItemStarted(turnId = "t", itemId = "c1", kind = ItemKind.CommandExecution)
+        val stretch = buildThreadBlocks(toRows(working), emptyList()).filterIsInstance<WorkBlock>().single()
+        assertEquals("work-r1", stretch.key)
+        assertEquals(listOf("c1"), stretch.items.map { it.itemId })
+        assertEquals(null, stretch.reasoningOnlyText)
+
+        // The reasoning's text lands later: the stretch keeps its key and draws the reasoning.
+        val thought = working + reasoningDelta("r1", "Run the tests.")
+        val after = buildThreadBlocks(toRows(thought), emptyList()).filterIsInstance<WorkBlock>().single()
+        assertEquals("work-r1", after.key)
+        assertEquals(listOf("r1" to "Run the tests.", "c1" to ""), after.items.map { it.itemId to it.reasoningText })
+    }
+
+    @Test
+    fun `draws a stretch of reasoning alone as its text, joined by a blank line, and reads Thought for once it ended`() {
+        val events = listOf(
+            HarnessEvent.TurnStarted(turnId = "t", model = null),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "r1", kind = ItemKind.Reasoning),
+            reasoningDelta("r1", "**Plan**"),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "r2", kind = ItemKind.Reasoning),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "r3", kind = ItemKind.Reasoning),
+            reasoningDelta("r3", "Read `a.ts`."),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "m", kind = ItemKind.AssistantMessage),
+        )
+
+        val stretch = buildThreadBlocks(toRows(events), emptyList()).filterIsInstance<WorkBlock>().single()
+
+        assertEquals("work-r1", stretch.key)
+        assertEquals(listOf("r1", "r3"), stretch.items.map { it.itemId })
+        assertEquals("**Plan**\n\nRead `a.ts`.", stretch.reasoningOnlyText)
+        // The rows' times are a second apart, and the message starts at the seventh row.
+        assertEquals("Thought for 6s", describeWorkStretch(stretch, stretch.startedAt + 1.hours))
+        assertEquals("Working for 14s", describeWorkStretch(stretch.copy(endedAt = null), stretch.startedAt + 14.seconds))
+        assertEquals("Worked for 6s", describeWorkStretch(stretch.copy(reasoningOnlyText = null), stretch.startedAt))
+    }
+
+    @Test
+    fun `attaches a reasoning delta that lands after the turn ended, and drops one for an item never seen`() {
+        val events = listOf(
+            HarnessEvent.TurnStarted(turnId = "t", model = null),
+            HarnessEvent.ItemStarted(turnId = "t", itemId = "r1", kind = ItemKind.Reasoning),
+            HarnessEvent.ItemCompleted(turnId = "t", itemId = "r1", kind = ItemKind.Reasoning, status = ItemStatus.Completed),
+            HarnessEvent.TurnCompleted(turnId = "t", state = TurnState.Completed),
+            reasoningDelta("r1", "Late."),
+            reasoningDelta("r9", "Lost."),
+        )
+
+        val stretch = buildThreadBlocks(toRows(events), emptyList()).filterIsInstance<WorkBlock>().single()
+
+        assertEquals(listOf("r1"), stretch.items.map { it.itemId })
+        assertEquals("Late.", stretch.reasoningOnlyText)
+    }
+
+    @Test
+    fun `draws only reasoning with text, and returns no text for no items or one that is not reasoning`() {
+        val thought = buildItem(ItemKind.Reasoning).copy(reasoningText = "Hm.")
+        val textless = buildItem(ItemKind.Reasoning)
+        val command = buildItem(ItemKind.CommandExecution)
+
+        assertEquals(listOf(true, false, true), listOf(thought, textless, command).map(::isDrawnItem))
+        assertEquals("Hm.\n\nHm.", readReasoningOnlyText(listOf(thought, textless, thought)))
+        assertEquals(null, readReasoningOnlyText(emptyList()))
+        assertEquals(null, readReasoningOnlyText(listOf(textless)))
+        assertEquals(null, readReasoningOnlyText(listOf(thought, command)))
+    }
+
+    /** Returns a `reasoning_text` delta of item [itemId] in turn `t`. */
+    private fun reasoningDelta(itemId: String, delta: String) =
+        HarnessEvent.ContentDelta(turnId = "t", itemId = itemId, streamKind = StreamKind.ReasoningText, delta = delta)
+
     /** Returns whether each agent message the transcript of [events] holds is open. */
     private fun readOpen(events: List<HarnessEvent>): List<Boolean> =
         buildThreadBlocks(toRows(events), emptyList()).filterIsInstance<AgentBlock>().map { it.open }

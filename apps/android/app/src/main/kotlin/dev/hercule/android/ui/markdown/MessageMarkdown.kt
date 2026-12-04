@@ -42,11 +42,14 @@ import kotlin.math.roundToInt
  *   as typed, so `<b>x</b>` reads `<b>x</b>`.
  * - [AnotherAgent] is another session's agent, which sent the message into the thread: its
  *   newlines are breaks, as in any message sent in, and its embedded HTML is read, as an agent's is.
+ * - [Thought] is what the session's own agent thought: read as its messages are, and drawn
+ *   smaller and muted in a work stretch's box ([MarkdownContainer.Thought]).
  */
 enum class MessageAuthor(val breaks: Boolean, val embeddedHtml: Boolean, val container: MarkdownContainer) {
     Agent(breaks = false, embeddedHtml = true, MarkdownContainer.AgentMessage),
     User(breaks = true, embeddedHtml = false, MarkdownContainer.Bubble),
     AnotherAgent(breaks = true, embeddedHtml = true, MarkdownContainer.Bubble),
+    Thought(breaks = false, embeddedHtml = true, MarkdownContainer.Thought),
 }
 
 /** Parses [text] by the rules of its [author]. */
@@ -98,7 +101,7 @@ fun MessageMarkdown(
 ) {
     val message = parsed ?: rememberParsedMessage(text, author, writing, cache, cacheKey)
     val document = message.document
-    val look = readMarkdownLook()
+    val look = readMarkdownLook(author.container)
     SelectionContainer(modifier) {
         Column {
             val hasBlocks = document.blocks.isNotEmpty() || document.footnotes.isNotEmpty()

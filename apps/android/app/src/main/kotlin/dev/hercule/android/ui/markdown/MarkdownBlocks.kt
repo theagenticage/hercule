@@ -72,8 +72,10 @@ import dev.hercule.android.markdown.MarkdownListItem
  *   no margin under a paragraph that ends its list item, quote or details block, so the items
  *   of a loose list sit as close as those of a tight one.
  * - [Bubble] is the book's `.bubble`, a message sent into the session, which has no such rule.
+ * - [Thought] is what the agent thought, in a work stretch's box. It follows an agent message's
+ *   rules, at the smaller sizes [readMarkdownLook] gives it.
  */
-enum class MarkdownContainer { AgentMessage, Bubble }
+enum class MarkdownContainer { AgentMessage, Bubble, Thought }
 
 /** Everything a block of one message needs besides its part of the tree. */
 private class MessageScope(
@@ -96,7 +98,7 @@ private class MessageScope(
  */
 @Composable
 fun Markdown(document: MarkdownDocument, modifier: Modifier = Modifier, container: MarkdownContainer = MarkdownContainer.AgentMessage) {
-    val look = readMarkdownLook()
+    val look = readMarkdownLook(container)
     val details = rememberSaveable(saver = DetailsState.Saver) { DetailsState() }
     val coroutineScope = rememberCoroutineScope()
     val navigator = remember(details) { FootnoteNavigator(coroutineScope, details) }
@@ -108,7 +110,7 @@ fun Markdown(document: MarkdownDocument, modifier: Modifier = Modifier, containe
     val actions = remember(context, navigator, exploringByTouch, appLinks) {
         MarkdownActions(context, navigator, exploringByTouch, appLinks)
     }
-    val flushLastParagraph = container == MarkdownContainer.AgentMessage
+    val flushLastParagraph = container != MarkdownContainer.Bubble
     val scope = remember(look, details, actions, flushLastParagraph) { MessageScope(look, details, actions, flushLastParagraph) }
     Column(modifier) {
         val first = document.blocks.firstOrNull()
@@ -144,7 +146,7 @@ internal fun computeTrailingMargin(document: MarkdownDocument, container: Markdo
     val last = document.blocks.lastOrNull()
     // The footnotes draw their own margin under them (see FOOTNOTE_LIST_MARGIN).
     if (document.footnotes.isNotEmpty() || last == null) return 0.dp
-    return computeMargins(last, tight = false, inListItem = false, container == MarkdownContainer.AgentMessage).bottom
+    return computeMargins(last, tight = false, inListItem = false, container != MarkdownContainer.Bubble).bottom
 }
 
 /**
@@ -272,7 +274,7 @@ private fun BlockColumn(
 private fun Block(block: MarkdownBlock, path: String, style: TextStyle, tight: Boolean, listDepth: Int, scope: MessageScope) {
     when (block) {
         is MarkdownBlock.Paragraph -> InlineBlock(block.children, style, scope)
-        is MarkdownBlock.Heading -> InlineBlock(block.children, buildHeadingStyle(style.color), scope)
+        is MarkdownBlock.Heading -> InlineBlock(block.children, scope.look.buildHeadingStyle(style.color), scope)
         is MarkdownBlock.List -> ListBlock(block, path, style, listDepth, scope)
         is MarkdownBlock.Blockquote -> {
             val line = scope.look.line
