@@ -376,6 +376,7 @@ export interface HarnessAdapter {
       ctx: HarnessRunnerContext,
       binary: string,
       method: LoginMethod,
+      loginVariant?: string,
     ) => LoginCommand;
   };
   /**

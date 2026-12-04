@@ -35,7 +35,7 @@ export const APP_DATA_DIR = "antigravity-acp";
 export const TOKEN_FILE = "antigravity-oauth-token";
 
 /** The most bytes of the token file that are read. A real one is well under 4 KiB. */
-const TOKEN_FILE_LIMIT = 64 * 1024;
+export const TOKEN_FILE_LIMIT = 64 * 1024;
 
 /** How many bytes `readRegularFile` asks for in one read. */
 const READ_CHUNK = 64 * 1024;
@@ -48,9 +48,21 @@ const READ_CHUNK = 64 * 1024;
 const PLAIN_EMAIL = /^[^\s@\p{Cc}\p{Cf}]+@[^\s@\p{Cc}\p{Cf}]+$/u;
 const MAX_EMAIL_LENGTH = 254;
 
-/** The one field of the token file that `readLoginFile` decodes. */
-const TokenFile = Schema.fromJsonString(Schema.Struct({ id_token_email: Schema.NonEmptyString }));
+/** The non-secret fields of the token file that `readLoginFile` decodes. */
+const TokenFile = Schema.fromJsonString(
+  Schema.Struct({
+    id_token_email: Schema.optionalKey(Schema.String),
+    auth_method: Schema.optionalKey(Schema.String),
+  }),
+);
 const decodeTokenFile = Schema.decodeUnknownSync(TokenFile);
+
+/** The non-secret metadata read from an account's `antigravity-oauth-token` file. */
+export interface LoginFileInfo {
+  readonly email: string | undefined;
+  /** The vendor's auth method tag: `"gcp"` for Workspace/Enterprise, `"consumer"` for personal. */
+  readonly authMethod: string | undefined;
+}
 
 /**
  * Reads at most `limit` bytes from the start of the regular file at `path`,
@@ -116,13 +128,14 @@ const isPlainEmail = (email: string): boolean =>
  * signed in then, and "not signed in" would send the user to a login that is
  * not needed.
  *
- * The file also holds the account's secrets, so only the one field is decoded,
- * and nothing of the file's text goes to a log or an error. See
- * `readRegularFile` for how the file is opened and why the read is capped.
+ * The file also holds the account's secrets, so only the two non-secret fields
+ * (`id_token_email` and `auth_method`) are decoded, and nothing of the file's
+ * text goes to a log or an error. See `readRegularFile` for how the file is
+ * opened and why the read is capped.
  */
 export const readLoginFile = (
   home: string,
-): Effect.Effect<{ readonly email: string | undefined } | undefined, AdapterFailed> =>
+): Effect.Effect<LoginFileInfo | undefined, AdapterFailed> =>
   Effect.tryPromise({
     try: async () => {
       const appData = join(home, APP_DATA_DIR);
@@ -134,12 +147,16 @@ export const readLoginFile = (
           join(appData, TOKEN_FILE),
           TOKEN_FILE_LIMIT,
         );
-        if (isTruncated) return { email: undefined };
+        if (isTruncated) return { email: undefined, authMethod: undefined };
         try {
-          const email = decodeTokenFile(text).id_token_email;
-          return { email: isPlainEmail(email) ? email : undefined };
+          const decoded = decodeTokenFile(text);
+          const email =
+            decoded.id_token_email !== undefined && isPlainEmail(decoded.id_token_email)
+              ? decoded.id_token_email
+              : undefined;
+          return { email, authMethod: decoded.auth_method };
         } catch {
-          return { email: undefined };
+          return { email: undefined, authMethod: undefined };
         }
       } catch (error) {
         if (isMissingPath(error)) return undefined;
@@ -151,6 +168,38 @@ export const readLoginFile = (
         `Could not look for the login file of this account on this runner: ${describeFileFailure(error)}`,
       ),
   });
+
+/**
+ * Writes the already-validated token file `content` atomically into
+ * `<home>/antigravity-acp/antigravity-oauth-token` with mode `0o600`.
+ *
+ * Stages the temporary file inside `stageDir` (a recorded scratch folder on
+ * the same filesystem as `home`) so a crash before `rename` leaves no extra
+ * credential copy behind after the next runner start. Creates
+ * `<home>/antigravity-acp` with mode `0o700` when absent and refuses a symlink
+ * in place of that folder. `rename` replaces any existing target without
+ * following a symlink.
+ */
+export const writeLoginFile = async (
+  home: string,
+  content: string,
+  stageDir: string,
+): Promise<void> => {
+  const appData = join(home, APP_DATA_DIR);
+  await mkdir(appData, { recursive: true, mode: 0o700 });
+  if (!(await isRealFolder(appData))) {
+    throw new Error(`${APP_DATA_DIR} is not a real folder`);
+  }
+  const target = join(appData, TOKEN_FILE);
+  const staged = join(stageDir, `.${TOKEN_FILE}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(staged, content, { encoding: "utf8", mode: 0o600 });
+    await rename(staged, target);
+  } catch (error) {
+    await rm(staged, { force: true }).catch(() => undefined);
+    throw error;
+  }
+};
 
 /**
  * Deletes the files of one Antigravity conversation: `conversations/<id>.db`

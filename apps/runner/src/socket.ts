@@ -810,6 +810,7 @@ export const connect = (
               // machine. The login command never reads the account's key.
               buildContext(adapter, request.harnessAccount),
               request.method,
+              request.loginVariant,
             );
       });
 

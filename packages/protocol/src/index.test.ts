@@ -585,7 +585,7 @@ const controllerMessages: ReadonlyArray<ControllerMessage> = [
 
 describe("the protocol version", () => {
   it("is 21, the version that added the change frames and renamed the metrics report", () => {
-    expect(PROTOCOL_VERSION).toBe(21);
+    expect(PROTOCOL_VERSION).toBe(22);
   });
 });
 
@@ -1116,8 +1116,9 @@ describe("the login frames", () => {
     method: "create-token",
   };
 
-  it("needs the method, and refuses a method that is not a login method", () => {
+  it("needs the method, accepts an optional loginVariant, and refuses a method that is not a login method", () => {
     expect(decodeFromController(loginStart)._tag).toBe("Success");
+    expect(decodeFromController({ ...loginStart, loginVariant: "business" })._tag).toBe("Success");
     expect(decodeFromController(omitKey(loginStart, "method"))._tag).toBe("Failure");
     expect(decodeFromController({ ...loginStart, method: "oauth" })._tag).toBe("Failure");
   });

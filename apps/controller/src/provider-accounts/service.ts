@@ -121,6 +121,8 @@ export interface SignInPreparation {
   readonly harnessId: string;
   /** What the login produces: a login left on the runner, or a token for the controller to keep. */
   readonly method: LoginMethod;
+  /** The harness-declared sign-in flow for this account kind, or absent for the harness's default flow. */
+  readonly loginVariant: string | undefined;
   /** The account as the `loginStart` frame carries it. It never holds a credential. */
   readonly harnessAccount: HarnessAccount;
 }
@@ -1037,7 +1039,14 @@ const make = Effect.gen(function* () {
         const harnessId = account.defaultHarnessId;
         yield* validateRunnerCanDrive(runnerId, harnessId, "runnerId");
         const harnessAccount = yield* harnessAccounts.prepareSignIn(id, harnessId);
-        return { harnessId, method, harnessAccount };
+        const choice = decideProviderAccountHarness(
+          yield* host.providers(),
+          yield* host.harnesses(),
+          account,
+          harnessId,
+        );
+        const loginVariant = choice._tag === "chosen" ? choice.support.loginVariant : undefined;
+        return { harnessId, method, loginVariant, harnessAccount };
       }),
 
     /**

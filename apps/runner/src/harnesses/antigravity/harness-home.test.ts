@@ -3,12 +3,12 @@
  * login file and deleting one conversation's files. Each test uses a real
  * temporary folder laid out the way `agy` lays out its files.
  */
-import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import { cleanupHomes, createScratchHome } from "../testing";
-import { APP_DATA_DIR, deleteSessionFiles, readLoginFile } from "./harness-home";
+import { APP_DATA_DIR, deleteSessionFiles, readLoginFile, writeLoginFile } from "./harness-home";
 
 const isRoot = process.getuid?.() === 0;
 
@@ -30,7 +30,7 @@ const tokenPath = (home: string): string => join(home, APP_DATA_DIR, "antigravit
 const tokenText = (email: unknown): string =>
   JSON.stringify({
     token: { access_token: "secret-access", refresh_token: "secret-refresh" },
-    auth_method: "oauth",
+    auth_method: "consumer",
     id_token_email: email,
   });
 
@@ -54,11 +54,26 @@ describe("readLoginFile", () => {
   const read = (home: string) => Effect.runPromise(readLoginFile(home));
   const readFailure = (home: string) => Effect.runPromise(Effect.flip(readLoginFile(home)));
 
-  it("returns the email of the token file", async () => {
+  it("returns the email and authMethod of the token file", async () => {
     const home = createHome();
     createToken(home, tokenText("person@example.com"));
 
-    expect(await read(home)).toEqual({ email: "person@example.com" });
+    expect(await read(home)).toEqual({ email: "person@example.com", authMethod: "consumer" });
+  });
+
+  it("reads authMethod gcp for a Google Workspace or Gemini Enterprise login", async () => {
+    const home = createHome();
+    createToken(
+      home,
+      JSON.stringify({
+        token: { access_token: "secret-access", refresh_token: "secret-refresh" },
+        auth_method: "gcp",
+        id_token_email: "work@example.com",
+        user_tier: "gcp-ge-plus-tier",
+      }),
+    );
+
+    expect(await read(home)).toEqual({ email: "work@example.com", authMethod: "gcp" });
   });
 
   it("returns undefined when the account has no login: no app data folder, or no token file in it", async () => {
@@ -88,7 +103,7 @@ describe("readLoginFile", () => {
     const home = createHome();
     createToken(home, content);
 
-    expect(await read(home)).toEqual({ email: undefined });
+    expect((await read(home))?.email).toBeUndefined();
   });
 
   it.each([
@@ -261,4 +276,28 @@ describe("deleteSessionFiles", () => {
       expect(remaining(files)).toEqual(files);
     },
   );
+});
+
+describe("writeLoginFile", () => {
+  it("writes the token atomically with mode 0600 and refuses a symlinked app data folder", async () => {
+    const home = createHome();
+    const stageDir = createHome();
+    const content = JSON.stringify({ auth_method: "gcp", id_token_email: "work@example.com" });
+
+    await writeLoginFile(home, content, stageDir);
+
+    expect(await Effect.runPromise(readLoginFile(home))).toEqual({
+      email: "work@example.com",
+      authMethod: "gcp",
+    });
+    if (!isRoot) {
+      expect(statSync(tokenPath(home)).mode & 0o777).toBe(0o600);
+    }
+
+    const linkedHome = createHome();
+    linkAppDataDir(linkedHome);
+    await expect(writeLoginFile(linkedHome, content, stageDir)).rejects.toThrow(
+      "not a real folder",
+    );
+  });
 });

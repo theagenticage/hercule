@@ -239,7 +239,10 @@ const SHIPPED = [
       runs: [
         {
           providerId: "google/google",
-          kinds: [{ kind: "subscription-per-machine", modelArgument: "{model}" }],
+          kinds: [
+            { kind: "subscription-per-machine", modelArgument: "{model}" },
+            { kind: "business-per-machine", modelArgument: "{model}", loginVariant: "business" },
+          ],
           models: "all",
         },
       ],
@@ -491,6 +494,15 @@ const SHIPPED_PROVIDERS = [
           title: "Google subscription, signed in on each machine",
           description:
             "Uses your Google plan through Antigravity. You sign in to Antigravity once on each machine that runs it.",
+          setup: [{ kind: "harness-login", method: "sign-in" }],
+          usage: { readBy: "harness", harnessId: "antigravity/antigravity" },
+          harnesses: ["antigravity/antigravity"],
+        },
+        {
+          id: "business-per-machine",
+          title: "Google Workspace or Gemini Enterprise, signed in on each machine",
+          description:
+            "Uses your Google Workspace or Gemini Enterprise plan through Antigravity. You sign in to Antigravity once on each machine that runs it.",
           setup: [{ kind: "harness-login", method: "sign-in" }],
           usage: { readBy: "harness", harnessId: "antigravity/antigravity" },
           harnesses: ["antigravity/antigravity"],

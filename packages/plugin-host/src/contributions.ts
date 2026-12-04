@@ -134,6 +134,13 @@ export const HarnessKindSupport = Schema.Struct({
    * Harness Home instead.
    */
   credentialVariable: Schema.optionalKey(CredentialVariable),
+  /**
+   * Which of the harness's own sign-in flows this account kind uses, when one
+   * harness supports more than one flow (for example, Antigravity's `"business"`
+   * sign-in for Google Workspace / Gemini Enterprise accounts). Absent means
+   * the harness's default sign-in flow.
+   */
+  loginVariant: Schema.optionalKey(ContributionWord),
 });
 
 export type HarnessKindSupport = Schema.Schema.Type<typeof HarnessKindSupport>;

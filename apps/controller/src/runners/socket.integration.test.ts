@@ -502,20 +502,20 @@ describe("the hello exchange", () => {
     });
   });
 
-  // Version 21 added the frames that read a checkout's changes and renamed the metrics report on
-  // the wire, neither of which a version 20 runner can decode or send. So versions 20 and 21
-  // refuse each other at hello; this is the version 21 controller refusing a version 20 runner.
-  it("refuses a runner on protocol version 20 and says to upgrade it", async () => {
+  // Version 22 added LoginStart.loginVariant, which a version 21 runner would drop and silently
+  // run personal OAuth for a business account. So versions 21 and 22 refuse each other at hello;
+  // this is the version 22 controller refusing a version 21 runner.
+  it("refuses a runner on protocol version 21 and says to upgrade it", async () => {
     await withServer(async (harness) => {
       const joined = await enlist(harness);
       const wire = await dialRunnerSocket(harness.base, joined.credential);
-      wire.send(buildHello({ protocolVersion: 20 }));
+      wire.send(buildHello({ protocolVersion: 21 }));
 
       const ending = await wire.closed();
-      expect(PROTOCOL_VERSION).toBe(21);
+      expect(PROTOCOL_VERSION).toBe(22);
       expect(ending.reason).toBe(
-        "this controller uses runner protocol version 21 and the runner does not; " +
-          "upgrade the runner to a build that uses version 21",
+        "this controller uses runner protocol version 22 and the runner does not; " +
+          "upgrade the runner to a build that uses version 22",
       );
       expect(wire.frames).toEqual([]);
     });

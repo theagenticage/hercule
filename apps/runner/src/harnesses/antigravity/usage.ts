@@ -24,7 +24,7 @@ import type { Run } from "../process";
 import { describeFileFailure } from "../session-files";
 import { truncateFact } from "../text";
 import { clampPercent } from "../usage-values";
-import { ANTIGRAVITY_NAME, buildAgyEnv } from "./agy";
+import { ANTIGRAVITY_NAME, buildIsolatedHomeEnv } from "./agy";
 import { APP_DATA_DIR, TOKEN_FILE } from "./harness-home";
 
 /** The scope of every reading: Google's quota for its Gemini models. */
@@ -150,21 +150,6 @@ const fillUsageHome = async (ctx: HarnessRunnerContext, folder: string): Promise
 };
 
 /**
- * The environment of `agy usage`: the one of every `agy` process of the
- * account (`buildAgyEnv`), with `HOME` set to the read's own folder and
- * without the `XDG_` variables, which `agy` would follow out of that `HOME`.
- */
-const buildUsageEnv = (
-  ctx: HarnessRunnerContext,
-  home: string,
-): Record<string, string | undefined> => ({
-  ...Object.fromEntries(
-    Object.entries(buildAgyEnv(ctx)).filter(([name]) => !name.startsWith("XDG_")),
-  ),
-  HOME: home,
-});
-
-/**
  * Reads the account's Gemini quota with `agy usage --json` and returns its
  * readings, or `null` when there are none or the read fails, and logs why. It
  * never fails, because a failed usage read never fails the probe. The caller
@@ -188,7 +173,7 @@ export const readAgyUsage = (
           try: () => fillUsageHome(ctx, home),
           catch: describeFileFailure,
         });
-        const ran = yield* run([binary, "usage", "--json"], buildUsageEnv(ctx, home));
+        const ran = yield* run([binary, "usage", "--json"], buildIsolatedHomeEnv(ctx, home));
         if (ran.code !== 0) {
           return yield* Effect.fail(
             `agy usage exited with code ${String(ran.code)}: ${truncateFact(ran.stderr.trim())}`,

@@ -86,6 +86,19 @@ export type LoginSpawn = (
   options?: LoginSpawnOptions,
 ) => LoginChild;
 
+/**
+ * Outcome of `LoginCommand.completeAfterCode`:
+ *
+ * - `ok: true` carries `install`, which writes the already-validated credential
+ *   into the Harness Home. The runner runs `install` only if completion won
+ *   the race, while the Harness Home lease is still held, and before stopping
+ *   the child.
+ * - `ok: false` fails the login with `message`.
+ */
+export type LoginCompletion =
+  | { readonly ok: true; readonly install: () => Effect.Effect<void, string> }
+  | { readonly ok: false; readonly message: string };
+
 export interface LoginCommand {
   readonly command: ReadonlyArray<string>;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -142,6 +155,32 @@ export interface LoginCommand {
    * whitespace, and it should not have the `g` flag.
    */
   readonly tokenPattern?: RegExp;
+  /**
+   * Matches the authorization URL on a line. Defaults to any `https://` URL
+   * (`AUTHORIZE`). Set by a vendor whose earlier screens may print unrelated
+   * links (such as docs or terms) before the real OAuth URL.
+   */
+  readonly urlPattern?: RegExp;
+  /**
+   * For a terminal login whose vendor shows interactive menus before or after
+   * the URL/code step: called on each screen update with the terminal screen
+   * history (`TerminalScreen.readLines`), a writer to send keystrokes, and
+   * `fail` to abort the login immediately with a user-facing message (for
+   * example when multiple plans are listed and cannot be chosen silently).
+   */
+  readonly onScreen?: (context: {
+    readonly lines: ReadonlyArray<string>;
+    readonly write: (text: string) => void;
+    readonly fail: (message: string) => void;
+  }) => void;
+  /**
+   * For a terminal login whose vendor stays running after saving its login
+   * (such as an interactive TUI that moves on to onboarding or a prompt):
+   * raced as an Effect after the user's code is submitted. Interrupting the
+   * Effect stops any polling cleanly. If the child exits before this succeeds,
+   * the login fails rather than treating a clean exit as success.
+   */
+  readonly completeAfterCode?: Effect.Effect<LoginCompletion>;
 }
 
 /** The login frames minus the request id, which belongs to the connection. */
@@ -238,13 +277,14 @@ const MAX_TRANSCRIPT = 4096;
 const readScreen = async (
   stream: AsyncIterable<string>,
   screen: TerminalScreen,
-  onScreen: (lines: ReadonlyArray<string>) => void,
+  onScreen: (lines: ReadonlyArray<string>, allLines: ReadonlyArray<string>) => void,
 ): Promise<void> => {
   for await (const chunk of stream) {
     screen.feed(chunk);
-    onScreen(screen.readFinishedLines());
+    onScreen(screen.readFinishedLines(), screen.readLines());
   }
-  onScreen(screen.readLines());
+  const all = screen.readLines();
+  onScreen(all, all);
 };
 
 /** Returns `text` with every token the command's `tokenPattern` matches replaced by a placeholder. */
@@ -288,6 +328,10 @@ interface Held {
   readonly makesToken: boolean;
   /** Returns the token on the screen, or `undefined` when there is none. */
   readonly readToken: () => string | undefined;
+  /** Optional failure reported by `onScreen` before the URL was printed. */
+  readonly screenFailure: () => string | undefined;
+  /** Optional completion Effect for a terminal login that stays running after saving its login. */
+  readonly completeAfterCode: LoginCommand["completeAfterCode"];
   /** Resolves once the child has exited and its scratch folder is removed. */
   readonly cleanedUp: Promise<void>;
   /**
@@ -319,6 +363,7 @@ export interface Logins {
     adapter: HarnessAdapter,
     ctx: HarnessRunnerContext,
     method: LoginMethod,
+    loginVariant?: string,
   ) => Effect.Effect<LoginAnswer>;
   readonly submit: (providerAccountId: string, code: string) => Effect.Effect<LoginAnswer>;
   /**
@@ -443,6 +488,7 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
       };
       const cleanedUp = child.exited.then(cleanUp, cleanUp);
       const pattern = command.userCode;
+      const urlPattern = command.urlPattern ?? AUTHORIZE;
       const refusal = command.refusal;
       const screen =
         command.terminal === undefined ? undefined : new TerminalScreen(command.terminal.cols);
@@ -451,6 +497,7 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
       // that is not among them, so a warning the vendor drew before it asked
       // for the code cannot refuse the code.
       let linesBeforeCode = new Set<string>();
+      let screenFailure: string | undefined;
       let transcript = "";
       let url: string | undefined;
       let userCode: string | undefined;
@@ -473,7 +520,7 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
           if (code !== null) userCode = code[0];
         }
         if (url === undefined) {
-          const match = AUTHORIZE.exec(line);
+          const match = urlPattern.exec(line);
           if (match !== null) url = match[0];
         }
         const found = buildPrinted();
@@ -487,10 +534,20 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
         }
         return undefined;
       };
+      const reportScreenFailure = (message: string): void => {
+        screenFailure ??= message;
+        settle(undefined);
+        for (const waiting of complaints.splice(0)) waiting(removeToken(command, message));
+      };
       const spent = (
         screen === undefined
           ? readLines(child.stdout, scanLine)
-          : readScreen(child.stdout, screen, (lines) => {
+          : readScreen(child.stdout, screen, (lines, allLines) => {
+              command.onScreen?.({
+                lines: allLines,
+                write: (text) => child.write(text),
+                fail: reportScreenFailure,
+              });
               for (const line of lines) scanLine(line);
               if (refusal === undefined || complaints.length === 0) return;
               const refused = lines.find(
@@ -542,6 +599,8 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
         terminal: screen !== undefined,
         makesToken: command.tokenPattern !== undefined,
         readToken,
+        screenFailure: () => screenFailure,
+        completeAfterCode: command.completeAfterCode,
         cleanedUp,
         expiresAt:
           pattern === undefined
@@ -573,7 +632,7 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
     });
 
   return {
-    start: (requestId, providerAccountId, adapter, ctx, method) =>
+    start: (requestId, providerAccountId, adapter, ctx, method, loginVariant) =>
       Effect.gen(function* () {
         if (adapter.login === undefined) {
           return buildLoginFailed(
@@ -608,7 +667,7 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
             // The hook may make a scratch folder, so nothing that can fail runs
             // between it and `openLogin`, which removes the folder if the spawn fails.
             const command = yield* Effect.try({
-              try: () => buildCommand(ctx, binary, method),
+              try: () => buildCommand(ctx, binary, method, loginVariant),
               catch: (error) => error,
             }).pipe(
               Effect.onError(() => Effect.sync(() => lease?.release())),
@@ -622,6 +681,8 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
         const printed = yield* Effect.promise(() => login.printed);
         if (printed === undefined) {
           yield* stopLogin(providerAccountId, login);
+          const failure = login.screenFailure();
+          if (failure !== undefined) return buildLoginFailed(failure);
           // A device login that printed its URL but no code fails for a
           // different reason than one that printed nothing, so the messages differ.
           return buildLoginFailed(
@@ -693,19 +754,44 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
             ? { _tag: "loginResult", ok: true }
             : buildLoginFailed(EXIT_FAILURE_MESSAGE);
         }
-        const outcome = yield* Effect.promise(() =>
-          Promise.race([
-            login.nextComplaint().then((line) => ({ complaint: line })),
-            login.child.exited.then((exit) => ({ exit })),
-          ]),
+        const awaitInterruptibly = <A>(promise: Promise<A>): Effect.Effect<A> =>
+          Effect.callback<A>((resume) => {
+            void promise.then((value) => resume(Effect.succeed(value)));
+          });
+        const complaintRace = Effect.suspend(() => awaitInterruptibly(login.nextComplaint())).pipe(
+          Effect.map((complaint) => ({ _tag: "complaint" as const, complaint })),
         );
-        if ("complaint" in outcome && login.terminal) {
+        const exitRace = awaitInterruptibly(login.child.exited).pipe(
+          Effect.map((exit) => ({ _tag: "exit" as const, exit })),
+        );
+        const outcome = yield* login.completeAfterCode === undefined
+          ? Effect.raceFirst(complaintRace, exitRace)
+          : Effect.raceFirst(
+              Effect.raceFirst(complaintRace, exitRace),
+              login.completeAfterCode.pipe(
+                Effect.map((completed) => ({ _tag: "completed" as const, completed })),
+              ),
+            );
+        if (outcome._tag === "completed") {
+          if (!outcome.completed.ok) {
+            yield* stopLogin(providerAccountId, login);
+            return buildLoginFailed(outcome.completed.message);
+          }
+          // Install the already-validated credential while the Harness Home
+          // lease is still held, before stopping the child releases it.
+          const installed = yield* Effect.result(outcome.completed.install());
+          yield* stopLogin(providerAccountId, login);
+          return installed._tag === "Success"
+            ? { _tag: "loginResult", ok: true }
+            : buildLoginFailed(installed.failure);
+        }
+        if (outcome._tag === "complaint" && login.terminal) {
           // The vendor's own screen answers a refused code with a new sign-in
           // and a new URL, so the URL the user holds is dead.
           yield* stopLogin(providerAccountId, login);
           return buildLoginFailed(buildRefusalMessage(outcome.complaint));
         }
-        if ("complaint" in outcome) {
+        if (outcome._tag === "complaint") {
           // The vendor also writes to stderr as it exits, so a stderr line only
           // means the code was rejected if the child is still running after the
           // grace period.
@@ -719,6 +805,13 @@ export const makeLogins = (spawn: LoginSpawn): Logins => {
           return yield* finishLogin(login, after.value);
         }
         yield* forgetLogin(providerAccountId, login);
+        if (login.completeAfterCode !== undefined) {
+          return {
+            _tag: "loginResult",
+            ok: false,
+            message: "the login ended before saving credentials",
+          };
+        }
         return yield* finishLogin(login, outcome.exit);
       }),
 
