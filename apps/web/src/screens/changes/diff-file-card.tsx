@@ -26,9 +26,8 @@ import {
 import type { ChangedFile, FileDiff, ReviewComment, ReviewCommentAnchor } from "@hercule/contract";
 import { ChoiceInput, cn } from "@hercule/ui";
 import { CommentBubble } from "../comment-bubble";
-import { useReviewCommentActions } from "../review/use-review-comments";
 import { ChangeCounts, ChangeMark } from "./change-counts";
-import { CommentCard, CommentForm } from "./comment-card";
+import { CommentCard, DraftCommentForm } from "./comment-card";
 import { DiffView, type DiffLines, type DiffLook, type DiffNote } from "./diff-view";
 
 /**
@@ -176,7 +175,6 @@ export function DiffFileCard({
     onFocusTaken();
   }, [takeFocus, onFocusTaken]);
 
-  const actions = useReviewCommentActions(sessionId);
   const patch = diff?.patch ?? null;
   // The section the diff draws: the first, for a file whose type changed.
   const section = patch === null ? null : readFirstSection(patch);
@@ -222,14 +220,13 @@ export function DiffFileCard({
       onFocusTaken={onCommentFocused}
     />
   );
-  /** Saves `saved`'s comment for its own thread, then closes its form, unless a newer one took its place. */
-  const saveDraft = async (saved: Draft, body: string): Promise<void> => {
-    if (saved.excerpt === undefined) throw new Error(LINES_NOT_IN_DIFF);
-    await actions.create(saved.sessionId, {
-      anchor: anchorFor({ path: shown.path, ...saved.lines, excerpt: cutExcerpt(saved.excerpt) }),
+  /** Returns the comment `draft`'s form saves with `body`, or throws when its lines are not all in the diff. */
+  const buildDraftPayload = (draft: Draft, body: string) => {
+    if (draft.excerpt === undefined) throw new Error(LINES_NOT_IN_DIFF);
+    return {
+      anchor: anchorFor({ path: shown.path, ...draft.lines, excerpt: cutExcerpt(draft.excerpt) }),
       body,
-    });
-    setDraft((current) => (current?.id === saved.id ? undefined : current));
+    };
   };
   // The form comes first, so it keeps its slot, and its text, while cards come and go.
   const notes: DiffNote[] = [
@@ -241,12 +238,15 @@ export function DiffFileCard({
             side: draft.lines.side,
             line: draft.lines.endLine,
             content: (
-              <CommentForm
+              // Saved for the form's own thread; it closes unless a newer form took its place.
+              <DraftCommentForm
                 key={`draft-${String(draft.id)}`}
+                owner={draft.sessionId}
                 place={describeCommentPlace({ path: shown.path, ...draft.lines })}
-                saveLabel="Add to message"
-                waiting={actions.pending}
-                onSave={(body) => saveDraft(draft, body)}
+                buildPayload={(body) => buildDraftPayload(draft, body)}
+                onSaved={() => {
+                  setDraft((current) => (current?.id === draft.id ? undefined : current));
+                }}
                 onCancel={() => {
                   setDraft(undefined);
                 }}

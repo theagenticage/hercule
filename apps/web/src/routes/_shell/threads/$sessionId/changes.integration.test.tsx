@@ -672,6 +672,29 @@ describe("Changes: keys", () => {
     ).toBe("na");
     expect(readBodies(api.calls, "PATCH", `/api/v1/review-comments/${FINDING.id}`)).toHaveLength(1);
   });
+
+  it("leaves j and v to the scope menu while it is open", async () => {
+    const user = userEvent.setup();
+    showChangesTab(WORKSPACE_ID, CHECKOUT_ID);
+    await openThread();
+    const surface = await findSurface();
+    const viewed = (): boolean[] =>
+      within(surface)
+        .getAllByRole<HTMLInputElement>("checkbox")
+        .map((box) => box.checked);
+
+    await user.click(within(surface).getByRole("button", { name: "Which changes: Branch" }));
+    await screen.findByRole("menu", { name: "Which changes" });
+    await user.keyboard("v");
+    await user.keyboard("j");
+    expect(viewed()).toEqual([false, false]);
+
+    // Once the menu is closed, v marks the current file Viewed.
+    await user.keyboard("{Escape}");
+    within(surface).getByRole("region", { name: "Changed files' diffs" }).focus();
+    await user.keyboard("v");
+    expect(viewed()).toContain(true);
+  });
 });
 
 describe("Changes: the composer's chips", () => {
@@ -769,6 +792,143 @@ describe("Changes: the composer's chips", () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(within(surface).getByRole("group", { name: "Finding" }));
     });
+  });
+});
+
+describe("Changes: Send and the thread's comments", () => {
+  it("waits to send until the comments are read, so a message never leaves without its chips", async () => {
+    const user = userEvent.setup();
+    const first = holdAnswer();
+    const handlers = buildCommentHandlers([OUTDATED]);
+    const listComments = handlers[`GET ${COMMENTS_PATH}`] as (call: Call) => Answer;
+    let reads = 0;
+    const { api } = await openThread({
+      handlers: {
+        ...handlers,
+        [`GET ${COMMENTS_PATH}`]: (call) => {
+          reads += 1;
+          return reads === 1 ? first.handler() : listComments(call);
+        },
+      },
+    });
+    await user.type(await screen.findByRole("textbox"), "Look again");
+    const send = screen.getByRole("button", { name: /send/i });
+    expect(send).toHaveProperty("disabled", true);
+    await user.click(send);
+    expect(readBodies(api.calls, "POST", INPUT_PATH)).toEqual([]);
+
+    first.answer({ body: { items: [OUTDATED] } });
+    await screen.findByRole("group", { name: "Review comments in the next message" });
+    await user.click(send);
+    await waitFor(() => {
+      expect(readBodies(api.calls, "POST", INPUT_PATH)).toEqual([
+        { text: "Look again", context: [{ kind: "reviewComment", commentId: OUTDATED.id }] },
+      ]);
+    });
+  });
+
+  it("says when the comments could not be read, waits to send, and sends once Retry reads them", async () => {
+    const user = userEvent.setup();
+    const handlers = buildCommentHandlers([]);
+    let fails = true;
+    await openThread({
+      handlers: {
+        ...handlers,
+        [`GET ${COMMENTS_PATH}`]: (call) =>
+          fails
+            ? {
+                status: 503,
+                body: { error: { code: "unavailable", message: "The controller is busy." } },
+              }
+            : (handlers[`GET ${COMMENTS_PATH}`] as (c: Call) => Answer)(call),
+      },
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not read this thread's review comments");
+    await user.type(screen.getByRole("textbox"), "Look again");
+    expect(screen.getByRole("button", { name: /send/i })).toHaveProperty("disabled", true);
+
+    fails = false;
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /send/i })).toHaveProperty("disabled", false);
+    });
+  });
+
+  it("takes the sent chips off at once, and waits to send again until the comments are read", async () => {
+    const user = userEvent.setup();
+    const comments: ReviewComment[] = [OUTDATED];
+    const handlers = buildCommentHandlers(comments);
+    const listComments = handlers[`GET ${COMMENTS_PATH}`] as (call: Call) => Answer;
+    const afterSend = holdAnswer();
+    let sent = false;
+    const { api } = await openThread({
+      handlers: {
+        ...handlers,
+        // The read after the send is held, and would still list the comment as included.
+        [`GET ${COMMENTS_PATH}`]: (call) => (sent ? afterSend.handler() : listComments(call)),
+        [`POST ${INPUT_PATH}`]: () => {
+          sent = true;
+          return { body: { inputId: "01a06d02-5000-7000-8000-000000000001", result: "opened" } };
+        },
+      },
+    });
+    await screen.findByRole("group", { name: "Review comments in the next message" });
+    await user.click(screen.getByRole("button", { name: /send/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("group", { name: "Review comments in the next message" }),
+      ).toBeNull();
+    });
+    await user.type(screen.getByRole("textbox"), "And this");
+    const send = screen.getByRole("button", { name: /send/i });
+    expect(send).toHaveProperty("disabled", true);
+    await user.click(send);
+    expect(readBodies(api.calls, "POST", INPUT_PATH)).toHaveLength(1);
+
+    afterSend.answer({
+      body: {
+        items: [
+          {
+            ...OUTDATED,
+            state: "sent",
+            sentInputId: "01a06d02-5000-7000-8000-000000000001",
+            sentBy: "user",
+          },
+        ],
+      },
+    });
+    await waitFor(() => {
+      expect(send).toHaveProperty("disabled", false);
+    });
+    expect(screen.queryByRole("group", { name: "Review comments in the next message" })).toBeNull();
+  });
+
+  it("finds a send still on its way after the user left the thread and came back, and sends no second", async () => {
+    const user = userEvent.setup();
+    const held = holdAnswer();
+    const { api, router } = await openThread({
+      handlers: {
+        [`POST ${INPUT_PATH}`]: held.handler,
+        "GET /api/v1/tasks": { body: { items: [] } },
+      },
+    });
+    await user.type(await screen.findByRole("textbox"), "Once");
+    await user.click(screen.getByRole("button", { name: /send/i }));
+    await waitFor(() => {
+      expect(readBodies(api.calls, "POST", INPUT_PATH)).toHaveLength(1);
+    });
+
+    await act(() => router.navigate({ to: "/sessions" }));
+    await act(() =>
+      router.navigate({ to: "/threads/$sessionId", params: { sessionId: SESSION_ID } }),
+    );
+    const box = await screen.findByRole("textbox");
+    await user.type(box, " more");
+    await user.click(screen.getByRole("button", { name: /send/i }));
+    expect(readBodies(api.calls, "POST", INPUT_PATH)).toHaveLength(1);
+    held.answer({ body: { inputId: "01a06d02-5000-7000-8000-000000000001", result: "opened" } });
   });
 });
 

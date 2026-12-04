@@ -29,7 +29,7 @@ import { useStableCallback } from "../use-stable-callback";
  * `--diffs-token-*` custom properties, which `DIFF_TOKENS` sets from the
  * app's `--syn-*` tokens, so one theme serves light and dark.
  */
-const DIFF_THEME = "bureau";
+const DIFF_THEME = "hercule";
 
 registerCustomCSSVariableTheme(DIFF_THEME, {});
 

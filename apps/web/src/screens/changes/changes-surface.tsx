@@ -25,7 +25,9 @@ import type { ChangedFile, DiffScope, ReviewComment } from "@hercule/contract";
 import { runnersQuery, sessionQuery, workspacesQuery } from "../../app/screen-queries";
 import { takeReviewCommentReveal, useWantedReviewComment } from "../review/reveal-comment";
 import { useReviewCommentActions, useReviewComments } from "../review/use-review-comments";
+import { hasOpenOverlay } from "../side-pane/has-open-overlay";
 import { useDocumentVisible } from "../use-document-visible";
+import { useStableCallback } from "../use-stable-callback";
 import { ChangesToolbar } from "./changes-toolbar";
 import { workspaceChangesQuery } from "./changes-queries";
 import { CommentCard } from "./comment-card";
@@ -108,7 +110,8 @@ const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement
  * surface to show its comment (`revealReviewComment`): the surface unfolds
  * its file, scrolls to it and focuses its card.
  *
- * While the focus is in the surface, the keys j and k (or ] and [) step to
+ * While the focus is in the surface, and nothing is open over the page
+ * (`hasOpenOverlay`), the keys j and k (or ] and [) step to
  * the next and the previous file, v marks the current file Viewed, n and p
  * step to the next and the previous comment not sent yet and focus its
  * card, and a adds the focused comment to the next message or takes it
@@ -182,12 +185,16 @@ export function ChangesSurface({
    * Marks the file at `path` Viewed at `revision`, the revision of the diff
    * it shows, which folds it, or takes the mark off, which unfolds it.
    */
-  const setViewed = (path: string, revision: ChangedFile["revision"], viewed: boolean): void => {
-    if (scopeKey === undefined) return;
-    viewedMarks.setViewed(path, revision, viewed);
-    // The fold follows the mark again, whatever the user chose before.
-    setFolds((current) => new Map([...current].filter(([each]) => each !== path)));
-  };
+  // Stable, so a list read again, which gives every file a new `listReadAt`, draws no file's
+  // card again whose diff and marks are the same.
+  const setViewed = useStableCallback(
+    (path: string, revision: ChangedFile["revision"], viewed: boolean): void => {
+      if (scopeKey === undefined) return;
+      viewedMarks.setViewed(path, revision, viewed);
+      // The fold follows the mark again, whatever the user chose before.
+      setFolds((current) => new Map([...current].filter(([each]) => each !== path)));
+    },
+  );
 
   const refresh = useChangesRefresh({
     workspaceId,
@@ -385,6 +392,9 @@ export function ChangesSurface({
       style={DIFF_TOKENS}
       className="flex min-h-0 flex-1 flex-col"
       onKeyDown={(event) => {
+        // A key pressed in a menu or a dialog over the page, such as the scope menu, which
+        // React hands to this handler through its portal, is that overlay's.
+        if (hasOpenOverlay()) return;
         const action = readDiffKey(event.nativeEvent);
         if (action === undefined) return;
         event.preventDefault();

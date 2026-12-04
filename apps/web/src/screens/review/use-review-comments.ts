@@ -46,26 +46,48 @@ export function useReviewComments(sessionId: string): readonly ReviewComment[] {
 export const reviewCommentMutationKey = (sessionId: string) =>
   ["review-comment-write", sessionId] as const;
 
+/** What the composer knows of the thread's comments the next message carries. */
+export interface NextMessageComments {
+  /** The comments included in the next message (`listIncludedComments`); none until they are read. */
+  readonly included: readonly ReviewComment[];
+  /** Whether a write to the thread's comments runs, which Send waits for. */
+  readonly writing: boolean;
+  /**
+   * Whether the thread's comments have been read, so `included` is the list
+   * as the controller has it, not an empty list that stands in for one not
+   * read yet. Send waits for it. Always true for a draft.
+   */
+  readonly read: boolean;
+  /** Why the last read of the comments failed, or null. */
+  readonly failure: Error | null;
+  /** Reads the comments again, after a failure. */
+  readonly retry: () => void;
+}
+
 /**
  * Returns what the composer of the thread `sessionId` sends with its next
- * message: the comments included in it (`listIncludedComments`), and
- * whether a write to the thread's comments still runs, which Send waits
- * for. A draft, with no session (`sessionId` null), reads nothing.
+ * message (`NextMessageComments`). A draft, with no session (`sessionId`
+ * null), reads nothing and carries none.
  */
-export function useNextMessageComments(sessionId: string | null): {
-  readonly included: readonly ReviewComment[];
-  readonly writing: boolean;
-} {
+export function useNextMessageComments(sessionId: string | null): NextMessageComments {
   const { client } = useRouteContext({ from: "/_shell" });
   const visible = useDocumentVisible();
-  const included = useQuery({
+  const comments = useQuery({
     ...reviewCommentsQuery(client, sessionId ?? ""),
     select: listIncludedComments,
     enabled: sessionId !== null,
     subscribed: visible,
-  }).data;
+  });
   const writing = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId ?? "") }) > 0;
-  return { included: included ?? NO_COMMENTS, writing: sessionId !== null && writing };
+  return {
+    included: comments.data ?? NO_COMMENTS,
+    writing: sessionId !== null && writing,
+    read: sessionId === null || comments.data !== undefined,
+    failure: sessionId === null ? null : comments.error,
+    retry: () => {
+      void comments.refetch();
+    },
+  };
 }
 
 /**

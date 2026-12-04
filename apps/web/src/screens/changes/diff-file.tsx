@@ -2,14 +2,14 @@
  * One Changed File of the Changes surface: reads its diff from the checkout's
  * runner and draws it with `DiffFileCard`.
  */
-import { useEffect, useRef, type JSX } from "react";
+import { memo, useEffect, useRef, type JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
 import { isFileDiffBehind, startsFolded } from "@hercule/client-core/changes";
 import type { ChangedFile, DiffScope, ReviewComment } from "@hercule/contract";
 import { useDocumentVisible } from "../use-document-visible";
-import { workspaceFileDiffQuery } from "./changes-queries";
+import { keyQueryScope, workspaceFileDiffQuery } from "./changes-queries";
 import { DiffFileCard, type AnchorLines } from "./diff-file-card";
 import type { DiffLook } from "./diff-view";
 import { useNearViewport } from "./use-file-diffs";
@@ -28,12 +28,16 @@ import { useNearViewport } from "./use-file-diffs";
  * Viewed cannot be changed. It is unfolded when `foldOverride` says so, and
  * otherwise unless it is viewed or starts folded (`startsFolded`).
  *
+ * It draws again only when its own props change, so a fold, a mark or a
+ * comment on one file of a long list draws that file alone; its props from
+ * the surface keep their identity otherwise.
+ *
  * A diff read before the list that says the file changed is read again,
  * once per list (`isFileDiffBehind`). A file the list calls binary is never
  * read. A comment written on it points at the checkout's diff
  * (`workspaceDiff`).
  */
-export function DiffFile({
+export const DiffFile = memo(function DiffFile({
   workspaceId,
   checkoutId,
   scope,
@@ -76,7 +80,9 @@ export function DiffFile({
 }): JSX.Element {
   const { client } = useRouteContext({ from: "/_shell" });
   const sectionRef = useRef<HTMLElement>(null);
-  const near = useNearViewport(sectionRef);
+  // Near under the scope shown: a file the user scrolled past under another scope is read
+  // under this one only once it comes near again.
+  const near = useNearViewport(sectionRef, keyQueryScope(scope));
   const visible = useDocumentVisible();
   const query = workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, file.path);
   // The diff held, read without fetching, decides the fold, which decides whether to fetch.
@@ -132,4 +138,4 @@ export function DiffFile({
       onCommentFocused={onCommentFocused}
     />
   );
-}
+});

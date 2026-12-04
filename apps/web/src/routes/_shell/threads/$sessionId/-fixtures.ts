@@ -99,9 +99,10 @@ export interface ControllerState {
 
 /**
  * Builds the stubbed controller routes for the app and for the thread in
- * `state`, with `extra` added over them. The thread's transcript and queued
- * inputs are empty, and the controller has no providers, runners, profiles
- * or assistants; a test that needs any of them passes them in `extra`.
+ * `state`, with `extra` added over them. The thread's transcript, queued
+ * inputs and Review Comments are empty, and the controller has no
+ * providers, runners, profiles or assistants; a test that needs any of them
+ * passes them in `extra`.
  */
 export const buildController = (
   state: ControllerState,
@@ -120,6 +121,8 @@ export const buildController = (
     [`GET /api/v1/sessions/${id}/subagents`]: () => ({ body: { items: state.subagents } }),
     [`GET /api/v1/sessions/${id}/transcript`]: { body: { items: [] } },
     [`GET /api/v1/sessions/${id}/inputs`]: { body: { items: [] } },
+    // The composer's Send waits until the thread's Review Comments are read.
+    [`GET /api/v1/sessions/${id}/review-comments`]: { body: { items: [] } },
     "GET /api/v1/provider-accounts": { body: [] },
     "GET /api/v1/runners": { body: { items: [] } },
     "GET /api/v1/profiles": { body: { items: [] } },

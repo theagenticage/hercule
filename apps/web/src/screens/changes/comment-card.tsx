@@ -7,11 +7,12 @@
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readActorSessionId, readErrorMessage } from "@hercule/client-core";
 import { describeCommentPlace, isOwnComment } from "@hercule/client-core/changes";
-import type { ReviewComment } from "@hercule/contract";
+import type { ReviewComment, ReviewCommentCreateInput } from "@hercule/contract";
 import { Button, cn } from "@hercule/ui";
 import { ActorLink } from "../actor-link";
 import { Excerpt } from "../review/excerpt";
 import { useReviewCommentActions } from "../review/use-review-comments";
+import { describeSaveKey } from "../save-key";
 import { useSenderReading } from "../thread/use-sender-reading";
 import { useStableCallback } from "../use-stable-callback";
 import { holdFormOpen } from "./draft-escape";
@@ -29,7 +30,7 @@ const keepFocus = (event: { preventDefault: () => void }): void => {
   event.preventDefault();
 };
 
-/** Returns whether `event` saves a form: ⌘↵, or ⌃↵ off a Mac, as the composer's send. */
+/** Returns whether `event` saves a form: ⌘↵, or Ctrl↵ off a Mac, as the composer's send. */
 const isSaveKey = (event: KeyboardEvent): boolean =>
   event.key === "Enter" && (event.metaKey || event.ctrlKey);
 
@@ -61,7 +62,8 @@ function FindingAuthor({ sessionId }: { readonly sessionId: string }): JSX.Eleme
 
 /**
  * Renders the form a comment is written in, under the lines `place` names:
- * the field, then Cancel and the save button `saveLabel`. ⌘↵ saves too, and
+ * the field, then Cancel and the save button `saveLabel`. ⌘↵ (Ctrl↵ off a
+ * Mac, as its hint says, `describeSaveKey`) saves too, and
  * Esc cancels, wherever the focus is (`holdFormOpen`). `onSave` is given the
  * text, trimmed; while it runs, the form waits, and when it fails, the form
  * keeps the text and says why. `initial` fills the field, for editing a
@@ -148,7 +150,7 @@ export function CommentForm({
       )}
       <div className="flex items-center gap-1.5">
         <span className="min-w-0 flex-1 truncate text-fine text-faint">
-          ⌘↵ adds it to your next message
+          {describeSaveKey()} adds it to your next message
         </span>
         <Button variant="quiet" onMouseDown={keepFocus} onClick={onCancel} className={CARD_BUTTON}>
           Cancel
@@ -164,6 +166,42 @@ export function CommentForm({
         </Button>
       </div>
     </div>
+  );
+}
+
+/**
+ * Renders the form a new comment of the thread `owner` is written in, under
+ * the lines `place` names. Saving builds the comment from the text with
+ * `buildPayload`, which throws to say why it cannot, creates it for `owner`,
+ * and calls `onSaved`. It is the only place a file's diff holds the actions
+ * on the thread's comments, so a file with no form open subscribes to none
+ * of their writes, and a list of 500 files draws nothing again when one runs.
+ */
+export function DraftCommentForm({
+  owner,
+  place,
+  buildPayload,
+  onSaved,
+  onCancel,
+}: {
+  readonly owner: string;
+  readonly place: string;
+  readonly buildPayload: (body: string) => ReviewCommentCreateInput;
+  readonly onSaved: () => void;
+  readonly onCancel: () => void;
+}): JSX.Element {
+  const actions = useReviewCommentActions(owner);
+  return (
+    <CommentForm
+      place={place}
+      saveLabel="Add to message"
+      waiting={actions.pending}
+      onSave={async (body) => {
+        await actions.create(owner, buildPayload(body));
+        onSaved();
+      }}
+      onCancel={onCancel}
+    />
   );
 }
 

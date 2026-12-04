@@ -19,7 +19,7 @@ import {
 } from "@hercule/client-core";
 import { buildReviewContext, countCommentsOverLimit } from "@hercule/client-core/changes";
 import { resolveDraftMcpServerIds } from "@hercule/client-core/mcp-servers";
-import { cn, ImageLightbox } from "@hercule/ui";
+import { Button, cn, ImageLightbox } from "@hercule/ui";
 import { settingsQuery } from "../../app/queries";
 import {
   harnessesQuery,
@@ -88,8 +88,9 @@ const SERVERS_OFF_WHILE_ANSWERING = "Not while answering a question";
  *
  * An active thread's Review Comments included in the next message show as
  * chips above the field (`ReviewChips`) and go with the message, which may
- * then have no words; Send waits while a write to them runs, and while there
- * are more than one message carries.
+ * then have no words; Send waits until they are read, while a write to them
+ * runs, and while there are more than one message carries. A read that
+ * failed says so, with Retry.
  *
  * The `+` opens a menu: Attach, and the thread's MCP servers (`ThreadPlusMenu`).
  * Answer mode turns Attach off but leaves the MCP servers row working,
@@ -201,14 +202,17 @@ export function Composer({
   const cannotSend = fields.blocked !== null || model.readOnly !== null || model.sending;
   const shelf = model.message.attachments;
   // The comments included in the next message go with it, so a message of comments alone
-  // sends. While a chip's or a card's write is on its way, Send waits, so the message never
-  // carries the comments as they were before it; past the most one message carries, it waits
-  // too, as the chips' row says. A draft has no comments.
+  // sends. Send waits until the thread's comments are read, so a message never leaves without
+  // a chip it should carry; a read that failed says so, with a retry. While a
+  // chip's or a card's write is on its way, Send waits, so the message never carries the
+  // comments as they were before it; past the most one message carries, it waits too, as the
+  // chips' row says. A draft has no comments.
   const session = thread.kind === "active" ? thread.session : null;
   const review = useNextMessageComments(session?.id ?? null);
   const canSend =
     !cannotSend &&
     model.attachmentBlock === null &&
+    review.read &&
     !review.writing &&
     countCommentsOverLimit(review.included) === 0 &&
     (model.message.text.trim() !== "" || shelf.length > 0 || review.included.length > 0);
@@ -460,6 +464,17 @@ export function Composer({
               )}
             </div>
           </div>
+          {answer !== null || review.read || review.failure === null ? null : (
+            <p className="flex items-center gap-2 text-fine text-fail" role="alert">
+              <span className="min-w-0">
+                Could not read this thread's review comments, so the message waits:{" "}
+                {readErrorMessage(review.failure)}
+              </span>
+              <Button variant="quiet" onClick={review.retry} className="shrink-0 text-fine">
+                Retry
+              </Button>
+            </p>
+          )}
           {errorText === null ? null : (
             <p className="text-fine text-fail" role="alert">
               {errorText}

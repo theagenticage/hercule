@@ -320,8 +320,15 @@ export function SidePane({
           {shown.kind === "subagents" ? (
             <SubagentsSurface sessionId={sessionId} openSubagentId={openSubagentId} />
           ) : shown.kind === "changes" ? (
-            // Nothing is drawn while the surface's code loads, which happens once.
-            <Suspense fallback={null}>
+            // While the surface's code loads, which happens once, it says what it will do, where
+            // the surface's own notice then stands: under its 40px toolbar.
+            <Suspense
+              fallback={
+                <p className="mx-auto mt-[calc(18vh+40px)] text-center text-row font-emph text-ink">
+                  Reading the changes…
+                </p>
+              }
+            >
               <ChangesSurface
                 key={keySidePaneTab(shown)}
                 workspaceId={shown.workspaceId}

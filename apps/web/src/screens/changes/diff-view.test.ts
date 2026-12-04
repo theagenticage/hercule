@@ -21,7 +21,7 @@ describe("buildDiffOptions", () => {
     (look) => {
       const options = buildDiffOptions(look);
       expect(options.preferredHighlighter).toBe("highlights");
-      expect(options.theme).toBe("bureau");
+      expect(options.theme).toBe("hercule");
     },
   );
 

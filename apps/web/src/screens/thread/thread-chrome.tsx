@@ -319,6 +319,9 @@ function Tab({ tab }: { readonly tab: ThreadTab }): JSX.Element {
 /** The look of one toggle of the dock pill: a glyph, lit while pressed. */
 const DOCK_TOGGLE = cn(
   "box-content flex h-[1lh] cursor-pointer items-center px-[9px] py-[3px] text-muted hover:bg-line-soft hover:text-ink aria-pressed:text-ink",
+  // The pill clips its toggles to its round ends, so the outer end of each toggle takes the
+  // pill's rounding: the focus ring then follows the end instead of being cut off at it.
+  "first:rounded-l-[inherit] last:rounded-r-[inherit]",
   "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-live",
   "disabled:cursor-not-allowed disabled:bg-transparent disabled:text-faint",
 );
