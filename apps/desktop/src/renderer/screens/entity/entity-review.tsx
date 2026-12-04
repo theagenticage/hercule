@@ -24,11 +24,15 @@ import {
 } from "@hercule/client-core/changes";
 import type { FileDiff, ReviewComment, ReviewThread, TaskLinkedEntity } from "@hercule/contract";
 import { ageClock } from "../../app/age-clock";
-import { entityBlocksQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
 import { WrapIcon } from "../../icons/wrap";
 import { ChangeCounts } from "../changes/change-counts";
-import { entityChangesQuery, entityReviewThreadsQuery } from "../changes/changes-queries";
+import {
+  entityChangesQuery,
+  entityReviewThreadsQuery,
+  entitySurfaceBlocksQuery,
+  readSourceAgain,
+} from "../changes/changes-queries";
 import { CommentCard } from "../changes/comment-card";
 import { DiffFileCard, estimateDiffRows, type FileThread } from "../changes/diff-file-card";
 import { FileRows } from "../changes/file-rows";
@@ -105,13 +109,19 @@ interface CardFocus {
  * - the thread's own comments on the change's diff; the "+" in the gutter
  *   and a drag over line numbers write one.
  *
- * A composer chip of a comment on this change shows its card: in its
+ * A composer chip of a comment on this change shows its card: the card of
+ * the thread it quotes, in the file the thread is on now, or its own, in its
  * file's diff when the list holds the file, else in the strip above.
  *
  * It reads the blocks, the first page of files and the threads when the tab
  * opens, and again on Refresh and when a push names the thing, never on a
- * timer. A thing no Connection can read is not read; a read that fails says
- * why, and how long to wait when the source asked to.
+ * timer; a first read still on its way then is waited for and followed by
+ * another (`readSourceAgain`). A read of the files again and "Show more
+ * files" run one after the other, never cancelling each other, and one whose
+ * turn comes while the window is hidden or after the tab closed reads
+ * nothing. A thing no
+ * Connection can read is not read; a read that fails says why, and how long
+ * to wait when the source asked to.
  */
 export function EntityReview({
   entity,
@@ -128,18 +138,12 @@ export function EntityReview({
   const unreadable = explainUnreadableEntity(entity);
   const readable = unreadable === undefined;
 
-  const blocks = useQuery({
-    ...entityBlocksQuery(client, entity.id),
-    enabled: readable,
-    subscribed: visible,
-  });
+  const blocksQuery = entitySurfaceBlocksQuery(client, entity.id);
+  const blocks = useQuery({ ...blocksQuery, enabled: readable, subscribed: visible });
   const changesQuery = entityChangesQuery(client, entity.id);
   const changes = useInfiniteQuery({ ...changesQuery, enabled: readable, subscribed: visible });
-  const threadRead = useQuery({
-    ...entityReviewThreadsQuery(client, entity.id),
-    enabled: readable,
-    subscribed: visible,
-  });
+  const threadsQuery = entityReviewThreadsQuery(client, entity.id);
+  const threadRead = useQuery({ ...threadsQuery, enabled: readable, subscribed: visible });
 
   // Every page carries the change's base and head: one that moved since the first page was
   // read means the pages are of two versions, so the files are read again from the first.
@@ -161,10 +165,43 @@ export function EntityReview({
     lastPage !== undefined && isRepeatedCursor(lastPage.nextCursor, changes.data?.pageParams ?? []);
   const allRead = lastPage !== undefined && !changes.hasNextPage;
 
+  // A read of the files again and a read of the next page share one query, and either would
+  // cancel the other: they run one after the other, in the order they were asked for. A
+  // read again after "Show more files" reads every page it gave; "Show more files" after a
+  // read again pages on from what that read gave. Work still queued when the tab closes, the
+  // thing can no longer be read, or the window is hidden is dropped when its turn comes: it
+  // reads nothing, and "Show more files" is offered again.
+  const changesWork = useRef<Promise<void>>(Promise.resolve());
+  const workable = useRef(false);
+  useEffect(() => {
+    workable.current = readable && visible;
+    return () => {
+      workable.current = false;
+    };
+  }, [readable, visible]);
+  const queueChangesWork = (work: () => Promise<unknown>): Promise<void> => {
+    const done = changesWork.current
+      .then(() => (workable.current ? work() : undefined))
+      .then(
+        () => undefined,
+        () => undefined,
+      );
+    changesWork.current = done;
+    return done;
+  };
+  const [askingMore, setAskingMore] = useState(false);
+  const { fetchNextPage } = changes;
+  const showMore = (): void => {
+    if (askingMore) return;
+    setAskingMore(true);
+    void queueChangesWork(() => fetchNextPage()).then(() => {
+      setAskingMore(false);
+    });
+  };
   const refresh = (): void => {
-    void blocks.refetch();
-    void threadRead.refetch();
-    void changes.refetch();
+    void readSourceAgain(queryClient, blocksQuery.queryKey);
+    void readSourceAgain(queryClient, threadsQuery.queryKey);
+    void queueChangesWork(() => readSourceAgain(queryClient, changesQuery.queryKey));
   };
   useEntityPush(readable ? [entity.id] : [], refresh);
   const refreshing = blocks.isRefetching || threadRead.isRefetching || changes.isRefetching;
@@ -256,13 +293,12 @@ export function EntityReview({
     revealedPress !== wanted.press
   ) {
     setRevealedPress(wanted.press);
+    // The source may have moved the thread to another file since it was quoted: its card is
+    // where the thread is now.
     const threadId = wantedComment.origin?.externalThreadId;
-    reveal(
-      threadId !== undefined && threads.some((thread) => thread.id === threadId)
-        ? `thread:${threadId}`
-        : `comment:${wantedComment.id}`,
-      wantedComment.anchor.path,
-    );
+    const live = threads.find((thread) => thread.id === threadId);
+    if (live === undefined) reveal(`comment:${wantedComment.id}`, wantedComment.anchor.path);
+    else reveal(`thread:${live.id}`, live.path);
   }
   useEffect(() => {
     if (revealedPress !== undefined) takeReviewCommentReveal(revealedPress);
@@ -346,12 +382,10 @@ export function EntityReview({
             <button
               type="button"
               className="btn btn--sm"
-              aria-disabled={changes.isFetchingNextPage || undefined}
-              onClick={() => {
-                if (!changes.isFetchingNextPage) void changes.fetchNextPage();
-              }}
+              aria-disabled={askingMore || undefined}
+              onClick={showMore}
             >
-              {changes.isFetchingNextPage ? "Reading more files…" : "Show more files"}
+              {askingMore ? "Reading more files…" : "Show more files"}
             </button>
           </div>
         ) : null}

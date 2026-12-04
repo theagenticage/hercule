@@ -73,20 +73,26 @@ export function EntityHead({
   );
 }
 
-/** Renders what stands in for something the surface shows: a title and, below it, why. */
+/**
+ * Renders what stands in for something the surface shows: a title, below it
+ * why, and below that `action`, such as a button that tries again.
+ */
 export function EntityNotice({
   title,
   detail,
   alert,
+  action,
 }: {
   readonly title: string;
   readonly detail?: string;
   readonly alert?: boolean;
+  readonly action?: ReactNode;
 }): JSX.Element {
   return (
     <div className="changes-notice entity-notice" role={alert === true ? "alert" : undefined}>
       <b>{title}</b>
       {detail === undefined ? null : <span>{detail}</span>}
+      {action === undefined ? null : <div className="entity-notice-action">{action}</div>}
     </div>
   );
 }

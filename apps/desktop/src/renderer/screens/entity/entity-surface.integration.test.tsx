@@ -223,7 +223,11 @@ const renderEntity = (
   return renderThreadPart(
     ({ sessionId }) => (
       <Suspense fallback={null}>
-        <EntitySurface entityId={entity.id} entity={entity} sessionId={sessionId} />
+        <EntitySurface
+          entityId={entity.id}
+          linked={{ kind: "linked", entity }}
+          sessionId={sessionId}
+        />
       </Suspense>
     ),
     {
@@ -425,8 +429,15 @@ const buildQuote = (
   updatedAt: "2026-09-10T09:10:00.000Z",
 });
 
-/** Renders the Changes surface of the thread's checkout, whose Task links `linked`. */
-const renderOverlay = (linked: readonly TaskLinkedEntity[], comments: ReviewComment[]) => {
+/**
+ * Renders the Changes surface of the thread's checkout, whose Task links
+ * `linked`; `handlers` add or replace answers.
+ */
+const renderOverlay = (
+  linked: readonly TaskLinkedEntity[],
+  comments: ReviewComment[],
+  handlers: Readonly<Record<string, Handler>> = {},
+) => {
   stubElementSize(800, 2000);
   return renderThreadPart(
     ({ sessionId }) => (
@@ -442,6 +453,7 @@ const renderOverlay = (linked: readonly TaskLinkedEntity[], comments: ReviewComm
         ...buildReviewCommentHandlers(THREAD.session.id, comments),
         [`GET /api/v1/workspaces/${WORKSPACE.id}/changes`]: { body: CHECKOUT_CHANGES },
         [`GET /api/v1/workspaces/${WORKSPACE.id}/file-diff`]: { body: DIFF },
+        ...handlers,
       },
     },
   );
@@ -680,7 +692,11 @@ describe("Review mode's Add all to message", () => {
               Open the sibling
             </button>
             <Suspense fallback={null}>
-              <EntitySurface entityId={PULL_REQUEST.id} entity={PULL_REQUEST} sessionId={shown} />
+              <EntitySurface
+                entityId={PULL_REQUEST.id}
+                linked={{ kind: "linked", entity: PULL_REQUEST }}
+                sessionId={shown}
+              />
             </Suspense>
           </>
         );
@@ -900,5 +916,112 @@ describe("Review mode's files", () => {
     expect(
       document.activeElement?.closest('[aria-label="Comments on files not listed"]')?.textContent,
     ).toContain("on files not read yet");
+  });
+});
+
+describe("a thread's toggle while the thread's comments are not read", () => {
+  it("never adds a thread a message already carried while the comments are still being read", async () => {
+    const user = userEvent.setup();
+    const store = [buildQuote(QUOTE_ID, "tax", "sent")];
+    const handlers = buildReviewCommentHandlers(THREAD.session.id, store);
+    const gate = buildGate();
+    const { calls } = await renderEntity(PULL_REQUEST, [], {
+      ...handlers,
+      [`GET ${COMMENTS_PATH}`]: behind(gate.passed, handlers[`GET ${COMMENTS_PATH}`]!),
+    });
+
+    // The source answered first: the card and the row cannot tell yet that it was sent.
+    const tax = await waitFor(() => {
+      const card = document.querySelector<HTMLElement>('[data-thread-id="tax"]');
+      expect(card).not.toBeNull();
+      return card!;
+    });
+    const add = within(tax).getByRole("button", { name: "Add to message" });
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    await user.click(add);
+    const section = screen.getByRole("region", { name: "Review threads" });
+    const toggle = within(section).getByRole("button", {
+      name: "Add the thread on cart.ts:9 to the next message",
+    });
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+    await user.click(toggle);
+
+    await gate.open();
+    expect(await within(tax).findByText("Sent")).not.toBeNull();
+    expect(readCalls(calls, "POST", COMMENTS_PATH)).toEqual([]);
+  });
+
+  it("adds nothing from the Changes overlay while the comments could not be read", async () => {
+    const user = userEvent.setup();
+    const { calls } = await renderOverlay([PULL_REQUEST], [], {
+      [`GET ${COMMENTS_PATH}`]: {
+        status: 503,
+        body: buildErrorBody("unavailable", "The controller is busy."),
+      },
+    });
+
+    const tax = await waitFor(() => {
+      const card = document.querySelector<HTMLElement>(
+        '[data-note="new:3"] [data-thread-id="tax"]',
+      );
+      expect(card).not.toBeNull();
+      return card!;
+    });
+    const add = within(tax).getByRole("button", { name: "Add to message" });
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    await user.click(add);
+    expect(readCalls(calls, "POST", COMMENTS_PATH)).toEqual([]);
+  });
+});
+
+describe("the Changes overlay's failed read", () => {
+  it("words why the threads could not be read as the entity's own tab does", async () => {
+    await renderOverlay([PULL_REQUEST], [], {
+      [`GET ${SOURCE}/review-threads`]: {
+        status: 409,
+        body: {
+          error: {
+            code: "invalid_state",
+            message: "GitHub asked to wait 40 seconds before it is read again.",
+            details: { reason: "rate-limited" },
+          },
+        },
+      },
+    });
+
+    const alert = await screen.findByText(/^The review threads of #87/);
+    expect(alert.textContent).toBe(
+      "The review threads of #87: The source asked Hercule to wait. GitHub asked to wait 40 seconds before it is read again.",
+    );
+  });
+});
+
+describe("a chip of a thread the source moved", () => {
+  it("shows the thread's card in the file it is on now, unfolding it", async () => {
+    const user = userEvent.setup();
+    // Quoted while the thread was on `src/old.ts`; the source now has it on `src/cart.ts`.
+    const quote = buildQuote(QUOTE_ID, "tax", "included", "src/old.ts");
+    await renderEntity(PULL_REQUEST, [quote]);
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-thread-id="tax"]')).not.toBeNull();
+    });
+    const fold = document.querySelector<HTMLButtonElement>(
+      `[data-file-path="${PATH}"] button[aria-expanded]`,
+    )!;
+    await user.click(fold);
+    await waitFor(() => {
+      expect(document.querySelector('[data-thread-id="tax"]')).toBeNull();
+    });
+
+    act(() => {
+      revealReviewComment(quote.id);
+    });
+    await waitFor(() => {
+      expect((document.activeElement as HTMLElement | null)?.getAttribute("data-thread-id")).toBe(
+        "tax",
+      );
+    });
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
   });
 });

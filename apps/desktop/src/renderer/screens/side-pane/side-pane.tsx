@@ -40,6 +40,7 @@ import { useWindowVisible } from "../../app/window-visibility";
 import { CloseIcon } from "../../icons/close";
 import { MaximizeIcon } from "../../icons/maximize";
 import { CommentBubble } from "../changes/comment-bubble";
+import type { LinkedEntityRead } from "../entity/entity-surface";
 import { PlusIcon } from "../../icons/plus";
 import { useResizablePane } from "../desk/use-resizable-pane";
 import { SubagentsSurface } from "../subagents/subagents-surface";
@@ -137,12 +138,29 @@ export function SidePane({
   const workspace =
     workspaceId === null ? undefined : workspaces.find((each) => each.id === workspaceId);
   // Every entity the Task links can show in a tab; the promoted ones are offered as surfaces.
-  const linked =
-    useQuery({
-      ...taskLinkedEntitiesQuery(controller.client, taskId ?? ""),
-      enabled: taskId !== undefined,
-      subscribed: visible,
-    }).data ?? NO_ENTITIES;
+  const links = useQuery({
+    ...taskLinkedEntitiesQuery(controller.client, taskId ?? ""),
+    enabled: taskId !== undefined,
+    subscribed: visible,
+  });
+  const linked = links.data ?? NO_ENTITIES;
+  /** Returns what the pane knows of the entity `entityId`, for its tab. */
+  const readLinkedEntity = (entityId: string): LinkedEntityRead => {
+    const entity = linked.find((each) => each.id === entityId);
+    if (entity !== undefined) return { kind: "linked", entity };
+    // A thread with no Task links nothing, so there is nothing to wait for.
+    if (taskId === undefined || links.data !== undefined) return { kind: "unlinked" };
+    if (links.isError) {
+      return {
+        kind: "failed",
+        error: links.error,
+        retry: () => {
+          void links.refetch();
+        },
+      };
+    }
+    return { kind: "reading" };
+  };
   const surfaces = listSidePaneSurfaces(workspace, promoted);
   // Only the comments that wait on the user, by checkout, so writing or sending one draws nothing.
   const waitingComments = useQuery({
@@ -321,7 +339,7 @@ export function SidePane({
               <EntitySurface
                 key={keySidePaneTab(shown)}
                 entityId={shown.entityId}
-                entity={linked.find((entity) => entity.id === shown.entityId)}
+                linked={readLinkedEntity(shown.entityId)}
                 sessionId={sessionId}
               />
             </Suspense>

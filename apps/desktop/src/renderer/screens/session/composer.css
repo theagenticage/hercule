@@ -359,3 +359,16 @@ button.pick:not([aria-disabled="true"]):hover,
 .composer-above-field {
   padding: 12px 16px 0;
 }
+/* Why the chips cannot show: the thread's review comments could not be read,
+   so Send waits; Retry reads them again. */
+.composer-review-failure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--fail-ink);
+  font-size: var(--t-12);
+}
+.composer-review-failure:not(:last-child) {
+  margin-bottom: 8px;
+}

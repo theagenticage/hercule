@@ -12,10 +12,12 @@ import { buildFakeInboxDetail } from "@hercule/client-core/inbox/testing";
 import type { EntitySignalLine, InboxThing, Signal } from "@hercule/contract";
 import {
   buildErrorBody,
+  buildThreadHandlers,
   holdAnswer,
   setVisibility,
   stubElementSize,
   stubIntersectionObserver,
+  THREAD_FIXTURES,
   type Call,
 } from "../../../app/testing";
 import {
@@ -382,6 +384,26 @@ describe("the blocks of the source", () => {
 
     expect(await screen.findByText(/couldn't be read just now\./)).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Approve/ })).toBeTruthy();
+  });
+
+  it("reads them once on the way back from a thread within the minute, whatever the thread's tabs did", async () => {
+    const thread = THREAD_FIXTURES.finished;
+    const { calls, router } = await open(undefined, buildThreadHandlers(thread));
+    const blocks = `GET /api/v1/external-entities/${SLOTS.id}/blocks`;
+    await waitFor(() => {
+      expect(callsTo(calls, blocks)).toHaveLength(1);
+    });
+    const inbox = router.state.location.href;
+
+    await act(() =>
+      router.navigate({ to: "/threads/$sessionId", params: { sessionId: thread.session.id } }),
+    );
+    await screen.findByRole("textbox", { name: "Message" });
+    await act(() => router.navigate({ href: inbox }));
+    await screen.findByRole("button", { name: /^Approve/ });
+    // Past the 250 ms the pane rests on a thing before it reads its blocks (`useReadGate`).
+    await act(() => new Promise((resolve) => setTimeout(resolve, 500)));
+    expect(callsTo(calls, blocks)).toHaveLength(1);
   });
 });
 
