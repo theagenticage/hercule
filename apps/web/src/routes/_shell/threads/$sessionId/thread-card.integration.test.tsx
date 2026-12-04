@@ -325,6 +325,27 @@ describe("the Thread Card", () => {
     });
   });
 
+  it("reads nothing for the card when the thread opens in a tab no one sees, and draws it once the tab shows", async () => {
+    const visibility = vi
+      .spyOn(Document.prototype, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    const { api } = await openApp(`/threads/${SESSION_ID}`, 1400);
+    await screen.findByRole("textbox");
+    const countCardReads = (): number =>
+      api.calls.filter((call) => call.path.startsWith(`/api/v1/tasks/${TASK.id}`)).length;
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(countCardReads()).toBe(0);
+
+    visibility.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    const card = await screen.findByRole("complementary", { name: "Thread card" });
+    expect(await within(card).findByText("Linked")).toBeDefined();
+    expect(countCardReads()).toBeGreaterThan(0);
+  });
+
   it("hides with its toggle, and stays hidden in this browser", async () => {
     await openApp(`/threads/${SESSION_ID}`, 1400);
     await screen.findByRole("complementary", { name: "Thread card" });

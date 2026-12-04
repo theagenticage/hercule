@@ -7,7 +7,12 @@ const subscribe = (listener: () => void): (() => void) => {
   };
 };
 
-const readVisible = (): boolean => document.visibilityState !== "hidden";
+/**
+ * Checks whether the page can be seen now: false while its browser tab is in
+ * the background or its window is minimized. For code outside React, such as
+ * a route's loader.
+ */
+export const isDocumentVisible = (): boolean => document.visibilityState !== "hidden";
 
 /**
  * Returns whether the page can be seen: false while its browser tab is in
@@ -16,5 +21,5 @@ const readVisible = (): boolean => document.visibilityState !== "hidden";
  * sees it and resume when the page shows again.
  */
 export function useDocumentVisible(): boolean {
-  return useSyncExternalStore(subscribe, readVisible);
+  return useSyncExternalStore(subscribe, isDocumentVisible);
 }

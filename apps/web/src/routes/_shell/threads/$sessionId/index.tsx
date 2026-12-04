@@ -17,6 +17,7 @@ import {
   transcriptQuery,
 } from "../../../../app/screen-queries";
 import { AgentPage } from "../../../../screens/thread/agent-page";
+import { isDocumentVisible } from "../../../../screens/use-document-visible";
 
 /**
  * The thread's own page: the transcript of the session's own agent, with the
@@ -47,7 +48,9 @@ import { AgentPage } from "../../../../screens/thread/agent-page";
  *   links, which the Thread Card draws. A card that held only the Task until
  *   its read answered would move the column and the composer aside under the
  *   reader's eyes when it then sat inline. Those reads are prefetched too, so
- *   one that fails leaves them out of the card and never fails the load.
+ *   one that fails leaves them out of the card and never fails the load. A
+ *   page that cannot be seen, such as one opened in a background tab, does
+ *   not make them: the card reads them when the page shows.
  */
 export const Route = createFileRoute("/_shell/threads/$sessionId/")({
   staticData: { title: "Thread", ownsTopBar: true },
@@ -64,7 +67,8 @@ export const Route = createFileRoute("/_shell/threads/$sessionId/")({
     // card's Task, so a controller that never answers one of them does not
     // hold the thread either.
     await waitForOptionalReads([
-      ...(session.taskId === undefined
+      // A page opened in a background tab reads them once it shows (`useThreadCard`).
+      ...(session.taskId === undefined || !isDocumentVisible()
         ? []
         : [
             queryClient.prefetchQuery(taskQuery(client, session.taskId)),
