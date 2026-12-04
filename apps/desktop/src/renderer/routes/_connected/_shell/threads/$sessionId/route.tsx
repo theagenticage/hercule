@@ -31,7 +31,9 @@ import { ThreadOpening } from "../../../../../screens/thread/opening";
  * instead and waits for no read from the controller (`showThreadCopy`). The
  * reads that bring it up to date run in the background while the page
  * shows "Syncing…". A thread with no copy, or one whose transcript is
- * cached, loads as described above.
+ * cached, loads as described above. Its loader data says which it was
+ * (`openedFromCopy`), so a page's own loader waits for no read either when
+ * the thread opened from its copy.
  *
  * While the loader runs, the sidebar already marks the thread. Past 150 ms,
  * the route shows `ThreadOpening` in place of the previous screen, so the
@@ -54,9 +56,10 @@ export const Route = createFileRoute("/_connected/_shell/threads/$sessionId")({
       const copy = isCached ? undefined : await threadCopies.read(sessionId);
       if (copy !== undefined) {
         showThreadCopy(queryClient, client, threadCopies, copy);
-        return;
+        return { openedFromCopy: true };
       }
       await ensureThreadData(queryClient, client, sessionId);
+      return { openedFromCopy: false };
     } catch (error) {
       if (!isNotFound(error)) throw error;
       throwScreenNotFound(location);
