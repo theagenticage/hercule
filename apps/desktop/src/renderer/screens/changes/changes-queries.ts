@@ -28,8 +28,7 @@ import {
   type ReadFileDiff,
 } from "@hercule/client-core/changes";
 import type { DiffScope } from "@hercule/contract";
-import { entityBlocksQuery } from "../../app/queries";
-import { entityReviewKey } from "../../app/source-staleness";
+import { entitySourceKey } from "../../app/source-staleness";
 
 /** The options both reads share: kept until the surface reads them again. */
 const CHANGES_READ_OPTIONS = {
@@ -146,12 +145,17 @@ export const readSourceAgain = async (
 
 /**
  * Returns the query of the blocks the source of the entity `entityId` shows
- * of it, as an Entity tab reads them: the Inbox pane's read
- * (`entityBlocksQuery`), shared with it, with the options of every read from
- * a source.
+ * of it (`externalEntity.readBlocks`), as an Entity tab reads them. It is not
+ * the Inbox pane's read of the same blocks (`entityBlocksQuery`), whose key
+ * and cache rules are its own.
  */
 export const entitySurfaceBlocksQuery = (client: HerculeClient, entityId: string) =>
-  queryOptions({ ...entityBlocksQuery(client, entityId), ...ENTITY_SOURCE_READ_OPTIONS });
+  queryOptions({
+    queryKey: [...entitySourceKey(entityId), "blocks"],
+    queryFn: ({ signal }) =>
+      client.externalEntity.readBlocks({ params: { id: entityId } }, { signal }),
+    ...ENTITY_SOURCE_READ_OPTIONS,
+  });
 
 /**
  * Returns the query that reads the review threads of the entity `entityId`
@@ -160,7 +164,7 @@ export const entitySurfaceBlocksQuery = (client: HerculeClient, entityId: string
  */
 export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string) =>
   queryOptions({
-    queryKey: [...entityReviewKey(entityId), "threads"],
+    queryKey: [...entitySourceKey(entityId), "threads"],
     queryFn: ({ signal }) =>
       client.externalEntity.readReviewThreads({ params: { id: entityId } }, { signal }),
     ...ENTITY_SOURCE_READ_OPTIONS,
@@ -175,7 +179,7 @@ export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string
  */
 export const entityChangesQuery = (client: HerculeClient, entityId: string) =>
   infiniteQueryOptions({
-    queryKey: [...entityReviewKey(entityId), "changes"],
+    queryKey: [...entitySourceKey(entityId), "changes"],
     queryFn: ({ signal, pageParam }) =>
       client.externalEntity.readChanges(
         { params: { id: entityId }, query: pageParam === undefined ? {} : { cursor: pageParam } },

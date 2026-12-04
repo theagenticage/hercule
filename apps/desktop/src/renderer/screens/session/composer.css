@@ -369,3 +369,6 @@ button.pick:not([aria-disabled="true"]):hover,
   color: var(--fail-ink);
   font-size: var(--t-12);
 }
+.composer-review-failure:not(:last-child) {
+  margin-bottom: 8px;
+}

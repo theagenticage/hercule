@@ -321,15 +321,20 @@ export function ThreadComposer({
     enabled: readOnly === null,
   });
   // The comments included in the next message go with it, so a message of comments alone sends.
-  // Send waits until the thread's comments are read, so a message never leaves without a chip
-  // it should carry; a read that failed says so, with Retry. While a chip's or a card's write
-  // is on its way, Send waits, so the message never carries the comments as they were before
-  // it; and past the most one message carries, it waits too, as the chips' row says.
+  // Send waits until the thread's comments are read as the controller has them now: not only
+  // read once, but read again after anything marked them stale, such as the read a send makes
+  // of the comments it carried, here or in a composer since closed. What the list held before,
+  // or what a send marked sent ahead of that read, never opens Send, so a message never leaves
+  // without a chip it should carry. A read that failed says so, with Retry, even over the chips
+  // it held. While a chip's or a card's write is on its way, Send waits, so the message never
+  // carries the comments as they were before it; and past the most one message carries, it
+  // waits too, as the chips' row says.
   const comments = useQuery({
     ...reviewCommentsQuery(client, sessionId),
     subscribed: useWindowVisible(),
   });
-  const commentsRead = comments.data !== undefined;
+  const commentsRead = comments.isSuccess && !comments.isStale;
+  const commentsFailure = commentsRead ? null : comments.error;
   const included = listIncludedComments(comments.data ?? NO_COMMENTS);
   const writingComments = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId) }) > 0;
   const hasSidePane = useHasSidePane();
@@ -415,30 +420,35 @@ export function ThreadComposer({
       )}
       historyKey={answer?.historyKey ?? MESSAGE_HISTORY_KEY}
       aboveField={
-        // While the composer answers a question, the answer carries no comments. With no chip,
-        // nothing is passed, so the card keeps no room for a row it does not draw.
-        answer === null && !commentsRead && comments.error !== null ? (
-          <p className="composer-review-failure" role="alert">
-            <span>
-              Could not read this thread's review comments, so the message waits:{" "}
-              {readErrorMessage(comments.error)}
-            </span>
-            <button
-              type="button"
-              className="btn btn--sm btn--quiet"
-              onClick={() => {
-                void comments.refetch();
-              }}
-            >
-              Retry
-            </button>
-          </p>
-        ) : answer === null && included.length > 0 ? (
-          <ReviewChips
-            sessionId={sessionId}
-            workKey={hasSidePane ? resolveWorkKey(session) : undefined}
-            workspaceId={session.workspaceId ?? undefined}
-          />
+        // While the composer answers a question, the answer carries no comments. With no chip
+        // and no failure, nothing is passed, so the card keeps no room for a row it does not draw.
+        answer === null && (commentsFailure !== null || included.length > 0) ? (
+          <>
+            {commentsFailure === null ? null : (
+              <p className="composer-review-failure" role="alert">
+                <span>
+                  Could not read this thread's review comments, so the message waits:{" "}
+                  {readErrorMessage(commentsFailure)}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--sm btn--quiet"
+                  onClick={() => {
+                    void comments.refetch();
+                  }}
+                >
+                  Retry
+                </button>
+              </p>
+            )}
+            {included.length > 0 ? (
+              <ReviewChips
+                sessionId={sessionId}
+                workKey={hasSidePane ? resolveWorkKey(session) : undefined}
+                workspaceId={session.workspaceId ?? undefined}
+              />
+            ) : null}
+          </>
         ) : null
       }
       onFieldBlur={guard.release}

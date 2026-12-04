@@ -117,7 +117,9 @@ interface CardFocus {
  * opens, and again on Refresh and when a push names the thing, never on a
  * timer; a first read still on its way then is waited for and followed by
  * another (`readSourceAgain`). A read of the files again and "Show more
- * files" run one after the other, never cancelling each other. A thing no
+ * files" run one after the other, never cancelling each other, and one whose
+ * turn comes while the window is hidden or after the tab closed reads
+ * nothing. A thing no
  * Connection can read is not read; a read that fails says why, and how long
  * to wait when the source asked to.
  */
@@ -166,16 +168,17 @@ export function EntityReview({
   // A read of the files again and a read of the next page share one query, and either would
   // cancel the other: they run one after the other, in the order they were asked for. A
   // read again after "Show more files" reads every page it gave; "Show more files" after a
-  // read again pages on from what that read gave. Work still queued when the tab closes, or
-  // the thing can no longer be read, is dropped when its turn comes: it reads nothing.
+  // read again pages on from what that read gave. Work still queued when the tab closes, the
+  // thing can no longer be read, or the window is hidden is dropped when its turn comes: it
+  // reads nothing, and "Show more files" is offered again.
   const changesWork = useRef<Promise<void>>(Promise.resolve());
   const workable = useRef(false);
   useEffect(() => {
-    workable.current = readable;
+    workable.current = readable && visible;
     return () => {
       workable.current = false;
     };
-  }, [readable]);
+  }, [readable, visible]);
   const queueChangesWork = (work: () => Promise<unknown>): Promise<void> => {
     const done = changesWork.current
       .then(() => (workable.current ? work() : undefined))

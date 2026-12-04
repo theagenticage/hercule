@@ -1,5 +1,5 @@
 /**
- * The cache keys of every read from a linked thing's source, and what keeps
+ * The key prefix of every read from a linked thing's source, and what keeps
  * those reads from being shown stale after their Entity tab was closed
  * (spec 17 §Change views). An open Entity tab, and the Changes overlay, read
  * their source again on a push that names the thing (`useEntityPush`); a tab
@@ -13,15 +13,15 @@ import { useEffect } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { Live } from "@hercule/client-core";
 
-/** The key of the blocks the source of the entity `entityId` shows of it. */
-export const entityBlocksKey = (entityId: string) => ["external-entity-blocks", entityId] as const;
-
 /**
- * The prefix of every read of the change review of the entity `entityId`.
- * Not under `queryKeys.externalEntity()`, so a push about any other entity
- * never reads the source of this one again.
+ * The prefix of every read an Entity tab or the Changes overlay makes from
+ * the source of the entity `entityId`: its blocks, and its change review's
+ * files and threads. Not under `queryKeys.externalEntity()`, so a push about
+ * any other entity never reads the source of this one again, and not the
+ * Inbox pane's key of the same blocks, so what the Entity tab marks stale
+ * never reaches the Inbox.
  */
-export const entityReviewKey = (entityId: string) => ["entity-review", entityId] as const;
+export const entitySourceKey = (entityId: string) => ["entity-source", entityId] as const;
 
 /**
  * Marks the source reads of each entity of `entityIds` stale, or of every
@@ -35,10 +35,7 @@ const markSourcesStale = (
   entityIds: readonly string[] | undefined,
   closedOnly: boolean,
 ): void => {
-  const prefixes =
-    entityIds === undefined
-      ? [["external-entity-blocks"], ["entity-review"]]
-      : entityIds.flatMap((id) => [entityBlocksKey(id), entityReviewKey(id)]);
+  const prefixes = entityIds === undefined ? [["entity-source"]] : entityIds.map(entitySourceKey);
   for (const queryKey of prefixes) {
     void queryClient.invalidateQueries({
       queryKey,

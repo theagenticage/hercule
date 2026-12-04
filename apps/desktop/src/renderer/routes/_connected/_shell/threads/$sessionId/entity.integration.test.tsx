@@ -23,6 +23,7 @@ import {
   createFakeBridge,
   FIXTURE_ACCOUNT,
   renderApp,
+  setVisibility,
   SIDEBAR_FIXTURE,
   stubApi,
   stubElementSize,
@@ -172,6 +173,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setVisibility("visible");
   forgetSidePaneLayouts();
   localStorage.clear();
   vi.restoreAllMocks();
@@ -356,6 +358,40 @@ describe("an Entity tab reading its source again", () => {
     await gate.open();
     await settle();
     expect(readPageCursors(calls)).toEqual(["first", "first"]);
+  });
+
+  it("drops a Show more files whose turn comes while the window is hidden, and offers it again", async () => {
+    const user = userEvent.setup();
+    showTab(PR_TAB);
+    const gate = buildGate();
+    let firstPageReads = 0;
+    const { calls } = await openThread({
+      [`GET ${SOURCE}/changes`]: async (call) => {
+        if (new URLSearchParams(call.search).get("cursor") === "2") {
+          return { body: { ...ENTITY_CHANGES, files: [{ ...DIFF, path: "src/tax.ts" }] } };
+        }
+        firstPageReads += 1;
+        if (firstPageReads > 1) await gate.passed;
+        return { body: { ...ENTITY_CHANGES, nextCursor: "2" } };
+      },
+    });
+
+    await screen.findByRole("button", { name: "Show more files" });
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(readPageCursors(calls)).toEqual(["first", "first"]);
+    });
+    await user.click(screen.getByRole("button", { name: "Show more files" }));
+    setVisibility("hidden");
+    await gate.open();
+    await settle();
+    expect(readPageCursors(calls)).toEqual(["first", "first"]);
+
+    setVisibility("visible");
+    await settle();
+    expect(readPageCursors(calls)).toEqual(["first", "first"]);
+    const more = await screen.findByRole("button", { name: "Show more files" });
+    expect(more.getAttribute("aria-disabled")).toBeNull();
   });
 
   it("shows a reopened thread's comments, though its card was folded while resolved", async () => {
