@@ -58,19 +58,21 @@ const watchNear = (element: HTMLElement, onNear: () => void): (() => void) => {
 
 /**
  * Returns whether the element `ref` holds has come near the visible part of
- * its Changes list while the list shows the read keyed `readKey`, such as
- * the Diff Scope's key. Once it has, it stays near for that key, so a diff
- * that was read is never dropped while the user scrolls. Under another key it
- * must come near again: a file the user scrolled past under one scope is not
- * read under the next until it is near the screen there too.
+ * its Changes list since the list began to show the read keyed `readKey`,
+ * such as the Diff Scope's key. Once it has, it stays near while that read
+ * shows, so a diff that was read is never dropped while the user scrolls.
+ * Every change of `readKey` starts it over, a return to an earlier key too:
+ * a file is read under a scope only once it is near the screen there, never
+ * because it once was.
  */
 export function useNearViewport(ref: RefObject<HTMLElement | null>, readKey: string): boolean {
-  const [nearKey, setNearKey] = useState<string | undefined>(undefined);
-  const near = nearKey === readKey;
+  const [latch, setLatch] = useState({ readKey, near: false });
+  if (latch.readKey !== readKey) setLatch({ readKey, near: false });
+  const near = latch.readKey === readKey && latch.near;
   useEffect(() => {
     if (near) return;
     return watchNear(ref.current!, () => {
-      setNearKey(readKey);
+      setLatch((current) => (current.readKey === readKey ? { readKey, near: true } : current));
     });
   }, [near, ref, readKey]);
   return near;

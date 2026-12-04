@@ -90,4 +90,18 @@ describe("useNearViewport", () => {
     rerender("branch");
     expect(file.textContent).toBe("far");
   });
+
+  it("starts over on a return to a read it was near under, until the file comes near again", () => {
+    const { rerender } = renderFile("branch");
+    const file = screen.getByText("far");
+    bringNear(file);
+
+    // Never near under the second read, then back to the first while still far.
+    rerender("uncommitted");
+    rerender("branch");
+    expect(file.textContent).toBe("far");
+    expect(watched.has(file)).toBe(true);
+    bringNear(file);
+    expect(file.textContent).toBe("near");
+  });
 });
