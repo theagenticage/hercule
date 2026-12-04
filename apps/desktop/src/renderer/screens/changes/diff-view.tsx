@@ -52,10 +52,14 @@ const TAB_COLUMNS = 2;
  *   library mixes `--diffs-bg-addition-override`, `--diffs-bg-deletion-override`,
  *   their `-number-` twins and both selection overrides into `--diffs-bg`
  *   on its own (12% on a light theme and 20% on a dark one for a line, 9%
- *   and 15% for its number), so a colour mixed here would be mixed twice
- *   and all but vanish. A changed word keeps the library's own fill, its
- *   hue at 15% or 20% over the line's band. A selected line takes the ink,
- *   not the accent, which is green in most themes and would read as added.
+ *   and 15% for its number; a selection 18% and 25% for a line, 25% and
+ *   40% for its number), so a colour mixed here would be mixed twice and
+ *   all but vanish. A changed word keeps the library's own fill, its hue
+ *   at 15% or 20% over the line's band.
+ * - A selected line takes the ink, not the accent, which is green in most
+ *   themes and would read as added. Its target is the ink at half
+ *   strength, on purpose: the full ink, at the library's selection mix,
+ *   draws a grey heavier than an added line's band.
  * - `--diffs-bg-deletion` is the gaps in a deleted line's dashed bar, which
  *   would otherwise be the deletion hue, full, and draw a solid bar like an
  *   added line's: transparent, they show the number's band.
@@ -98,8 +102,8 @@ const DIFF_CSS = `
   --diffs-bg-deletion: transparent;
   --diffs-fg-number-addition-override: var(--ok);
   --diffs-fg-number-deletion-override: var(--fail-ink);
-  --diffs-bg-selection-override: var(--ink);
-  --diffs-bg-selection-number-override: var(--ink);
+  --diffs-bg-selection-override: color-mix(in oklab, var(--ink) 50%, var(--diff-code-bg));
+  --diffs-bg-selection-number-override: color-mix(in oklab, var(--ink) 50%, var(--diff-code-bg));
   --diffs-selection-number-fg: var(--ink);
   background-color: var(--diff-code-bg) !important;
   color: var(--ink) !important;
