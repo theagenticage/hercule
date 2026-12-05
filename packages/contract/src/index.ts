@@ -431,11 +431,14 @@ export {
 } from "./groups/session";
 export {
   EntityDiffAnchor,
+  type PostableAnchor,
   MAX_EXTERNAL_THREAD_ID_LENGTH,
   MAX_REVIEW_COMMENT_BODY_LENGTH,
   MAX_REVIEW_COMMENT_EXCERPT_LENGTH,
   MAX_REVIEW_THREAD_URL_LENGTH,
   ONLY_AN_INPUT_SENDS_A_COMMENT,
+  CHOOSE_A_POSTING_ACCOUNT,
+  DEFAULT_POSTING_ACCOUNT_UNUSABLE,
   REVIEW_COMMENT_CREATE_FIELDS,
   REVIEW_COMMENT_STATES,
   REVIEW_COMMENT_UPDATE_FIELDS,
@@ -443,12 +446,15 @@ export {
   ReviewCommentAnchor,
   ReviewCommentCreateInput,
   ReviewCommentOrigin,
+  ReviewCommentPublication,
   ReviewCommentQuery,
   ReviewCommentSide,
   ReviewCommentState,
   ReviewCommentStateFilter,
   ReviewCommentUpdateInput,
   WorkspaceDiffAnchor,
+  checkPublishable,
+  choosePostingConnection,
   isReviewThreadUrl,
 } from "./groups/review-comment";
 export {

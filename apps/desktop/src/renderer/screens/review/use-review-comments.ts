@@ -13,18 +13,22 @@ import {
 import { useRouteContext } from "@tanstack/react-router";
 import type { HerculeClient } from "@hercule/client-core";
 import {
+  choosePostingAccount,
   createQuoteComment,
   includeKeptComments,
   planIncludeKept,
   putReviewComment,
+  type PostingAccount,
 } from "@hercule/client-core/changes";
 import type {
   ReviewComment,
   ReviewCommentCreateInput,
   ReviewCommentUpdateInput,
+  SettingsState,
 } from "@hercule/contract";
-import { reviewCommentsQuery } from "../../app/queries";
+import { connectionsQuery, reviewCommentsQuery, settingsQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
+import { entityReviewThreadsQuery, readSourceAgain } from "../changes/changes-queries";
 
 /** What a thread holds before its comments are read. */
 const NO_COMMENTS: readonly ReviewComment[] = [];
@@ -88,6 +92,10 @@ export const settleComments = async (
   await queryClient.invalidateQueries({ queryKey });
 };
 
+/** Picks the user's default GitHub account from the settings, null when none is set. */
+const pickDefaultConnectionId = (settings: SettingsState): string | null =>
+  settings.user["github.defaultConnectionId"] ?? null;
+
 /** One change to a comment: its new fields, or its deletion. */
 type CommentChange =
   | { readonly comment: ReviewComment; readonly update: ReviewCommentUpdateInput }
@@ -124,6 +132,22 @@ export interface ReviewCommentActions {
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
   readonly edit: (comment: ReviewComment, body: string) => Promise<void>;
   /**
+   * Posts the user's `comment` to its pull request on GitHub. Once it is
+   * posted, the pull request's review threads are read again, without the
+   * post waiting for it, so the GitHub thread replaces the card.
+   */
+  readonly publish: (comment: ReviewComment) => void;
+  /** Whether this caller's post runs. */
+  readonly publishing: boolean;
+  /** Why this caller's last post failed, or null. Posting again is safe. */
+  readonly publishError: Error | null;
+  /**
+   * The GitHub account `publish` posts as, or why no account can be chosen
+   * (`choosePostingAccount`). Undefined until the Connections and the
+   * settings are read.
+   */
+  readonly postingAccount: PostingAccount | undefined;
+  /**
    * Whether any write to the thread's comments runs, this caller's or
    * another's, such as "Add all to message", or the thread's send does: the
    * caller's buttons wait, so no two writes can include more than one
@@ -159,6 +183,11 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     putIntoComments(queryClient, client, comment);
   };
   const settle = (owner: string): Promise<void> => settleComments(queryClient, client, owner);
+  const connections = useQuery(connectionsQuery(client)).data;
+  const defaultConnectionId = useQuery({
+    ...settingsQuery(client),
+    select: pickDefaultConnectionId,
+  }).data;
   const writeKey = reviewCommentMutationKey(sessionId);
   const writing = useIsMutating({ mutationKey: writeKey }) > 0;
   const sending = useIsMutating({ mutationKey: threadSendMutationKey(sessionId) }) > 0;
@@ -166,6 +195,10 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     mutationKey: writeKey,
     mutationFn: ({ owner, payload }: { owner: string; payload: ReviewCommentCreateInput }) =>
       client.reviewComment.create({ params: { id: owner }, payload }),
+    // A new write clears the last publish error, so the card shows the newest error.
+    onMutate: () => {
+      publish.reset();
+    },
     onSuccess: put,
     onSettled: (_comment, _error, { owner }) => settle(owner),
   });
@@ -173,6 +206,10 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     mutationKey: writeKey,
     mutationFn: ({ owner, payload }: { owner: string; payload: ReviewCommentCreateInput }) =>
       createQuoteComment(client, owner, payload),
+    // A new write clears the last publish error, so the card shows the newest error.
+    onMutate: () => {
+      publish.reset();
+    },
     onSuccess: put,
     onSettled: (_comment, _error, { owner }) => settle(owner),
   });
@@ -186,6 +223,9 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
       }
       return client.reviewComment.update({ ...address, payload: next.update });
     },
+    onMutate: () => {
+      publish.reset();
+    },
     onSuccess: (changed, next) => {
       if (changed !== undefined) {
         put(changed);
@@ -197,6 +237,19 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
       );
     },
     onSettled: (_changed, _error, next) => settle(next.comment.sessionId),
+  });
+  const publish = useMutation({
+    mutationKey: writeKey,
+    mutationFn: (comment: ReviewComment) =>
+      client.reviewComment.publish({ params: { id: comment.id } }),
+    onSuccess: (published) => {
+      put(published);
+      const { anchor } = published;
+      if (anchor.kind !== "entityDiff") return;
+      // Not waited for: a slow read of GitHub never holds Send, and the card's "On GitHub" link covers the gap.
+      void readSourceAgain(queryClient, entityReviewThreadsQuery(client, anchor.entityId).queryKey);
+    },
+    onSettled: (_published, _error, comment) => settle(comment.sessionId),
   });
   const includeKept = useMutation({
     mutationKey: writeKey,
@@ -213,6 +266,9 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
       if (failed > 0) {
         throw new Error(`${String(failed)} of ${String(add.length)} comments could not be added.`);
       }
+    },
+    onMutate: () => {
+      publish.reset();
     },
     onSettled: (_done, _error, owner) => settle(owner),
   });
@@ -249,6 +305,15 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
       forgetOtherFailures(change);
       await change.mutateAsync({ comment, update: { body } });
     },
+    publish: (comment) => {
+      publish.mutate(comment);
+    },
+    publishing: publish.isPending,
+    publishError: publish.error,
+    postingAccount:
+      connections === undefined || defaultConnectionId === undefined
+        ? undefined
+        : choosePostingAccount(connections, defaultConnectionId),
     pending: writing || sending,
     error: [create, quote, change, includeKept].find((each) => each.isError)?.error ?? null,
   };

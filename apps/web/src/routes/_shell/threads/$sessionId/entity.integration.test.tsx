@@ -607,8 +607,9 @@ describe("Entity: Review mode", () => {
     const strip = screen.getByRole("group", { name: "Outdated review threads" });
     expect(strip.textContent).toContain("1 review thread quotes lines this diff does not hold.");
     expect(within(strip).getByText("About gone.")).not.toBeNull();
+    // The resolved thread is folded to its head and its first line, cut to one line.
     const resolved = document.querySelector<HTMLElement>('[data-thread-id="done"]')!;
-    expect(within(resolved).queryByText("About done.")).toBeNull();
+    expect(within(resolved).getByText("About done.").classList.contains("truncate")).toBe(true);
     expect(screen.getByRole("img", { name: "2 open review threads" })).not.toBeNull();
   });
 
@@ -658,8 +659,13 @@ describe("Entity: Review Threads", () => {
   it("lists the open threads newest first, adds all not in the message yet, and folds the resolved", async () => {
     const user = userEvent.setup();
     showTab(PR_TAB);
-    // The thread about the whole file can be listed, never quoted.
-    const whole = buildThread("whole", 1, [], { line: null, originalLine: null });
+    // The thread about the whole file can be listed, never quoted. A row shows its text plain.
+    const plain = buildThread("whole", 1, []);
+    const whole = buildThread("whole", 1, [], {
+      line: null,
+      originalLine: null,
+      comments: [{ ...plain.comments[0]!, body: "**About** `whole`." }],
+    });
     const { calls } = await openThread({
       comments: [buildQuote(QUOTE_ID, "gone", "open")],
       handlers: {
@@ -1018,8 +1024,10 @@ describe("Changes: the pull request overlay", () => {
     // A thread a message already carried says so, and has no second card.
     expect(within(tax).getByText("Sent")).not.toBeNull();
     expect(screen.queryByText("marta-vos: About tax.", { selector: "p" })).toBeNull();
-    // The resolved thread is left out; the header counts the open ones beside the source's mark.
-    expect(document.querySelector('[data-thread-id="done"]')).toBeNull();
+    // The resolved thread shows folded to its head; the header counts the open ones beside the source's mark.
+    const done = document.querySelector<HTMLElement>('[data-thread-id="done"]');
+    expect(done).not.toBeNull();
+    expect(within(done!).getByText("About done.").classList.contains("truncate")).toBe(true);
     const count = screen.getByRole("img", { name: "2 open review threads" });
     expect(count.querySelector("svg")).not.toBeNull();
     expect(count.className).not.toContain("text-attn");
@@ -1207,16 +1215,17 @@ describe("Entity: reading the source again", () => {
       },
     });
 
+    // Folded, the card shows only its first line, cut to one line.
     const done = await findDrawn('[data-thread-id="done"]');
-    expect(within(done).queryByText("About done.")).toBeNull();
+    expect(within(done).getByText("About done.").classList.contains("truncate")).toBe(true);
     reopened = true;
     await pushEntity(live, PULL_REQUEST.id);
     await waitFor(() => {
       expect(
-        within(document.querySelector<HTMLElement>('[data-thread-id="done"]')!).queryByText(
-          "About done.",
-        ),
-      ).not.toBeNull();
+        within(document.querySelector<HTMLElement>('[data-thread-id="done"]')!)
+          .getByText("About done.")
+          .classList.contains("truncate"),
+      ).toBe(false);
     });
   });
 });

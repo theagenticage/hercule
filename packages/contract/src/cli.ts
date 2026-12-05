@@ -5953,6 +5953,23 @@ export const CLI = {
       invalid_state: "the comment was sent, or cannot move to that state from the one it is in",
     },
   },
+  "reviewComment.publish": {
+    command: "review-comment publish",
+    help: "Posts one of your Review Comments to GitHub as your account. It returns the comment with its address there. Only the user posts: a session may not. The comment must be your own, on a pull request's diff, written with its commit, not quoting an outside thread, not posted yet, and open or included. Hercule asks one GitHub account, the default one from Settings, or the only one there is; it never tries another. A posted comment is edited on GitHub, not here. If the call times out, the outcome is unknown and the comment may be on GitHub: check there first. Before posting, Hercule asks GitHub for the same comment by the same account on the same lines and does not post again when it finds it; a lost response followed by a delayed read could still post twice, which is rare.",
+    examples: [{ args: ["0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0"] }],
+    fields: {
+      id: {
+        positional: true,
+        help: "The comment's full id, as `hercule review-comment list` prints it; no tail is resolved here.",
+      },
+    },
+    errors: {
+      forbidden: "you lack review.write or session.read, or you are a session: only the user posts",
+      conflict: "the same comment is being posted right now; wait for that call to end",
+      invalid_state:
+        "the comment cannot be posted (not yours, quotes an outside thread, already posted, sent or dismissed, not on a pull request's diff, or written without its commit), no GitHub account is chosen (set a default in Settings), the source asked to wait (rate-limited), the source could not be read (source-unreadable), or GitHub refused it; the message says which and what to do",
+    },
+  },
   "reviewComment.delete": {
     command: "review-comment delete",
     help: "Deletes a Review Comment that was not sent. A session deletes only the comments it wrote.",
@@ -5965,6 +5982,7 @@ export const CLI = {
     },
     errors: {
       forbidden: "you lack review.write or session.read, or the comment is not yours",
+      conflict: "the comment is being posted to GitHub right now; wait for that call to end",
       invalid_state: "the comment was sent: it belongs to the message that carried it",
     },
   },

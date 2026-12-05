@@ -13,6 +13,7 @@ import {
   describeThreadPlace,
   findThreadComment,
   planQuoteAll,
+  extractPlainFirstLine,
   writeQuoteStep,
 } from "@hercule/client-core/changes";
 import {
@@ -54,7 +55,8 @@ const countThreads = (count: number): string =>
  *   `sessionId`, so a write begun for one thread stays that thread's when
  *   the pane moves to a sibling;
  * - one row per open thread: its file and lines, the source's mark and its
- *   first author, and the start of its text, which shows the thread's card
+ *   first author, and the first line of its text, plain
+ *   (`extractPlainFirstLine`), which shows the thread's card
  *   in the diff (`onShow`), and a quiet `+` that adds it to the next message,
  *   a check while it is in it, "Sent" once sent, or why it cannot be quoted,
  *   such as "About the whole file";
@@ -104,7 +106,7 @@ export function EntityThreads({
       sessionId={sessionId}
       entity={entity}
       thread={thread}
-      comment={findThreadComment(comments, entity.id, thread.id)}
+      comment={findThreadComment(comments, entity.id, thread)}
       onShow={onShow}
     />
   );
@@ -198,7 +200,7 @@ function ThreadRow({
             <ExternalIcon size={12} />
             {first.author.name}
           </span>
-          <span className="entity-thread-text">{first.body}</span>
+          <span className="entity-thread-text">{extractPlainFirstLine(first.body)}</span>
         </button>
         {quote.state === "sent" ? (
           <span className="changes-comment-tag">Sent</span>

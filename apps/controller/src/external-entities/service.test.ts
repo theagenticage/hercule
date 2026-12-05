@@ -31,6 +31,7 @@ import {
   type EntityKindDeclaration,
   type EntityObservation,
   type EntityRecognition,
+  type ChangeComment,
   type Plugin,
 } from "@hercule/plugin-host";
 import { CurrentActor, type Actor } from "../actor";
@@ -50,6 +51,7 @@ import {
   PluginHost,
   type BlocksOutcome,
   type DecidedResolution,
+  type PublishOutcome,
   type ReadOutcome,
   type SearchOutcome,
 } from "../plugins";
@@ -139,6 +141,7 @@ const trackerPlugin: Plugin = {
           changeReview: {
             readFiles: () => Effect.die("scripted by EntityLookups"),
             readReviewThreads: () => Effect.die("scripted by EntityLookups"),
+            publishComment: () => Effect.die("scripted by EntityLookups"),
           },
         },
         kinds: {
@@ -155,6 +158,7 @@ const trackerPlugin: Plugin = {
 };
 
 const KIND = "acme/ticket";
+const UNKNOWN_ENTITY_ID = "0199e0e7-9999-7000-8000-000000000000";
 const ticketRef = (key: string): ExternalRef => `acme:ticket:${key}`;
 const projectRef = (key: string): ExternalRef => `acme:project:${key}`;
 
@@ -166,6 +170,9 @@ interface Script {
   readBlocks: () => BlocksOutcome;
   readFiles: (cursor: string | null) => ReadOutcome<unknown>;
   readReviewThreads: () => ReadOutcome<unknown>;
+  publishComment: () => PublishOutcome;
+  /** The preferred Connection id and the comment of each `publishComment` call. */
+  readonly published: Array<{ preferred: string | undefined; comment: ChangeComment }>;
   readonly resolved: Array<EntityRecognition>;
 }
 
@@ -176,6 +183,8 @@ const buildScript = (): Script => ({
   readBlocks: () => ({ blocks: [] }),
   readFiles: () => ({ unreadable: true }),
   readReviewThreads: () => ({ unreadable: true }),
+  publishComment: () => ({ refused: "not scripted" }),
+  published: [],
   resolved: [],
 });
 
@@ -189,6 +198,11 @@ const buildLookups = (script: Script): EntityLookups["Service"] => ({
   readFiles: (_pluginId, _ref, cursor) =>
     Effect.sync(() => script.readFiles(cursor) as ReadOutcome<never>),
   readReviewThreads: () => Effect.sync(() => script.readReviewThreads() as ReadOutcome<never>),
+  publishComment: (_pluginId, preferred, _ref, comment) =>
+    Effect.sync(() => {
+      script.published.push({ preferred, comment });
+      return script.publishComment();
+    }),
   search: () => Effect.sync(() => script.search()),
   resolve: (_pluginId, target) =>
     Effect.sync(() => {
@@ -1305,6 +1319,126 @@ describe("readChanges and readReviewThreads", () => {
     expect(unknown).toMatchObject({ error: { code: "not_found" } });
     expect(place).toMatchObject({ error: { code: "not_found" } });
     expect(forbidden).toMatchObject({ error: { code: "forbidden" } });
+  });
+});
+
+interface Refusal {
+  readonly message: string;
+  readonly details?: unknown;
+}
+
+describe("publishReviewComment", () => {
+  const COMMENT: ChangeComment = {
+    commit: "b".repeat(40),
+    path: "src/cart.ts",
+    side: "new",
+    startLine: 3,
+    endLine: 4,
+    body: "Round this.",
+  };
+  const arrangeOne = ({ report, connectionId, entityId }: Arranged) =>
+    Effect.gen(function* () {
+      yield* report(connectionId, [buildObservation("1")]);
+      return yield* entityId(ticketRef("1"));
+    });
+  const USER_ID = "0199f0b7-0000-7000-8000-000000000000";
+
+  it("returns the address of the new comment and passes the user's default account as the preferred one", async () => {
+    const { reply, published, connectionId } = await run((arranged) =>
+      Effect.gen(function* () {
+        const id = yield* arrangeOne(arranged);
+        const at = new Date().toISOString();
+        yield* withTransaction(
+          arranged.sql,
+          Effect.andThen(
+            arranged.sql`INSERT INTO users (id, username, password_hash, created_at, updated_at)
+              VALUES (${uuidFromString(USER_ID)}, 'rogier', 'hash', ${at}, ${at})`,
+            arranged.sql`INSERT INTO user_settings (user_id, key, value, updated_at)
+              VALUES (${uuidFromString(USER_ID)}, 'github.defaultConnectionId',
+                ${JSON.stringify(arranged.connectionId)}, ${at})`,
+          ),
+        );
+        arranged.script.publishComment = () => ({
+          published: { url: "https://github.com/acme/shop/pull/1#discussion_r9" },
+        });
+        return {
+          reply: yield* arranged.service.publishReviewComment(USER_ID, id, COMMENT),
+          published: arranged.script.published,
+          connectionId: arranged.connectionId,
+        };
+      }),
+    );
+    expect(reply).toEqual({ url: "https://github.com/acme/shop/pull/1#discussion_r9" });
+    expect(published).toEqual([{ preferred: connectionId, comment: COMMENT }]);
+  });
+
+  it("refuses a thing that is not a change to review, and an unknown id, without asking the source", async () => {
+    const { place, unknown, asked } = await run((arranged) =>
+      Effect.gen(function* () {
+        yield* arranged.report(arranged.connectionId, [
+          {
+            kind: "project",
+            ref: projectRef("harbour"),
+            title: "Harbour",
+            fields: { key: "HARBOUR" },
+            concerns: [],
+            sourceUpdatedAt: "2026-03-01T00:00:00.000Z",
+          },
+        ]);
+        return {
+          place: yield* Effect.flip(
+            arranged.service.publishReviewComment(
+              USER_ID,
+              yield* arranged.entityId(projectRef("harbour")),
+              COMMENT,
+            ),
+          ),
+          unknown: yield* Effect.flip(
+            arranged.service.publishReviewComment(USER_ID, UNKNOWN_ENTITY_ID, COMMENT),
+          ),
+          asked: arranged.script.published.length,
+        };
+      }),
+    );
+    expect(place).toMatchObject({ error: { code: "not_found" } });
+    expect(unknown).toMatchObject({ error: { code: "not_found" } });
+    expect(asked).toBe(0);
+  });
+
+  it("says each way the source did not take the comment, with the refusal's own words", async () => {
+    const errors = await run((arranged) =>
+      Effect.gen(function* () {
+        const id = yield* arrangeOne(arranged);
+        const outcomes: ReadonlyArray<PublishOutcome> = [
+          { refused: "Choose a default GitHub account in Settings." },
+          { unreadable: true, retryAfterSeconds: 30 },
+          { unreadable: true },
+          { published: { url: "not an address" } },
+          { timedOut: true },
+        ];
+        const errors = [];
+        for (const outcome of outcomes) {
+          arranged.script.publishComment = () => outcome;
+          errors.push(
+            yield* Effect.flip(arranged.service.publishReviewComment(USER_ID, id, COMMENT)),
+          );
+        }
+        return errors.map((failure) => (failure as { readonly error: Refusal }).error);
+      }),
+    );
+    expect(errors[0]).toMatchObject({
+      code: "invalid_state",
+      message: "Choose a default GitHub account in Settings.",
+    });
+    expect(errors[0]?.details).toBeUndefined();
+    expect(errors[1]).toMatchObject({ details: { reason: "rate-limited" } });
+    expect(errors[1]?.message).toContain("30 seconds");
+    expect(errors[2]).toMatchObject({ details: { reason: "source-unreadable" } });
+    expect(errors[3]?.message).toContain("address Hercule cannot keep");
+    expect(errors[4]).toMatchObject({
+      details: { reason: "publish-timed-out" },
+      message: expect.stringContaining("may already be posted") as unknown,
+    });
   });
 });
 

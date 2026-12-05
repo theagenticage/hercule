@@ -351,6 +351,7 @@ describe("hercule review-comment add --entity", () => {
       anchor: {
         kind: "entityDiff",
         entityId: ENTITY_ID,
+        commit: HEAD,
         path: "src/cart.ts",
         side: "new",
         startLine: 11,
