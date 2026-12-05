@@ -480,6 +480,7 @@ describe("the Snoozed shelf", () => {
   /** The fields of a Thread snoozed at minute `snoozed`, until minute `until` or until news. */
   const snoozed = (snoozedAt: number, until?: number): Partial<Session> => ({
     snoozedAt: at(snoozedAt),
+    snoozeId: "call-1",
     ...(until === undefined ? {} : { snoozedUntil: at(until) }),
   });
   const ASLEEP = snoozed(5);
@@ -567,6 +568,17 @@ describe("the Snoozed shelf", () => {
     const sameGroup = { workspaceId: "w-1" };
     const sessions = [thread("a", 0, { ...ASLEEP, ...sameGroup }), thread("b", 1, sameGroup)];
     const view = select(sessions);
+
+    expect(read(view)).toBeNull();
+    expect(bodyLeads(view)).toEqual(["a"]);
+  });
+
+  it("does not snooze a row whose members were snoozed in separate calls", () => {
+    const sameGroup = { workspaceId: "w-1" };
+    const view = select([
+      thread("a", 0, { ...ASLEEP, ...sameGroup }),
+      thread("b", 1, { ...snoozed(5), snoozeId: "call-2", ...sameGroup }),
+    ]);
 
     expect(read(view)).toBeNull();
     expect(bodyLeads(view)).toEqual(["a"]);

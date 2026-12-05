@@ -20,27 +20,34 @@ import type { GroupRow } from "./group-row";
 export interface RowSnooze {
   /** The earliest `snoozedUntil` among the members, or `null` when every member snoozes until news. */
   readonly until: string | null;
-  /** The latest `snoozedAt` among the members. */
+  /** The `snoozedAt` of the members' call. */
   readonly at: string;
 }
 
 /**
  * Returns the snooze of a row from its counted sessions, or `null` when there
- * is none or one of them is not snoozed.
+ * is none, one of them is not snoozed, or they were not snoozed together. The
+ * controller wakes the sessions of one `session.snooze` call (one `snoozeId`)
+ * together, so sessions snoozed in separate calls would not wake together:
+ * one's news could leave the row hidden by the other alone.
  */
 export const describeRowSnooze = (counted: readonly Session[]): RowSnooze | null => {
-  if (counted.length === 0 || counted.some((session) => session.snoozedAt === undefined)) {
+  const first = counted[0];
+  if (
+    first?.snoozedAt === undefined ||
+    first.snoozeId === undefined ||
+    counted.some((session) => session.snoozeId !== first.snoozeId)
+  ) {
     return null;
   }
+  const at = first.snoozedAt;
   const untils = counted.flatMap((session) =>
     session.snoozedUntil === undefined ? [] : [session.snoozedUntil],
   );
   return {
     until:
       untils.length === 0 ? null : untils.toSorted((a, b) => Date.parse(a) - Date.parse(b))[0]!,
-    at: counted
-      .map((session) => session.snoozedAt!)
-      .toSorted((a, b) => Date.parse(b) - Date.parse(a))[0]!,
+    at,
   };
 };
 

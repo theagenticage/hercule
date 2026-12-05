@@ -463,6 +463,13 @@ export const Session = Schema.Struct({
    */
   snoozedUntil: Schema.optionalKey(Timestamp),
   /**
+   * The id one `session.snooze` call shares among the sessions it snoozed:
+   * present exactly when `snoozedAt` is. The controller wakes the sessions
+   * with the same id together, so a client that groups sessions treats them
+   * as snoozed together only when the ids are equal. Opaque.
+   */
+  snoozeId: Schema.optionalKey(Schema.String),
+  /**
    * The fields this session was spawned with that its harness ignores.
    * Computed from the harness's declared capabilities every time the session
    * is read.

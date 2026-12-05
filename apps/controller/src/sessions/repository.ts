@@ -204,6 +204,8 @@ export interface StoredSession {
   readonly snoozedAt: string | null;
   /** When the snooze ends; `null` while it is not snoozed, or when it lasts until the session has news. */
   readonly snoozedUntil: string | null;
+  /** The id of the `session.snooze` call that snoozed the session; `null` while it is not snoozed. */
+  readonly snoozeId: string | null;
   /** Whether an input still waits on the session, sent to the runner or not. Computed on read. */
   readonly inputWaiting: boolean;
   /**
@@ -382,6 +384,7 @@ interface SessionRow {
   readonly seen_through_at: string | null;
   readonly snoozed_at: string | null;
   readonly snoozed_until: string | null;
+  readonly snooze_id: string | null;
   readonly input_waiting: number;
   readonly conversation_deleted: number;
   /** A JSON array of `{ id, name, leftOut }`, in list order; `id` is the hex of the server's id. */
@@ -404,7 +407,7 @@ const buildColumnList = (): string =>
   "access_mode, native_session_id, model_selection, parent_session_id, status, " +
   "open_requests, usage, usage_process, tool_calls, created_at, started_at, process_started_at, exited_at, exit_reason, " +
   "last_activity_at, crash_guard_armed, done_at, done_by, archived_at, archived_by, reopened_at, " +
-  "last_turn_ended_at, seen_through_at, snoozed_at, snoozed_until, " +
+  "last_turn_ended_at, seen_through_at, snoozed_at, snoozed_until, snooze_id, " +
   "EXISTS (SELECT 1 FROM session_inputs WHERE session_inputs.session_id = sessions.id " +
   "AND session_inputs.status = 'queued') AS input_waiting, " +
   "(conversation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conversations " +
@@ -484,6 +487,7 @@ const toSession = (row: SessionRow): StoredSession => ({
   seenThroughAt: row.seen_through_at,
   snoozedAt: row.snoozed_at,
   snoozedUntil: row.snoozed_until,
+  snoozeId: row.snooze_id,
   inputWaiting: row.input_waiting === 1,
   conversationDeleted: row.conversation_deleted === 1,
   disallowedTools:
@@ -1890,16 +1894,22 @@ const make = Effect.gen(function* () {
      * included, or none when none was snoozed.
      */
     wake: (sessionId: string): Effect.Effect<ReadonlyArray<string>, SqlError> =>
-      Effect.map(
-        sql<{ readonly id: Uint8Array }>`
+      Effect.gen(function* () {
+        // This runs on every turn end, so a session that is not snoozed, the
+        // usual case, costs one read by primary key and no write.
+        const [own] = yield* sql<{ readonly snooze_id: string | null }>`
+          SELECT snooze_id FROM sessions
+          WHERE id = ${uuidFromString(sessionId)} AND snoozed_at IS NOT NULL
+        `;
+        if (own === undefined) return [];
+        const rows = yield* sql<{ readonly id: Uint8Array }>`
           UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
-          WHERE snoozed_at IS NOT NULL
-            AND (id = ${uuidFromString(sessionId)}
-                 OR snooze_id = (SELECT snooze_id FROM sessions WHERE id = ${uuidFromString(sessionId)}))
+          WHERE id = ${uuidFromString(sessionId)}
+            ${own.snooze_id === null ? sql`` : sql`OR snooze_id = ${own.snooze_id}`}
           RETURNING id
-        `,
-        (rows) => rows.map((row) => uuidToString(row.id)),
-      ),
+        `;
+        return rows.map((row) => uuidToString(row.id));
+      }),
 
     /** Stores the Requests the session's agents are parked on, oldest first. */
     setOpenRequests: (

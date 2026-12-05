@@ -44,4 +44,17 @@ describe("the session snooze migration", () => {
       })),
     );
   });
+
+  it("indexes snooze_id, and the wake's lookup by it uses the index", async () => {
+    const plan = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations(UP_TO_SESSION_SNOOZE);
+        return yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN SELECT id FROM sessions WHERE snooze_id = ${"call-1"}`;
+      }).pipe(Effect.provide(TestDatabaseWriter), Effect.orDie),
+    );
+
+    expect(plan.map((row) => row.detail).join(" ")).toContain("sessions_snooze_id");
+  });
 });

@@ -3,7 +3,7 @@
  * `sessions.snooze_id`: when the user snoozed the session, when the snooze
  * ends (`NULL`: when the session has news), and the id one `session.snooze`
  * call stamps on every session it snoozes, so news on one of them can wake
- * them all. The id never leaves the controller. All three are `NULL` while
+ * them all, with a partial index to find them by. The id never leaves the controller. All three are `NULL` while
  * the session is not snoozed.
  *
  * Every existing session gets `NULL` for all three, so no session is snoozed
@@ -18,4 +18,6 @@ export default Effect.gen(function* () {
   yield* sql`ALTER TABLE sessions ADD COLUMN snoozed_at TEXT`;
   yield* sql`ALTER TABLE sessions ADD COLUMN snoozed_until TEXT`;
   yield* sql`ALTER TABLE sessions ADD COLUMN snooze_id TEXT`;
+  // Waking the sessions of one call finds them by this id on every turn end.
+  yield* sql`CREATE INDEX sessions_snooze_id ON sessions (snooze_id) WHERE snooze_id IS NOT NULL`;
 });

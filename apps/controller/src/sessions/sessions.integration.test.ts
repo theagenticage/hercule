@@ -7781,6 +7781,42 @@ describe("a snooze made for several sessions at once", () => {
     });
   });
 
+  it("shows the same snoozeId on the sessions of one call, and another on a later call", async () => {
+    await withFleet(async (arranged) => {
+      const first = await startIdleSession(arranged, "first");
+      const second = await startIdleSession(arranged, "second");
+      const third = await startIdleSession(arranged, "third");
+      await snooze(arranged, [first.id, second.id]);
+      await snooze(arranged, [third.id]);
+
+      const [a, b, c] = await Promise.all(
+        [first, second, third].map((one) => readSession(arranged, one.id)),
+      );
+
+      expect(a!.snoozeId).toBeDefined();
+      expect(b!.snoozeId).toBe(a!.snoozeId);
+      expect(c!.snoozeId).not.toBe(a!.snoozeId);
+      await unsnooze(arranged, [first.id]);
+      expect(await readSession(arranged, first.id)).not.toHaveProperty("snoozeId");
+    });
+  });
+
+  it("changes nothing when a session that is not snoozed ends a turn", async () => {
+    await withFleet(async (arranged) => {
+      const snoozedOne = await startIdleSession(arranged, "snoozed");
+      const plain = await startIdleSession(arranged, "plain");
+      await snooze(arranged, [snoozedOne.id]);
+      const before = await readSession(arranged, snoozedOne.id);
+
+      reportTurnStarted(arranged, plain.id, 4);
+      reportTurnCompleted(arranged, plain.id, 5);
+      await waitForSession(arranged, plain.id, (one) => one.status === "idle");
+
+      expect(await readSession(arranged, snoozedOne.id)).toEqual(before);
+      expect(await readSession(arranged, plain.id)).not.toHaveProperty("snoozeId");
+    });
+  });
+
   it("ends only the sessions the user unsnoozes, and snoozing again replaces the tie", async () => {
     await withFleet(async (arranged) => {
       const first = await startIdleSession(arranged, "first");

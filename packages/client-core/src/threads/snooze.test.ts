@@ -26,7 +26,10 @@ describe("isSessionSnoozed", () => {
 
   it("is true while a snooze until news has no end", () => {
     expect(
-      isSessionSnoozed(buildSession({ id: "s", createdAt: CREATED, snoozedAt: SNOOZED }), NOW),
+      isSessionSnoozed(
+        buildSession({ id: "s", createdAt: CREATED, snoozedAt: SNOOZED, snoozeId: "call-1" }),
+        NOW,
+      ),
     ).toBe(true);
   });
 
@@ -37,6 +40,7 @@ describe("isSessionSnoozed", () => {
           id: "s",
           createdAt: CREATED,
           snoozedAt: SNOOZED,
+          snoozeId: "call-1",
           snoozedUntil: "2026-09-10T12:00:00.001Z",
         }),
         NOW,
@@ -51,6 +55,7 @@ describe("isSessionSnoozed", () => {
           id: "s",
           createdAt: CREATED,
           snoozedAt: SNOOZED,
+          snoozeId: "call-1",
           snoozedUntil: "2026-09-10T12:00:00.000Z",
         }),
         NOW,
@@ -81,41 +86,61 @@ describe("GroupRow.snooze", () => {
 
   it("is the one member's snooze for a row of one session", () => {
     const until = "2026-09-10T18:00:00.000Z";
-    const [row] = describeRows([grouped("a", { snoozedAt: SNOOZED, snoozedUntil: until })]);
+    const [row] = describeRows([
+      grouped("a", { snoozedAt: SNOOZED, snoozeId: "call-1", snoozedUntil: until }),
+    ]);
 
     expect(row!.snooze).toEqual({ until, at: SNOOZED });
   });
 
   it("is null while one counted member is awake", () => {
-    const [row] = describeRows([grouped("a", { snoozedAt: SNOOZED }), grouped("b")]);
+    const [row] = describeRows([
+      grouped("a", { snoozedAt: SNOOZED, snoozeId: "call-1" }),
+      grouped("b"),
+    ]);
 
     expect(row!.snooze).toBeNull();
   });
 
-  it("takes the earliest end and the latest snoozing, and ignores a Thread marked Done", () => {
+  it("takes the earliest end, and ignores a Thread marked Done", () => {
     const [row] = describeRows([
-      grouped("a", { snoozedAt: SNOOZED, snoozedUntil: "2026-09-10T20:00:00.000Z" }),
+      grouped("a", {
+        snoozedAt: SNOOZED,
+        snoozeId: "call-1",
+        snoozedUntil: "2026-09-10T20:00:00.000Z",
+      }),
       grouped("b", {
-        snoozedAt: "2026-09-10T11:00:00.000Z",
+        snoozedAt: SNOOZED,
+        snoozeId: "call-1",
         snoozedUntil: "2026-09-10T18:00:00.000Z",
       }),
       grouped("c", { done: { at: SNOOZED, by: "user" } }),
     ]);
 
-    expect(row!.snooze).toEqual({
-      until: "2026-09-10T18:00:00.000Z",
-      at: "2026-09-10T11:00:00.000Z",
-    });
+    expect(row!.snooze).toEqual({ until: "2026-09-10T18:00:00.000Z", at: SNOOZED });
+  });
+
+  it("is null for members snoozed in separate calls, though both are snoozed", () => {
+    const [row] = describeRows([
+      grouped("a", { snoozedAt: SNOOZED, snoozeId: "call-1" }),
+      grouped("b", { snoozedAt: SNOOZED, snoozeId: "call-2" }),
+    ]);
+
+    expect(row!.snooze).toBeNull();
   });
 
   it("has no end when every member snoozes until news, and an end when only one has it", () => {
     const [untilNews] = describeRows([
-      grouped("a", { snoozedAt: SNOOZED }),
-      grouped("b", { snoozedAt: SNOOZED }),
+      grouped("a", { snoozedAt: SNOOZED, snoozeId: "call-1" }),
+      grouped("b", { snoozedAt: SNOOZED, snoozeId: "call-1" }),
     ]);
     const [mixed] = describeRows([
-      grouped("a", { snoozedAt: SNOOZED }),
-      grouped("b", { snoozedAt: SNOOZED, snoozedUntil: "2026-09-10T18:00:00.000Z" }),
+      grouped("a", { snoozedAt: SNOOZED, snoozeId: "call-1" }),
+      grouped("b", {
+        snoozedAt: SNOOZED,
+        snoozeId: "call-1",
+        snoozedUntil: "2026-09-10T18:00:00.000Z",
+      }),
     ]);
 
     expect(untilNews!.snooze!.until).toBeNull();
@@ -133,7 +158,7 @@ describe("isRowSnoozed and nextSnoozeWakeAt", () => {
   };
   const FUTURE = "2026-09-10T18:00:00.000Z";
   const row = (over: Partial<Session>): GroupRow =>
-    describeRows([grouped("a", { snoozedAt: SNOOZED, ...over })])[0]!;
+    describeRows([grouped("a", { snoozedAt: SNOOZED, snoozeId: "call-1", ...over })])[0]!;
 
   it("holds for a snooze until news and for one that has not ended", () => {
     expect(isRowSnoozed(row({}), NOW)).toBe(true);
@@ -154,7 +179,12 @@ describe("isRowSnoozed and nextSnoozeWakeAt", () => {
       row({ snoozedUntil: "2026-09-10T11:00:00.000Z" }),
       row({ snoozedUntil: "2026-09-10T20:00:00.000Z" }),
       describeRows([
-        grouped("b", { workspaceId: null, snoozedAt: SNOOZED, snoozedUntil: FUTURE }),
+        grouped("b", {
+          workspaceId: null,
+          snoozedAt: SNOOZED,
+          snoozeId: "call-1",
+          snoozedUntil: FUTURE,
+        }),
       ])[0]!,
       row({}),
     ];
