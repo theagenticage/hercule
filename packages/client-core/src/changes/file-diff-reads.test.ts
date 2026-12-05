@@ -96,7 +96,7 @@ const buildReader =
     signal: AbortSignal,
     kind: FileDiffReadKind = "drawn",
   ): Promise<ReadFileDiff> =>
-    getFileDiffBatcher(client)(target, path, signal, kind);
+    getFileDiffBatcher(client).read(target, path, signal, kind);
 
 /** Makes `count` paths named `f1`, `f2` and so on, from `from`. */
 const buildPaths = (count: number, from = 1) =>
@@ -110,10 +110,14 @@ describe("the file diff batcher", () => {
     vi.useRealTimers();
   });
 
-  it("reads the first drawn call of a task alone and at once, and the rest of the task as one request, in the order made", async () => {
+  it("reads the first drawn call of a task alone, before the task ends, and the rest as one request, in the order made", async () => {
     const { client, requests, singles } = buildClient();
     const read = buildReader(client);
     const calls = ["lead", "b", "a", "c"].map((path) => read(TARGET, path, never));
+    expect(singles).toHaveLength(0);
+
+    // The lead waits only for the calls made in the same commit to register.
+    await Promise.resolve();
     expect(singles.map((single) => single.path)).toEqual(["lead"]);
     expect(requests).toHaveLength(0);
 
@@ -143,6 +147,7 @@ describe("the file diff batcher", () => {
     expect(singles.map((single) => single.path)).toEqual(["a"]);
 
     const later = ["b", "c", "d"].map((path) => read(TARGET, path, never));
+    await Promise.resolve();
     expect(singles.map((single) => single.path)).toEqual(["a", "b"]);
     await gather();
     expect(requests.map((request) => request.paths)).toEqual([["c", "d"]]);
@@ -379,12 +384,14 @@ describe("the file diff batcher", () => {
     const { client, requests, singles } = buildClient();
     const read = buildReader(client);
     const drawn = [read(TARGET, "a", never), read(TARGET, "b", never), read(TARGET, "c", never)];
-    // Asked for after the drawn calls, in the same task: no wait for the task's other calls.
+    // Asked for after the drawn calls, in the same task: no wait for the task's other calls,
+    // and ahead of the lead of the task.
     const asked = read(TARGET, "target", never, "focused");
-    expect(singles.map((single) => single.path)).toEqual(["a", "target"]);
+    expect(singles.map((single) => single.path)).toEqual(["target"]);
     expect(requests).toHaveLength(0);
 
     await gather();
+    expect(singles.map((single) => single.path)).toEqual(["target", "a"]);
     expect(requests.map((request) => request.paths)).toEqual([["b", "c"]]);
     for (const single of singles) single.resolve();
     requests[0]!.answer(["b", "c"]);
@@ -392,8 +399,78 @@ describe("the file diff batcher", () => {
     await Promise.all(drawn);
   });
 
+  it("sends a jump before a lead that waits for a place, and before a lead of the same task", async () => {
+    const { client, singles } = buildClient();
+    const read = buildReader(client);
+    const busy = ["c1", "c2", "c3", "c4"].map((checkoutId) =>
+      read({ ...TARGET, checkoutId }, "busy", never),
+    );
+    await gather();
+    expect(singles).toHaveLength(4);
+
+    // The lead is asked for before the jump, and with 4 requests out both wait.
+    const lead = read(TARGET, "lead", never);
+    const jump = read(TARGET, "jump", never, "focused");
+    await gather();
+    expect(singles).toHaveLength(4);
+    singles[0]!.resolve();
+    await gather();
+    expect(singles.slice(4).map((single) => single.path)).toEqual(["jump"]);
+    singles[1]!.resolve();
+    await gather();
+    expect(singles.slice(5).map((single) => single.path)).toEqual(["lead"]);
+    for (const single of singles) single.resolve();
+    await Promise.all([...busy, lead, jump]);
+  });
+
+  it("makes a read that waits in the read-ahead a focused one, and does not send one that is out again", async () => {
+    const { client, requests, singles } = buildClient();
+    const batcher = getFileDiffBatcher(client);
+    const read = buildReader(client);
+    const ahead = ["x", "y"].map((path) => read(TARGET, path, never, "readAhead"));
+
+    // The jump to x comes while its read waits for the task to end: it goes now, alone.
+    batcher.focus(TARGET, "x");
+    expect(singles.map((single) => single.path)).toEqual(["x"]);
+    await gather();
+    expect(requests.map((request) => request.paths)).toEqual([["y"]]);
+
+    // The jump to y comes when its read is out: nothing is sent.
+    batcher.focus(TARGET, "y");
+    await gather();
+    expect(singles).toHaveLength(1);
+    expect(requests).toHaveLength(1);
+    singles[0]!.resolve();
+    requests[0]!.answer(["y"]);
+    expect((await Promise.all(ahead)).map((diff) => diff.revision)).toEqual(["single-x", "r-y"]);
+  });
+
+  it("makes a read that waits for a free place a focused one that goes before the drawn ones", async () => {
+    const { client, singles } = buildClient();
+    const batcher = getFileDiffBatcher(client);
+    const read = buildReader(client);
+    const busy = ["c1", "c2", "c3", "c4"].map((checkoutId) =>
+      read({ ...TARGET, checkoutId }, "busy", never),
+    );
+    await gather();
+    const ahead = read(TARGET, "x", never, "readAhead");
+    const drawn = read(TARGET, "d", never);
+    await gather();
+    batcher.focus(TARGET, "x");
+    singles[0]!.resolve();
+    await gather();
+    expect(singles.slice(4).map((single) => single.path)).toEqual(["x"]);
+    for (const single of singles) single.resolve();
+    await gather();
+    for (const single of singles) single.resolve();
+    await Promise.all([...busy, ahead, drawn]);
+  });
+
   describe("when a request of several paths fails as a whole with invalid_state", () => {
-    const changedWhileRead = () => new ApiError("invalid_state", "a.ts changed while it was read.");
+    const changedWhileRead = () =>
+      new ApiError("invalid_state", "a.ts changed while it was read.", {
+        reason: "diff-read-failed",
+      });
 
     it("sends each path again alone, and rejects only the path that fails alone", async () => {
       const { client, requests, singles } = buildClient();
@@ -424,6 +501,7 @@ describe("the file diff batcher", () => {
       const { client, requests, singles } = buildClient();
       const read = buildReader(client);
       const call = read(TARGET, "a", never);
+      await Promise.resolve();
       singles[0]!.reject(changedWhileRead());
       await expect(call).rejects.toThrow("a.ts changed while it was read.");
       await gather();
@@ -434,6 +512,10 @@ describe("the file diff batcher", () => {
     it.each([
       ["the runner is offline or the controller is unreachable", new ApiError("forbidden", "No.")],
       ["a workspace is not found", new ApiError("not_found", "Workspace ws1 not found.")],
+      [
+        "the runner did not answer",
+        new ApiError("invalid_state", "The workspace's runner did not answer within 10 seconds."),
+      ],
     ])("fails the calls at once for another error: %s", async (_case, error) => {
       const { client, requests, singles } = buildClient();
       const read = buildReader(client);
@@ -485,6 +567,24 @@ describe("the file diff batcher", () => {
       expect(requests).toHaveLength(1);
       singles.at(-1)!.resolve();
       expect((await later).revision).toBe("single-x");
+    });
+
+    it("reads a path whose call is still waiting to find out, never one that left", async () => {
+      const { client, requests, singles } = buildClient();
+      const read = buildReader(client);
+      const leaving = new AbortController();
+      void read(TARGET, "lead", never);
+      const gone = read(TARGET, "a", leaving.signal);
+      const staying = read(TARGET, "b", never);
+      await gather();
+      leaving.abort(new Error("Left."));
+      await expect(gone).rejects.toThrow("Left.");
+
+      requests[0]!.reject(noSuchRoute());
+      await gather();
+      expect(singles.map((single) => single.path)).toEqual(["lead", "b"]);
+      singles[1]!.resolve();
+      expect((await staying).revision).toBe("single-b");
     });
 
     it("counts single reads against the limit of 4 requests across all targets", async () => {

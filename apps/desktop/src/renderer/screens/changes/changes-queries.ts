@@ -91,7 +91,7 @@ export const workspaceFileDiffQuery = (
   queryOptions({
     queryKey: queryKeys.workspaceFileDiff(workspaceId, checkoutId, keyQueryScope(scope), path),
     queryFn: ({ signal }): Promise<ReadFileDiff> =>
-      getFileDiffBatcher(client)({ workspaceId, checkoutId, scope }, path, signal, kind),
+      getFileDiffBatcher(client).read({ workspaceId, checkoutId, scope }, path, signal, kind),
     ...CHANGES_READ_OPTIONS,
   });
 

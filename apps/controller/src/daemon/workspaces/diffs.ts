@@ -300,7 +300,9 @@ const make = Effect.gen(function* () {
           return { results: [result] };
         }
         if (answer.result._tag === "failed")
-          return yield* Effect.fail(createInvalidStateError(answer.result.message));
+          return yield* Effect.fail(
+            createInvalidStateError(answer.result.message, { reason: "diff-read-failed" }),
+          );
         const { results } = answer.result;
         if (results.some((result, index) => readResultPath(result) !== input.paths[index]))
           return yield* Effect.fail(createInvalidStateError(MISMATCHED_ANSWER));

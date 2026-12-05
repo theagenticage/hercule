@@ -409,7 +409,7 @@ describe("workspace.readFileDiffs", () => {
     );
   });
 
-  it("passes the runner's whole-read failure on as invalid_state with its message", async () => {
+  it("passes the runner's whole-read failure on as invalid_state with its message and the diff-read-failed reason", async () => {
     await withFleet(async (arranged) => {
       const workspace = await makeReadyPrimary(arranged);
 
@@ -429,6 +429,7 @@ describe("workspace.readFileDiffs", () => {
       expect(body.error).toEqual({
         code: "invalid_state",
         message: "The branch scope has no base on this checkout.",
+        details: { reason: "diff-read-failed" },
       });
     });
   });

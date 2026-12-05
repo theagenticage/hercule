@@ -81,4 +81,6 @@ it("says the runner is offline when the batch frame is refused at send to a runn
 
   expect(sent).toEqual(["workspaceFileDiffsRequest", "workspaceFileDiffRequest"]);
   expect(JSON.stringify(result)).toContain("The workspace's runner is offline");
+  // An offline runner did not read and fail: a client must not read each path alone.
+  expect(JSON.stringify(result)).not.toContain("diff-read-failed");
 });

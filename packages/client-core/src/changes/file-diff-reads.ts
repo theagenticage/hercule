@@ -6,7 +6,7 @@
  */
 import { MAX_FILE_DIFFS_PER_READ, type DiffScope, type FileDiff } from "@hercule/contract";
 import type { Operations } from "../client";
-import { isInvalidState, isNotFound } from "../errors";
+import { hasInvalidStateReason, isNotFound } from "../errors";
 import { buildChangesQuery, keyDiffScope } from "./scope";
 
 /** The most requests out at once for File Diffs, so a long list or several tabs do not flood the runner. */
@@ -32,20 +32,37 @@ export type FileDiffClient = {
  */
 export type FileDiffReadKind = "focused" | "drawn" | "readAhead";
 
+/** What the surface reads File Diffs through: one batcher for a controller. */
+export interface FileDiffBatcher {
+  /**
+   * Reads the File Diff of `path` in `target`, and rejects with `signal`'s
+   * reason when it aborts.
+   */
+  readonly read: (
+    target: FileDiffTarget,
+    path: string,
+    signal: AbortSignal,
+    kind: FileDiffReadKind,
+  ) => Promise<ReadFileDiff>;
+  /**
+   * Makes the reads of `path` in `target` that are waiting to be sent focused
+   * ones: the user jumped to the file, which another read had already asked
+   * for. A read already sent is not sent again; its answer is the file's.
+   */
+  readonly focus: (target: FileDiffTarget, path: string) => void;
+}
+
 /**
- * Reads the File Diff of `path` in `target`, and rejects with `signal`'s
- * reason when it aborts.
+ * The kinds of lane. `lead` is the first drawn call of a task, read alone as
+ * a focused file is, but after the focused ones: a jump goes before it.
  */
-type ReadFileDiffBatched = (
-  target: FileDiffTarget,
-  path: string,
-  signal: AbortSignal,
-  kind: FileDiffReadKind,
-) => Promise<ReadFileDiff>;
+type LaneKind = FileDiffReadKind | "lead";
 
 /** One call to the batcher, waiting for its request or for its request's answer. */
 interface PendingRead {
   readonly path: string;
+  /** The lane whose queue holds this read while it waits to be sent. */
+  lane: Lane;
   /** Whether this path goes in a request of its own, because a request of several paths failed as a whole. */
   alone: boolean;
   /** The request this read was sent in, or `undefined` while it waits to be sent. */
@@ -66,10 +83,13 @@ interface SentRequest {
 /** What one path came to: its File Diff, or why it could not be read. */
 type ReadOutcome = { readonly file: FileDiff } | { readonly error: Error };
 
-/** What a request came to: when it was sent, and what each path of a prefix of its paths came to. */
+/**
+ * What a request came to: when it was sent, and what each of its paths came
+ * to. A path without an outcome was not read, and is asked for again.
+ */
 interface Answer {
   readonly requestedAt: number;
-  readonly outcomes: readonly ReadOutcome[];
+  readonly outcomes: readonly (ReadOutcome | undefined)[];
 }
 
 /** The next request of a lane: the reads it carries, and whether it is `workspace.readFileDiff`. */
@@ -86,33 +106,41 @@ interface Plan {
  */
 interface Lane {
   readonly target: FileDiffTarget;
-  readonly kind: FileDiffReadKind;
+  readonly kind: LaneKind;
   queue: PendingRead[];
   active: number;
-  /** The pending `setTimeout(0)` that gathers the calls of one task, or `undefined`. */
-  timer: ReturnType<typeof setTimeout> | undefined;
+  /** Whether the calls of one task are still being gathered: the lane sends nothing until they are. */
+  gathering: boolean;
 }
 
-const buildLaneKey = (target: FileDiffTarget, kind: FileDiffReadKind): string =>
+const buildTargetKey = (target: FileDiffTarget): string =>
   JSON.stringify([
     target.workspaceId,
     target.checkoutId,
     target.scope === undefined ? "default" : keyDiffScope(target.scope),
-    kind,
   ]);
 
+const buildLaneKey = (target: FileDiffTarget, kind: LaneKind): string =>
+  `${buildTargetKey(target)}${kind}`;
+
 /** The kinds of lane in the order their requests go. */
-const KINDS_BY_PRIORITY = ["focused", "drawn", "readAhead"] as const;
+const KINDS_BY_PRIORITY = ["focused", "lead", "drawn", "readAhead"] as const;
 
 /**
- * Returns the function that reads File Diffs for `client`, many to a request.
+ * Returns the batcher that reads File Diffs for `client`, many to a request.
  *
  * A file the user jumped to (kind `focused`) goes at once, alone, as one
  * `workspace.readFileDiff`, ahead of every other kind: the files drawn around
  * it must neither delay it nor share its answer, or its first frame waits for
- * the others to be drawn too. The first drawn call of a task goes the same
- * way, for the same reason: the diffs the user waits for at the opening of a
- * list are not held back by the patches of the rest.
+ * the others to be drawn too. A read of the file that was already waiting
+ * (read ahead, say) becomes a focused one through `focus`; one already sent is
+ * not sent again, and its answer is the file's.
+ *
+ * The first drawn call of a task, its lead, is read alone the same way, for
+ * the same reason: the diffs the user waits for at the opening of a list are
+ * not held back by the patches of the rest. It goes after the focused calls,
+ * and only once the task's other calls of the same React commit have
+ * registered (a microtask), so a jump is never behind a lead.
  *
  * The other calls for one target (workspace, checkout and scope) and one kind
  * (drawn or read-ahead) that arrive in the same task go out as one
@@ -123,9 +151,9 @@ const KINDS_BY_PRIORITY = ["focused", "drawn", "readAhead"] as const;
  * over, each in a request of its own, as soon as fewer than
  * `MAX_FILE_DIFF_REQUESTS_OUT` requests are out across all targets; a target
  * may have several out, so a call never waits for an earlier request to end.
- * When several requests may go, focused ones go first, then drawn ones. Paths
- * the runner left unanswered (it answers a prefix) go first in the next
- * request.
+ * When several requests may go, focused ones go first, then leads, then drawn
+ * ones. Paths the runner left unanswered (it answers a prefix) go first in the
+ * next request.
  *
  * Calls never join: a request names each path once, so a call for a path
  * that is already waiting or out goes in a later request. A read made after
@@ -136,19 +164,22 @@ const KINDS_BY_PRIORITY = ["focused", "drawn", "readAhead"] as const;
  * and no request is sent when none is left. One that aborts after rejects at
  * once; the request is aborted only when all of its calls have settled. A
  * path the runner could not read rejects its own call only. A request of
- * several paths that fails as a whole with `invalid_state` (a file changed
- * while it was read, the runner's deadline) is sent again as one request per
- * path, so one file does not fail the others.
+ * several paths that the runner failed as a whole (`invalid_state` with the
+ * reason `diff-read-failed`: a file changed while it was read, or the read ran
+ * out of its time) is sent again as one request per path, so one file does not
+ * fail the others. Any other failure, such as no answer from an offline
+ * runner, fails the calls at once: sending each path again would only wait
+ * longer.
  *
  * A controller that does not know `workspace.readFileDiffs` (an older one)
- * answers `not_found` to it. The batcher then reads that request's first
- * path with `workspace.readFileDiff`: when that succeeds, the controller is
- * older, and every read from then on, for as long as this function lives, is
+ * answers `not_found` to it. The batcher then reads the path of the first call
+ * of the request that is still waiting, with `workspace.readFileDiff`: when
+ * that succeeds, the controller is older, and every read from then on, for as long as this function lives, is
  * one `workspace.readFileDiff` request to a path, under the same limit of
  * `MAX_FILE_DIFF_REQUESTS_OUT` requests out. When it fails, its failure is the
  * answer of the request's calls, as the `not_found` was about something else.
  */
-const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatched => {
+const createFileDiffBatcher = (client: FileDiffClient): FileDiffBatcher => {
   const lanes = new Map<string, Lane>();
   let controllerLacksBatchRead = false;
   /** How many requests are out, for all targets together. */
@@ -197,15 +228,24 @@ const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatched => {
    * read alone tells which.
    */
   const send = async (target: FileDiffTarget, plan: Plan, signal: AbortSignal): Promise<Answer> => {
-    const paths = plan.reads.map((read) => read.path);
-    if (plan.single) return readOne(target, paths[0]!, signal);
+    const { reads } = plan;
+    if (plan.single) return readOne(target, reads[0]!.path, signal);
     try {
-      return await readMany(target, paths, signal);
+      return await readMany(
+        target,
+        reads.map((read) => read.path),
+        signal,
+      );
     } catch (error) {
-      if (!isNotFound(error)) throw error;
-      const answer = await readOne(target, paths[0]!, signal);
+      // A call that left meanwhile is not the one to ask for: its path may be gone.
+      const probe = reads.find((read) => !read.isSettled());
+      if (!isNotFound(error) || probe === undefined) throw error;
+      const { requestedAt, outcomes } = await readOne(target, probe.path, signal);
       controllerLacksBatchRead = true;
-      return answer;
+      return {
+        requestedAt,
+        outcomes: reads.map((read) => (read === probe ? outcomes[0] : undefined)),
+      };
     }
   };
 
@@ -229,9 +269,9 @@ const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatched => {
         if ("file" in outcome) read.answer({ ...outcome.file, requestedAt });
         else read.fail(outcome.error);
       });
-      returnToQueue(lane, reads.slice(outcomes.length));
+      returnToQueue(lane, reads);
     } catch (error) {
-      if (isInvalidState(error) && reads.length > 1) {
+      if (hasInvalidStateReason(error, "diff-read-failed") && reads.length > 1) {
         for (const read of reads) read.alone = true;
         returnToQueue(lane, reads);
       } else {
@@ -241,15 +281,15 @@ const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatched => {
   };
 
   /**
-   * Takes the next request off the front of `lane`'s queue. A focused file,
-   * and every file once the controller is older, is one
+   * Takes the next request off the front of `lane`'s queue. A focused file, a
+   * lead, and every file once the controller is older, is one
    * `workspace.readFileDiff`; a path that failed with others is one
    * `workspace.readFileDiffs` of its own; the rest is one `readFileDiffs` of
    * the paths that are not, each path once.
    */
   const takePlan = (lane: Lane): Plan => {
     const head = lane.queue[0]!;
-    const single = controllerLacksBatchRead || lane.kind === "focused";
+    const single = controllerLacksBatchRead || lane.kind === "focused" || lane.kind === "lead";
     if (single || head.alone) {
       lane.queue.shift();
       return { reads: [head], single };
@@ -274,14 +314,11 @@ const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatched => {
   const findReadyLane = (): Lane | undefined => {
     const all = [...lanes.values()];
     for (const kind of KINDS_BY_PRIORITY) {
-      if (
-        kind === "readAhead" &&
-        all.some((lane) => lane.kind === "drawn" && lane.timer !== undefined)
-      ) {
+      if (kind === "readAhead" && all.some((lane) => lane.kind === "drawn" && lane.gathering)) {
         return undefined;
       }
       const ready = all.find(
-        (lane) => lane.kind === kind && lane.timer === undefined && lane.queue.length > 0,
+        (lane) => lane.kind === kind && !lane.gathering && lane.queue.length > 0,
       );
       if (ready !== undefined) return ready;
     }
@@ -310,49 +347,73 @@ const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatched => {
       });
     }
     for (const [key, lane] of lanes) {
-      if (lane.queue.length === 0 && lane.active === 0 && lane.timer === undefined) {
+      if (lane.queue.length === 0 && lane.active === 0 && !lane.gathering) {
         lanes.delete(key);
       }
     }
   };
 
   /** Returns the lane of `target` and `kind`, made when there is none. */
-  const takeLane = (target: FileDiffTarget, kind: FileDiffReadKind): Lane => {
+  const takeLane = (target: FileDiffTarget, kind: LaneKind): Lane => {
     const key = buildLaneKey(target, kind);
     let lane = lanes.get(key);
     if (lane === undefined) {
-      lane = { target, kind, queue: [], active: 0, timer: undefined };
+      lane = { target, kind, queue: [], active: 0, gathering: false };
       lanes.set(key, lane);
     }
     return lane;
   };
 
-  /** Opens the window in which the calls of one task are gathered into `lane`'s request. */
+  /**
+   * Opens the window in which the calls of one task are gathered into
+   * `lane`'s request: until the next task for a lane of drawn or read-ahead
+   * calls, and until the end of the running one for a lead, so that every
+   * call of one React commit, a jump included, is registered before a lead
+   * takes a place.
+   */
   const openWindow = (lane: Lane): void => {
-    lane.timer = setTimeout(() => {
-      lane.timer = undefined;
+    lane.gathering = true;
+    const close = (): void => {
+      lane.gathering = false;
       sendReady();
-    }, 0);
+    };
+    if (lane.kind === "lead") queueMicrotask(close);
+    else setTimeout(close, 0);
   };
 
-  return (target, path, signal, kind) =>
+  /** Moves the reads of `path` that wait in a lane of `target` to its focused lane, and sends. */
+  const focus = (target: FileDiffTarget, path: string): void => {
+    const targetKey = buildTargetKey(target);
+    const focused = takeLane(target, "focused");
+    for (const lane of lanes.values()) {
+      if (lane === focused || buildTargetKey(lane.target) !== targetKey) continue;
+      const moving = lane.queue.filter((read) => read.path === path);
+      if (moving.length === 0) continue;
+      lane.queue = lane.queue.filter((read) => read.path !== path);
+      for (const read of moving) read.lane = focused;
+      focused.queue.push(...moving);
+    }
+    sendReady();
+  };
+
+  const read: FileDiffBatcher["read"] = (target, path, signal, kind) =>
     new Promise<ReadFileDiff>((resolve, reject) => {
       if (signal.aborted) {
         reject(signal.reason as Error);
         return;
       }
-      // The first drawn call of a task goes alone and at once, as a focused
-      // file does: its diff is not delayed by the others' patches. The rest of
-      // the task's drawn calls gather behind it.
-      let laneKind = kind;
+      // The first drawn call of a task goes alone, as a focused file does: its
+      // diff is not delayed by the others' patches. The rest of the task's
+      // drawn calls gather behind it.
+      let laneKind: LaneKind = kind;
       if (kind === "drawn") {
         const drawn = takeLane(target, "drawn");
-        if (drawn.timer === undefined) {
+        if (!drawn.gathering) {
           openWindow(drawn);
-          laneKind = "focused";
+          laneKind = "lead";
         }
       }
-      const ownLane = takeLane(target, laneKind);
+      const lane = takeLane(target, laneKind);
       let settled = false;
       const finish = (settle: () => void): void => {
         if (settled) return;
@@ -360,8 +421,9 @@ const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatched => {
         signal.removeEventListener("abort", leave);
         settle();
       };
-      const read: PendingRead = {
+      const pending: PendingRead = {
         path,
+        lane,
         alone: false,
         request: undefined,
         isSettled: () => settled,
@@ -378,24 +440,28 @@ const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatched => {
       };
       /** Rejects the call, and takes its path out of the queue, or aborts its request when no call in it is left. */
       const leave = (): void => {
-        const { request } = read;
-        read.fail(signal.reason as Error);
-        if (request === undefined) ownLane.queue.splice(ownLane.queue.indexOf(read), 1);
+        const { request } = pending;
+        pending.fail(signal.reason as Error);
+        if (request === undefined)
+          pending.lane.queue.splice(pending.lane.queue.indexOf(pending), 1);
         else if (request.reads.every((each) => each.isSettled()))
           request.controller.abort(signal.reason);
       };
       signal.addEventListener("abort", leave, { once: true });
-      ownLane.queue.push(read);
-      // A file read alone goes at once, without waiting for the calls of its
-      // task: the files drawn around it must not delay it.
+      lane.queue.push(pending);
       if (laneKind === "focused") {
+        // A file the user jumped to goes at once, without waiting for the calls of its task.
         sendReady();
-        return;
+      } else if (laneKind === "lead") {
+        openWindow(lane);
+      } else if (!lane.gathering) {
+        // The calls of one task are gathered before their request goes. Calls
+        // of a later task start a window of their own, whatever is out.
+        openWindow(lane);
       }
-      // The calls of one task are gathered before their request goes. Calls
-      // of a later task start a window of their own, whatever is out.
-      if (ownLane.timer === undefined) openWindow(ownLane);
     });
+
+  return { read, focus };
 };
 
 /** A File Diff as the surface holds it: what the runner answered, and when it was asked. */
@@ -422,14 +488,14 @@ export const isFileDiffBehind = (
   return revision === null || (diff.revision ?? null) !== revision;
 };
 
-const batchers = new WeakMap<object, ReadFileDiffBatched>();
+const batchers = new WeakMap<object, FileDiffBatcher>();
 
 /**
  * Returns the one batcher of `client`, made on the first call. A client is one
  * controller, so what the batcher learns about that controller (that it is
  * older and has no `workspace.readFileDiffs`) is never applied to another.
  */
-export const getFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatched => {
+export const getFileDiffBatcher = (client: FileDiffClient): FileDiffBatcher => {
   let batcher = batchers.get(client);
   if (batcher === undefined) {
     batcher = createFileDiffBatcher(client);
