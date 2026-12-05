@@ -2,18 +2,22 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_CHANGED_FILES,
+  MAX_FACT_LENGTH,
   MAX_FRAME_BYTES,
   type ChangedFile,
+  type FileDiffResult,
   type RepositorySkillsInspection,
   type WorkspaceChangesReport,
   type WorkspaceFileDiffReport,
 } from "@hercule/protocol";
 import {
   DIFF_FRAME_BUDGET,
+  FILE_DIFFS_ROOM,
   fitRepositorySkillsInspection,
   fitWorkspaceChangesReport,
   fitWorkspaceFileDiffReport,
   measureFrameBytes,
+  takeFileDiffResult,
 } from "./frame-size";
 
 const inspectionWith = (
@@ -162,5 +166,71 @@ describe("fitWorkspaceFileDiffReport", () => {
       file: { patch: null, patchOmitted: "tooLarge" },
     });
     expect(measureFrameBytes(fitted)).toBeLessThanOrEqual(DIFF_FRAME_BUDGET);
+  });
+
+  it("keeps a patch whose single frame is exactly at the budget, which a batch of one would not have room for", () => {
+    const bare = measureFrameBytes(fileReport(""));
+    const report = fileReport("a".repeat(DIFF_FRAME_BUDGET - bare));
+    expect(measureFrameBytes(report)).toBe(DIFF_FRAME_BUDGET);
+    expect(fitWorkspaceFileDiffReport(report)).toBe(report);
+    const result = {
+      _tag: "read",
+      file: { ...changedFile(1), patch: "a".repeat(DIFF_FRAME_BUDGET - bare) },
+    } as const;
+    expect(takeFileDiffResult(result, FILE_DIFFS_ROOM, true)?.result).toMatchObject({
+      file: { patch: null, patchOmitted: "tooLarge" },
+    });
+  });
+});
+
+describe("takeFileDiffResult", () => {
+  const readResult = (patch: string): FileDiffResult => ({
+    _tag: "read",
+    file: { ...changedFile(1), patch },
+  });
+
+  it("takes a result that fits, and returns the room left after it", () => {
+    const result = readResult("@@ -1 +1 @@\n-a\n+b\n");
+    const taken = takeFileDiffResult(result, FILE_DIFFS_ROOM, false);
+    expect(taken?.result).toBe(result);
+    expect(taken?.room).toBeLessThan(FILE_DIFFS_ROOM);
+  });
+
+  it("stops before a later result that does not fit", () => {
+    const result = readResult("x".repeat(1000));
+    expect(takeFileDiffResult(result, 500, false)).toBeUndefined();
+  });
+
+  it("always takes the first result, and leaves its patch out when it alone passes the budget, even under 1 MiB of characters", () => {
+    const taken = takeFileDiffResult(
+      readResult("\ud800".repeat(1024 * 1024)),
+      FILE_DIFFS_ROOM,
+      true,
+    );
+    expect(taken?.result).toMatchObject({
+      _tag: "read",
+      file: { patch: null, patchOmitted: "tooLarge" },
+    });
+    expect(taken!.room).toBeGreaterThan(0);
+  });
+
+  it("keeps a full answer under the frame budget with the longest request id", () => {
+    const results: Array<FileDiffResult> = [];
+    let room = FILE_DIFFS_ROOM;
+    for (let count = 0; count < 16; count += 1) {
+      const taken = takeFileDiffResult(readResult("\ud800".repeat(100_000)), room, count === 0);
+      if (taken === undefined) break;
+      results.push(taken.result);
+      room = taken.room;
+    }
+    expect(results.length).toBeGreaterThan(1);
+    expect(results.length).toBeLessThan(16);
+    expect(
+      measureFrameBytes({
+        _tag: "workspaceFileDiffsReport",
+        requestId: "x".repeat(MAX_FACT_LENGTH),
+        result: { _tag: "read", results },
+      }),
+    ).toBeLessThanOrEqual(DIFF_FRAME_BUDGET);
   });
 });

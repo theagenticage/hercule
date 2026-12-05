@@ -4,7 +4,9 @@
  * one, and that ends the stream of every session on the runner.
  */
 import {
+  MAX_FACT_LENGTH,
   MAX_FRAME_BYTES,
+  type FileDiffResult,
   type RepositorySkillsInspection,
   type RunnerToController,
   type WorkspaceChangesReport,
@@ -142,4 +144,40 @@ export const fitWorkspaceFileDiffReport = (
   return measureFrameBytes(withoutPatch) <= DIFF_FRAME_BUDGET
     ? withoutPatch
     : { ...report, result: { _tag: "failed", message: "The file's diff is too large to send." } };
+};
+
+/**
+ * The bytes the results of a `workspaceFileDiffsReport` may take together:
+ * `DIFF_FRAME_BUDGET` less the report around them, measured with the longest
+ * `requestId`, so a read that stays within it never needs a second fit.
+ */
+export const FILE_DIFFS_ROOM =
+  DIFF_FRAME_BUDGET -
+  measureFrameBytes({
+    _tag: "workspaceFileDiffsReport",
+    requestId: "x".repeat(MAX_FACT_LENGTH),
+    result: { _tag: "read", results: [] },
+  });
+
+/**
+ * Takes the next result of a file diffs answer that has `room` bytes left,
+ * and returns it with the room left after it; returns undefined when it does
+ * not fit, so the answer ends before it. The first result is always taken: when
+ * it alone does not fit, its patch is left out as `tooLarge` (a patch under 1
+ * MiB of characters can still pass the budget as JSON). Measures UTF-8 JSON
+ * bytes, with a comma each.
+ */
+export const takeFileDiffResult = (
+  result: FileDiffResult,
+  room: number,
+  isFirst: boolean,
+): { readonly result: FileDiffResult; readonly room: number } | undefined => {
+  const size = measureJsonBytes(result) + 1;
+  if (size <= room) return { result, room: room - size };
+  if (!isFirst) return undefined;
+  const withoutPatch: FileDiffResult =
+    result._tag === "read"
+      ? { _tag: "read", file: { ...result.file, patch: null, patchOmitted: "tooLarge" } }
+      : result;
+  return { result: withoutPatch, room: room - measureJsonBytes(withoutPatch) - 1 };
 };

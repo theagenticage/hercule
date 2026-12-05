@@ -42,6 +42,7 @@ import {
   RETIRED_CLOSE_CODE,
   RETIRED_CLOSE_REASON,
   RunnerToController,
+  FILE_DIFFS_CAPABILITY,
   FILES_EDITED_CAPABILITY,
   SKILLS_CAPABILITY,
   REPOSITORY_SKILLS_CAPABILITY,
@@ -139,6 +140,8 @@ const NONCE_BYTES = 16;
  * - `DISK_USAGE_CAPABILITY`: this runner measures the disk usage of its
  *   workspaces, repository caches and Harness Homes, and sends it in a
  *   `DiskUsageReport`.
+ * - `FILE_DIFFS_CAPABILITY`: this runner reads several files' diffs in one
+ *   `workspaceFileDiffsRequest`.
  * - `FOLDER_PROBLEMS_CAPABILITY`: this runner reports the folders it could
  *   not remove, in a `FolderProblemsReport`. The controller keeps the list it
  *   reports only from a runner that lists it.
@@ -160,6 +163,7 @@ const CAPABILITIES: ReadonlyArray<string> = [
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
   FOLDER_PROBLEMS_CAPABILITY,
+  FILE_DIFFS_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
   ...adapters
     .filter((adapter) => adapter.mapsMcpServers === true)
@@ -1115,6 +1119,29 @@ export const connect = (
                     }),
                     (failure) => ({
                       _tag: "workspaceFileDiffReport",
+                      requestId: message.requestId,
+                      result: { _tag: "failed", message: failure },
+                    }),
+                  ),
+                ),
+                connection,
+              ),
+            );
+          case "workspaceFileDiffsRequest":
+            return yield* Effect.asVoid(
+              Effect.forkIn(
+                Effect.flatMap(runDiffRead(options.workspaces.readFileDiffs(message)), (result) =>
+                  writeDiffAnswer(
+                    {
+                      _tag: "workspaceFileDiffsReport",
+                      requestId: message.requestId,
+                      result:
+                        result._tag === "read"
+                          ? { _tag: "read", results: [...result.value] }
+                          : result,
+                    },
+                    (failure) => ({
+                      _tag: "workspaceFileDiffsReport",
                       requestId: message.requestId,
                       result: { _tag: "failed", message: failure },
                     }),

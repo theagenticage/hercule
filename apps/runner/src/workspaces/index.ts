@@ -21,14 +21,16 @@ import {
   type WorkspaceProvision,
   type WorkspaceReport,
   type FileDiff,
+  type FileDiffResult,
   type WorkspaceChanges,
   type WorkspaceChangesRequest,
   type WorkspaceFileDiffRequest,
+  type WorkspaceFileDiffsRequest,
 } from "@hercule/protocol";
 import type { WorkspaceLifecycleObserver } from "../disk-usage";
 import { attachWorkspace, reserveManagedRepositories } from "./attachment";
 import { hasExpectedCheckoutIdentity } from "./identity";
-import { readChanges, readFileDiff } from "./changes/read";
+import { readChanges, readFileDiff, readFileDiffs } from "./changes/read";
 import { removeLeftoverShadows } from "./changes/read-only-git";
 import { disposeWorkspace, detachWorkspace, hasSameRemovalIntent } from "./dispose";
 import { observeWorkspace, provisionWorkspace, reprovision } from "./provision";
@@ -98,6 +100,14 @@ export interface Workspaces {
   ) => Effect.Effect<WorkspaceChanges, Error>;
   /** Reads one file's File Diff; fails as `readChanges` does. */
   readonly readFileDiff: (request: WorkspaceFileDiffRequest) => Effect.Effect<FileDiff, Error>;
+  /**
+   * Reads the File Diffs of several paths in one pass: a non-empty prefix of
+   * the requested paths that fits in a frame, one result each, in request
+   * order. Fails as `readChanges` does.
+   */
+  readonly readFileDiffs: (
+    request: WorkspaceFileDiffsRequest,
+  ) => Effect.Effect<ReadonlyArray<FileDiffResult>, Error>;
   /** Reads checkout facts after a turn or exit; returns undefined for an unknown workspace. */
   readonly reportAfterSession: (
     workspaceId: string,
@@ -548,6 +558,10 @@ export const makeWorkspaces = (options: {
       readFileDiff: (request) =>
         Effect.flatMap(findDiffCheckout(request.workspaceId, request.checkoutId), (checkout) =>
           readFileDiff(substrate.storageDir, checkout, request.scope, request.path),
+        ),
+      readFileDiffs: (request) =>
+        Effect.flatMap(findDiffCheckout(request.workspaceId, request.checkoutId), (checkout) =>
+          readFileDiffs(substrate.storageDir, checkout, request.scope, request.paths),
         ),
       reportAfterSession: (workspaceId) =>
         Effect.gen(function* () {

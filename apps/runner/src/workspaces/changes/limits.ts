@@ -7,7 +7,7 @@ import * as Duration from "effect/Duration";
 
 const MIB = 1024 * 1024;
 
-/** How long one `workspaceChangesRequest` or `workspaceFileDiffRequest` may take, the wait for a turn included. */
+/** How long one `workspaceChangesRequest`, `workspaceFileDiffRequest` or `workspaceFileDiffsRequest` may take, the wait for a turn included. */
 export const DIFF_READ_DEADLINE = Duration.seconds(9);
 
 /** How long the Change Totals of all of a workspace's checkouts may take inside one report. */

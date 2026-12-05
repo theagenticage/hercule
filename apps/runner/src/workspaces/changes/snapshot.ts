@@ -336,8 +336,8 @@ const encoder = new TextEncoder();
  * Stores the working tree as a tree in the shadow repository: HEAD's tree
  * with every listed path as it is on disk now, and every path whose content
  * is left out as it is in `from`, the tree the diff starts from. With
- * `onlyPath`, only that path's content is read; every listed deletion is
- * kept, so a rename into `onlyPath` still pairs. Returns HEAD's commit (or
+ * `onlyPaths`, only those paths' content is read; every listed deletion is
+ * kept, so a rename into one of them still pairs. Returns HEAD's commit (or
  * the empty tree) unchanged when nothing is listed.
  *
  * Fails when a file changes kind or grows past its cap between the `lstat`
@@ -348,13 +348,13 @@ export const writeSnapshot = (
   repository: OpenRepository,
   listed: WorkingChanges,
   from: string,
-  onlyPath?: string,
+  onlyPaths?: ReadonlySet<string>,
 ): Effect.Effect<Snapshot, Error> =>
   Effect.gen(function* () {
     if (listed.paths.length === 0)
       return { tree: readStartTree(repository), omitted: new Map(), truncated: listed.truncated };
     const isRead = (entry: ListedPath): boolean =>
-      !entry.deleted && !entry.submodule && (onlyPath === undefined || entry.path === onlyPath);
+      !entry.deleted && !entry.submodule && (onlyPaths === undefined || onlyPaths.has(entry.path));
 
     const plans = new Map<ListedPath, Plan>();
     const omitted = new Map<string, OmittedFile>();
@@ -409,7 +409,11 @@ export const writeSnapshot = (
 
     const submoduleCommits = new Map<string, string>();
     for (const entry of listed.paths) {
-      if (!entry.submodule || entry.deleted || (onlyPath !== undefined && entry.path !== onlyPath))
+      if (
+        !entry.submodule ||
+        entry.deleted ||
+        (onlyPaths !== undefined && !onlyPaths.has(entry.path))
+      )
         continue;
       const commit = yield* readSubmoduleCommit(repository, entry.path);
       if (commit !== undefined) submoduleCommits.set(entry.path, commit);

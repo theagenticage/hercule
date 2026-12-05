@@ -20,7 +20,13 @@ import {
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_CHANGED_FILES, type DiffScope } from "@hercule/protocol";
+import {
+  MAX_CHANGED_FILES,
+  MAX_FACT_LENGTH,
+  type DiffScope,
+  type FileDiff,
+} from "@hercule/protocol";
+import { DIFF_FRAME_BUDGET, measureFrameBytes } from "../../frame-size";
 import { listChangesSince } from "../../sessions/checkout-edits";
 import { buildSessionCheckouts } from "../../sessions/edited-files";
 import type { RegisteredCheckout } from "../registry";
@@ -33,7 +39,7 @@ import {
   runGitOrThrow,
 } from "../testing";
 import { MAX_LISTED_PATHS } from "./limits";
-import { readChangeTotals, readChanges, readFileDiff } from "./read";
+import { readChangeTotals, readChanges, readFileDiff, readFileDiffs } from "./read";
 import { buildShadowRoot, makeShadowGitDir } from "./read-only-git";
 
 /** The paths the one safe reader of working files was asked for, while recording. */
@@ -499,6 +505,116 @@ describe("the kinds of change", () => {
       expect(await failureOf(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, asked))).toBe(
         `${asked} did not change in this scope.`,
       );
+  });
+});
+
+describe("reading several paths in one pass", () => {
+  it("answers each path as the single read does, reading only those paths' content, and keeps a rename's previous path", async () => {
+    const { path, checkout } = makeManagedWorktree();
+    write(path, "keep.txt", "one\n");
+    write(path, "old-name.txt", "a rather long line that survives a rename\nsecond\nthird\n");
+    write(path, "image.bin", new Uint8Array([0, 1, 2]));
+    for (let index = 0; index < 20; index += 1) write(path, `other-${String(index)}.txt`, "x\n");
+    git(path, "add", ".");
+    git(path, "commit", "-m", "base");
+    write(path, "keep.txt", "TWO\n");
+    git(path, "mv", "old-name.txt", "new-name.txt");
+    write(
+      path,
+      "new-name.txt",
+      "a rather long line that survives a rename\nsecond\nthird\nfourth\n",
+    );
+    write(path, "image.bin", new Uint8Array([0, 9, 9, 9]));
+    write(path, "untracked.txt", "fresh\n");
+    for (let index = 0; index < 20; index += 1) write(path, `other-${String(index)}.txt`, "y\n");
+    const asked = ["untracked.txt", "new-name.txt", "image.bin", "keep.txt"];
+
+    safeReads.paths.length = 0;
+    safeReads.isRecording = true;
+    let results;
+    try {
+      results = await run(readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, asked));
+    } finally {
+      safeReads.isRecording = false;
+    }
+
+    expect([...safeReads.paths].sort()).toEqual([...asked].sort());
+    const single = await Promise.all(
+      asked.map((one) => run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, one))),
+    );
+    expect(results).toEqual(single.map((file) => ({ _tag: "read", file })));
+    expect(single[1]).toMatchObject({ change: "renamed", previousPath: "old-name.txt" });
+  });
+
+  it("answers a path that did not change as failed and still reads the others", async () => {
+    const { path, checkout } = makeManagedWorktree();
+    write(path, "changed.txt", "x\n");
+    write(path, "also-changed.txt", "y\n");
+
+    const results = await run(
+      readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, [
+        "changed.txt",
+        "README.md",
+        "also-changed.txt",
+      ]),
+    );
+
+    expect(
+      results.map((result) => (result._tag === "read" ? result.file.path : result.path)),
+    ).toEqual(["changed.txt", "README.md", "also-changed.txt"]);
+    expect(results[1]).toEqual({
+      _tag: "failed",
+      path: "README.md",
+      message: "README.md did not change in this scope.",
+    });
+    expect(results[0]).toMatchObject({ _tag: "read" });
+    expect(results[2]).toMatchObject({ _tag: "read" });
+    const patches = results.map((result) => (result._tag === "read" ? result.file.patch : null));
+    expect(patches[0]).toContain("+x");
+    expect(patches[2]).toContain("+y");
+  });
+
+  it("answers the prefix of paths whose results fit in a frame", async () => {
+    const { path, checkout } = makeManagedWorktree();
+    const lines = `${"x".repeat(80)}\n`.repeat(7500);
+    const asked = ["a", "b", "c", "d", "e"].map((name) => `${name}.txt`);
+    for (const name of asked) write(path, name, lines);
+
+    const results = await run(readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, asked));
+
+    expect(
+      results.map((result) => (result._tag === "read" ? result.file.path : result.path)),
+    ).toEqual(asked.slice(0, 3));
+    expect(
+      measureFrameBytes({
+        _tag: "workspaceFileDiffsReport",
+        requestId: "x".repeat(MAX_FACT_LENGTH),
+        result: { _tag: "read", results: [...results] },
+      }),
+    ).toBeLessThanOrEqual(DIFF_FRAME_BUDGET);
+  });
+});
+
+describe("reading one path", () => {
+  it("leaves a patch in whose single frame fits the budget, which a batch's own answer would not have room for", async () => {
+    const { path, checkout } = makeManagedWorktree();
+    const singleFrameBytes = (file: FileDiff): number =>
+      measureFrameBytes({
+        _tag: "workspaceFileDiffReport",
+        requestId: "r",
+        result: { _tag: "read", file },
+      });
+    // A control character takes 6 bytes of JSON, so under 1 MiB of patch passes 1.9 MiB of frame.
+    const controls = "\u0001".repeat(330_000);
+    write(path, "big.txt", `${controls}\n`);
+    const probe = await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "big.txt"));
+    const padding = DIFF_FRAME_BUDGET - singleFrameBytes(probe);
+    write(path, "big.txt", `${controls}${"a".repeat(padding)}\n`);
+
+    const file = await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "big.txt"));
+
+    expect(singleFrameBytes(file)).toBe(DIFF_FRAME_BUDGET);
+    expect(file.patchOmitted).toBeUndefined();
   });
 });
 

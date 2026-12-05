@@ -26,11 +26,14 @@ import {
   type CommitSummary,
   type DiffScope,
   type FileDiff,
+  type FileDiffResult,
   type WorkspaceChanges,
 } from "@hercule/protocol";
+import { FILE_DIFFS_ROOM, takeFileDiffResult } from "../../frame-size";
 import { runBoundedGit } from "../git";
 import type { RegisteredCheckout } from "../registry";
 import {
+  MAX_FAILURE_BYTES,
   MAX_LISTED_PATHS,
   MAX_LISTING_BYTES,
   MAX_PATCH_BYTES,
@@ -293,15 +296,15 @@ const withRepository = <A>(
 
 /**
  * Compares the two trees of `scope`, snapshotting the working tree when the
- * scope ends there. With `onlyPath`, only that path's content is read (see
- * `writeSnapshot`), so the result is exact for that path alone. Files whose
+ * scope ends there. With `onlyPaths`, only those paths' content is read (see
+ * `writeSnapshot`), so the result is exact for those paths alone. Files whose
  * content was left out are listed from the snapshot's record, never from git.
  */
 const readTreeDiff = (
   repository: OpenRepository,
   checkout: RegisteredCheckout,
   scope: DiffScope | null,
-  onlyPath?: string,
+  onlyPaths?: ReadonlySet<string>,
 ): Effect.Effect<TreeDiff, Error> =>
   Effect.gen(function* () {
     const ends = yield* resolveDiffEnds(repository, checkout, scope);
@@ -311,7 +314,7 @@ const readTreeDiff = (
             repository,
             yield* listWorkingChanges(repository),
             ends.from,
-            onlyPath,
+            onlyPaths,
           )
         : { tree: ends.to, omitted: new Map<string, OmittedFile>(), truncated: false };
     const compared = yield* runBoundedGit(
@@ -459,11 +462,106 @@ const buildExactPathspecs = (
   ]);
 
 /**
- * Reads the File Diff of `path` in `checkout` under `scope` (the default
- * scope when null). Reads the content of `path` alone. The patch is left out
- * of a binary file, a file whose content was left out, and a patch over
- * `MAX_PATCH_BYTES`. Fails with a message for the user, also when the path
- * did not change in the scope.
+ * Reads the File Diff of one listed `file`: git's patch of exactly that path,
+ * left out for a binary file, a file whose content was left out, and a patch
+ * over `MAX_PATCH_BYTES`.
+ */
+const readPatch = (
+  repository: OpenRepository,
+  diff: TreeDiff,
+  file: ChangedFile,
+): Effect.Effect<FileDiff, Error> =>
+  Effect.gen(function* () {
+    const omitted = diff.omitted.get(file.path);
+    if (omitted !== undefined) return { ...file, patch: null, patchOmitted: omitted.reason };
+    if (file.binary) return { ...file, patch: null, patchOmitted: "binary" };
+    const patched = yield* runBoundedGit(
+      [
+        "diff",
+        "--patch",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--find-renames",
+        "--ignore-submodules=dirty",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        diff.ends.from,
+        diff.to,
+        "--",
+        ...buildExactPathspecs(file.path, file.previousPath, diff.files),
+      ],
+      { env: buildTreeEnv(repository.shadow, true), maxOutputBytes: MAX_PATCH_BYTES },
+    );
+    if (patched.overflowed) return { ...file, patch: null, patchOmitted: "tooLarge" };
+    if (patched.exitCode !== 0)
+      return yield* failWithDetail(
+        "git could not read the patch. The runner's log has git's message.",
+        extractFirstLine(patched.stderr),
+      );
+    return { ...file, patch: decoder.decode(patched.stdout) };
+  });
+
+/**
+ * Reads the File Diffs of `paths` in one pass: one snapshot of those paths'
+ * content alone, one comparison, then one patch per path, in the order of
+ * `paths`. Answers a non-empty prefix of `paths` whose results fit in `room`
+ * bytes (`takeFileDiffResult`), and reads no patch past it. A path that did
+ * not change in the scope answers `failed` and the others are read.
+ */
+const readFileDiffResults = (
+  storageDir: string,
+  checkout: RegisteredCheckout,
+  scope: DiffScope | null,
+  paths: ReadonlyArray<string>,
+  room: number,
+): Effect.Effect<ReadonlyArray<FileDiffResult>, Error> =>
+  withRepository(storageDir, checkout, (repository) =>
+    Effect.gen(function* () {
+      const diff = yield* readTreeDiff(repository, checkout, scope, new Set(paths));
+      const filesByPath = new Map(diff.files.map((file) => [file.path, file]));
+      const results: Array<FileDiffResult> = [];
+      let roomLeft = room;
+      for (const path of paths) {
+        const file = filesByPath.get(path);
+        const result: FileDiffResult =
+          file === undefined
+            ? {
+                _tag: "failed",
+                path,
+                message: cutToBytes(`${path} did not change in this scope.`, MAX_FAILURE_BYTES),
+              }
+            : { _tag: "read", file: yield* readPatch(repository, diff, file) };
+        const taken = takeFileDiffResult(result, roomLeft, results.length === 0);
+        if (taken === undefined) break;
+        results.push(taken.result);
+        roomLeft = taken.room;
+      }
+      return results;
+    }),
+  );
+
+/**
+ * Reads the File Diffs of `paths` in `checkout` under `scope` (the default
+ * scope when null) in one pass, in the order of `paths`. Answers a non-empty
+ * prefix of `paths` that fits in a frame; a path after it has no result and
+ * is asked for again. A path that did not change in the scope answers
+ * `failed` and the others are read. `paths` must not be empty. Fails with a
+ * message for the user when the whole read fails.
+ */
+export const readFileDiffs = (
+  storageDir: string,
+  checkout: RegisteredCheckout,
+  scope: DiffScope | null,
+  paths: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<FileDiffResult>, Error> =>
+  readFileDiffResults(storageDir, checkout, scope, paths, FILE_DIFFS_ROOM);
+
+/**
+ * Reads the File Diff of `path`: the batch of one. It leaves no patch out
+ * for the size of the answer; the single frame is fitted on its own
+ * (`fitWorkspaceFileDiffReport`). Fails with a message for the user, also
+ * when the path did not change in the scope.
  */
 export const readFileDiff = (
   storageDir: string,
@@ -471,41 +569,12 @@ export const readFileDiff = (
   scope: DiffScope | null,
   path: string,
 ): Effect.Effect<FileDiff, Error> =>
-  withRepository(storageDir, checkout, (repository) =>
-    Effect.gen(function* () {
-      const diff = yield* readTreeDiff(repository, checkout, scope, path);
-      const file = diff.files.find((candidate) => candidate.path === path);
-      if (file === undefined)
-        return yield* Effect.fail(new Error(`${path} did not change in this scope.`));
-      const omitted = diff.omitted.get(path);
-      if (omitted !== undefined) return { ...file, patch: null, patchOmitted: omitted.reason };
-      if (file.binary) return { ...file, patch: null, patchOmitted: "binary" };
-      const patched = yield* runBoundedGit(
-        [
-          "diff",
-          "--patch",
-          "--no-color",
-          "--no-ext-diff",
-          "--no-textconv",
-          "--find-renames",
-          "--ignore-submodules=dirty",
-          "--src-prefix=a/",
-          "--dst-prefix=b/",
-          diff.ends.from,
-          diff.to,
-          "--",
-          ...buildExactPathspecs(path, file.previousPath, diff.files),
-        ],
-        { env: buildTreeEnv(repository.shadow, true), maxOutputBytes: MAX_PATCH_BYTES },
-      );
-      if (patched.overflowed) return { ...file, patch: null, patchOmitted: "tooLarge" };
-      if (patched.exitCode !== 0)
-        return yield* failWithDetail(
-          "git could not read the patch. The runner's log has git's message.",
-          extractFirstLine(patched.stderr),
-        );
-      return { ...file, patch: decoder.decode(patched.stdout) };
-    }),
+  Effect.flatMap(
+    readFileDiffResults(storageDir, checkout, scope, [path], Number.POSITIVE_INFINITY),
+    ([result]) =>
+      result?._tag === "read"
+        ? Effect.succeed(result.file)
+        : Effect.fail(new Error(result?.message ?? `The diff of ${path} was not read.`)),
   );
 
 /**

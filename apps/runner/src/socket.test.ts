@@ -23,6 +23,7 @@ import {
   AGENT_STEPS_CAPABILITY,
   ATTACHMENTS_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FILE_DIFFS_CAPABILITY,
   FOLDER_PROBLEMS_CAPABILITY,
   GITHUB_TOKEN_CAPABILITY,
   LOGIN_ENDED_CAPABILITY,
@@ -712,6 +713,7 @@ describe("which controller a runner accepts", () => {
         ATTACHMENTS_CAPABILITY,
         REPOSITORY_SKILLS_CAPABILITY,
         DISK_USAGE_CAPABILITY,
+        FILE_DIFFS_CAPABILITY,
         FOLDER_PROBLEMS_CAPABILITY,
       ]) as unknown,
     });
@@ -2362,7 +2364,9 @@ describe("when the controller asks for a checkout's changes", () => {
   const findAnswer = (stub: Stub, requestId: string) =>
     stub.received.find(
       (frame) =>
-        (frame._tag === "workspaceChangesReport" || frame._tag === "workspaceFileDiffReport") &&
+        (frame._tag === "workspaceChangesReport" ||
+          frame._tag === "workspaceFileDiffReport" ||
+          frame._tag === "workspaceFileDiffsReport") &&
         frame.requestId === requestId,
     );
 
@@ -2464,6 +2468,63 @@ describe("when the controller asks for a checkout's changes", () => {
         _tag: "workspaceFileDiffReport",
         requestId: "socket-file-diff-failed",
         result: { _tag: "failed", message: "a.txt did not change in this scope." },
+      });
+    } finally {
+      stub.hangUp();
+      await pending;
+    }
+  });
+
+  it("answers a batch of file diffs in one report, and a failed read as one failed report", async () => {
+    const results = [
+      {
+        _tag: "read",
+        file: {
+          path: "a.txt",
+          previousPath: null,
+          change: "modified",
+          additions: 1,
+          deletions: 0,
+          binary: false,
+          patch: "@@ -1 +1 @@\n-a\n+b\n",
+        },
+      },
+      { _tag: "failed", path: "b.txt", message: "b.txt did not change in this scope." },
+    ] as const;
+    const stub = await stubController();
+    const pending = runConnection(buildPin(stub), {
+      workspaces: {
+        ...workspaces,
+        readFileDiffs: (request) =>
+          request.paths.length === 2
+            ? Effect.succeed(results)
+            : Effect.fail(new Error("The branch scope is unavailable.")),
+      },
+    });
+    try {
+      await waitUntilProven(stub);
+      for (const [requestId, paths] of [
+        ["socket-file-diffs", ["a.txt", "b.txt"]],
+        ["socket-file-diffs-failed", ["a.txt"]],
+      ] as const)
+        stub.say({
+          _tag: "workspaceFileDiffsRequest",
+          requestId,
+          workspaceId: WORKSPACE,
+          checkoutId: CHECKOUT,
+          scope: null,
+          paths,
+        });
+      await waitUntil(() => findAnswer(stub, "socket-file-diffs-failed") !== undefined);
+      expect(findAnswer(stub, "socket-file-diffs")).toEqual({
+        _tag: "workspaceFileDiffsReport",
+        requestId: "socket-file-diffs",
+        result: { _tag: "read", results },
+      });
+      expect(findAnswer(stub, "socket-file-diffs-failed")).toEqual({
+        _tag: "workspaceFileDiffsReport",
+        requestId: "socket-file-diffs-failed",
+        result: { _tag: "failed", message: "The branch scope is unavailable." },
       });
     } finally {
       stub.hangUp();
