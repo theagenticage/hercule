@@ -92,4 +92,19 @@ describe("a diff the user can comment on", () => {
     // The library refuses to hold its own gutter button beside a custom one.
     expect("renderGutterUtility" in options).toBe(false);
   });
+
+  it("names the gutter button, also one the library adds after the render", async () => {
+    for (const wrap of [true, false]) {
+      const host = document.createElement("div");
+      const root = host.attachShadow({ mode: "open" });
+      const onPostRender = buildDiffOptions({ layout: "stacked", wrap }, handlers).onPostRender!;
+      onPostRender(host, undefined as never, "mount");
+      const button = root.appendChild(document.createElement("button"));
+      button.setAttribute("data-utility-button", "");
+      await Promise.resolve();
+      expect(button.getAttribute("aria-label")).toBe("Comment on this line");
+      expect(button.getAttribute("title")).toBe("Comment on this line");
+      onPostRender(host, undefined as never, "unmount");
+    }
+  });
 });

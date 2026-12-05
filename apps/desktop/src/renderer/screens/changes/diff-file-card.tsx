@@ -9,8 +9,9 @@
 import { useEffect, useRef, useState, type JSX, type ReactNode, type Ref } from "react";
 import {
   cutExcerpt,
-  describePickedLines,
+  describeCommentRange,
   extractPatchLines,
+  type PickedLines,
   placeFileComments,
   placeFileQuotes,
   quoteReviewThread,
@@ -32,7 +33,7 @@ import { useReviewCommentActions } from "../review/use-review-comments";
 import { ChangeCounts, ChangeMark } from "./change-counts";
 import { CommentBubble } from "./comment-bubble";
 import { CommentCard, CommentForm } from "./comment-card";
-import { DiffView, type DiffLines, type DiffLook, type DiffNote } from "./diff-view";
+import { DiffView, type DiffLook, type DiffNote } from "./diff-view";
 import { ReviewThreadCard, type ThreadEntity } from "./review-thread-card";
 
 declare module "react" {
@@ -52,7 +53,7 @@ interface Draft {
   readonly id: number;
   readonly sessionId: string;
   readonly section: string;
-  readonly lines: DiffLines;
+  readonly lines: PickedLines;
   readonly excerpt: string | undefined;
 }
 
@@ -87,7 +88,7 @@ export const estimateDiffRows = (file: ChangedFile): number =>
   Math.min(MAX_ESTIMATED_ROWS, file.additions + file.deletions + 6);
 
 /** The lines a new comment is about, with the file's path and what they quote, to point an anchor at. */
-export interface AnchorLines extends DiffLines {
+export interface AnchorLines extends PickedLines {
   readonly path: string;
   readonly excerpt: string;
 }
@@ -216,7 +217,7 @@ export function DiffFileCard({
     (heldDraft.sessionId !== sessionId || heldDraft.section !== section || !canComment);
   if (draftIsStale) setDraft(undefined);
   const draft = draftIsStale ? undefined : heldDraft;
-  const openDraft = (lines: DiffLines): void => {
+  const openDraft = (lines: PickedLines): void => {
     if (section === null) return;
     draftCount.current += 1;
     setDraft({
@@ -288,7 +289,7 @@ export function DiffFileCard({
             content: (
               <CommentForm
                 key={`draft-${String(draft.id)}`}
-                place={describePickedLines(draft.lines)}
+                place={describeCommentRange(draft.lines)}
                 saveLabel="Comment"
                 waiting={actions.pending}
                 onSave={(body) => saveDraft(draft, body)}

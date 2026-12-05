@@ -24,13 +24,13 @@ import {
 import type { DiffLayout, ReviewCommentSide } from "@hercule/contract";
 import {
   clampLinePick,
-  readFirstSection,
-  readPatchRows,
-  type PatchRow,
+  indexPatchLines,
+  type PatchLineIndex,
+  type PickedLines,
   type PickPoint,
 } from "@hercule/client-core/changes";
 import { useStableCallback } from "../../app/use-stable-callback";
-import { holdFormOpen } from "./draft-escape";
+import { takeEscapeFirst } from "./draft-escape";
 
 /**
  * The name of the app's one diff theme. Its colours are the library's
@@ -192,6 +192,57 @@ const markLineIndents = (host: HTMLElement): void => {
   }
 };
 
+/** The name and tooltip of the gutter's "+" button. */
+const UTILITY_LABEL = "Comment on this line";
+
+/** The observers that name each diff's "+" as the library puts it on a line. */
+const labelObservers = new WeakMap<HTMLElement, MutationObserver>();
+
+/**
+ * Names the gutter's "+" for assistive technology and a tooltip: the library's
+ * button has neither, and it is made and moved onto a line as the pointer
+ * moves, after the render the library reports. So the host's shadow root is
+ * watched, from its first render until it is unmounted, and the button is
+ * named whenever it is there. The button shows on hover only and takes no
+ * focus, so no keyboard path to it exists (the library's, not ours).
+ */
+const labelUtilityButton = (host: HTMLElement, _instance: unknown, phase: string): void => {
+  const root = host.shadowRoot;
+  if (root === null) return;
+  const label = (): void => {
+    const button = root.querySelector("[data-utility-button]");
+    button?.setAttribute("aria-label", UTILITY_LABEL);
+    button?.setAttribute("title", UTILITY_LABEL);
+  };
+  label();
+  if (phase === "unmount") {
+    labelObservers.get(host)?.disconnect();
+    labelObservers.delete(host);
+  } else if (!labelObservers.has(host)) {
+    const observer = new MutationObserver(label);
+    observer.observe(root, { childList: true, subtree: true });
+    labelObservers.set(host, observer);
+  }
+};
+
+const labelAndMarkIndents = (host: HTMLElement, instance: unknown, phase: string): void => {
+  labelUtilityButton(host, instance, phase);
+  markLineIndents(host);
+};
+
+/**
+ * Returns the options that make the library call what a diff needs after each
+ * render, if any: always the same function for the same need, as the library
+ * redraws the diff when an option's identity changes.
+ */
+const postRender = (
+  wrap: boolean,
+  commenting: boolean,
+): { onPostRender?: (host: HTMLElement, instance: unknown, phase: string) => void } => {
+  if (commenting) return { onPostRender: wrap ? labelAndMarkIndents : labelUtilityButton };
+  return wrap ? { onPostRender: markLineIndents } : {};
+};
+
 /** How a diff is drawn: its layout, and whether long lines wrap. */
 export interface DiffLook {
   readonly layout: DiffLayout;
@@ -253,7 +304,7 @@ export const buildDiffOptions = (
         onGutterUtilityClick: selection.onGutterUtilityClick,
       }),
   unsafeCSS: DIFF_CSS,
-  ...(look.wrap ? { onPostRender: markLineIndents } : {}),
+  ...postRender(look.wrap, selection !== undefined),
 });
 
 /**
@@ -269,13 +320,6 @@ export const preloadDiffHighlighter = (): Promise<void> =>
     langs: [],
     preferredHighlighter: "highlights",
   }).catch(() => undefined);
-
-/** Lines of one side of a diff, counted as the diff numbers them. */
-export interface DiffLines {
-  readonly side: ReviewCommentSide;
-  readonly startLine: number;
-  readonly endLine: number;
-}
 
 /** What a diff draws under one of its lines, such as a Review Comment's card. */
 export interface DiffNote {
@@ -294,25 +338,35 @@ export interface DiffCommenting {
    */
   readonly owner: string;
   /** The lines of the comment being written, kept picked while its form is open; undefined with none. */
-  readonly draft: DiffLines | undefined;
+  readonly draft: PickedLines | undefined;
   /** Called with the lines to write a comment on. */
-  readonly onComment: (lines: DiffLines) => void;
+  readonly onComment: (lines: PickedLines) => void;
 }
 
 /** Lines the user picked: for whom, on which patch, and the lines. */
 interface Pick {
   readonly owner: string;
   readonly patch: string;
-  readonly lines: DiffLines;
+  readonly lines: PickedLines;
 }
 
-/** The press the user is making: what it ends in, and how to stop listening for it to be cancelled. */
-interface Drag {
+/**
+ * The press the user is making. It keeps who and what it started on, and the
+ * lines it has picked, so what ends it never depends on the library's
+ * range or on when React drew.
+ */
+interface Gesture {
+  readonly owner: string;
+  readonly patch: string;
+  /** Where the press started. */
+  readonly anchor: PickPoint;
+  /** What the drag picks so far: the last cut `clampLinePick` gave. */
+  lines: PickedLines | undefined;
   /** Esc cut the drag short: the library still ends it, and nothing it reports counts. */
   cancelled: boolean;
   /** The gutter's "+" already opened the form for it. */
   opened: boolean;
-  /** Stops listening for Esc and for the pointer's cancel, once. */
+  /** Stops listening for the pointer's cancel, once. */
   stop: () => void;
 }
 
@@ -320,7 +374,7 @@ interface Drag {
 const LIBRARY_SIDES = { old: "deletions", new: "additions" } as const;
 
 /** Returns `lines` as the library's pick, so they show picked. */
-const toLibraryRange = (lines: DiffLines): SelectedLineRange => ({
+const toLibraryRange = (lines: PickedLines): SelectedLineRange => ({
   start: lines.startLine,
   end: lines.endLine,
   side: LIBRARY_SIDES[lines.side],
@@ -329,12 +383,6 @@ const toLibraryRange = (lines: DiffLines): SelectedLineRange => ({
 const toPickPoint = (line: number, side: SelectedLineRange["side"]): PickPoint => ({
   side: side === "deletions" ? "old" : "new",
   line,
-});
-
-/** Returns where the library's range started, the press, and where it is now, the pointer. */
-const readEnds = (range: SelectedLineRange): { anchor: PickPoint; current: PickPoint } => ({
-  anchor: toPickPoint(range.start, range.side ?? range.endSide),
-  current: toPickPoint(range.end, range.endSide ?? range.side),
 });
 
 /**
@@ -346,16 +394,22 @@ const readEnds = (range: SelectedLineRange): { anchor: PickPoint; current: PickP
  * `notes` are drawn under their lines, in the library's annotation slots,
  * which are in the page's own tree, so the app's stylesheet styles them.
  *
- * With `commenting`, the gutter shows a "+" on the line under the pointer.
- * Pressing it and releasing comments on that line; pressing it and dragging
+ * With `commenting`, the gutter shows a "+" on the line under the pointer,
+ * named "Comment on this line". It shows on hover only, so it has no keyboard
+ * path. Pressing it and releasing comments on that line, or, while lines are
+ * picked, extends that pick to the line, as the library does for a shift-click
+ * (the "+" does not comment on its line alone). Pressing it and dragging
  * comments on the range the drag drew, once released. A drag over line
- * numbers does the same, and a click on one number only picks it, so a click
- * on another with shift held comments on the range between. A range is cut
- * to the side the press started on and to its hunk (`clampLinePick`), as it
- * is drawn, so the lines drawn are the lines the comment quotes. Esc, or the
- * pointer's cancel, drops a drag with no form. While a comment is being
- * written, its lines stay drawn picked, the "+" is hidden and no line can be
- * picked.
+ * numbers does the same when it picks more than one line, and a click on one
+ * number only picks it, so a click on another with shift held comments on the
+ * range between. A range is cut to the side the press started on and to its
+ * hunk (`clampLinePick`), as it is drawn, so the lines drawn are the lines the
+ * comment quotes; a pointer over a changed line of the other side leaves the
+ * range as it was. Esc, or the pointer's cancel, drops a drag with no form,
+ * and Esc drops a picked line too, before the pane's own shortcuts. A drag
+ * that outlives its thread or its patch is dropped, and opens no form. While
+ * a comment is being written, its lines stay drawn picked, the "+" is hidden
+ * and no line can be picked.
  *
  * The patch is parsed with `parsePatchFiles`, never drawn with the
  * library's `PatchDiff`, which fails on a patch it reads as several files.
@@ -379,50 +433,83 @@ export function DiffView({
   const [pick, setPick] = useState<Pick | null>(null);
   const owner = commenting?.owner;
   const picked = pick !== null && pick.owner === owner && pick.patch === patch ? pick.lines : null;
-  const layout = look.layout === "split" ? "split" : "stacked";
-  const drag = useRef<Drag | null>(null);
-  const rows = useRef<{ patch: string; rows: readonly PatchRow[] } | null>(null);
-  useEffect(() => () => drag.current?.stop(), []);
-  /** Returns what the library's range picks, cut to what a comment can quote. */
-  const clamp = (range: SelectedLineRange): DiffLines | undefined => {
-    if (rows.current?.patch !== patch) {
-      rows.current = { patch, rows: readPatchRows(readFirstSection(patch)) };
-    }
-    const { anchor, current } = readEnds(range);
-    return clampLinePick(rows.current.rows, layout, anchor, current);
+  const gesture = useRef<Gesture | null>(null);
+  const index = useRef<{ patch: string; index: PatchLineIndex } | null>(null);
+  const holdsEscape = picked !== null;
+  // A press does not outlive the thread or the patch it started on.
+  useEffect(
+    () => () => {
+      gesture.current?.stop();
+      gesture.current = null;
+    },
+    [owner, patch],
+  );
+  // While any line is picked, Esc takes the pick back before anything else hears it, as it does
+  // for a form.
+  useEffect(() => {
+    if (!holdsEscape) return undefined;
+    return takeEscapeFirst(() => {
+      if (gesture.current !== null) gesture.current.cancelled = true;
+      setPick(null);
+    });
+  }, [holdsEscape]);
+  const drop = (): void => {
+    gesture.current?.stop();
+    gesture.current = null;
   };
-  const showPick = (range: SelectedLineRange | null): void => {
-    const lines = range === null || owner === undefined ? undefined : clamp(range);
+  /** Returns the press, or null when there is none or it was not made on this thread and patch, which it then drops. */
+  const current = (): Gesture | null => {
+    const press = gesture.current;
+    if (press === null || (press.owner === owner && press.patch === patch)) return press;
+    drop();
+    setPick(null);
+    return null;
+  };
+  /** Returns what the library's range picks for `press`, cut to what a comment can quote; the last lines when the pointer adds none. */
+  const cut = (press: Gesture, range: SelectedLineRange): PickedLines | undefined => {
+    if (index.current?.patch !== patch) index.current = { patch, index: indexPatchLines(patch) };
+    const end = toPickPoint(range.end, range.endSide ?? range.side);
+    return clampLinePick(index.current.index, press.anchor, end) ?? press.lines;
+  };
+  const advance = (press: Gesture, range: SelectedLineRange): void => {
+    const lines = cut(press, range);
+    press.lines = lines;
     setPick((held) => {
-      if (lines === undefined || owner === undefined) return null;
+      if (lines === undefined) return null;
       const same =
-        held?.owner === owner &&
-        held.patch === patch &&
+        held?.owner === press.owner &&
+        held.patch === press.patch &&
         held.lines.side === lines.side &&
         held.lines.startLine === lines.startLine &&
         held.lines.endLine === lines.endLine;
-      return same ? held : { owner, patch, lines };
+      return same ? held : { owner: press.owner, patch: press.patch, lines };
     });
   };
-  const comment = (lines: DiffLines): void => {
+  const comment = (lines: PickedLines): void => {
     setPick(null);
     commenting?.onComment(lines);
   };
   // The library compares its options key by key, and draws the whole diff again when one
   // differs, so the handlers it is given keep their identity from one render to the next.
   const onLineSelectionStart = useStableCallback((range: SelectedLineRange | null) => {
-    drag.current?.stop();
-    // Esc takes the press back before anything else hears it, as it does for a form, and the
-    // pointer's cancel does too, which the library ends its press on without a word.
-    const press: Drag = { cancelled: false, opened: false, stop: () => {} };
-    const releaseEscape = holdFormOpen(() => {
-      press.cancelled = true;
-      press.stop();
+    drop();
+    if (range === null || owner === undefined) {
       setPick(null);
-    });
+      return;
+    }
+    const press: Gesture = {
+      owner,
+      patch,
+      anchor: toPickPoint(range.start, range.side ?? range.endSide),
+      lines: undefined,
+      cancelled: false,
+      opened: false,
+      stop: () => {},
+    };
+    // The pointer's cancel ends the library's press without a word.
     const onPointerCancel = (): void => {
       press.stop();
-      drag.current = null;
+      if (gesture.current === press) gesture.current = null;
       setPick(null);
     };
     document.addEventListener("pointercancel", onPointerCancel);
@@ -430,36 +517,35 @@ export function DiffView({
     press.stop = () => {
       if (stopped) return;
       stopped = true;
-      releaseEscape();
       document.removeEventListener("pointercancel", onPointerCancel);
     };
-    drag.current = press;
-    showPick(range);
+    gesture.current = press;
+    advance(press, range);
   });
   const onLineSelectionChange = useStableCallback((range: SelectedLineRange | null) => {
-    if (drag.current?.cancelled !== true) showPick(range);
+    const press = current();
+    if (press !== null && !press.cancelled && range !== null) advance(press, range);
   });
   const onGutterUtilityClick = useStableCallback((range: SelectedLineRange) => {
-    const press = drag.current;
-    if (press?.cancelled === true) return;
-    if (press !== null) press.opened = true;
-    const lines = clamp(range);
+    const press = current();
+    if (press === null || press.cancelled) return;
+    press.opened = true;
+    const lines = cut(press, range);
     if (lines !== undefined) comment(lines);
   });
-  const onLineSelectionEnd = useStableCallback((range: SelectedLineRange | null) => {
-    const press = drag.current;
-    drag.current = null;
-    press?.stop();
-    if (press?.cancelled === true || press?.opened === true) return;
-    const lines = range === null ? undefined : clamp(range);
-    if (range === null || lines === undefined) {
+  const onLineSelectionEnd = useStableCallback(() => {
+    const press = current();
+    drop();
+    // With no press, the library ended a click that unpicks the one line picked.
+    if (press === null) {
       setPick(null);
       return;
     }
-    const { anchor, current } = readEnds(range);
-    // A press on one line only picks it; a drag over more, even two rows of one number on either side, comments.
-    if (anchor.line !== current.line || anchor.side !== current.side) comment(lines);
-    else showPick(range);
+    if (press.cancelled || press.opened) return;
+    const lines = press.lines;
+    // A press on one line only picks it; a drag over more comments.
+    if (lines !== undefined && lines.startLine !== lines.endLine) comment(lines);
+    else if (lines === undefined) setPick(null);
   });
   const file = parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0];
   if (file === undefined || file.hunks.length === 0) return emptyNotice;

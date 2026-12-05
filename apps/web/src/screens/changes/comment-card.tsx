@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readActorSessionId, readErrorMessage } from "@hercule/client-core";
-import { describeCommentPlace, isOwnComment } from "@hercule/client-core/changes";
+import { describeCommentRange, isOwnComment } from "@hercule/client-core/changes";
 import type { ReviewComment, ReviewCommentCreateInput } from "@hercule/contract";
 import { Button, cn } from "@hercule/ui";
 import { ActorLink } from "../actor-link";
@@ -250,7 +250,7 @@ export function CommentCard({
   if (editing) {
     return (
       <CommentForm
-        place={describeCommentPlace(comment.anchor)}
+        place={describeCommentRange(comment.anchor)}
         initial={comment.body}
         saveLabel="Save"
         waiting={actions.pending}

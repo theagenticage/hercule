@@ -731,6 +731,55 @@ describe("Changes: the composer's chips", () => {
     expect(api.calls.some((call) => call.method === "DELETE")).toBe(false);
   });
 
+  it("deletes the quote of an outside review thread when its chip is taken off", async () => {
+    const user = userEvent.setup();
+    const quote = {
+      ...OUTDATED,
+      origin: {
+        entityId: "01a06d02-7500-7000-8000-000000000002",
+        entityRef: "github:pull_request:acme/shop#12",
+        externalThreadId: "PRRT_1",
+        author: { name: "Ada" },
+        url: "https://github.com/acme/shop/pull/12#discussion_r1",
+      },
+    } as ReviewComment;
+    const { api } = await openThread({ comments: [quote] });
+    await screen.findByRole("group", { name: "Review comments in the next message" });
+
+    await user.click(screen.getByRole("button", { name: "Take cart.ts:2 off the message" }));
+
+    await waitFor(() => {
+      expect(readBodies(api.calls, "DELETE", `/api/v1/review-comments/${quote.id}`)).toHaveLength(
+        1,
+      );
+    });
+    expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
+  });
+
+  it("adds the user's kept comments in one press, and draws their chips", async () => {
+    const user = userEvent.setup();
+    const first = { ...OUTDATED, state: "open" as const };
+    const second = buildComment("01a23c00-0000-7000-8000-0000000000f5", {
+      line: 3,
+      excerpt: "const fee = 2;",
+      state: "open",
+    });
+    const { api } = await openThread({ comments: [first, second] });
+
+    await user.click(await screen.findByRole("button", { name: "Add 2 kept comments" }));
+
+    const chips = await screen.findByRole("group", { name: "Review comments in the next message" });
+    await waitFor(() => {
+      expect(chips.textContent).toContain("Review · 2 comments");
+    });
+    expect(
+      api.calls.filter((call) => call.method === "PATCH").map((call) => [call.path, call.body]),
+    ).toEqual(
+      [first, second].map((each) => [`/api/v1/review-comments/${each.id}`, { state: "included" }]),
+    );
+    expect(within(chips).queryByRole("button", { name: /kept comments/ })).toBeNull();
+  });
+
   it("says how many to take off past 50, and does not send", async () => {
     const many = Array.from({ length: 52 }, (_, index) =>
       buildComment(`01a23c00-0000-7000-8000-0000000d${String(index).padStart(4, "0")}`, {

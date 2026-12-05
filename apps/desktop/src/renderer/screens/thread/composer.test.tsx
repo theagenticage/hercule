@@ -1734,6 +1734,36 @@ describe("the Review Comments in the composer", () => {
     });
   });
 
+  it("deletes the quote of an outside review thread when its chip is taken off", async () => {
+    const user = userEvent.setup();
+    const quote = buildIncluded("01a23c00-0000-7000-8000-0000000000e5", 6, {
+      origin: {
+        entityId: "01a06d02-7500-7000-8000-000000000002",
+        entityRef: "github:pull_request:acme/shop#12",
+        externalThreadId: "PRRT_1",
+        author: { name: "Ada" },
+        url: "https://github.com/acme/shop/pull/12#discussion_r1",
+      },
+    });
+    const store = [OWN, quote];
+    const { calls } = await renderComposer(
+      { ...IDLE, reviewComments: store },
+      { handlers: buildReviewCommentHandlers(IDLE.session.id, store) },
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Take cart.ts:6 off the message" }));
+
+    await waitFor(() => {
+      expect(
+        calls
+          .filter((call) => call.path.startsWith("/api/v1/review-comments/"))
+          .map((call) => [call.method, call.path]),
+      ).toEqual([["DELETE", `/api/v1/review-comments/${quote.id}`]]);
+    });
+    // The user's own comment keeps its chip.
+    expect(screen.getByRole("button", { name: "Take cart.ts:2 off the message" })).not.toBeNull();
+  });
+
   describe("Add kept comments", () => {
     const keep = (id: string, line: number, over: Partial<ReviewComment> = {}) =>
       buildIncluded(id, line, { state: "open", ...over });
@@ -1772,6 +1802,113 @@ describe("the Review Comments in the composer", () => {
       });
       // The finding stays kept in the margin, and no button is left to press.
       expect(within(chips).queryByRole("button", { name: /kept comments/ })).toBeNull();
+    });
+
+    it("leaves the quote of an outside review thread to its thread's card", async () => {
+      const quote = keep("01a23c00-0000-7000-8000-0000000000a5", 5, {
+        origin: {
+          entityId: "01a06d02-7500-7000-8000-000000000002",
+          entityRef: "github:pull_request:acme/shop#12",
+          externalThreadId: "PRRT_1",
+          author: { name: "Ada" },
+          url: "https://github.com/acme/shop/pull/12#discussion_r1",
+        },
+      });
+      await renderComposer({ ...IDLE, reviewComments: [A, quote] });
+
+      expect(screen.queryByRole("button", { name: /kept comment/ })).toBeNull();
+    });
+
+    it("sends nothing when Send is pressed before the press that adds has rendered", async () => {
+      const user = userEvent.setup();
+      const held = holdAnswer();
+      const store = [A, B, C];
+      const { calls } = await renderComposer(
+        { ...IDLE, reviewComments: store },
+        {
+          handlers: {
+            ...buildReviewCommentHandlers(IDLE.session.id, store),
+            [`PATCH /api/v1/review-comments/${A.id}`]: held.handler,
+          },
+        },
+      );
+      const add = await screen.findByRole("button", { name: "Add 3 kept comments" });
+      await user.type(readField(), "Go");
+
+      // Both in one task, before React renders the write as running.
+      act(() => {
+        add.click();
+        fireEvent.keyDown(readField(), { key: "Enter" });
+      });
+      expect(readSent(calls, IDLE)).toEqual([]);
+
+      const included = { ...A, state: "included" as const };
+      store[0] = included;
+      held.answer({ body: included });
+      await waitFor(() => {
+        expect(
+          screen.getByRole("group", { name: "Review comments in the next message" }).textContent,
+        ).toContain("Review · 3 comments");
+      });
+      expect(readSent(calls, IDLE)).toEqual([]);
+    });
+
+    it("adds nothing when a send of the thread is on its way", async () => {
+      const user = userEvent.setup();
+      const held = holdAnswer();
+      const store = [A, B, C];
+      const { calls } = await renderComposer(
+        { ...IDLE, reviewComments: store },
+        {
+          handlers: {
+            ...buildReviewCommentHandlers(IDLE.session.id, store),
+            [buildInputOperation(IDLE)]: held.handler,
+          },
+        },
+      );
+      const add = await screen.findByRole("button", { name: "Add 3 kept comments" });
+      await user.type(readField(), "Go");
+
+      // Both in one task, before React renders the send as running.
+      act(() => {
+        fireEvent.keyDown(readField(), { key: "Enter" });
+        add.click();
+      });
+      held.answer(OPENED);
+
+      await waitFor(() => {
+        expect(readText()).toBe("");
+      });
+      expect(readSent(calls, IDLE)).toEqual([{ text: "Go" }]);
+      expect(calls.filter((call) => call.method === "PATCH")).toEqual([]);
+    });
+
+    it("plans from a fresh read, so a list marked stale never overfills the message", async () => {
+      const user = userEvent.setup();
+      const store = [A, B, C];
+      const { calls, queryClient } = await renderComposer(
+        { ...IDLE, reviewComments: store },
+        { handlers: buildReviewCommentHandlers(IDLE.session.id, store) },
+      );
+      const add = await screen.findByRole("button", { name: "Add 3 kept comments" });
+
+      // The controller now has 49 included comments more than this list shows: one fits.
+      const others = Array.from({ length: 48 }, (_, index) =>
+        keep(`01a23c00-0000-7000-8000-00000000b${String(100 + index)}`, 1, { state: "included" }),
+      );
+      store.push(...others);
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.reviewComments(IDLE.session.id),
+        refetchType: "none",
+      });
+      await user.click(add);
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("group", { name: "Review comments in the next message" }).textContent,
+        ).toContain("Review · 50 comments");
+      });
+      expect(calls.filter((call) => call.method === "PATCH")).toHaveLength(2);
     });
 
     it("draws no button for one kept comment", async () => {

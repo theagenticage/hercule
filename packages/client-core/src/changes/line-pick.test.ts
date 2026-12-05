@@ -1,11 +1,9 @@
 /**
- * Tests the cut a drag over a diff gets: one side, one hunk, ascending, and
- * the same lines drawn as saved, in both layouts; and the name a form gives
- * the lines.
+ * Tests the cut a drag over a diff gets: one side, one hunk, ascending, read
+ * from line numbers alone.
  */
 import { describe, expect, it } from "vitest";
-import { clampLinePick, describePickedLines, type PickLayout } from "./line-pick";
-import { readPatchRows } from "./patch-lines";
+import { clampLinePick, indexPatchLines } from "./line-pick";
 
 const PATCH = [
   "diff --git a/src/cart.ts b/src/cart.ts",
@@ -28,130 +26,82 @@ const PATCH = [
 // Old: a 10, removed 11 and 12, b 13, c 14, then 40 removed, 41 z.
 // New: a 10, added 11 to 13, b 14, c 15, then 41 added, 42 z.
 
-const ROWS = readPatchRows(PATCH);
-const pick = (
-  layout: PickLayout,
-  anchor: readonly ["old" | "new", number],
-  current: readonly ["old" | "new", number],
-) =>
+const INDEX = indexPatchLines(PATCH);
+type Point = readonly ["old" | "new", number];
+const pick = (anchor: Point, current: Point) =>
   clampLinePick(
-    ROWS,
-    layout,
+    INDEX,
     { side: anchor[0], line: anchor[1] },
     { side: current[0], line: current[1] },
   );
 
 describe("clampLinePick", () => {
-  it("picks the lines between the ends on the side the press started on", () => {
-    expect(pick("stacked", ["new", 11], ["new", 13])).toEqual({
-      side: "new",
-      startLine: 11,
-      endLine: 13,
-    });
-    expect(pick("stacked", ["old", 11], ["old", 11])).toEqual({
-      side: "old",
-      startLine: 11,
-      endLine: 11,
-    });
+  it("picks the lines between the ends on the anchor's side, ascending whichever way the drag runs", () => {
+    expect(pick(["new", 11], ["new", 13])).toEqual({ side: "new", startLine: 11, endLine: 13 });
+    expect(pick(["new", 13], ["new", 11])).toEqual({ side: "new", startLine: 11, endLine: 13 });
+    expect(pick(["old", 12], ["old", 11])).toEqual({ side: "old", startLine: 11, endLine: 12 });
+    expect(pick(["new", 12], ["new", 12])).toEqual({ side: "new", startLine: 12, endLine: 12 });
   });
 
-  it("puts the lines in ascending order when the drag runs upward", () => {
-    expect(pick("stacked", ["new", 13], ["new", 11])).toEqual({
-      side: "new",
-      startLine: 11,
-      endLine: 13,
-    });
+  it("gives a pointer on a changed line of the other side nothing, so the caller keeps its last lines", () => {
+    expect(pick(["old", 11], ["new", 12])).toBeUndefined();
+    expect(pick(["new", 11], ["old", 12])).toBeUndefined();
   });
 
-  it("stops a drag from a removed line into added ones at the last removed line, stacked", () => {
-    expect(pick("stacked", ["old", 11], ["new", 12])).toEqual({
-      side: "old",
-      startLine: 11,
-      endLine: 12,
-    });
+  it("gives a pointer on an added line inside a replaced block nothing when the anchor is old-side context", () => {
+    // Drawn `context a, added..., removed...`, or the other way round: either way the added
+    // lines are not lines of the old side.
+    expect(pick(["old", 10], ["new", 11])).toBeUndefined();
+    expect(pick(["old", 10], ["new", 13])).toBeUndefined();
+    expect(pick(["old", 10], ["old", 12])).toEqual({ side: "old", startLine: 10, endLine: 12 });
   });
 
-  it("stops a drag from an added line up into removed ones at the first added line, stacked", () => {
-    expect(pick("stacked", ["new", 12], ["old", 11])).toEqual({
-      side: "new",
-      startLine: 11,
-      endLine: 12,
-    });
+  it("counts a context line on the anchor's side as the line it is there", () => {
+    // Context b is old 13 and new 14, context c old 14 and new 15.
+    expect(pick(["old", 11], ["new", 14])).toEqual({ side: "old", startLine: 11, endLine: 13 });
+    expect(pick(["new", 11], ["old", 14])).toEqual({ side: "new", startLine: 11, endLine: 15 });
+    expect(pick(["new", 15], ["old", 10])).toEqual({ side: "new", startLine: 10, endLine: 15 });
   });
 
-  it("counts a context line on both sides, so a drag over it stays on the side of its press", () => {
-    // New side from context a down to context b: the removed lines are not on it.
-    expect(pick("stacked", ["new", 10], ["new", 14])).toEqual({
-      side: "new",
-      startLine: 10,
-      endLine: 14,
-    });
-    // Old side, with the end on a context line the diff numbers 14 on the new side.
-    expect(pick("stacked", ["old", 11], ["new", 14])).toEqual({
-      side: "old",
-      startLine: 11,
-      endLine: 13,
-    });
-    // The same context line, pressed on the old side.
-    expect(pick("stacked", ["old", 10], ["old", 13])).toEqual({
-      side: "old",
-      startLine: 10,
-      endLine: 13,
-    });
+  it("cuts a pointer in another hunk to the anchor's hunk edge on its way, down and up", () => {
+    expect(pick(["new", 12], ["new", 42])).toEqual({ side: "new", startLine: 12, endLine: 15 });
+    expect(pick(["old", 12], ["old", 41])).toEqual({ side: "old", startLine: 12, endLine: 14 });
+    expect(pick(["new", 42], ["new", 10])).toEqual({ side: "new", startLine: 41, endLine: 42 });
+    expect(pick(["old", 41], ["new", 10])).toEqual({ side: "old", startLine: 40, endLine: 41 });
+    // A context line of another hunk counts on the anchor's side too.
+    expect(pick(["old", 12], ["new", 42])).toEqual({ side: "old", startLine: 12, endLine: 14 });
   });
 
-  it("stops at the edge of the hunk the press started in, either way", () => {
-    expect(pick("stacked", ["new", 14], ["new", 42])).toEqual({
-      side: "new",
-      startLine: 14,
-      endLine: 15,
-    });
-    expect(pick("stacked", ["old", 41], ["old", 10])).toEqual({
-      side: "old",
-      startLine: 40,
-      endLine: 41,
-    });
+  it("picks nothing from a press that is not on a line of the patch", () => {
+    expect(pick(["new", 99], ["new", 11])).toBeUndefined();
+    expect(pick(["new", 5], ["new", 11])).toBeUndefined();
+    // New 16 to 40 lie between the hunks.
+    expect(pick(["new", 30], ["new", 11])).toBeUndefined();
   });
 
-  it("keeps a drag to the screen rows it crosses in the split layout", () => {
-    // Removed 11 sits beside added 11: a drag across the columns picks one line.
-    expect(pick("split", ["old", 11], ["new", 11])).toEqual({
-      side: "old",
-      startLine: 11,
-      endLine: 11,
-    });
-    expect(pick("split", ["new", 11], ["old", 12])).toEqual({
-      side: "new",
-      startLine: 11,
-      endLine: 12,
-    });
-    // Added 13 has nothing beside it, so a drag down from removed 12 stops at it.
-    expect(pick("split", ["old", 11], ["new", 13])).toEqual({
-      side: "old",
-      startLine: 11,
-      endLine: 12,
-    });
-  });
-
-  it("picks nothing from a press that is not on a line of the patch, and the anchor alone for an end that is not", () => {
-    expect(pick("stacked", ["new", 99], ["new", 11])).toBeUndefined();
-    expect(pick("stacked", ["new", 11], ["new", 99])).toEqual({
-      side: "new",
-      startLine: 11,
-      endLine: 11,
-    });
-  });
-});
-
-describe("describePickedLines", () => {
-  it("names one line, a range, and the removed side", () => {
-    expect(describePickedLines({ side: "new", startLine: 46, endLine: 46 })).toBe("line 46");
-    expect(describePickedLines({ side: "new", startLine: 46, endLine: 52 })).toBe("lines 46 to 52");
-    expect(describePickedLines({ side: "old", startLine: 46, endLine: 46 })).toBe(
-      "line 46 (removed)",
+  it("cuts a pointer move over a 200,000-line patch in no time", () => {
+    // 50,000 blocks of a context line, a removed line, and two added lines: 100,000 old and 150,000 new lines.
+    const blocks = 50_000;
+    const lines = [`@@ -1,${String(blocks * 2)} +1,${String(blocks * 3)} @@`];
+    for (let block = 0; block < blocks; block++) lines.push(" same", "-old", "+new", "+new");
+    const patch = lines.join("\n");
+    const index = indexPatchLines(patch);
+    const started = performance.now();
+    expect(clampLinePick(index, { side: "old", line: 10 }, { side: "new", line: 149_998 })).toEqual(
+      {
+        side: "old",
+        startLine: 10,
+        endLine: 99_999,
+      },
     );
-    expect(describePickedLines({ side: "old", startLine: 46, endLine: 52 })).toBe(
-      "lines 46 to 52 (removed)",
-    );
+    expect(clampLinePick(index, { side: "new", line: 150_000 }, { side: "old", line: 1 })).toEqual({
+      side: "new",
+      startLine: 1,
+      endLine: 150_000,
+    });
+    for (let move = 0; move < 1000; move++) {
+      clampLinePick(index, { side: "old", line: 10 }, { side: "old", line: move * 100 });
+    }
+    expect(performance.now() - started).toBeLessThan(100);
   });
 });

@@ -14,6 +14,7 @@ import { useRouteContext } from "@tanstack/react-router";
 import type { HerculeClient } from "@hercule/client-core";
 import {
   createQuoteComment,
+  includeKeptComments,
   planIncludeKept,
   putReviewComment,
 } from "@hercule/client-core/changes";
@@ -49,6 +50,12 @@ export function useReviewComments(sessionId: string): readonly ReviewComment[] {
  */
 export const reviewCommentMutationKey = (sessionId: string) =>
   ["review-comment-write", sessionId] as const;
+
+/**
+ * The key of the send of the thread `sessionId`'s next message, the one
+ * mutation that carries the included comments and marks them sent.
+ */
+export const threadSendMutationKey = (sessionId: string) => ["thread-input", sessionId] as const;
 
 /**
  * Writes `comment`, an answer of the controller, into the list of its own
@@ -102,26 +109,28 @@ export interface ReviewCommentActions {
    * controller answers with it, and it is included. Resolves once it is
    * saved; rejects with why not.
    */
-  readonly createIncluded: (sessionId: string, payload: ReviewCommentCreateInput) => Promise<void>;
+  readonly quote: (sessionId: string, payload: ReviewCommentCreateInput) => Promise<void>;
   /** Changes a comment's state or text, or deletes it. */
   readonly change: (change: CommentChange) => void;
   /**
    * Includes the user's kept comments in the next message, as many as it has
-   * room for (`planIncludeKept`), planned from the thread's list as it is
-   * when the writes start, one write after another. A write that fails
+   * room for (`planIncludeKept`), planned from a fresh read of the thread's
+   * list, one write after another (`includeKeptComments`). A write that fails
    * leaves the others to go on; `error` then says how many failed, and those
-   * that worked stay included.
+   * that worked stay included. It starts nothing while a write to the
+   * thread's comments or its send is on its way.
    */
   readonly includeKept: () => void;
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
   readonly edit: (comment: ReviewComment, body: string) => Promise<void>;
   /**
    * Whether any write to the thread's comments runs, this caller's or
-   * another's, such as "Add all to message": the caller's buttons wait, so
-   * no two writes can include more than one message carries.
+   * another's, such as "Add all to message", or the thread's send does: the
+   * caller's buttons wait, so no two writes can include more than one
+   * message carries, and none changes comments a send is carrying.
    */
   readonly pending: boolean;
-  /** Why the last call failed, or null. */
+  /** Why the last call failed, or null once a later call has worked. */
   readonly error: Error | null;
 }
 
@@ -138,7 +147,7 @@ export interface ReviewCommentActions {
  * included, is cancelled and sent again, so the list never ends on a read
  * older than the last write.
  *
- * The user's comment is created `open`, kept on the diff. `createIncluded`
+ * The user's comment is created `open`, kept on the diff. `quote`
  * is the act of adding to the message: it includes the comment, also when the
  * controller answers with an `open` one that already quotes the same thread
  * (`createQuoteComment`).
@@ -150,26 +159,25 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     putIntoComments(queryClient, client, comment);
   };
   const settle = (owner: string): Promise<void> => settleComments(queryClient, client, owner);
-  const writing = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId) }) > 0;
+  const writeKey = reviewCommentMutationKey(sessionId);
+  const writing = useIsMutating({ mutationKey: writeKey }) > 0;
+  const sending = useIsMutating({ mutationKey: threadSendMutationKey(sessionId) }) > 0;
   const create = useMutation({
-    mutationKey: reviewCommentMutationKey(sessionId),
-    mutationFn: ({
-      owner,
-      payload,
-      include,
-    }: {
-      owner: string;
-      payload: ReviewCommentCreateInput;
-      include: boolean;
-    }) =>
-      include
-        ? createQuoteComment(client, owner, payload)
-        : client.reviewComment.create({ params: { id: owner }, payload }),
+    mutationKey: writeKey,
+    mutationFn: ({ owner, payload }: { owner: string; payload: ReviewCommentCreateInput }) =>
+      client.reviewComment.create({ params: { id: owner }, payload }),
+    onSuccess: put,
+    onSettled: (_comment, _error, { owner }) => settle(owner),
+  });
+  const quote = useMutation({
+    mutationKey: writeKey,
+    mutationFn: ({ owner, payload }: { owner: string; payload: ReviewCommentCreateInput }) =>
+      createQuoteComment(client, owner, payload),
     onSuccess: put,
     onSettled: (_comment, _error, { owner }) => settle(owner),
   });
   const change = useMutation({
-    mutationKey: reviewCommentMutationKey(sessionId),
+    mutationKey: writeKey,
     mutationFn: async (next: CommentChange): Promise<ReviewComment | undefined> => {
       const address = { params: { id: next.comment.id } };
       if ("delete" in next) {
@@ -191,46 +199,56 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     onSettled: (_changed, _error, next) => settle(next.comment.sessionId),
   });
   const includeKept = useMutation({
-    mutationKey: reviewCommentMutationKey(sessionId),
+    mutationKey: writeKey,
     mutationFn: async (owner: string): Promise<void> => {
-      const held = await queryClient.ensureQueryData(reviewCommentsQuery(client, owner));
+      // A fresh read: a list marked stale would plan past the most a message carries.
+      const held = await queryClient.fetchQuery({
+        ...reviewCommentsQuery(client, owner),
+        staleTime: 0,
+      });
       const { add } = planIncludeKept(held);
-      let failed = 0;
-      for (const comment of add) {
-        try {
-          put(
-            await client.reviewComment.update({
-              params: { id: comment.id },
-              payload: { state: "included" },
-            }),
-          );
-        } catch {
-          failed += 1;
-        }
-      }
+      const { included, failed } = await includeKeptComments(client, add);
+      for (const comment of included) put(comment);
       if (failed > 0) {
         throw new Error(`${String(failed)} of ${String(add.length)} comments could not be added.`);
       }
     },
     onSettled: (_done, _error, owner) => settle(owner),
   });
+  // The error is the latest call's: a call that starts clears the failure of another.
+  const forgetOtherFailures = (own: { readonly reset: () => void }): void => {
+    for (const each of [create, quote, change, includeKept])
+      if (each !== own && each.isError) each.reset();
+  };
   return {
     create: async (owner, payload) => {
-      await create.mutateAsync({ owner, payload, include: false });
+      forgetOtherFailures(create);
+      await create.mutateAsync({ owner, payload });
     },
-    createIncluded: async (owner, payload) => {
-      await create.mutateAsync({ owner, payload, include: true });
+    quote: async (owner, payload) => {
+      forgetOtherFailures(quote);
+      await quote.mutateAsync({ owner, payload });
     },
     change: (next) => {
+      forgetOtherFailures(change);
       change.mutate(next);
     },
     includeKept: () => {
+      // Read at the press, not at the last render: a send may have started since.
+      if (
+        queryClient.isMutating({ mutationKey: writeKey }) > 0 ||
+        queryClient.isMutating({ mutationKey: threadSendMutationKey(sessionId) }) > 0
+      ) {
+        return;
+      }
+      forgetOtherFailures(includeKept);
       includeKept.mutate(sessionId);
     },
     edit: async (comment, body) => {
+      forgetOtherFailures(change);
       await change.mutateAsync({ comment, update: { body } });
     },
-    pending: writing,
-    error: create.error ?? change.error ?? includeKept.error,
+    pending: writing || sending,
+    error: [create, quote, change, includeKept].find((each) => each.isError)?.error ?? null,
   };
 }
