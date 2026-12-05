@@ -1463,9 +1463,10 @@ const make = Effect.gen(function* () {
      * no grant, and the caller has checked the actor. It holds no
      * transaction.
      *
-     * The account is the user's `github.defaultConnectionId` when that names
-     * an eligible Connection of the entity's plugin, else, with no default
-     * set, the only eligible Connection. Never another one
+     * The account is the Connection the change's repository designates (the
+     * `connectionId` of the repo Resource whose canonical remote is the
+     * repository the change lands in), else, when it designates none, the
+     * user's `github.defaultConnectionId`. Never another one
      * (`EntityLookups.publishComment`). Fails with:
      *
      * - `NotFound` and `InvalidState` as `readChangeEntityOrFail` says;
@@ -1484,10 +1485,17 @@ const make = Effect.gen(function* () {
     ): Effect.Effect<{ readonly url: string }, NotFound | InvalidState | SqlError> =>
       Effect.gen(function* () {
         const { record, owner } = yield* readChangeEntityOrFail(entityId);
+        const repository =
+          record.targetRemote === undefined
+            ? Option.none()
+            : yield* resources.byCanonicalRemote(record.targetRemote);
         const stored = yield* settings.allForUser(userId);
         const outcome = yield* lookups.publishComment(
           owner.pluginId,
-          stored["github.defaultConnectionId"] ?? undefined,
+          {
+            repositoryConnectionId: Option.getOrUndefined(repository)?.connectionId ?? undefined,
+            defaultConnectionId: stored["github.defaultConnectionId"] ?? undefined,
+          },
           record.ref,
           comment,
         );

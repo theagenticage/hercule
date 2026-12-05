@@ -80,6 +80,7 @@ import type {
   ReviewComment,
   Runner,
   Session,
+  SettingsState,
   SignedInUser,
   Skill,
   SkillDetail,
@@ -107,6 +108,7 @@ import {
   buildMachineFiveMinuteScope,
   FLEET_HOUR_METRICS_SCOPE,
 } from "@hercule/client-core/metrics-history";
+import { buildFakeInboxDetail, buildInboxThing } from "@hercule/client-core/inbox/testing";
 import { HARNESSES, PROVIDERS } from "@hercule/client-core/testing";
 import type { Bridge } from "../../ipc/bridge";
 import {
@@ -118,6 +120,7 @@ import {
   currentConversationSessionQuery,
   discussionQuery,
   discussionsQuery,
+  entityQuery,
   fleetSessionsQuery,
   liveAgentSessionsQuery,
   liveRunsQuery,
@@ -265,6 +268,8 @@ export interface SidebarRecords {
    * Hercule face. None when left out. A screen that reads them too sets its own.
    */
   readonly connections?: ReadonlyArray<Connection>;
+  /** The user's settings, such as the default GitHub account. None when left out. */
+  readonly userSettings?: SettingsState["user"];
   /** The installed plugins, which name each source. None when left out. */
   readonly plugins?: ReadonlyArray<PluginDetail>;
   /**
@@ -680,7 +685,10 @@ const seedQueryCache = (
       queryClient.setQueryData(runningTurnQuery(client, currentSession.id).queryKey, runningTurn);
     }
   }
-  queryClient.setQueryData(settingsQuery(client).queryKey, { controller: {}, user: {} });
+  queryClient.setQueryData(settingsQuery(client).queryKey, {
+    controller: {},
+    user: records.userSettings ?? {},
+  });
   queryClient.setQueryData(profilesQuery(client).queryKey, []);
   // The Inbox's start-thread dialog starts from the user's thread settings.
   if (inbox?.threadStart !== undefined) {
@@ -1002,12 +1010,20 @@ const seedQueryCache = (
         taskLinkedEntitiesQuery(client, thread.task.id).queryKey,
         thread.linkedEntities ?? [],
       );
+      // A Review Comment's card reads its pull request, whose repository names the posting account.
+      for (const entity of thread.linkedEntities ?? []) {
+        const { id, ref, kind, noun, identifier, title, url, repository } = entity;
+        queryClient.setQueryData(entityQuery(client, id).queryKey, {
+          ...buildFakeInboxDetail(buildInboxThing(id, { ref, kind, noun, identifier, title, url })),
+          ...(repository === undefined ? {} : { repository }),
+        });
+      }
     }
     const layout = thread?.changes?.layout;
     if (layout !== undefined) {
       queryClient.setQueryData(settingsQuery(client).queryKey, {
         controller: {},
-        user: { "ui.diff.layout": layout },
+        user: { ...records.userSettings, "ui.diff.layout": layout },
       });
     }
   }

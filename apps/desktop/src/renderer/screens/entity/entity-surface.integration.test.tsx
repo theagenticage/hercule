@@ -17,6 +17,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   CHOOSE_A_POSTING_ACCOUNT,
+  REPOSITORY_POSTING_ACCOUNT_UNUSABLE,
   MAX_REVIEW_COMMENTS_PER_INPUT,
   type EntityChanges,
   type FileDiff,
@@ -38,6 +39,8 @@ import {
   type Handler,
   type ThreadRecords,
 } from "../../app/testing";
+import { buildFakeInboxDetail, buildInboxThing } from "@hercule/client-core/inbox/testing";
+import { buildRepo } from "@hercule/client-core/threads/testing";
 import { entitySourceKey } from "../../app/source-staleness";
 import { ChangesSurface } from "../changes/changes-surface";
 import type { DiffCommenting, DiffNote } from "../changes/diff-view";
@@ -439,8 +442,57 @@ describe("Posting a Review Comment to GitHub", () => {
   const COMMIT = "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d";
   const PUBLISH_PATH = "/api/v1/review-comments/01a23c00-0000-7000-8000-0000000000c1/publish";
   const POSTED_URL = "https://github.com/acme/webshop/pull/87#discussion_posted";
-  /** The user's one GitHub account, which posts with no default set. */
-  const ACCOUNT = { "GET /api/v1/connections": { body: { items: [FIXTURE_GITHUB_CONNECTION] } } };
+  /** The user's personal GitHub account, their default. */
+  const PERSONAL = {
+    ...FIXTURE_GITHUB_CONNECTION,
+    id: "01a06d02-7700-7000-8000-000000000002",
+    displayName: "rogier-home",
+  };
+  /** The pull request as the controller reads it, landing in the webshop repository. */
+  const READ = {
+    [`GET /api/v1/external-entities/${PULL_REQUEST.id}`]: {
+      body: {
+        ...buildFakeInboxDetail(
+          buildInboxThing(PULL_REQUEST.id, {
+            ref: PULL_REQUEST.ref,
+            kind: PULL_REQUEST.kind,
+            noun: PULL_REQUEST.noun,
+            identifier: PULL_REQUEST.identifier,
+            title: PULL_REQUEST.title,
+            url: PULL_REQUEST.url,
+          }),
+        ),
+        repository: PULL_REQUEST.repository,
+      },
+    },
+  };
+  /**
+   * The user's two GitHub accounts: the work one ("rogier"), which the webshop
+   * repository designates, and the personal default. A comment posts as the
+   * repository's account.
+   */
+  const accounts = (work = FIXTURE_GITHUB_CONNECTION) => ({
+    ...READ,
+    "GET /api/v1/connections": { body: { items: [work, PERSONAL] } },
+    "GET /api/v1/settings": {
+      body: { controller: {}, user: { "github.defaultConnectionId": PERSONAL.id } },
+    },
+    "GET /api/v1/resources": {
+      body: {
+        items: [
+          {
+            ...buildRepo(
+              "01a06d02-7800-7000-8000-000000000001",
+              "https://github.com/acme/webshop",
+              "github.com/acme/webshop",
+            ),
+            connectionId: FIXTURE_GITHUB_CONNECTION.id,
+          },
+        ],
+      },
+    },
+  });
+  const ACCOUNT = accounts();
   /** The user's kept comment on the tax line, written against `COMMIT`. */
   const KEPT: ReviewComment = {
     id: "01a23c00-0000-7000-8000-0000000000c1",
@@ -625,12 +677,24 @@ describe("Posting a Review Comment to GitHub", () => {
   });
 
   it("says why no account can post the comment, in place of the act", async () => {
-    await renderEntity(PULL_REQUEST, [{ ...KEPT }]);
+    await renderEntity(PULL_REQUEST, [{ ...KEPT }], READ);
 
     const card = await screen.findByRole("group", { name: "Your comment" });
     await within(card).findByText(CHOOSE_A_POSTING_ACCOUNT);
     expect(within(card).queryByRole("button", { name: /Post to GitHub/ })).toBeNull();
     expect(within(card).getByRole("button", { name: "Delete" })).not.toBeNull();
+  });
+
+  it("says the repository's account cannot post, and never offers the default in its place", async () => {
+    await renderEntity(
+      PULL_REQUEST,
+      [{ ...KEPT }],
+      accounts({ ...FIXTURE_GITHUB_CONNECTION, status: "needs-reauth" }),
+    );
+
+    const card = await screen.findByRole("group", { name: "Your comment" });
+    await within(card).findByText(REPOSITORY_POSTING_ACCOUNT_UNUSABLE);
+    expect(within(card).queryByRole("button", { name: /Post to GitHub/ })).toBeNull();
   });
 
   it("offers no Post button on a comment written without a commit", async () => {

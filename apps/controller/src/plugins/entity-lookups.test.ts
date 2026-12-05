@@ -585,7 +585,7 @@ describe("publishComment", () => {
     return new Map(all.map((connection) => [connection.accountId, connection.id]));
   });
 
-  it("asks the preferred Connection and no other", async () => {
+  it("asks the default Connection and no other when the repository names none", async () => {
     const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = () => Effect.succeed(POSTED);
@@ -593,7 +593,7 @@ describe("publishComment", () => {
         return {
           outcome: yield* lookups.publishComment(
             "tracker",
-            ids.get("b"),
+            { repositoryConnectionId: undefined, defaultConnectionId: ids.get("b") },
             "tracker:change:1",
             COMMENT,
           ),
@@ -605,31 +605,69 @@ describe("publishComment", () => {
     expect(calls).toEqual(["b"]);
   });
 
-  it("asks the only eligible Connection when none is preferred", async () => {
-    const { outcome, calls } = await runWith([["a", "disabled"], "b"], (fake, lookups) =>
+  it("asks the repository's Connection over the user's default", async () => {
+    const { outcome, calls } = await runWith(["work", "personal"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = () => Effect.succeed(POSTED);
+        const ids = yield* readConnectionIds;
         return {
-          outcome: yield* lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT),
+          outcome: yield* lookups.publishComment(
+            "tracker",
+            { repositoryConnectionId: ids.get("work"), defaultConnectionId: ids.get("personal") },
+            "tracker:change:1",
+            COMMENT,
+          ),
           calls: fake.calls,
         };
       }),
     );
     expect(outcome).toEqual({ published: POSTED });
-    expect(calls).toEqual(["b"]);
+    expect(calls).toEqual(["work"]);
   });
 
-  it("asks no Connection when several are eligible and none is preferred", async () => {
-    const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
+  it("refuses a repository Connection that is not eligible, and never posts as the default", async () => {
+    const { outcome, calls } = await runWith([["work", "disabled"], "personal"], (fake, lookups) =>
       Effect.gen(function* () {
+        fake.publishComment = () => Effect.succeed(POSTED);
+        const ids = yield* readConnectionIds;
         return {
-          outcome: yield* lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT),
+          outcome: yield* lookups.publishComment(
+            "tracker",
+            { repositoryConnectionId: ids.get("work"), defaultConnectionId: ids.get("personal") },
+            "tracker:change:1",
+            COMMENT,
+          ),
           calls: fake.calls,
         };
       }),
     );
     expect(outcome).toEqual({
-      refused: expect.stringContaining("Choose a default GitHub account in Settings") as unknown,
+      refused: expect.stringContaining(
+        "The GitHub account of this pull request's repository cannot be used now",
+      ) as unknown,
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("asks no Connection when neither the repository nor the user names one, even when only one is eligible", async () => {
+    const { outcome, calls } = await runWith(["a"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.publishComment = () => Effect.succeed(POSTED);
+        return {
+          outcome: yield* lookups.publishComment(
+            "tracker",
+            { repositoryConnectionId: undefined, defaultConnectionId: undefined },
+            "tracker:change:1",
+            COMMENT,
+          ),
+          calls: fake.calls,
+        };
+      }),
+    );
+    expect(outcome).toEqual({
+      refused: expect.stringContaining(
+        "Hercule cannot tell which account posts this comment",
+      ) as unknown,
     });
     expect(calls).toEqual([]);
   });
@@ -641,7 +679,7 @@ describe("publishComment", () => {
         return {
           disabled: yield* lookups.publishComment(
             "tracker",
-            ids.get("b"),
+            { repositoryConnectionId: undefined, defaultConnectionId: ids.get("b") },
             "tracker:change:1",
             COMMENT,
           ),
@@ -662,7 +700,10 @@ describe("publishComment", () => {
         return {
           outcome: yield* lookups.publishComment(
             "tracker",
-            "0199f0b7-0000-7000-8000-00000000beef",
+            {
+              repositoryConnectionId: undefined,
+              defaultConnectionId: "0199f0b7-0000-7000-8000-00000000beef",
+            },
             "tracker:change:1",
             COMMENT,
           ),
@@ -687,7 +728,7 @@ describe("publishComment", () => {
         return {
           outcome: yield* lookups.publishComment(
             "tracker",
-            ids.get("a"),
+            { repositoryConnectionId: undefined, defaultConnectionId: ids.get("a") },
             "tracker:change:1",
             COMMENT,
           ),
@@ -706,7 +747,13 @@ describe("publishComment", () => {
       Effect.gen(function* () {
         fake.publishComment = () =>
           Effect.fail(new SourceRateLimited({ message: "slow down", retryAfterSeconds: 30 }));
-        return yield* lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT);
+        const ids = yield* readConnectionIds;
+        return yield* lookups.publishComment(
+          "tracker",
+          { repositoryConnectionId: undefined, defaultConnectionId: ids.get("a") },
+          "tracker:change:1",
+          COMMENT,
+        );
       }),
     );
     expect(outcome).toEqual({ unreadable: true, retryAfterSeconds: 30 });
@@ -720,7 +767,12 @@ describe("publishComment", () => {
         let early = false;
         const fiber = yield* Effect.forkChild(
           Effect.tap(
-            lookups.publishComment("tracker", ids.get("a"), "tracker:change:1", COMMENT),
+            lookups.publishComment(
+              "tracker",
+              { repositoryConnectionId: undefined, defaultConnectionId: ids.get("a") },
+              "tracker:change:1",
+              COMMENT,
+            ),
             () => Effect.sync(() => (early = true)),
           ),
         );
@@ -739,7 +791,13 @@ describe("publishComment", () => {
   it("refuses for a plugin whose lookup has no changeReview", async () => {
     const outcome = await runWith(
       ["a"],
-      (_fake, lookups) => lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT),
+      (_fake, lookups) =>
+        lookups.publishComment(
+          "tracker",
+          { repositoryConnectionId: undefined, defaultConnectionId: undefined },
+          "tracker:change:1",
+          COMMENT,
+        ),
       false,
     );
     expect(outcome).toEqual({

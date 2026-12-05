@@ -18,7 +18,7 @@ import { CheckIcon } from "../../icons/check";
 import { ExternalIcon } from "../../icons/external";
 import { PlusIcon } from "../../icons/plus";
 import { Excerpt } from "../review/excerpt";
-import { useReviewCommentActions } from "../review/use-review-comments";
+import { usePostingAccount, useReviewCommentActions } from "../review/use-review-comments";
 import { buildSenderLook, SenderChip, SenderChipPlaceholder } from "../session/sender-chip";
 import { useSenderReading } from "../thread/use-sender-reading";
 import { useStableCallback } from "../../app/use-stable-callback";
@@ -202,6 +202,11 @@ export function CommentCard({
   readonly onFocusTaken: () => void;
 }): JSX.Element {
   const actions = useReviewCommentActions(sessionId);
+  const postingAccount = usePostingAccount(
+    comment.anchor.kind === "entityDiff" && isPublishable(comment)
+      ? comment.anchor.entityId
+      : undefined,
+  );
   const cardRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(false);
   useEffect(() => {
@@ -231,7 +236,7 @@ export function CommentCard({
   }
   const busy = actions.pending || undefined;
   const { publication } = comment;
-  const account = actions.postingAccount;
+  const account = postingAccount;
   const failure = actions.publishError;
   // The act, in a row of its own under the body: posting, a retry that can
   // work, nothing after a failure only the user can fix, why no account can

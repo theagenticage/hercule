@@ -238,42 +238,58 @@ export const checkPublishable = (
   return { anchor: { ...anchor, commit } };
 };
 
-/** Why a comment is not posted when no default account is set and not exactly one account can post it. */
+/** Why a comment is not posted when neither its repository nor the user names a GitHub account. */
 export const CHOOSE_A_POSTING_ACCOUNT =
-  "Hercule cannot tell which account posts this comment. Choose a default GitHub account in Settings, then post again.";
+  "Hercule cannot tell which account posts this comment. Set a GitHub Connection on the pull request's repository, or choose a default GitHub account in Settings, then post again.";
+
+/** Why a comment is not posted when the account its repository names cannot post it now. */
+export const REPOSITORY_POSTING_ACCOUNT_UNUSABLE =
+  "The GitHub account of this pull request's repository cannot be used now. Fix its Connection, or set another on the repository in Settings, then post again.";
 
 /** Why a comment is not posted when the default account cannot post it now. */
 export const DEFAULT_POSTING_ACCOUNT_UNUSABLE =
   "Your default GitHub account cannot be used now. Fix its Connection, or choose another default in Settings, then post again.";
 
 /**
+ * Who names the account a Review Comment is posted as: the Connection the
+ * pull request's repository designates (its repo Resource's `connectionId`),
+ * and the user's default GitHub account (`github.defaultConnectionId`). Each
+ * is undefined when nothing is named.
+ */
+export interface PostingChoice {
+  readonly repositoryConnectionId: string | undefined;
+  readonly defaultConnectionId: string | undefined;
+}
+
+/**
  * Chooses the Connection a Review Comment is posted as, from the Connections
- * that can post it now (`eligible`) and the user's default account
- * (`defaultConnectionId`). Returns the Connection, or why none is chosen, in
- * words that say what to do:
+ * that can post it now (`eligible`) and `choice`. Returns the Connection, or
+ * why none is chosen, in words that say what to do:
  *
- * - with a default set, the default when it is eligible, else a refusal. No
- *   other account replaces it, because whose account posts a comment is not
- *   for Hercule to guess;
- * - with no default set, the only eligible Connection, else a refusal.
+ * - the repository's Connection when it names one, else the user's default,
+ *   so a work repository posts as the work account (Rogier, 2026-12-05);
+ * - that one Connection when it is eligible, else a refusal that says which
+ *   account cannot be used. No other account replaces it, not even the
+ *   default for a broken repository Connection, because whose account posts
+ *   a comment is not for Hercule to guess;
+ * - a refusal when neither names one.
  *
  * The controller decides with it when it posts, and a client decides with it
  * to name the account before the user posts, so both always agree.
  */
 export const choosePostingConnection = <C extends { readonly id: string }>(
   eligible: ReadonlyArray<C>,
-  defaultConnectionId: string | undefined,
+  choice: PostingChoice,
 ): { readonly connection: C } | { readonly refusal: string } => {
-  if (defaultConnectionId !== undefined) {
-    const preferred = eligible.find(({ id }) => id === defaultConnectionId);
-    return preferred === undefined
-      ? { refusal: DEFAULT_POSTING_ACCOUNT_UNUSABLE }
-      : { connection: preferred };
-  }
-  const [only] = eligible;
-  return eligible.length === 1 && only !== undefined
-    ? { connection: only }
-    : { refusal: CHOOSE_A_POSTING_ACCOUNT };
+  const named =
+    choice.repositoryConnectionId === undefined
+      ? choice.defaultConnectionId === undefined
+        ? undefined
+        : { id: choice.defaultConnectionId, unusable: DEFAULT_POSTING_ACCOUNT_UNUSABLE }
+      : { id: choice.repositoryConnectionId, unusable: REPOSITORY_POSTING_ACCOUNT_UNUSABLE };
+  if (named === undefined) return { refusal: CHOOSE_A_POSTING_ACCOUNT };
+  const connection = eligible.find(({ id }) => id === named.id);
+  return connection === undefined ? { refusal: named.unusable } : { connection };
 };
 
 /** The message of the issue for a comment whose `origin` does not match an `entityDiff` anchor. */

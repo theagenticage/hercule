@@ -26,7 +26,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
-import { choosePostingConnection, summarizeCause } from "@hercule/contract";
+import { choosePostingConnection, summarizeCause, type PostingChoice } from "@hercule/contract";
 import {
   AuthError,
   ConnectionUnavailable,
@@ -581,13 +581,13 @@ const make = Effect.gen(function* () {
      * exactly one Connection, and never falls through to another: whose
      * account posts a comment is not for the host to guess. The Connection
      * is the one `choosePostingConnection` chooses from the eligible ones and
-     * `preferredConnectionId`. Answers `refused`, with words the user can act
-     * on, when:
+     * `choice`. Answers `refused`, with words the user can act on, when:
      *
      * - the plugin is not active or cannot write comments;
-     * - a default is set and is not eligible now, which includes a deleted
-     *   Connection and one of another plugin. No other Connection is tried;
-     * - no default is set, and no Connection is eligible or several are;
+     * - the chosen Connection (the repository's, else the default) is not
+     *   eligible now, which includes a deleted Connection and one of another
+     *   plugin. No other Connection is tried;
+     * - neither the repository nor the user names a Connection;
      * - the plugin refused. The message names the account and gives the
      *   plugin's own message, so the user sees the source's reason.
      *
@@ -597,7 +597,7 @@ const make = Effect.gen(function* () {
      */
     publishComment: (
       pluginId: string,
-      preferredConnectionId: string | undefined,
+      choice: PostingChoice,
       ref: string,
       comment: ChangeComment,
     ): Effect.Effect<PublishOutcome> =>
@@ -607,10 +607,7 @@ const make = Effect.gen(function* () {
         const publish = changeReview?.publishComment;
         if (Option.isNone(found) || publish === undefined) return { refused: NO_PUBLISHING };
         const { source } = found.value;
-        const chosen = choosePostingConnection(
-          yield* listEligibleConnections(source),
-          preferredConnectionId,
-        );
+        const chosen = choosePostingConnection(yield* listEligibleConnections(source), choice);
         if ("refusal" in chosen) return { refused: chosen.refusal };
         const { connection } = chosen;
         const asked = yield* ask(

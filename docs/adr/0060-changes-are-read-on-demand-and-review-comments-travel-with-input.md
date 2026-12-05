@@ -34,7 +34,7 @@ A Thread changes files, but the user cannot see what changed without leaving Her
 - **Escape delimiter lines inside comment bodies.** Rejected: a random boundary checked absent from every body changes no character the agent reads.
 - **A `session.readCard` aggregate.** Rejected: it would make `sessions` import the entity and workspace domains.
 - **A Web Worker pool for syntax colours.** Rejected: 4 ms for a 4,600-line file is far under the 50 ms budget.
-- **Write to GitHub (reply, resolve, submit a review).** Deferred: read-only in this build. *(Amended 2026-12-05, [#1417](https://github.com/theagenticage/hercule/issues/1417).)* Narrowed: the user posts one of their own Review Comments to the pull request, one comment at a time, published at once, as one chosen account: the `github.defaultConnectionId`, or the only eligible Connection, never a fall through to another. Reply, resolve and a batched review stay deferred.
+- **Write to GitHub (reply, resolve, submit a review).** Deferred: read-only in this build. *(Amended 2026-12-05, [#1417](https://github.com/theagenticage/hercule/issues/1417).)* Narrowed: the user posts one of their own Review Comments to the pull request, one comment at a time, published at once, as one chosen account: the GitHub Connection of the pull request's repository, or, when the repository designates none, the `github.defaultConnectionId` (Rogier decided 2026-12-05: work repositories post as the work account), never a fall through to another. Reply, resolve and a batched review stay deferred.
 
 ## Consequences
 

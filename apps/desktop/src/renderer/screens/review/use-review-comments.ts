@@ -26,7 +26,13 @@ import type {
   ReviewCommentUpdateInput,
   SettingsState,
 } from "@hercule/contract";
-import { connectionsQuery, reviewCommentsQuery, settingsQuery } from "../../app/queries";
+import {
+  connectionsQuery,
+  entityQuery,
+  resourcesQuery,
+  reviewCommentsQuery,
+  settingsQuery,
+} from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
 import { entityReviewThreadsQuery, readSourceAgain } from "../changes/changes-queries";
 
@@ -142,12 +148,6 @@ export interface ReviewCommentActions {
   /** Why this caller's last post failed, or null. Posting again is safe. */
   readonly publishError: Error | null;
   /**
-   * The GitHub account `publish` posts as, or why no account can be chosen
-   * (`choosePostingAccount`). Undefined until the Connections and the
-   * settings are read.
-   */
-  readonly postingAccount: PostingAccount | undefined;
-  /**
    * Whether any write to the thread's comments runs, this caller's or
    * another's, such as "Add all to message", or the thread's send does: the
    * caller's buttons wait, so no two writes can include more than one
@@ -156,6 +156,38 @@ export interface ReviewCommentActions {
   readonly pending: boolean;
   /** Why the last call failed, or null once a later call has worked. */
   readonly error: Error | null;
+}
+
+/**
+ * Returns the GitHub account a comment on the pull request `entityId` is
+ * posted as, or why no account can be chosen (`choosePostingAccount`): the
+ * Connection its repository designates, else the user's default. Undefined
+ * until the Connections, the Resources, the settings and the pull request
+ * are read, and for no `entityId`, which reads nothing.
+ */
+export function usePostingAccount(entityId: string | undefined): PostingAccount | undefined {
+  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const connections = useQuery(connectionsQuery(client)).data;
+  const resources = useQuery(resourcesQuery(client)).data;
+  const defaultConnectionId = useQuery({
+    ...settingsQuery(client),
+    select: pickDefaultConnectionId,
+  }).data;
+  const entity = useQuery({
+    ...entityQuery(client, entityId ?? ""),
+    enabled: entityId !== undefined,
+  }).data;
+  return connections === undefined ||
+    resources === undefined ||
+    defaultConnectionId === undefined ||
+    entity === undefined
+    ? undefined
+    : choosePostingAccount(
+        connections,
+        resources,
+        entity.repository?.target.remote,
+        defaultConnectionId,
+      );
 }
 
 /**
@@ -183,11 +215,6 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     putIntoComments(queryClient, client, comment);
   };
   const settle = (owner: string): Promise<void> => settleComments(queryClient, client, owner);
-  const connections = useQuery(connectionsQuery(client)).data;
-  const defaultConnectionId = useQuery({
-    ...settingsQuery(client),
-    select: pickDefaultConnectionId,
-  }).data;
   const writeKey = reviewCommentMutationKey(sessionId);
   const writing = useIsMutating({ mutationKey: writeKey }) > 0;
   const sending = useIsMutating({ mutationKey: threadSendMutationKey(sessionId) }) > 0;
@@ -310,10 +337,6 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     },
     publishing: publish.isPending,
     publishError: publish.error,
-    postingAccount:
-      connections === undefined || defaultConnectionId === undefined
-        ? undefined
-        : choosePostingAccount(connections, defaultConnectionId),
     pending: writing || sending,
     error: [create, quote, change, includeKept].find((each) => each.isError)?.error ?? null,
   };

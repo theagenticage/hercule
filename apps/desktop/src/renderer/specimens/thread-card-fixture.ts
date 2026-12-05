@@ -32,15 +32,16 @@ import {
 const TASK_ID = "01a0ec64-7b00-7000-8000-000000000001";
 
 /**
- * The user's one GitHub Connection, with no default account set, so a
- * Review Comment on the pull request is posted as it: its card offers "Post
- * to GitHub as @rogier-reviews".
+ * The user's work GitHub Connection, which the webshop repository
+ * designates, so a Review Comment on its pull request is posted as it, not as
+ * the user's default account (`PERSONAL_ACCOUNT`): its card offers "Post to
+ * GitHub as @rogier-acme".
  */
 const REVIEW_ACCOUNT: Connection = {
   id: "01a0ec64-7b00-7000-8000-000000000002",
   type: GITHUB_CONNECTION_TYPE,
-  label: "rogier-reviews",
-  displayName: "rogier-reviews",
+  label: "acme work",
+  displayName: "rogier-acme",
   status: "connected",
   labels: [],
   config: {},
@@ -48,6 +49,14 @@ const REVIEW_ACCOUNT: Connection = {
   credentials: [],
   createdAt: new Date(SPECIMEN_NOW - 24 * 60 * 60_000).toISOString(),
   updatedAt: new Date(SPECIMEN_NOW - 24 * 60 * 60_000).toISOString(),
+};
+
+/** The user's personal GitHub Connection, their default GitHub account. */
+const PERSONAL_ACCOUNT: Connection = {
+  ...REVIEW_ACCOUNT,
+  id: "01a0ec64-7b00-7000-8000-000000000003",
+  label: "personal",
+  displayName: "rogier",
 };
 
 const AT = new Date(SPECIMEN_NOW - 2 * 60 * 60_000).toISOString();
@@ -70,12 +79,12 @@ const CARD_TASK: Task = {
 };
 
 /** webshop's repo, whose canonical remote the pull request's head is on. */
-const WEBSHOP_REPO: Resource = buildRepo(
-  "r-webshop",
-  "https://github.com/acme/webshop",
-  "github.com/acme/webshop",
-  ["p-webshop"],
-);
+const WEBSHOP_REPO: Resource = {
+  ...buildRepo("r-webshop", "https://github.com/acme/webshop", "github.com/acme/webshop", [
+    "p-webshop",
+  ]),
+  connectionId: REVIEW_ACCOUNT.id,
+};
 
 /** Returns a linked entity with the fields every one of the fixture's shares. */
 const buildLinked = (
@@ -237,7 +246,8 @@ export const CARD_RECORDS: SidebarRecords = {
     },
   ],
   resources: [WEBSHOP_REPO],
-  connections: [REVIEW_ACCOUNT],
+  connections: [REVIEW_ACCOUNT, PERSONAL_ACCOUNT],
+  userSettings: { "github.defaultConnectionId": PERSONAL_ACCOUNT.id },
 };
 
 /** The Fix thread on the Task, with everything it links. */

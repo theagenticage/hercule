@@ -9,6 +9,7 @@ import {
   GITHUB_CONNECTION_TYPE,
   choosePostingConnection,
   type Connection,
+  type Resource,
 } from "@hercule/contract";
 
 /**
@@ -18,9 +19,13 @@ import {
 export type PostingAccount = { readonly login: string } | { readonly refusal: string };
 
 /**
- * Returns the account the user's Review Comment is posted as, from the
- * user's `connections` and their default GitHub account
- * (`github.defaultConnectionId`, null or undefined when none is set).
+ * Returns the account the user's Review Comment on a pull request is posted
+ * as, from the user's `connections`, the `resources`, the canonical remote of
+ * the repository the pull request lands in (`repositoryRemote`, undefined
+ * when its kind has none) and the user's default GitHub account
+ * (`github.defaultConnectionId`, null or undefined when none is set). The
+ * repository's Connection wins over the default: the `connectionId` of the
+ * repo Resource with that canonical remote.
  *
  * A Connection can post when it is a GitHub Connection whose status is
  * `connected` or `error`, as the controller counts it. The controller also
@@ -29,6 +34,8 @@ export type PostingAccount = { readonly login: string } | { readonly refusal: st
  */
 export const choosePostingAccount = (
   connections: readonly Connection[],
+  resources: readonly Resource[],
+  repositoryRemote: string | undefined,
   defaultConnectionId: string | null | undefined,
 ): PostingAccount => {
   const eligible = connections.filter(
@@ -36,6 +43,13 @@ export const choosePostingAccount = (
       connection.type === GITHUB_CONNECTION_TYPE &&
       (connection.status === "connected" || connection.status === "error"),
   );
-  const chosen = choosePostingConnection(eligible, defaultConnectionId ?? undefined);
+  const repository =
+    repositoryRemote === undefined
+      ? undefined
+      : resources.find((resource) => resource.canonicalRemote === repositoryRemote);
+  const chosen = choosePostingConnection(eligible, {
+    repositoryConnectionId: repository?.connectionId ?? undefined,
+    defaultConnectionId: defaultConnectionId ?? undefined,
+  });
   return "refusal" in chosen ? chosen : { login: chosen.connection.displayName };
 };

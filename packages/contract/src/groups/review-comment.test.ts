@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CHOOSE_A_POSTING_ACCOUNT,
   DEFAULT_POSTING_ACCOUNT_UNUSABLE,
+  REPOSITORY_POSTING_ACCOUNT_UNUSABLE,
   checkPublishable,
   choosePostingConnection,
   type ReviewComment,
@@ -75,28 +76,48 @@ describe("choosePostingConnection", () => {
   const work = { id: "c-work" };
   const personal = { id: "c-personal" };
 
-  it("chooses the default when it can post", () => {
-    expect(choosePostingConnection([work, personal], "c-personal")).toEqual({
-      connection: personal,
-    });
+  it("chooses the repository's Connection over the user's default", () => {
+    expect(
+      choosePostingConnection([work, personal], {
+        repositoryConnectionId: "c-work",
+        defaultConnectionId: "c-personal",
+      }),
+    ).toEqual({ connection: work });
+  });
+
+  it("chooses the default when the repository names none", () => {
+    expect(
+      choosePostingConnection([work, personal], {
+        repositoryConnectionId: undefined,
+        defaultConnectionId: "c-personal",
+      }),
+    ).toEqual({ connection: personal });
+  });
+
+  it("refuses a repository Connection that cannot post, and never falls back to the default", () => {
+    expect(
+      choosePostingConnection([personal], {
+        repositoryConnectionId: "c-work",
+        defaultConnectionId: "c-personal",
+      }),
+    ).toEqual({ refusal: REPOSITORY_POSTING_ACCOUNT_UNUSABLE });
   });
 
   it("refuses a default that cannot post, even when another account could", () => {
-    expect(choosePostingConnection([work], "c-gone")).toEqual({
-      refusal: DEFAULT_POSTING_ACCOUNT_UNUSABLE,
-    });
+    expect(
+      choosePostingConnection([work], {
+        repositoryConnectionId: undefined,
+        defaultConnectionId: "c-gone",
+      }),
+    ).toEqual({ refusal: DEFAULT_POSTING_ACCOUNT_UNUSABLE });
   });
 
-  it("chooses the only account when no default is set", () => {
-    expect(choosePostingConnection([work], undefined)).toEqual({ connection: work });
-  });
-
-  it.each([
-    ["no account", []],
-    ["several accounts", [work, personal]],
-  ])("refuses with %s and no default", (_name, eligible) => {
-    expect(choosePostingConnection(eligible, undefined)).toEqual({
-      refusal: CHOOSE_A_POSTING_ACCOUNT,
-    });
+  it("refuses when neither names a Connection, even when only one could post", () => {
+    expect(
+      choosePostingConnection([work], {
+        repositoryConnectionId: undefined,
+        defaultConnectionId: undefined,
+      }),
+    ).toEqual({ refusal: CHOOSE_A_POSTING_ACCOUNT });
   });
 });

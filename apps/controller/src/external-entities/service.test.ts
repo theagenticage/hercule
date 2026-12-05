@@ -22,6 +22,7 @@ import {
   MAX_ACTING_CONNECTIONS,
   MAX_LIVE_WORKFLOWS,
   type ExternalRef,
+  type PostingChoice,
   type PromptContextInput,
 } from "@hercule/contract";
 import {
@@ -171,8 +172,8 @@ interface Script {
   readFiles: (cursor: string | null) => ReadOutcome<unknown>;
   readReviewThreads: () => ReadOutcome<unknown>;
   publishComment: () => PublishOutcome;
-  /** The preferred Connection id and the comment of each `publishComment` call. */
-  readonly published: Array<{ preferred: string | undefined; comment: ChangeComment }>;
+  /** The Connections named to post and the comment of each `publishComment` call. */
+  readonly published: Array<{ choice: PostingChoice; comment: ChangeComment }>;
   readonly resolved: Array<EntityRecognition>;
 }
 
@@ -198,9 +199,9 @@ const buildLookups = (script: Script): EntityLookups["Service"] => ({
   readFiles: (_pluginId, _ref, cursor) =>
     Effect.sync(() => script.readFiles(cursor) as ReadOutcome<never>),
   readReviewThreads: () => Effect.sync(() => script.readReviewThreads() as ReadOutcome<never>),
-  publishComment: (_pluginId, preferred, _ref, comment) =>
+  publishComment: (_pluginId, choice, _ref, comment) =>
     Effect.sync(() => {
-      script.published.push({ preferred, comment });
+      script.published.push({ choice, comment });
       return script.publishComment();
     }),
   search: () => Effect.sync(() => script.search()),
@@ -1343,21 +1344,27 @@ describe("publishReviewComment", () => {
     });
   const USER_ID = "0199f0b7-0000-7000-8000-000000000000";
 
-  it("returns the address of the new comment and passes the user's default account as the preferred one", async () => {
+  /** Sets the user's default GitHub account to `connectionId`. */
+  const setDefaultAccount = (sql: SqlClient.SqlClient, connectionId: string) =>
+    Effect.gen(function* () {
+      const at = new Date().toISOString();
+      yield* withTransaction(
+        sql,
+        Effect.andThen(
+          sql`INSERT INTO users (id, username, password_hash, created_at, updated_at)
+            VALUES (${uuidFromString(USER_ID)}, 'rogier', 'hash', ${at}, ${at})`,
+          sql`INSERT INTO user_settings (user_id, key, value, updated_at)
+            VALUES (${uuidFromString(USER_ID)}, 'github.defaultConnectionId',
+              ${JSON.stringify(connectionId)}, ${at})`,
+        ),
+      );
+    });
+
+  it("returns the address of the new comment and names the user's default account when the repository has no Resource", async () => {
     const { reply, published, connectionId } = await run((arranged) =>
       Effect.gen(function* () {
         const id = yield* arrangeOne(arranged);
-        const at = new Date().toISOString();
-        yield* withTransaction(
-          arranged.sql,
-          Effect.andThen(
-            arranged.sql`INSERT INTO users (id, username, password_hash, created_at, updated_at)
-              VALUES (${uuidFromString(USER_ID)}, 'rogier', 'hash', ${at}, ${at})`,
-            arranged.sql`INSERT INTO user_settings (user_id, key, value, updated_at)
-              VALUES (${uuidFromString(USER_ID)}, 'github.defaultConnectionId',
-                ${JSON.stringify(arranged.connectionId)}, ${at})`,
-          ),
-        );
+        yield* setDefaultAccount(arranged.sql, arranged.connectionId);
         arranged.script.publishComment = () => ({
           published: { url: "https://github.com/acme/shop/pull/1#discussion_r9" },
         });
@@ -1369,7 +1376,47 @@ describe("publishReviewComment", () => {
       }),
     );
     expect(reply).toEqual({ url: "https://github.com/acme/shop/pull/1#discussion_r9" });
-    expect(published).toEqual([{ preferred: connectionId, comment: COMMENT }]);
+    expect(published).toEqual([
+      {
+        choice: { repositoryConnectionId: undefined, defaultConnectionId: connectionId },
+        comment: COMMENT,
+      },
+    ]);
+  });
+
+  it("names the Connection the pull request's repository designates beside the default", async () => {
+    const remote = "github.com/acme/shop";
+    const { published, work, personal } = await run((arranged) =>
+      Effect.gen(function* () {
+        const workConnection = yield* arranged.insertAccount("acme-work");
+        yield* arranged.report(arranged.connectionId, [
+          buildObservation("1", { repository: { target: { remote } } }),
+        ]);
+        const id = yield* arranged.entityId(ticketRef("1"));
+        const repo = yield* insertRepo(arranged.sql, remote);
+        yield* withTransaction(
+          arranged.sql,
+          arranged.sql`UPDATE resources SET connection_id = ${uuidFromString(workConnection)}
+            WHERE id = ${uuidFromString(repo)}`,
+        );
+        yield* setDefaultAccount(arranged.sql, arranged.connectionId);
+        arranged.script.publishComment = () => ({
+          published: { url: "https://github.com/acme/shop/pull/1#discussion_r9" },
+        });
+        yield* arranged.service.publishReviewComment(USER_ID, id, COMMENT);
+        return {
+          published: arranged.script.published,
+          work: workConnection,
+          personal: arranged.connectionId,
+        };
+      }),
+    );
+    expect(published).toEqual([
+      {
+        choice: { repositoryConnectionId: work, defaultConnectionId: personal },
+        comment: COMMENT,
+      },
+    ]);
   });
 
   it("refuses a thing that is not a change to review, and an unknown id, without asking the source", async () => {

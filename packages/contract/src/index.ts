@@ -441,6 +441,7 @@ export {
   ONLY_AN_INPUT_SENDS_A_COMMENT,
   CHOOSE_A_POSTING_ACCOUNT,
   DEFAULT_POSTING_ACCOUNT_UNUSABLE,
+  REPOSITORY_POSTING_ACCOUNT_UNUSABLE,
   REVIEW_COMMENT_CREATE_FIELDS,
   REVIEW_COMMENT_STATES,
   REVIEW_COMMENT_UPDATE_FIELDS,
@@ -458,6 +459,7 @@ export {
   checkPublishable,
   choosePostingConnection,
   isReviewThreadUrl,
+  type PostingChoice,
 } from "./groups/review-comment";
 export {
   Attachment,
