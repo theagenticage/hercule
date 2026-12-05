@@ -322,6 +322,18 @@ const NEW_OPERATIONS = [
     path: "/api/v1/sessions/:id/unread",
   },
   {
+    id: "session.snooze",
+    requires: "session.steer",
+    method: "POST",
+    path: "/api/v1/sessions/snooze",
+  },
+  {
+    id: "session.unsnooze",
+    requires: "session.steer",
+    method: "POST",
+    path: "/api/v1/sessions/unsnooze",
+  },
+  {
     id: "controller.update",
     requires: "infra.write",
     method: "PATCH",

@@ -2,7 +2,7 @@
  * Converts a stored session into the `Session` record the API returns.
  *
  * Every field on the record comes from the row, except `unenforced` and
- * `resumeHeld`. `done`, `archived`, `reopenedAt`, `lastTurnEndedAt` and `seenThroughAt` are left off the record while the row
+ * `resumeHeld`. `done`, `archived`, `reopenedAt`, `lastTurnEndedAt`, `seenThroughAt`, `snoozedAt` and `snoozedUntil` are left off the record while the row
  * holds `NULL` for them. Each open Request a subagent asked also gets that
  * subagent's name, from the names the row was read with. `resumeHeld` is the crash-loop guard's rule applied to the
  * row, so every reader of the record agrees with the controller about it. The list
@@ -76,6 +76,8 @@ export const sessionRecordComposer: Effect.Effect<
       "reopenedAt",
       "lastTurnEndedAt",
       "seenThroughAt",
+      "snoozedAt",
+      "snoozedUntil",
       "taskId",
     ]),
     // Each key is left out, not set to `undefined`, while it holds nothing.
@@ -85,6 +87,8 @@ export const sessionRecordComposer: Effect.Effect<
     ...(stored.reopenedAt === null ? {} : { reopenedAt: stored.reopenedAt }),
     ...(stored.lastTurnEndedAt === null ? {} : { lastTurnEndedAt: stored.lastTurnEndedAt }),
     ...(stored.seenThroughAt === null ? {} : { seenThroughAt: stored.seenThroughAt }),
+    ...(stored.snoozedAt === null ? {} : { snoozedAt: stored.snoozedAt }),
+    ...(stored.snoozedUntil === null ? {} : { snoozedUntil: stored.snoozedUntil }),
     openRequests: buildOpenRequests(stored),
     ...buildUsageFields(stored.usage),
     resumeHeld: isResumeHeld(stored),

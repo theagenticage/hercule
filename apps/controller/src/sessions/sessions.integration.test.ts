@@ -7501,6 +7501,179 @@ describe("session.markUnread", () => {
   });
 });
 
+/** Snoozes sessions over HTTP, as the user unless a token is given. */
+const snooze = (
+  arranged: Arranged,
+  sessionIds: ReadonlyArray<string>,
+  until?: string,
+  token = arranged.token,
+): Promise<Response> =>
+  send("POST", arranged.harness.base, "/api/v1/sessions/snooze", {
+    token,
+    body: until === undefined ? { sessionIds } : { sessionIds, until },
+  });
+
+/** Ends the snooze of sessions over HTTP, as the user unless a token is given. */
+const unsnooze = (
+  arranged: Arranged,
+  sessionIds: ReadonlyArray<string>,
+  token = arranged.token,
+): Promise<Response> =>
+  send("POST", arranged.harness.base, "/api/v1/sessions/unsnooze", {
+    token,
+    body: { sessionIds },
+  });
+
+const TOMORROW = () => new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+describe("session.snooze and session.unsnooze", () => {
+  it("snoozes sessions until a time, with one audit entry each, and replaces the times when snoozed again", async () => {
+    await withFleet(async (arranged) => {
+      const first = await startThreadWithLaterTurn(arranged);
+      const second = await startIdleSession(arranged, "again");
+      const until = TOMORROW();
+
+      const snoozed = await snooze(arranged, [first.id, second.id], until);
+
+      expect(snoozed.status, await snoozed.clone().text()).toBe(200);
+      const { snoozedAt } = (await snoozed.json()) as { snoozedAt: string };
+      for (const id of [first.id, second.id]) {
+        expect(await readSession(arranged, id)).toMatchObject({ snoozedAt, snoozedUntil: until });
+      }
+      expect(
+        (await arranged.harness.audit("session.snoozed")).map((one) => [one.actor, one.payload]),
+      ).toEqual([
+        ["user", { sessionId: first.id, snoozedAt, until }],
+        ["user", { sessionId: second.id, snoozedAt, until }],
+      ]);
+
+      await snooze(arranged, [first.id]);
+      const again = await readSession(arranged, first.id);
+      expect(again.snoozedAt).toBeDefined();
+      expect(again).not.toHaveProperty("snoozedUntil");
+    });
+  });
+
+  it("ends a snooze, and leaves a session that is not snoozed with no audit entry", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startThreadWithLaterTurn(arranged);
+      const other = await startIdleSession(arranged, "other");
+      await snooze(arranged, [thread.id]);
+
+      const ended = await unsnooze(arranged, [thread.id, other.id]);
+
+      expect(ended.status, await ended.clone().text()).toBe(200);
+      const after = await readSession(arranged, thread.id);
+      expect(after).not.toHaveProperty("snoozedAt");
+      expect(after).not.toHaveProperty("snoozedUntil");
+      expect((await arranged.harness.audit("session.unsnoozed")).map((one) => one.payload)).toEqual(
+        [{ sessionId: thread.id }],
+      );
+    });
+  });
+
+  it("refuses an until that is not in the future, and writes nothing", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startThreadWithLaterTurn(arranged);
+
+      const refused = await snooze(arranged, [thread.id], "2020-01-01T00:00:00Z");
+
+      expect(refused.status).toBe(400);
+      expect((await readErrorBody(refused)).code).toBe("validation");
+      expect(await readSession(arranged, thread.id)).not.toHaveProperty("snoozedAt");
+      expect(await arranged.harness.audit("session.snoozed")).toHaveLength(0);
+    });
+  });
+
+  it("refuses the whole call when one session has an open Request, and writes nothing", async () => {
+    await withFleet(async (arranged) => {
+      const quiet = await startThreadWithLaterTurn(arranged);
+      const parked = await startParkedSession(arranged);
+
+      const refused = await snooze(arranged, [quiet.id, parked.id]);
+
+      expect(refused.status).toBe(409);
+      expect((await readErrorBody(refused)).code).toBe("invalid_state");
+      expect(await readSession(arranged, quiet.id)).not.toHaveProperty("snoozedAt");
+      expect(await arranged.harness.audit("session.snoozed")).toHaveLength(0);
+    });
+  });
+
+  it("answers not found for the whole call when one id is unknown, and writes nothing", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startThreadWithLaterTurn(arranged);
+
+      const missing = await snooze(arranged, [thread.id, "01890a5d-ac96-774b-bcce-b302099a8057"]);
+
+      expect(missing.status).toBe(404);
+      expect(await readSession(arranged, thread.id)).not.toHaveProperty("snoozedAt");
+      expect((await unsnooze(arranged, ["01890a5d-ac96-774b-bcce-b302099a8057"])).status).toBe(404);
+    });
+  });
+
+  it("refuses a session's token even when its profile holds the grant", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startThreadWithLaterTurn(arranged);
+      const steerer = await spawnThreadWithGrants(arranged, "steerer", [
+        "session.steer",
+        "session.read",
+      ]);
+
+      for (const refused of [
+        await snooze(arranged, [thread.id], undefined, steerer.token),
+        await unsnooze(arranged, [thread.id], steerer.token),
+      ]) {
+        expect(refused.status).toBe(403);
+        expect((await readErrorBody(refused)).code).toBe("forbidden");
+      }
+      expect(await readSession(arranged, thread.id)).not.toHaveProperty("snoozedAt");
+    });
+  });
+
+  it("wakes a snoozed session when its agent ends a turn, and not when a turn only starts", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startThreadWithLaterTurn(arranged);
+      await snooze(arranged, [thread.id], TOMORROW());
+
+      reportTurnStarted(arranged, thread.id, 6);
+      await waitForSession(arranged, thread.id, (one) => one.status === "busy");
+      expect(await readSession(arranged, thread.id)).toHaveProperty("snoozedAt");
+
+      reportTurnCompleted(arranged, thread.id, 7);
+      const woken = await waitForSession(arranged, thread.id, (one) => one.status === "idle");
+
+      expect(woken).not.toHaveProperty("snoozedAt");
+      expect(woken).not.toHaveProperty("snoozedUntil");
+    });
+  });
+
+  it("wakes a snoozed session when a Request opens on it", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startThreadWithLaterTurn(arranged);
+      await snooze(arranged, [thread.id]);
+      reportTurnStarted(arranged, thread.id, 6);
+      reportEvent(arranged.wire, 7, {
+        eventId: crypto.randomUUID(),
+        sessionId: thread.id,
+        at,
+        _tag: "request.opened",
+        request: {
+          requestId: REQUEST_ID,
+          itemId: "i1",
+          kind: "command_approval",
+          decisions: DECISIONS,
+          detail: { command: "ls -la" },
+        },
+      });
+
+      const woken = await waitForSession(arranged, thread.id, (one) => one.openRequests.length > 0);
+
+      expect(woken).not.toHaveProperty("snoozedAt");
+      expect(woken).not.toHaveProperty("snoozedUntil");
+    });
+  });
+});
+
 describe("session.markSeen", () => {
   it("stores how far the user has seen a session, and records it once", async () => {
     await withFleet(async (arranged) => {

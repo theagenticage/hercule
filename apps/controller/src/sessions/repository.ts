@@ -200,6 +200,10 @@ export interface StoredSession {
   readonly lastTurnEndedAt: string | null;
   /** How far the user has seen the session; `null` while the user has never seen it. */
   readonly seenThroughAt: string | null;
+  /** When the user snoozed the session; `null` while it is not snoozed. */
+  readonly snoozedAt: string | null;
+  /** When the snooze ends; `null` while it is not snoozed, or when it lasts until the session has news. */
+  readonly snoozedUntil: string | null;
   /** Whether an input still waits on the session, sent to the runner or not. Computed on read. */
   readonly inputWaiting: boolean;
   /**
@@ -376,6 +380,8 @@ interface SessionRow {
   readonly reopened_at: string | null;
   readonly last_turn_ended_at: string | null;
   readonly seen_through_at: string | null;
+  readonly snoozed_at: string | null;
+  readonly snoozed_until: string | null;
   readonly input_waiting: number;
   readonly conversation_deleted: number;
   /** A JSON array of `{ id, name, leftOut }`, in list order; `id` is the hex of the server's id. */
@@ -398,7 +404,7 @@ const buildColumnList = (): string =>
   "access_mode, native_session_id, model_selection, parent_session_id, status, " +
   "open_requests, usage, usage_process, tool_calls, created_at, started_at, process_started_at, exited_at, exit_reason, " +
   "last_activity_at, crash_guard_armed, done_at, done_by, archived_at, archived_by, reopened_at, " +
-  "last_turn_ended_at, seen_through_at, " +
+  "last_turn_ended_at, seen_through_at, snoozed_at, snoozed_until, " +
   "EXISTS (SELECT 1 FROM session_inputs WHERE session_inputs.session_id = sessions.id " +
   "AND session_inputs.status = 'queued') AS input_waiting, " +
   "(conversation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conversations " +
@@ -476,6 +482,8 @@ const toSession = (row: SessionRow): StoredSession => ({
   reopenedAt: row.reopened_at,
   lastTurnEndedAt: row.last_turn_ended_at,
   seenThroughAt: row.seen_through_at,
+  snoozedAt: row.snoozed_at,
+  snoozedUntil: row.snoozed_until,
   inputWaiting: row.input_waiting === 1,
   conversationDeleted: row.conversation_deleted === 1,
   disallowedTools:
@@ -1524,7 +1532,9 @@ const make = Effect.gen(function* () {
     ): Effect.Effect<void, SqlError> =>
       Effect.asVoid(sql`
         UPDATE sessions SET exit_reason = ${reason},
-          last_turn_ended_at = CASE WHEN ${endedTurn ? 1 : 0} = 1 THEN exited_at ELSE last_turn_ended_at END
+          last_turn_ended_at = CASE WHEN ${endedTurn ? 1 : 0} = 1 THEN exited_at ELSE last_turn_ended_at END,
+          snoozed_at = CASE WHEN ${endedTurn ? 1 : 0} = 1 THEN NULL ELSE snoozed_at END,
+          snoozed_until = CASE WHEN ${endedTurn ? 1 : 0} = 1 THEN NULL ELSE snoozed_until END
         WHERE id = ${uuidFromString(sessionId)}
       `),
 
@@ -1842,6 +1852,36 @@ const make = Effect.gen(function* () {
         WHERE task_id = ${uuidFromString(sourceId)}
       `),
 
+    /**
+     * Snoozes the sessions at `at` until `until` (`null`: until they have
+     * news), replacing any earlier snooze. It checks nothing; the service
+     * decides which sessions may be snoozed.
+     */
+    snooze: (
+      sessionIds: ReadonlyArray<string>,
+      at: string,
+      until: string | null,
+    ): Effect.Effect<void, SqlError> =>
+      Effect.asVoid(sql`
+        UPDATE sessions SET snoozed_at = ${at}, snoozed_until = ${until}
+        WHERE id IN ${sql.in(sessionIds.map(uuidFromString))}
+      `),
+
+    /**
+     * Ends the snooze of a session: the user's own end of it, or the news
+     * that wakes it. Returns whether it changed the row: `false` when the
+     * session was not snoozed, or does not exist.
+     */
+    unsnooze: (sessionId: string): Effect.Effect<boolean, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL
+          WHERE id = ${uuidFromString(sessionId)} AND snoozed_at IS NOT NULL
+          RETURNING id
+        `,
+        (rows) => rows.length > 0,
+      ),
+
     /** Stores the Requests the session's agents are parked on, oldest first. */
     setOpenRequests: (
       sessionId: string,
@@ -2044,13 +2084,14 @@ const make = Effect.gen(function* () {
       ),
 
     /**
-     * Sets the time the session's own agent last ended a turn to `at`. An
-     * exited session is left alone, like `touched`. This is not the last
-     * activity time, which every tool event moves.
+     * Sets the time the session's own agent last ended a turn to `at`, and
+     * ends its snooze: a turn end is news. An exited session is left alone,
+     * like `touched`. This is not the last activity time, which every tool
+     * event moves.
      */
     turnEnded: (sessionId: string, at: string): Effect.Effect<void, SqlError> =>
       Effect.asVoid(
-        sql`UPDATE sessions SET last_turn_ended_at = ${at}
+        sql`UPDATE sessions SET last_turn_ended_at = ${at}, snoozed_at = NULL, snoozed_until = NULL
             WHERE id = ${uuidFromString(sessionId)} AND status <> 'exited'`,
       ),
 
