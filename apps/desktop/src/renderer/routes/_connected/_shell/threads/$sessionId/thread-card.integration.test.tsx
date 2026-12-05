@@ -9,7 +9,7 @@ import type { ComponentProps, JSX } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { resolveWorkKey } from "@hercule/client-core";
+import { nameSubagent, resolveWorkKey } from "@hercule/client-core";
 import type { ReviewComment, Session, Task, Workspace } from "@hercule/contract";
 import type { Handler } from "@hercule/client-core/testing";
 import {
@@ -345,6 +345,116 @@ describe("the Thread Card", () => {
       { name: /Fix flaky webhook tests/ },
     );
     expect(own().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("reads a sibling's subagents as the chevron is reached, draws them open at once, and keeps them drawn, inert, when the fold closes", async () => {
+    const sibling: Session = {
+      ...THREAD_FIXTURES.waiting.session,
+      subagentCounts: { total: 1, running: 0 },
+    };
+    const threads = SIDEBAR_FIXTURE.threads.map((each) =>
+      each.id === sibling.id ? sibling : each,
+    );
+    const { calls } = await openApp(`/threads/${SESSION_ID}`, 1400, {
+      threads,
+      handlers: {
+        [`GET /api/v1/sessions/${sibling.id}`]: { body: sibling },
+        [`GET /api/v1/sessions/${sibling.id}/subagents`]: {
+          body: { items: [FIXTURE_SUBAGENT] },
+        },
+      },
+    });
+    const card = await screen.findByRole("complementary", { name: "Thread card" });
+    const chevron = within(card).getByRole("button", { name: /^Subagents of / });
+    const reads = (): number =>
+      calls.filter((call) => call.path === `/api/v1/sessions/${sibling.id}/subagents`).length;
+
+    // Nothing is read, and no body is drawn, while the fold has not been reached.
+    expect(reads()).toBe(0);
+    expect(card.querySelector(".thread-card-fold")).toBeNull();
+    await userEvent.hover(chevron);
+    await waitFor(() => {
+      expect(reads()).toBe(1);
+    });
+    expect(card.querySelector(".thread-card-fold")).toBeNull();
+
+    await userEvent.click(chevron);
+    expect(chevron.getAttribute("aria-expanded")).toBe("true");
+    const row = await within(card).findByRole("link", {
+      name: new RegExp(nameSubagent(FIXTURE_SUBAGENT)),
+    });
+    const body = row.closest(".thread-card-fold")!;
+    expect(body.hasAttribute("data-open")).toBe(true);
+    expect(body.hasAttribute("inert")).toBe(false);
+    // Opened by a press, so it grows from 0.
+    expect(body.hasAttribute("data-pressed")).toBe(true);
+
+    await userEvent.click(chevron);
+    expect(chevron.getAttribute("aria-expanded")).toBe("false");
+    // The rows stay drawn so the close can play; the fold is closed to the keyboard at once.
+    expect(row.isConnected).toBe(true);
+    expect(body.hasAttribute("data-open")).toBe(false);
+    expect(body.hasAttribute("inert")).toBe(true);
+  });
+
+  it("shows a fold that is open when the card is drawn at once, and grows it only once pressed", async () => {
+    await openApp(`/threads/${SESSION_ID}`, 1400, {
+      handlers: {
+        "GET /api/v1/settings": {
+          body: { controller: {}, user: { "ui.threadCard.subagents": true } },
+        },
+      },
+    });
+    const card = await screen.findByRole("complementary", { name: "Thread card" });
+    const chevron = within(card).getByRole("button", { name: "This thread's subagents" });
+
+    await waitFor(() => {
+      expect(chevron.getAttribute("aria-expanded")).toBe("true");
+    });
+    const body = card.querySelector(".thread-card-fold")!;
+    expect(body.hasAttribute("data-open")).toBe(true);
+    expect(body.hasAttribute("data-pressed")).toBe(false);
+
+    await userEvent.click(chevron);
+    await userEvent.click(chevron);
+    expect(card.querySelector(".thread-card-fold")!.hasAttribute("data-pressed")).toBe(true);
+  });
+
+  it("never opens a fold that was closed again before its rows came", async () => {
+    const sibling: Session = {
+      ...THREAD_FIXTURES.waiting.session,
+      subagentCounts: { total: 1, running: 0 },
+    };
+    const threads = SIDEBAR_FIXTURE.threads.map((each) =>
+      each.id === sibling.id ? sibling : each,
+    );
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await openApp(`/threads/${SESSION_ID}`, 1400, {
+      threads,
+      handlers: {
+        [`GET /api/v1/sessions/${sibling.id}`]: { body: sibling },
+        [`GET /api/v1/sessions/${sibling.id}/subagents`]: async () => {
+          await held;
+          return { body: { items: [FIXTURE_SUBAGENT] } };
+        },
+      },
+    });
+    const card = await screen.findByRole("complementary", { name: "Thread card" });
+    const chevron = within(card).getByRole("button", { name: /^Subagents of / });
+
+    await userEvent.click(chevron);
+    expect(chevron.getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(chevron);
+    expect(chevron.getAttribute("aria-expanded")).toBe("false");
+    release();
+    await act(async () => {
+      await held;
+    });
+
+    expect(card.querySelector(".thread-card-fold")).toBeNull();
   });
 
   it("closes before Esc leaves the maximized side pane", async () => {

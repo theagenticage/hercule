@@ -143,6 +143,56 @@
   background: var(--hover);
   color: var(--ink);
 }
+/* A fold's chevron is one right-pointing glyph that turns a quarter as the
+   fold opens, quicker than the rows move. */
+.thread-card-unfold > .ic,
+.thread-card-end > .ic {
+  transition: transform var(--dur-1) var(--ease-out);
+}
+.thread-card-unfold[aria-expanded="true"] > .ic,
+[aria-expanded="true"] > .thread-card-end > .ic {
+  transform: rotate(90deg);
+}
+
+/* The rows of a fold. They are drawn at once at their final layout, and the
+   fold's height grows from 0 to reveal them, with a light fade, so the rows
+   below and the card's bottom edge glide with it. Closing is the same in
+   reverse: `content-visibility` switches to hidden only when the height has
+   reached 0, so the rows stay drawn until then. `@starting-style` makes a body
+   that is inserted already open grow from 0, but only the body of a pressed
+   fold (`data-pressed`): a fold that is open when the card is drawn shows open
+   at once, because a transition answers a user action. `interpolate-size` lets the
+   height move to and from `auto`. Under Reduce motion the duration tokens are
+   0s, so everything snaps and nothing waits on an end event.
+
+   Height is a layout property, which spec 17's motion rule lets transition
+   only where a measurement shows it is cheap (rule 2, the Thread Card's
+   folds): a frame lays out the card, which is a box of its own beside the
+   transcript, never the transcript. A scroll bar that takes room (a classic one) narrows the rows
+   once, as a fold makes the card start to scroll; they are one-line ellipsis
+   rows, so no frame measures wrapped text. */
+.thread-card-fold {
+  height: 0;
+  opacity: 0;
+  overflow: clip;
+  content-visibility: hidden;
+  interpolate-size: allow-keywords;
+  transition:
+    height var(--dur-2) var(--ease-out),
+    opacity var(--dur-2) var(--ease-out),
+    content-visibility var(--dur-2) allow-discrete;
+}
+.thread-card-fold[data-open] {
+  height: auto;
+  opacity: 1;
+  content-visibility: visible;
+}
+@starting-style {
+  .thread-card-fold[data-open][data-pressed] {
+    height: 0;
+    opacity: 0;
+  }
+}
 /* An entity row's link to its source, over the row's end. It takes no room,
    so the row reads as before, and shows while the pointer is on the row or
    the row holds the focus, over the row's hover fill: Tab from the row's
