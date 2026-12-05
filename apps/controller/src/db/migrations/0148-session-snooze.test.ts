@@ -36,7 +36,12 @@ describe("the session snooze migration", () => {
     );
 
     expect(result.after).toEqual(
-      result.before.map((row) => ({ ...row, snoozed_at: null, snoozed_until: null })),
+      result.before.map((row) => ({
+        ...row,
+        snoozed_at: null,
+        snoozed_until: null,
+        snooze_id: null,
+      })),
     );
   });
 });

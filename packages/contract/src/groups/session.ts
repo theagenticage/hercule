@@ -1279,9 +1279,12 @@ export const SessionMarkUnreadOutput = Schema.Struct({ seenThroughAt: Timestamp 
 
 export type SessionMarkUnreadOutput = Schema.Schema.Type<typeof SessionMarkUnreadOutput>;
 
+/** The most sessions one call of `session.snooze` or `session.unsnooze` names. */
+export const MAX_SNOOZE_SESSION_IDS = 50;
+
 /** The payload of `session.snooze`. */
 export const SessionSnoozeInput = Schema.Struct({
-  sessionIds: atMost(Id, MAX_SESSION_IDS).check(Schema.isMinLength(1)),
+  sessionIds: atMost(Id, MAX_SNOOZE_SESSION_IDS).check(Schema.isMinLength(1)),
   /**
    * The time the snooze ends. It must lie in the future, or the call is
    * refused with `Validation`. Absent means until the Thread has news: its
@@ -1291,6 +1294,13 @@ export const SessionSnoozeInput = Schema.Struct({
 });
 
 export type SessionSnoozeInput = Schema.Schema.Type<typeof SessionSnoozeInput>;
+
+/** The payload of `session.unsnooze`: the sessions to wake, in one call. */
+export const SessionUnsnoozeInput = Schema.Struct({
+  sessionIds: atMost(Id, MAX_SNOOZE_SESSION_IDS).check(Schema.isMinLength(1)),
+});
+
+export type SessionUnsnoozeInput = Schema.Schema.Type<typeof SessionUnsnoozeInput>;
 
 /** What `session.snooze` answers: the time the controller recorded the snooze. */
 export const SessionSnoozeOutput = Schema.Struct({ snoozedAt: Timestamp });
@@ -1437,7 +1447,7 @@ export const session = HttpApiGroup.make("session")
      * is left as it is. `NotFound` for an unknown id, and nothing is written.
      */
     HttpApiEndpoint.post("unsnooze", "/sessions/unsnooze", {
-      payload: SessionIdsInput,
+      payload: SessionUnsnoozeInput,
       success: Schema.Struct({}),
       error: [Unauthenticated, Forbidden, Validation, NotFound, Internal],
     }),

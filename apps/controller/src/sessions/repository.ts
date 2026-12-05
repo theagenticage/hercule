@@ -1521,7 +1521,8 @@ const make = Effect.gen(function* () {
     /**
      * Stores why the session exited. When it exited in the middle of a turn
      * (`endedTurn`), that turn ended at the exit: it also sets the time the
-     * session's own agent last ended a turn to the exit time. It decides
+     * session's own agent last ended a turn to the exit time. It leaves the
+     * snooze to `wake`, which the service calls for that news. It decides
      * nothing: the service writes it in the transaction that moves the session
      * to `exited`.
      */
@@ -1532,9 +1533,7 @@ const make = Effect.gen(function* () {
     ): Effect.Effect<void, SqlError> =>
       Effect.asVoid(sql`
         UPDATE sessions SET exit_reason = ${reason},
-          last_turn_ended_at = CASE WHEN ${endedTurn ? 1 : 0} = 1 THEN exited_at ELSE last_turn_ended_at END,
-          snoozed_at = CASE WHEN ${endedTurn ? 1 : 0} = 1 THEN NULL ELSE snoozed_at END,
-          snoozed_until = CASE WHEN ${endedTurn ? 1 : 0} = 1 THEN NULL ELSE snoozed_until END
+          last_turn_ended_at = CASE WHEN ${endedTurn ? 1 : 0} = 1 THEN exited_at ELSE last_turn_ended_at END
         WHERE id = ${uuidFromString(sessionId)}
       `),
 
@@ -1854,32 +1853,52 @@ const make = Effect.gen(function* () {
 
     /**
      * Snoozes the sessions at `at` until `until` (`null`: until they have
-     * news), replacing any earlier snooze. It checks nothing; the service
-     * decides which sessions may be snoozed.
+     * news), replacing any earlier snooze and its `snoozeId`, the one id of
+     * this call that ties the sessions together (`wake`). It checks nothing;
+     * the service decides which sessions may be snoozed.
      */
     snooze: (
       sessionIds: ReadonlyArray<string>,
       at: string,
       until: string | null,
+      snoozeId: string,
     ): Effect.Effect<void, SqlError> =>
       Effect.asVoid(sql`
-        UPDATE sessions SET snoozed_at = ${at}, snoozed_until = ${until}
+        UPDATE sessions SET snoozed_at = ${at}, snoozed_until = ${until}, snooze_id = ${snoozeId}
         WHERE id IN ${sql.in(sessionIds.map(uuidFromString))}
       `),
 
     /**
-     * Ends the snooze of a session: the user's own end of it, or the news
-     * that wakes it. Returns whether it changed the row: `false` when the
-     * session was not snoozed, or does not exist.
+     * Ends the snooze of this one session: the user's own end of it. Returns
+     * whether it changed the row: `false` when the session was not snoozed, or
+     * does not exist. Other sessions snoozed with it stay snoozed.
      */
     unsnooze: (sessionId: string): Effect.Effect<boolean, SqlError> =>
       Effect.map(
         sql<{ readonly id: Uint8Array }>`
-          UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL
+          UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
           WHERE id = ${uuidFromString(sessionId)} AND snoozed_at IS NOT NULL
           RETURNING id
         `,
         (rows) => rows.length > 0,
+      ),
+
+    /**
+     * Ends the snooze of the session and of every session snoozed in the same
+     * call, because the session has news (a turn ended, it exited mid-turn, a
+     * Request opened). Returns the ids of the sessions it woke, the session
+     * included, or none when none was snoozed.
+     */
+    wake: (sessionId: string): Effect.Effect<ReadonlyArray<string>, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
+          WHERE snoozed_at IS NOT NULL
+            AND (id = ${uuidFromString(sessionId)}
+                 OR snooze_id = (SELECT snooze_id FROM sessions WHERE id = ${uuidFromString(sessionId)}))
+          RETURNING id
+        `,
+        (rows) => rows.map((row) => uuidToString(row.id)),
       ),
 
     /** Stores the Requests the session's agents are parked on, oldest first. */
@@ -2091,7 +2110,7 @@ const make = Effect.gen(function* () {
      */
     turnEnded: (sessionId: string, at: string): Effect.Effect<void, SqlError> =>
       Effect.asVoid(
-        sql`UPDATE sessions SET last_turn_ended_at = ${at}, snoozed_at = NULL, snoozed_until = NULL
+        sql`UPDATE sessions SET last_turn_ended_at = ${at}
             WHERE id = ${uuidFromString(sessionId)} AND status <> 'exited'`,
       ),
 
