@@ -3347,29 +3347,75 @@ describe("SessionService.query with text", () => {
   });
 
   it("only narrows the other filters", async () => {
-    const found = await runSeeded(() => search({ text: "runner", kind: "agent" }));
+    const results = await runSeeded((ids) =>
+      Effect.gen(function* () {
+        const providerAccountId = mintId();
+        const agentSession = yield* insertQueuedSession(mintId(), {
+          providerAccountId,
+          spec: buildSpec(providerAccountId, "clever"),
+          title: "Runner watchdog",
+          agentId: "0190b000-0000-7000-8000-00000000000c",
+        });
+        return {
+          agentSession,
+          agentOnly: yield* search({ text: "runner", kind: "agent" }),
+          threadOnly: yield* search({ text: "runner", kind: "thread", archived: false }),
+          ids,
+        };
+      }),
+    );
 
-    expect(found).toEqual([]);
+    expect(results.agentOnly).toEqual([results.agentSession]);
+    expect(results.threadOnly).toEqual([results.ids.reconnect]);
   });
 
-  it("matches the start of the last word only, as a user types", async () => {
+  it("matches the start of every word, as a user types", async () => {
     const results = await runSeeded((ids) =>
       Effect.gen(function* () {
         return {
           ids,
           lastWord: yield* search({ text: "runn", archived: false }),
           lastWordAfterAnother: yield* search({ text: "fix the runn" }),
-          earlierWordCut: yield* search({ text: "runn reconnect" }),
-          cutAndComplete: yield* search({ text: "recon", archived: false }),
+          earlierWordCut: yield* search({ text: "runn reconnect", archived: false }),
+          everyWordCut: yield* search({ text: "run recon", archived: false }),
+          noWordMatches: yield* search({ text: "run unrelated" }),
         };
       }),
     );
 
     expect(results.lastWord).toEqual([results.ids.reconnect]);
     expect(results.lastWordAfterAnother).toEqual([results.ids.reconnect]);
-    // `runn` is not the last word here, so it has to be a whole word.
-    expect(results.earlierWordCut).toEqual([]);
-    expect(results.cutAndComplete).toEqual([results.ids.reconnect]);
+    // Typing a space after `run` must not drop what `run` showed.
+    expect(results.earlierWordCut).toEqual([results.ids.reconnect]);
+    expect(results.everyWordCut).toEqual([results.ids.reconnect]);
+    expect(results.noWordMatches).toEqual([]);
+  });
+
+  it("splits the Done Threads at an instant between doneSince and doneBefore", async () => {
+    const results = await runSeeded((ids) =>
+      Effect.gen(function* () {
+        const justAfter = "2026-09-07T10:00:00.001Z";
+        return {
+          ids,
+          before: yield* search({ kind: "thread", done: true, doneBefore: at }),
+          since: yield* search({ kind: "thread", done: true, doneSince: at }),
+          beforeLater: yield* search({ kind: "thread", done: true, doneBefore: justAfter }),
+          sinceLater: yield* search({ kind: "thread", done: true, doneSince: justAfter }),
+          notDone: yield* search({ kind: "thread", doneBefore: justAfter }),
+          withText: yield* search({ text: "runner", doneBefore: justAfter }),
+        };
+      }),
+    );
+
+    const done = byId([results.ids.checkout, results.ids.migrate]);
+    // Strictly before: a Thread marked Done at the instant is on the other side.
+    expect(results.before).toEqual([]);
+    expect(byId(results.since)).toEqual(done);
+    expect(byId(results.beforeLater)).toEqual(done);
+    expect(results.sinceLater).toEqual([]);
+    // Only Threads marked Done can be before an instant.
+    expect(byId(results.notDone)).toEqual(done);
+    expect(results.withText).toEqual([results.ids.migrate]);
   });
 
   it("ignores case and diacritics", async () => {
@@ -3493,6 +3539,33 @@ describe("SessionService.query with text", () => {
         return yield* Effect.flip(
           Effect.provideService(
             sessions.query({ text: "checkout", limit: 1, cursor: first.nextCursor! }),
+            CurrentActor,
+            USER,
+          ),
+        );
+      }),
+    );
+
+    expect(error).toMatchObject({ error: { code: "validation" } });
+  });
+
+  it("refuses a cursor from a search under another filter", async () => {
+    const error = await runSeeded(() =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionService;
+        const first = yield* Effect.provideService(
+          sessions.query({ text: "runner", limit: 1 }),
+          CurrentActor,
+          USER,
+        );
+        return yield* Effect.flip(
+          Effect.provideService(
+            sessions.query({
+              text: "runner",
+              archived: false,
+              limit: 1,
+              cursor: first.nextCursor!,
+            }),
             CurrentActor,
             USER,
           ),

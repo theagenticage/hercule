@@ -4,7 +4,8 @@
  * through it, and what its rows do.
  */
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
 import { recordThreadOpen } from "../../app/recent-threads";
@@ -509,13 +510,22 @@ describe("the command palette", () => {
       const older = await within(dialog).findByRole("group", { name: "Older threads" });
       expect(within(older).getByText("billing").tagName).toBe("MARK");
       expect(older.querySelector(".side-check")).not.toBeNull();
-      expect(readSelected(dialog).textContent).toContain("Migrate the billing webhooks");
+      // The answer does not take the selection: New thread was selected when it came.
+      expect(readSelected(dialog).textContent).toContain("New thread");
       const params = new URLSearchParams(readSearches(calls)[0]!.search);
       expect(params.getAll("kind")).toEqual(["thread"]);
       expect(params.get("text")).toBe("billing");
+      expect(params.get("done")).toBe("true");
+      // The sidebar holds the Threads Done since its cutoff; the palette asks for the ones before it.
+      const sidebarCutoff = calls
+        .map((call) => new URLSearchParams(call.search).get("doneSince"))
+        .find((cutoff) => cutoff !== null);
+      expect(params.get("doneBefore")).toBe(sidebarCutoff);
       expect(params.get("archived")).toBe("false");
       expect(params.get("limit")).toBe("20");
 
+      await userEvent.keyboard("{ArrowUp}");
+      expect(readSelected(dialog).textContent).toContain("Migrate the billing webhooks");
       await userEvent.keyboard("{Enter}");
 
       await waitFor(() => {
@@ -536,6 +546,7 @@ describe("the command palette", () => {
 
       await userEvent.clear(within(dialog).getByRole("combobox"));
       await userEvent.keyboard(">mark");
+      // Fake timers hang the app's own waits here, so this is a real wait: longer than the typing pause.
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(readSearches(calls)).toHaveLength(1);
     });
@@ -565,6 +576,44 @@ describe("the command palette", () => {
       expect(after[2]).toBe(before[1]);
       expect(after.filter((option) => option.includes("Write the retry runbook"))).toHaveLength(1);
       expect(readSelected(dialog).textContent).toContain("Write the retry runbook");
+    });
+
+    it("keeps the selection where it was when the answer arrives, and ↑ reaches the last older row", async () => {
+      const first = buildOlderThread("a2", "Billing migration, the first");
+      const last = buildOlderThread("a3", "Billing migration, the last");
+      const { search, router } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [first, last] } }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing");
+      expect(readSelected(dialog).textContent).toContain("New thread");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+      expect(readSelected(dialog).textContent).toContain("New thread");
+
+      await userEvent.keyboard("{ArrowUp}");
+      expect(readSelected(dialog).textContent).toContain("the last");
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/threads/${last.id}`);
+      });
+    });
+
+    it("does not search again when the window gets the focus back", async () => {
+      const { search, calls } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [BILLING_THREAD] } }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await act(async () => {});
+
+      expect(readSearches(calls)).toHaveLength(1);
     });
 
     it("shows nothing wrong when the controller ignores the text and answers every thread", async () => {
@@ -608,13 +657,16 @@ describe("the command palette", () => {
     });
 
     it("says it is searching when nothing matches and the search is slow, and goes back once the answer is in", async () => {
-      let answered = false;
+      let answer: (() => void) | undefined;
       const { search } = await openApp({
-        handlers: buildSearchHandlers(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 700));
-          answered = true;
-          return { body: { items: [] } };
-        }),
+        handlers: buildSearchHandlers(
+          () =>
+            new Promise((resolve) => {
+              answer = () => {
+                resolve({ body: { items: [] } });
+              };
+            }),
+        ),
       });
       const dialog = await openPalette(search);
 
@@ -622,9 +674,7 @@ describe("the command palette", () => {
       expect(within(dialog).getByText("No threads, projects or commands match.")).toBeTruthy();
       expect(await within(dialog).findByText("Searching older threads…")).toBeTruthy();
 
-      await waitFor(() => {
-        expect(answered).toBe(true);
-      });
+      answer!();
       expect(
         await within(dialog).findByText("No threads, projects or commands match."),
       ).toBeTruthy();

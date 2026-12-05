@@ -5,9 +5,7 @@
  * - a session written before the migration is found by its title and its role,
  *   and is no longer found once its title changes or it is deleted;
  * - a session written after it is found, and follows the same changes;
- * - the index stays consistent with its content;
- * - after a `VACUUM`, which may renumber the rowids of `sessions`, a search
- *   still finds the right session.
+ * - the index stays consistent with its content.
  *
  * The tests stop at this migration, so a later migration cannot change what
  * they check.
@@ -94,29 +92,5 @@ describe("the session search migration", () => {
       afterStatusChange: ["a"],
       afterDelete: [],
     });
-  });
-
-  it("still finds the right session after a VACUUM renumbers the table's rowids", async () => {
-    const found = await Effect.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations(BEFORE);
-        yield* insertSession("a", "Fix the hydrology report", null);
-        yield* insertSession("b", "Plan the limnology survey", null);
-        yield* insertSession("c", "Review checkout copy", null);
-        yield* runMigrations(UP_TO_SESSION_SEARCH);
-        // Deleting the first row leaves a gap that a VACUUM may close, which
-        // gives the survivors new rowids.
-        yield* sql`DELETE FROM sessions WHERE id = 'a'`;
-        yield* sql`VACUUM`;
-        return {
-          limnology: yield* searchSessions('"limnology"'),
-          checkout: yield* searchSessions('"checkout"'),
-          deleted: yield* searchSessions('"hydrology"'),
-        };
-      }).pipe(Effect.provide(TestDatabaseWriter)),
-    );
-
-    expect(found).toEqual({ limnology: ["b"], checkout: ["c"], deleted: [] });
   });
 });

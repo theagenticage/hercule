@@ -57,6 +57,7 @@ import {
   encodeOffsetCursor,
   buildKeyset,
   buildPage,
+  buildRelevanceScope,
   uuidFromString,
   uuidHexToString,
   uuidToString,
@@ -302,13 +303,15 @@ export interface SessionPageRequest {
   readonly activeSince: string | undefined;
   /** Only the sessions not marked Done, and those marked Done at or after this instant. */
   readonly doneSince: string | undefined;
+  /** Only the sessions marked Done strictly before this instant: the complement of `doneSince`. */
+  readonly doneBefore: string | undefined;
   /**
    * The `MATCH` expression from `buildPrefixMatchExpression`. Keeps the
    * sessions whose title or role it matches and lists them by relevance
-   * instead of by `createdAt`, so `direction` does not apply. Optional
-   * because only `session.query` searches; the internal listings do not.
+   * instead of by `createdAt`, so `direction` does not apply. Only
+   * `session.query` searches; the internal listings send `undefined`.
    */
-  readonly match?: string | undefined;
+  readonly match: string | undefined;
 }
 
 interface SessionRow {
@@ -497,40 +500,12 @@ const toReadSession = (row: ReadSessionRow): ReadSession => ({
   subagentCounts: JSON.parse(row.subagent_counts) as ReadSession["subagentCounts"],
 });
 
+/** The fields of a page request that say which page, not which result set. `match` is the terms. */
+const PAGING_FIELDS: ReadonlySet<string> = new Set(["limit", "cursor", "direction", "match"]);
+
 const buildCursorScope = (direction: SortDirection): CursorScope => ({
   op: "session.query",
   sort: [{ field: "createdAt", direction }],
-});
-
-/**
- * Builds the cursor scope of a relevance listing. It resumes by counting
- * rows, so a count from one result set means nothing in another: the scope
- * holds the terms and every filter the result set depends on, as
- * `task.query`'s does.
- */
-const buildRelevanceScope = (request: SessionPageRequest, match: string): CursorScope => ({
-  op: "session.query",
-  sort: [
-    {
-      field: `relevance:${JSON.stringify([
-        match,
-        request.status ?? null,
-        request.runnerId ?? null,
-        request.agentId ?? null,
-        request.permissionProfileId ?? null,
-        request.conversationId ?? null,
-        request.runId ?? null,
-        request.taskId ?? null,
-        request.kind ?? null,
-        request.workspaceId ?? null,
-        request.done ?? null,
-        request.archived ?? null,
-        request.activeSince ?? null,
-        request.doneSince ?? null,
-      ])}`,
-      direction: "asc",
-    },
-  ],
 });
 
 /**
@@ -1001,13 +976,20 @@ const make = Effect.gen(function* () {
         if (request.doneSince !== undefined) {
           clauses.push(sql`(done_at IS NULL OR done_at >= ${request.doneSince})`);
         }
+        if (request.doneBefore !== undefined) {
+          clauses.push(sql`done_at < ${request.doneBefore}`);
+        }
         const source =
           request.activeSince === undefined
             ? sql`sessions`
             : buildActiveSessionsSource(request.activeSince);
 
         if (request.match !== undefined) {
-          const scope = buildRelevanceScope(request, request.match);
+          // The paging fields are not part of the result set; everything else is.
+          const filters = Object.fromEntries(
+            Object.entries(request).filter(([field]) => !PAGING_FIELDS.has(field)),
+          );
+          const scope = buildRelevanceScope("session.query", request.match, filters);
           const offset =
             request.cursor === undefined ? 0 : yield* decodeOffsetCursor(request.cursor, scope);
           // The hits are a derived table because bm25 can only be read next to

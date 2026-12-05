@@ -42,6 +42,7 @@ import type {
   TryAgainUndo,
 } from "@hercule/contract";
 import {
+  buildRelevanceScope,
   buildMatchExpression,
   decodeOffsetCursor,
   encodeOffsetCursor,
@@ -51,7 +52,6 @@ import {
   uuidFromString,
   uuidToString,
   type CursorError,
-  type CursorScope,
   type Page,
   type ResolvedSortKey,
   type SortColumn,
@@ -431,35 +431,6 @@ export const TASK_SORT_COLUMNS: Record<TaskSortField, SortColumn<Task>> = {
     readValue: (task) => STATUS_RANK[task.status],
   },
 };
-
-/**
- * Builds the cursor scope of a relevance listing.
- *
- * A relevance listing resumes by counting rows rather than by comparing a key,
- * so a count from one result set means nothing in another. The scope must
- * therefore include everything the result set depends on: the terms it matched
- * and the filter it ran under. The terms are taken from the `MATCH` expression
- * rather than the text the caller typed, so trimming spaces in the search box
- * between pages keeps the cursor valid.
- */
-const buildRelevanceScope = (filter: TaskFilter, match: string): CursorScope => ({
-  op: "task.query",
-  sort: [
-    {
-      field: `relevance:${JSON.stringify([
-        match,
-        filter.refs ?? null,
-        filter.labels ?? null,
-        filter.status ?? null,
-        filter.stage ?? null,
-        filter.projectId ?? null,
-        filter.initiativeId ?? null,
-        filter.handedOff ?? null,
-      ])}`,
-      direction: "asc",
-    },
-  ],
-});
 
 /**
  * The stage condition that the partial index `tasks_board_rank` carries,
@@ -2340,7 +2311,7 @@ const make = Effect.gen(function* () {
         if (request.order._tag === "relevance") {
           const match = buildMatchExpression(request.order.text);
           if (match === undefined) return { items: [], nextCursor: undefined };
-          const scope = buildRelevanceScope(filter, match);
+          const scope = buildRelevanceScope("task.query", match, filter);
           const offset =
             request.cursor === undefined ? 0 : yield* decodeOffsetCursor(request.cursor, scope);
           // The relevance order is bm25's, which is most negative first.

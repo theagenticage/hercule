@@ -3,10 +3,9 @@
  * `role`, which `session.query`'s `text` searches (spec 11, `session.query`).
  *
  * It is a regular FTS5 table that keeps its own copy of the text and names
- * each row by the session's id, not by `sessions.rowid`. A session's id is a
- * BLOB, so `sessions` has no integer primary key and SQLite may renumber its
- * rowids when it vacuums (the daily backup is `VACUUM INTO`); an index keyed
- * by rowid would then point at the wrong sessions in a restored database.
+ * each row by the session's id, not by `sessions.rowid`: a session's id is a
+ * BLOB, so `sessions` has no INTEGER PRIMARY KEY alias, and SQLite promises
+ * stable rowids only for one.
  *
  * Three triggers keep it in step, because a title changes after the row is
  * written (a generated title replaces the prompt's first line) and so may the

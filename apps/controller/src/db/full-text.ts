@@ -34,16 +34,15 @@ export const buildMatchExpression = (text: string): string | undefined => {
 
 /**
  * Builds the `MATCH` expression for a search box that is searched as the user
- * types. It is `buildMatchExpression` with one difference: the last word is
- * also a prefix, so `runn` finds `runner`. The earlier words are whole words,
- * because the user has moved past them.
+ * types. It is `buildMatchExpression` with one difference: every word is also
+ * a prefix, so `run test` finds `runner tests`. The last word has to be one,
+ * because it is unfinished. The earlier words are too, so the answer for
+ * `run test` keeps every row the answer for `run` showed, and a row never
+ * leaves the list because the user typed a space.
  *
  * Returns `undefined` when the text contains no word at all.
  */
 export const buildPrefixMatchExpression = (text: string): string | undefined => {
   const tokens = splitSearchWords(text);
-  if (tokens.length === 0) return undefined;
-  return tokens
-    .map((token, index) => `"${token}"${index === tokens.length - 1 ? "*" : ""}`)
-    .join(" AND ");
+  return tokens.length === 0 ? undefined : tokens.map((token) => `"${token}"*`).join(" AND ");
 };

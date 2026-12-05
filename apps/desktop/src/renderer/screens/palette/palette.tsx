@@ -269,6 +269,10 @@ export function Palette({
   const groups = [...sectionGroups, ...olderGroups, ...newThreadGroups];
   const rows: readonly PaletteRow[] = groups.flatMap((group) => group.rows);
   const hasMatches = sectionGroups.length > 0 || olderGroups.length > 0;
+  // The selection is pinned to a row the moment the query changes, and what
+  // arrives later (the older threads) is added around it without moving it:
+  // only the user's own keystroke, arrow or pointer moves the selection.
+  if (selectedKey === null && rows.length > 0) setSelectedKey(rows[0]!.key);
   const selectedIndex = Math.max(
     0,
     rows.findIndex((row) => row.key === selectedKey),

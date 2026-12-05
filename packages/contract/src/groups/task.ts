@@ -52,9 +52,6 @@ export const MAX_TASK_DESCRIPTION_LENGTH = 64 * 1024;
 /** The longest label. */
 export const MAX_LABEL_LENGTH = 64;
 
-/** The longest search text; session search shares it (`../strings`). */
-export { MAX_SEARCH_TEXT_LENGTH };
-
 /**
  * The most labels one task carries. Labels are a flat namespace with no
  * registry, so nothing else limits how many an edit can add to a row, and
