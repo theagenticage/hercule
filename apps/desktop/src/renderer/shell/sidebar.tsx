@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import {
+  canMarkUnread,
   DONE_SHELF_LIMIT,
   DONE_SHELF_STEP,
   planArchiveAll,
@@ -259,6 +260,12 @@ export const Sidebar = memo(function Sidebar({
   const openRowMenu = useCallback((sessionId: string, x: number, y: number) => {
     setRowMenu({ sessionId, x, y });
   }, []);
+  // The request ends with its target: a session that cannot be marked unread any more, or is
+  // gone, would otherwise bring the menu back at the old point when it can be again.
+  if (rowMenu !== null) {
+    const target = presentation.sessions.find((each) => each.id === rowMenu.sessionId);
+    if (target === undefined || !canMarkUnread(target)) setRowMenu(null);
+  }
 
   // What the user asked to archive from the Done shelf, while the confirmation is open: a row's
   // group key, or every row of the shelf.

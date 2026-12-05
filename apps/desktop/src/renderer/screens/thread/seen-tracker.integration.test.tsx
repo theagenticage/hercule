@@ -89,17 +89,29 @@ const openThread = async (
   ) => ({
     body: { seenThroughAt },
   }),
+  answerUnread: () => Answer | Promise<Answer> = () => ({
+    body: { seenThroughAt: new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString() },
+  }),
 ) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const written: unknown[] = [];
   const unmarked: unknown[] = [];
   // What the controller holds now; a test replaces it before it pushes.
   const held = { session };
-  stubApi({
-    ...buildSidebarHandlers({
+  const sidebar = () =>
+    buildSidebarHandlers({
       ...SIDEBAR_FIXTURE,
-      threads: SIDEBAR_FIXTURE.threads.map((each) => (each.id === SESSION_ID ? session : each)),
-    }),
+      threads: SIDEBAR_FIXTURE.threads.map((each) =>
+        each.id === SESSION_ID ? held.session : each,
+      ),
+    });
+  stubApi({
+    ...sidebar(),
+    // The list shows what the controller holds now, as every read does.
+    "GET /api/v1/sessions": (call) => {
+      const answer = sidebar()["GET /api/v1/sessions"]!;
+      return typeof answer === "function" ? answer(call) : answer;
+    },
     ...buildThreadHandlers({ ...THREAD, session }),
     [`POST ${SEEN_PATH}`]: (call) => {
       written.push(call.body);
@@ -112,7 +124,7 @@ const openThread = async (
       unmarked.push(true);
       const seenThroughAt = new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString();
       held.session = { ...held.session, seenThroughAt };
-      return { body: { seenThroughAt } };
+      return answerUnread();
     },
     [`GET /api/v1/sessions/${SESSION_ID}`]: () => ({ body: held.session }),
   });
@@ -277,6 +289,35 @@ describe("the seen tracker", () => {
     });
     await wait(250);
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+  });
+
+  it("marks the turn that ended while a failing mark as unread held the latch, once the latch ends", async () => {
+    const later = "2026-09-10T09:20:00.000Z";
+    const refusal = holdAnswer();
+    const { written, live, held } = await openThread(
+      { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
+      undefined,
+      refusal.handler,
+    );
+    setWindowFocus(true);
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+
+    // Another turn ends and its dwell passes while the mark is out: the latch holds it back.
+    held.session = { ...held.session, lastTurnEndedAt: later };
+    act(() => {
+      live.pushInvalidation("session", [SESSION_ID]);
+    });
+    await wait(1000);
+    expect(written).toEqual([]);
+
+    // The mark fails, the latch ends, and the turn is marked seen without a new push.
+    refusal.answer({ status: 409, body: buildErrorBody("invalid_state", "Too close.") });
+    await settle();
+    await wait(300);
+    expect(written).toEqual([{ seenThroughAt: later }]);
   });
 
   // Last: the split stays open after it, which the layout keeps for the rest of the file.

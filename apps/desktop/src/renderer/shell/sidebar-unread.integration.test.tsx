@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
+import { isUnreadVisitLatched } from "../app/mark-unread";
 import {
   buildErrorBody,
   buildSidebarHandlers,
@@ -115,23 +116,38 @@ const SEEN: Partial<Session> = {
 };
 const UNREAD_PATH = `/api/v1/sessions/${FIXTURE_THREAD_IDS.bunPin}/unread`;
 
-/** Starts the app with the Bun pin thread as `change` makes it from a session seen through its latest turn, and `handler` answering `session.markUnread`. */
+/**
+ * Starts the app with the Bun pin thread as `change` makes it from a session
+ * seen through its latest turn, and `handler` answering `session.markUnread`.
+ * `held.threads` is what the controller lists; a test replaces it and pushes.
+ */
 const startWithSeen = async (change: (session: Session) => Session, handler: Handler) => {
-  const threads = SIDEBAR_FIXTURE.threads.map((thread) =>
-    thread.id === FIXTURE_THREAD_IDS.bunPin ? change({ ...thread, ...SEEN }) : thread,
-  );
+  const held = {
+    threads: SIDEBAR_FIXTURE.threads.map((thread) =>
+      thread.id === FIXTURE_THREAD_IDS.bunPin ? change({ ...thread, ...SEEN }) : thread,
+    ),
+  };
+  const listed = (call: Parameters<Extract<Handler, (...args: never[]) => unknown>>[0]) => {
+    const answer = buildSidebarHandlers({ ...SIDEBAR_FIXTURE, threads: held.threads })[
+      "GET /api/v1/sessions"
+    ]!;
+    return typeof answer === "function" ? answer(call) : answer;
+  };
   const calls = stubApi({
-    ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, threads }),
+    ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, threads: held.threads }),
+    "GET /api/v1/sessions": listed,
     ...buildThreadHandlers({
       ...THREAD_FIXTURES.finished,
-      session: threads.find((thread) => thread.id === THREAD_FIXTURES.finished.session.id)!,
+      session: held.threads.find((thread) => thread.id === THREAD_FIXTURES.finished.session.id)!,
     }),
     [`POST ${UNREAD_PATH}`]: handler,
   });
-  await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }));
+  const { live } = await renderApp(
+    createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
+  );
   const nav = await screen.findByRole("navigation", { name: "Threads" });
   const row = within(nav).getByRole("link", { name: /^Bump the Bun pin/ });
-  return { calls, nav, row };
+  return { calls, nav, row, held, live };
 };
 
 /** Returns the row context menu's item, or `null` when no menu is mounted. */
@@ -158,6 +174,8 @@ describe("a row's context menu", () => {
     await waitFor(() => {
       expect(calls.some((call) => call.path === UNREAD_PATH && call.method === "POST")).toBe(true);
     });
+    // No transcript of the session is on screen, so there is no visit to latch.
+    expect(isUnreadVisitLatched(FIXTURE_THREAD_IDS.bunPin)).toBe(false);
     held.answer({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } });
   });
 
@@ -199,6 +217,42 @@ describe("a row's context menu", () => {
       () => ({ body: {} }),
     );
     expect(fireEvent.contextMenu(row)).toBe(true);
+    expect(findMarkUnread()).toBeNull();
+  });
+
+  it("does not bring the menu back at the old point when its session can be marked unread again", async () => {
+    const { row, held, live } = await startWithSeen(
+      (session) => session,
+      () => ({ body: {} }),
+    );
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
+    await waitFor(() => {
+      expect(findMarkUnread()).not.toBeNull();
+    });
+
+    const setSeen = async (seen: boolean) => {
+      held.threads = held.threads.map((thread) =>
+        thread.id === FIXTURE_THREAD_IDS.bunPin
+          ? {
+              ...thread,
+              seenThroughAt: seen ? "2026-09-10T09:10:00.000Z" : "2026-09-10T09:00:00.000Z",
+            }
+          : thread,
+      );
+      act(() => {
+        live.pushInvalidation("session", [FIXTURE_THREAD_IDS.bunPin]);
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+    };
+    // Another client marks it unread: the menu has nothing to offer and goes.
+    await setSeen(false);
+    await waitFor(() => {
+      expect(findMarkUnread()).toBeNull();
+    });
+    // The session is seen again: the menu stays closed, the user did not ask again.
+    await setSeen(true);
     expect(findMarkUnread()).toBeNull();
   });
 });

@@ -18,6 +18,7 @@ import type { Bridge } from "../../ipc/bridge";
 import { createAppearanceStore, type AppearanceStore } from "./appearance";
 import { createControllerClient } from "./controller-client";
 import { createAccountScopes, type AccountScopes } from "./account-scope";
+import { createPendingSessionChanges, type PendingSessionChanges } from "./pending-session-changes";
 import { createPendingSubmissions, type PendingSubmissions } from "./pending-submissions";
 import { createQueryClient } from "./query-client";
 import { createThreadCopies, type ThreadCopies } from "./thread-copies";
@@ -43,6 +44,8 @@ export interface SavedController {
   readonly live: Live;
   /** What each thread's, Draft Thread's and assistant's composer holds and has not sent yet. */
   readonly pendingSubmissions: PendingSubmissions;
+  /** The changes to sessions the user made and this controller has not answered yet. */
+  readonly pendingSessionChanges: PendingSessionChanges;
   /**
    * The uploads of the images on every composer's shelf, three at a time
    * across the whole app. It lives here, beside the pending submissions, so
@@ -98,6 +101,7 @@ const buildSavedController = (
     client,
     live: createLive({ client, baseUrl: url }),
     pendingSubmissions: createPendingSubmissions(),
+    pendingSessionChanges: createPendingSessionChanges(),
     uploads: createUploadQueue({
       upload: client.uploadAttachment,
       deleteAttachment: client.deleteAttachment,

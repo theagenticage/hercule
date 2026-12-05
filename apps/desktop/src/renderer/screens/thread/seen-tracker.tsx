@@ -6,7 +6,12 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { decideMarkSeenThrough } from "@hercule/client-core";
-import { buildSeenScopeId, isUnreadVisitLatched, releaseUnreadVisit } from "../../app/mark-unread";
+import {
+  buildSeenScopeId,
+  isUnreadVisitLatched,
+  startTranscriptVisit,
+  useUnreadVisitId,
+} from "../../app/mark-unread";
 import { sessionQuery } from "../../app/queries";
 import { isWindowVisible, useWindowVisible } from "../../app/window-visibility";
 
@@ -49,7 +54,8 @@ const isWindowFocused = (): boolean => document.hasFocus();
  * whether it failed or a read that started earlier puts the old session back
  * in the cache. Once the user marks the session unread while it is on
  * screen (`useMarkUnread` latches the visit), it writes nothing until its
- * transcript leaves the screen and a new visit starts. What a write changes in the cache is the controller's push of
+ * transcript leaves the screen, or the mark fails and the latch ends, and then
+ * it writes the latest point. What a write changes in the cache is the controller's push of
  * the session, as for every other change of a session.
  */
 export function SeenTracker({ sessionId }: { readonly sessionId: string }): null {
@@ -71,18 +77,14 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
       client.session.markSeen({ params: { id: sessionId }, payload: { seenThroughAt } }),
   });
 
-  // The visit latch (`useMarkUnread`) lasts while the transcript is on screen.
-  // A latch that nobody released, because no tracker was mounted when it was
-  // set, ends here as a new visit starts.
-  useEffect(() => {
-    releaseUnreadVisit(sessionId);
-    return () => {
-      releaseUnreadVisit(sessionId);
-    };
-  }, [sessionId]);
+  // The transcript is on screen: a mark as unread can latch this visit, and
+  // the latch ends with it. The latch's release draws this again, so a point
+  // that came while it held is written then.
+  useEffect(() => startTranscriptVisit(sessionId), [sessionId]);
+  const latched = useUnreadVisitId() === sessionId;
 
   useEffect(() => {
-    if (through === undefined || through === null || !attended) return;
+    if (through === undefined || through === null || !attended || latched) return;
     const timer = setTimeout(() => {
       // The window can lose the focus or be hidden just before this fires and
       // before React has run the cleanup below, so ask again.
@@ -95,7 +97,7 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
     return () => {
       clearTimeout(timer);
     };
-  }, [through, attended, mutate, sessionId]);
+  }, [through, attended, latched, mutate, sessionId]);
 
   return null;
 }

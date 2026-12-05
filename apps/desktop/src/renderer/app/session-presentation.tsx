@@ -25,6 +25,7 @@ import {
   type RowMember,
   type SessionPresentation,
 } from "@hercule/client-core";
+import { applyPendingChanges, usePendingSessionChanges } from "./pending-session-changes";
 import { recordThreadOpen } from "./recent-threads";
 import { useRelatedReads } from "./related-reads";
 import {
@@ -86,11 +87,22 @@ export function SessionPresentationProvider({
 }: {
   readonly children: ReactNode;
 }): JSX.Element {
-  const { client, url } = useRouteContext({ from: "/_connected" }).controller;
-  const listedSessions = useSuspenseQuery(threadAndAgentSessionsQuery(client)).data;
+  const { client, url, pendingSessionChanges } = useRouteContext({
+    from: "/_connected",
+  }).controller;
+  const pending = usePendingSessionChanges(pendingSessionChanges);
+  const listedRead = useSuspenseQuery(threadAndAgentSessionsQuery(client)).data;
   const openId = useOpenSessionId();
-  const openSession =
-    useQuery({ ...sessionQuery(client, openId ?? ""), enabled: false }).data ?? null;
+  const openRead = useQuery({ ...sessionQuery(client, openId ?? ""), enabled: false }).data ?? null;
+  // The user's changes the controller has not answered yet show over what it sent.
+  const listedSessions = useMemo(
+    () => applyPendingChanges(listedRead, pending),
+    [listedRead, pending],
+  );
+  const openSession = useMemo(
+    () => (openRead === null ? null : applyPendingChanges([openRead], pending)[0]!),
+    [openRead, pending],
+  );
   const projects = useSuspenseQuery(projectsQuery(client)).data;
   const workspaces = useSuspenseQuery(workspacesQuery(client)).data;
   const resources = useSuspenseQuery(resourcesQuery(client)).data;
