@@ -6567,14 +6567,16 @@ The pane is most of the Inbox chunk's growth. The two block renderers load only 
 - **The goldens.** 24 are new (`thread-entity-review`, `-reference`, `-rate-limited` and `thread-changes-pull-request`, in the six themes). 6 moved: `thread-card-floating`, whose open side pane lists the promoted pull request and error under "Open a surface". The entity rows' link to the source is hidden until the row is hovered or holds the focus, so no other golden or number of the card moved. In `ui:metrics`, `thread-entity-review`'s Review Threads add 9 controls and 16 texts; each row's text is cut with an ellipsis by design, which the clipping counts (reflow 415 to 599 characters, larger text 214 to 245, wider spacing 241 to 295); End House draws 4 more ink texts above the contrast ceiling, the rows' authors; one more target is under 28px, "Add all to message"'s small button. With wider text spacing, 3 overlaps are the file's sticky header over the card the list brought into view, once the lines above it grow: the header does what it does on any scrolled diff. `thread-changes-pull-request` cuts one more character in the narrow reflow, the source's mark beside the count.
 - **Not measured:** memory and long tasks in the packaged app.
 
-**Opening and scrolling the Changes view,** [#1416](https://github.com/theagenticage/hercule/issues/1416), measured 2026-12-05 on Linux with `pnpm --filter @hercule/desktop perf:changes` (median of 5 runs) on the change against its base (`a4b25d8aa`), against [What change views cost](#what-change-views-cost). *(Added 2026-12-05, [#1416](https://github.com/theagenticage/hercule/issues/1416).)* The change is a 60-file seeded diff with one very large file. "Delay" is a runner that takes 150 ms to read the list and 120 ms for each file's diff; "no delay" is a runner that answers at once.
+**Opening and scrolling the Changes view,** [#1416](https://github.com/theagenticage/hercule/issues/1416), measured 2026-12-05 on Linux with `pnpm --filter @hercule/desktop perf:changes` (`--runs 5`, medians) on the change (`40b512e0c`) against its base (`a4b25d8aa`), against [What change views cost](#what-change-views-cost). *(Added 2026-12-05, [#1416](https://github.com/theagenticage/hercule/issues/1416).)* The specimen is a 60-file seeded change with one very large file. "Delay" is a runner that takes 150 ms to read the list and 120 ms for each file's diff (`--listMs 150 --fileMs 120`); "no delay" answers at once. The machine was shared with other work (load average 11 to 28 during the runs), which moves the frame and long-task rows a lot: the dropped frames of one run in five ranged from 2 to 306, so that row gives the median and the range.
 
 | Metric | Before (delay) | After (delay) | Before (no delay) | After (no delay) |
 |---|---|---|---|---|
-| Open to first diff | 630 ms | 330 ms | 376 ms | 47 ms |
-| Jump to a far file | 229 ms | 163 ms | 139 ms | 63 ms |
-| Dropped frames over one full scroll | 35 | 20 | 68 | 32 |
-| Reads | to be measured | to be measured | to be measured | to be measured |
+| Open to first diff | 630 ms | 330 ms | 376 ms | 81 ms |
+| Jump to a far file | 229 ms | 162 ms | 139 ms | 79 ms |
+| Dropped frames over one full scroll | 35 (2 to 46) | 5 (2 to 49) | 68 (2 to 124) | 59 (49 to 306) |
+| Reads | 2 file diffs on open, 57 over a full scroll | 6 on open, 54 over a full scroll | 2 on open, 57 over a full scroll | 6 on open, 53 over a full scroll |
+
+The reads are the file diffs `workspace.readFileDiff` served, counted by `perf:changes` on the 60-file specimen. Opening reads 4 more than before because the files after the first screen are read ahead, so a scroll meets fewer placeholders; a full scroll reads about as many (folded files are never read).
 
 ## Slices
 
