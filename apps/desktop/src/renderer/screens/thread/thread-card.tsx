@@ -13,6 +13,7 @@ import {
   describeAgentLine,
   describeCardRow,
   isWebUrl,
+  keepOrder,
   listSiblingSubagents,
   nestSubagents,
   signalCardRow,
@@ -45,7 +46,7 @@ import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
 import { AgentLineBody } from "./agent-line-body";
 import { useLinkedUnfolded } from "./thread-card-state";
 import { useAgentLineView } from "./use-agent-line-view";
-import { useHeldOrder, useHold } from "./use-held-order";
+import { useHeldKeys, useHold } from "./use-held-order";
 import "./thread-card.css";
 
 /** How far one step of indent moves a row, in px. */
@@ -638,11 +639,13 @@ function OwnSubagentRows({
     ...subagentsQuery(client, parent.sessionId),
     subscribed: open,
   }).data;
-  const nested = useHeldOrder(
-    subagents === undefined ? NO_SUBAGENTS : nestSubagents(subagents),
-    (each) => each.subagent.id,
+  const held = useHeldKeys(
+    (subagents === undefined ? NO_SUBAGENTS : nestSubagents(subagents)).map(
+      (each) => each.subagent.id,
+    ),
     holding,
   );
+  const nested = subagents === undefined ? NO_SUBAGENTS : nestSubagents(subagents, held);
   return (
     <>
       {nested.map(({ subagent, depth }) => (
@@ -675,8 +678,14 @@ function AgentsGroup({
   // The rows hold still, with the split between shown and folded, while the
   // pointer is over the group, a press is on it or the keyboard is in it.
   const { holding, handlers } = useHold();
+  const heldSiblings = useHeldKeys(
+    agents.siblings.map((row) => row.sessionId),
+    holding,
+  );
   const { shown, folded, foldedLabel } = splitSiblings(
-    useHeldOrder(agents.siblings, (row) => row.sessionId, holding),
+    heldSiblings === undefined
+      ? agents.siblings
+      : keepOrder(agents.siblings, (row) => row.sessionId, heldSiblings),
   );
   return (
     <section className="thread-card-group" {...handlers}>

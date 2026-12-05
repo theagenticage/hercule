@@ -911,15 +911,29 @@ export interface NestedSubagent {
 
 /**
  * Returns the thread's own subagents in the order of their rows: each one
- * followed by the ones it started, one step further in.
+ * followed by the ones it started, one step further in. Siblings go most
+ * recently active first; with `held` (the ids in the order they showed), the
+ * held siblings come first in that order and a new one comes after them, so
+ * it stays under its own parent.
  */
-export const nestSubagents = (subagents: readonly Subagent[]): readonly NestedSubagent[] => {
+export const nestSubagents = (
+  subagents: readonly Subagent[],
+  held?: readonly string[],
+): readonly NestedSubagent[] => {
+  const heldAt = new Map(held?.map((id, index) => [id, index]));
+  const compare = (a: Subagent, b: Subagent): number => {
+    const aAt = heldAt.get(a.id);
+    const bAt = heldAt.get(b.id);
+    if (aAt !== undefined && bAt !== undefined) return aAt - bAt;
+    if (aAt !== undefined || bAt !== undefined) return aAt === undefined ? 1 : -1;
+    return compareSubagentActivity(a, b);
+  };
   const walk = (nodes: readonly SubagentNode[], depth: number): readonly NestedSubagent[] =>
     nodes.flatMap((node) => [
       { subagent: node.subagent, depth },
       ...walk(node.children, depth + 1),
     ]);
-  return walk(buildSubagentTree(subagents, compareSubagentActivity), 0);
+  return walk(buildSubagentTree(subagents, compare), 0);
 };
 
 /**

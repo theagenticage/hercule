@@ -713,6 +713,40 @@ describe("nestSubagents", () => {
   });
 });
 
+describe("nestSubagents while held", () => {
+  const a = buildSubagent({ id: "a", startedAt: "2026-10-05T09:00:00.000Z" });
+  const b = buildSubagent({ id: "b", startedAt: "2026-10-05T09:01:00.000Z" });
+  const a1 = buildSubagent({
+    id: "a1",
+    parentSubagentId: "a",
+    startedAt: "2026-10-05T09:02:00.000Z",
+  });
+  const read = (nested: ReturnType<typeof nestSubagents>) =>
+    nested.map(({ subagent, depth }) => [subagent.id, depth]);
+
+  it("puts a new subagent last among its own parent's children, one step in", () => {
+    const a2 = buildSubagent({
+      id: "a2",
+      parentSubagentId: "a",
+      startedAt: "2026-10-05T09:03:00.000Z",
+    });
+    expect(read(nestSubagents([a, b, a1, a2], ["a", "a1", "b"]))).toEqual([
+      ["a", 0],
+      ["a1", 1],
+      ["a2", 1],
+      ["b", 0],
+    ]);
+  });
+
+  it("keeps the held order over the activity order", () => {
+    expect(read(nestSubagents([a, b, a1], ["a", "a1", "b"]))).toEqual([
+      ["a", 0],
+      ["a1", 1],
+      ["b", 0],
+    ]);
+  });
+});
+
 describe("listCardKindOwners", () => {
   const kind = (word: string, noun: string, pace: "fast" | "slow" | "context", plural?: string) =>
     ({ word, noun, pace, ...(plural === undefined ? {} : { plural }) }) as never;

@@ -6,7 +6,6 @@
  * the hold ends.
  */
 import { useEffect, useState, type FocusEvent } from "react";
-import { keepOrder } from "@hercule/client-core/thread-card";
 
 /** What holds a group: the pointer over it, a press that began on it, and keyboard focus inside it. */
 interface HoldReasons {
@@ -66,16 +65,15 @@ export const useHold = () => {
 };
 
 /**
- * Returns `items` in the order they had when `holding` began, by `keyOf`
- * (`keepOrder`), and in their own order while it is false.
+ * Returns the keys `keys` had when `holding` began, and undefined while it is
+ * false. The caller orders its rows by them (`keepOrder`, `nestSubagents`).
  */
-export const useHeldOrder = <T>(
-  items: readonly T[],
-  keyOf: (item: T) => string,
+export const useHeldKeys = (
+  keys: readonly string[],
   holding: boolean,
-): readonly T[] => {
+): readonly string[] | undefined => {
   const [heldKeys, setHeldKeys] = useState<readonly string[] | null>(null);
-  if (holding && heldKeys === null) setHeldKeys(items.map(keyOf));
+  if (holding && heldKeys === null) setHeldKeys(keys);
   if (!holding && heldKeys !== null) setHeldKeys(null);
-  return holding && heldKeys !== null ? keepOrder(items, keyOf, heldKeys) : items;
+  return holding && heldKeys !== null ? heldKeys : undefined;
 };
