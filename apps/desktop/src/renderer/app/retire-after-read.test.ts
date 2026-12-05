@@ -1,6 +1,6 @@
 import { onlineManager, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HerculeClient } from "@hercule/client-core";
+import { ApiError, type HerculeClient } from "@hercule/client-core";
 import type { Session } from "@hercule/contract";
 import { createQueryClient } from "./query-client";
 import { createPendingSessionChanges } from "./pending-session-changes";
@@ -15,10 +15,12 @@ afterEach(() => {
 /** A read the test answers when it chooses. */
 const hold = () => {
   let answer!: (session: Session) => void;
-  const promise = new Promise<Session>((resolve) => {
+  let reject!: (error: Error) => void;
+  const promise = new Promise<Session>((resolve, fail) => {
     answer = resolve;
+    reject = fail;
   });
-  return { promise, answer };
+  return { promise, answer, reject };
 };
 
 /**
@@ -186,6 +188,27 @@ describe("retireAfterOrderedRead", () => {
     // Another change writes the record by hand and cancels the read in flight.
     queryClient.setQueryData(queryKey, session("written by hand"));
     await queryClient.cancelQueries({ queryKey });
+    await flush();
+    expect(store.getSnapshot()).toHaveLength(1);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    held[1]!.answer(session("rewound"));
+    await done;
+    expect(store.getSnapshot()).toHaveLength(0);
+  });
+
+  it("still runs an ordered read when the read in flight at the answer fails, for a record no screen uses", async () => {
+    const { queryClient, client, held, read, store, token } = await setup();
+    const { queryKey } = sessionQuery(client, "s1");
+    queryClient.setQueryData(queryKey, session("old"));
+    // The read in flight, begun before the answer; a live push does not read an inactive record.
+    void queryClient
+      .fetchQuery({ ...sessionQuery(client, "s1"), staleTime: 0 })
+      .catch(() => undefined);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const done = retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    held[0]!.reject(new ApiError("not_found", "no such session"));
     await flush();
     expect(store.getSnapshot()).toHaveLength(1);
     expect(read).toHaveBeenCalledTimes(2);

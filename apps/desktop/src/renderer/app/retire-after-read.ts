@@ -15,7 +15,10 @@ import { sessionQuery, threadAndAgentSessionsQuery } from "./queries";
 const ORDERED_READ_TIMEOUT_MS = 15_000;
 
 /** How many reads in a row one entry may have cancelled before it is given up. */
-const MAX_READS_WITHOUT_PROGRESS = 3;
+const MAX_CANCELLED_READS = 3;
+
+/** Does nothing, to ignore how a read ended. */
+const noop = (): void => undefined;
 
 /**
  * Ends the pending change `token` once the cache entries of the session list and
@@ -24,16 +27,16 @@ const MAX_READS_WITHOUT_PROGRESS = 3;
  * with no data yet counts, and so does one no screen uses. An entry created later
  * is not waited for: it starts its own read.
  *
- * Each entry is read with the entry's own `fetch`, which joins a read in flight or
- * starts one, for a disabled query too, and skips the staleness check (an entry
- * whose time is in the future, after the clock moved back, counts as fresh). An entry that was reading when this
- * was called is read once more when that read settles, because the first read began
- * before the answer. Nothing is cancelled. The change ends when every read has
- * settled, whether it succeeded or failed, or after 15 seconds. A read that someone
- * cancelled is read again, at most 3 times in a row for an entry. Whether a read
- * landed is told by the read's own promise, not by the cache: a cancel can resolve
- * the call that started the read with data a manual write left. Returns when it
- * has ended the change, and never fails.
+ * Each entry goes through two steps. First it drains: a read in flight when this was
+ * called began before the answer, so it is waited for and ignored, however it ends.
+ * Then one ordered read, with the entry's own `fetch` (the client's defaults, no
+ * staleness check, a disabled query too), which joins a read already started after the
+ * answer or starts one. Nothing is cancelled. A read that someone cancelled is read
+ * again, at most 3 times for an entry. Whether it landed is told by the read's own
+ * promise, not by the cache: a cancel can resolve the call that started the read with
+ * data a manual write left. A real failure of the ordered read ends the wait for the
+ * entry. The change ends when every entry is done, or after 15 seconds. Returns when
+ * it has ended the change, and never fails.
  *
  * Call it without waiting for it, from the mutation's `onSuccess`: that runs
  * before the mutation's scope hands over, and a held read would block the next
@@ -80,26 +83,18 @@ export const retireAfterOrderedRead = async (
   ].filter(({ queryKey }) => cache.find({ queryKey, exact: true }) !== undefined);
   let over = false;
   const readEntry = async ({ queryKey, start }: (typeof members)[number]): Promise<void> => {
-    // An entry that was reading began that read before the answer, so one more read follows it.
-    let landingsNeeded =
-      cache.find({ queryKey, exact: true })!.state.fetchStatus === "idle" ? 1 : 2;
-    for (
-      let withoutProgress = 0;
-      landingsNeeded > 0 && withoutProgress < MAX_READS_WITHOUT_PROGRESS;
-    ) {
-      if (over || cache.find({ queryKey, exact: true }) === undefined) return;
+    // A read in flight began before the answer, so it only drains, however it ends: it may have
+    // failed, and a live push does not read an entry no screen uses. The one read that counts follows.
+    const inFlight = cache.find({ queryKey, exact: true })!.promise;
+    if (inFlight !== undefined) await inFlight.then(noop, noop);
+    for (let cancelled = 0; cancelled < MAX_CANCELLED_READS && !over; cancelled += 1) {
+      if (cache.find({ queryKey, exact: true }) === undefined) return;
       const outcome = await start().then(
         () => "landed",
         (error: unknown) => (isCancelledError(error) ? "cancelled" : "failed"),
       );
-      if (outcome === "failed") return;
-      if (outcome === "cancelled") {
-        withoutProgress += 1;
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      } else {
-        landingsNeeded -= 1;
-        withoutProgress = 0;
-      }
+      if (outcome !== "cancelled") return;
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
