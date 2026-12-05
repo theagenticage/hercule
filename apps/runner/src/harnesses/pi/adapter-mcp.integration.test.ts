@@ -40,9 +40,6 @@ const binary = findPiTestBinary();
 /** The value of the session token. A test looks for it in files and in the process arguments. */
 const TOKEN = "tok-synthetic-pi-4c81e2";
 
-/** The most the wait for pi's first MCP list lasts: pi is a separate process that starts slowly. */
-const STEP_MS = 60_000;
-
 /** The test's own limit, with room for the several pi processes of a subagent test. */
 const TEST_MS = 180_000;
 
@@ -103,10 +100,8 @@ const createFixture = () => {
      * the tools to search.
      */
     const send = async (text: string) => {
-      await waitUntil(
-        "connected to the MCP server",
-        () => mcp.requests.some((request) => request.method === "tools/list"),
-        STEP_MS,
+      await waitUntil("connected to the MCP server", () =>
+        mcp.requests.some((request) => request.method === "tools/list"),
       );
       await session.sendInput(text);
     };

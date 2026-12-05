@@ -5507,13 +5507,13 @@ export const CLI = {
         flag: "review-comment",
         itemKey: "commentId",
         standsInForStdin: true,
-        help: "A Review Comment of this session to send with the text, by its id or a tail of eight or more characters, as `hercule review-comment list` prints it; repeat it for up to 50, in the order the agent should read them. Each must be `open` or `included`, and becomes `sent`. The text may then be empty. A session also needs review.read and session.read.",
+        help: "A Review Comment of this session to send with the text, by its id or a tail of eight or more characters, as `hercule review-comment list` prints it; repeat it for up to 50, in the order the agent should read them. Each becomes `sent`. A session sends an `included` comment, or an `open` one it wrote itself; the user's kept comments go only once the user adds them. The text may then be empty. A session also needs review.read and session.read.",
         resolves: "reviewComment.query",
       },
     },
     errors: {
       invalid_state:
-        "the session cannot take it: it left no harness-native session to resume, or its runner is retired, draining or no longer connected, or an earlier input with this --dedup-key was cancelled, or a --review-comment is another session's, or already sent or dismissed",
+        "the session cannot take it: it left no harness-native session to resume, or its runner is retired, draining or no longer connected, or an earlier input with this --dedup-key was cancelled, or a --review-comment is another session's, or an open comment another author wrote, or already sent or dismissed",
     },
   },
   "session.interrupt": {
