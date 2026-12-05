@@ -6,7 +6,7 @@ import {
   type FoldedField,
 } from "./field-match";
 
-export type PaletteKind = "command" | "thread" | "task" | "project";
+export type PaletteKind = "command" | "thread" | "project";
 
 /** Something the command palette can show and find: a command, a thread or a project. */
 export interface PaletteItem {
@@ -33,7 +33,7 @@ export interface PaletteMatch<T extends PaletteItem> {
 }
 
 export interface PaletteSection<T extends PaletteItem> {
-  readonly heading: "Recent" | "Commands" | "Threads" | "Tasks" | "Projects";
+  readonly heading: "Recent" | "Commands" | "Threads" | "Projects";
   readonly matches: ReadonlyArray<PaletteMatch<T>>;
 }
 
@@ -41,14 +41,12 @@ const RECENT_CAP = 6;
 const SECTION_CAPS: Record<PaletteKind, number> = {
   command: 6,
   thread: 12,
-  task: 8,
   project: 5,
 };
-const SECTION_ORDER: ReadonlyArray<PaletteKind> = ["command", "thread", "task", "project"];
+const SECTION_ORDER: ReadonlyArray<PaletteKind> = ["command", "thread", "project"];
 const SECTION_HEADINGS = {
   command: "Commands",
   thread: "Threads",
-  task: "Tasks",
   project: "Projects",
 } as const;
 
@@ -149,13 +147,12 @@ function rankItem<T extends PaletteItem>(
     for (const token of tokens) {
       const inTitle = matchToken(token, title);
       let best = inTitle === null ? 0 : inTitle.score * TITLE_WEIGHT;
-      const titleIsBest = best > 0;
       for (const { field, weight } of otherFields) {
         const inField = matchToken(token, field);
         if (inField !== null) best = Math.max(best, inField.score * weight);
       }
       if (best === 0) return null;
-      if (inTitle !== null && titleIsBest && inTitle.score * TITLE_WEIGHT >= best) {
+      if (inTitle !== null && inTitle.score * TITLE_WEIGHT >= best) {
         titleRanges.push(...inTitle.ranges);
       }
       total += best;
@@ -232,7 +229,7 @@ function rankEmptyQuery<T extends PaletteItem>(
  * - An empty query gives "Recent" threads and the suggested commands.
  * - A query starting with `>` matches commands only; `>` alone lists them all in input order.
  * - Otherwise every whitespace-separated token must match some field of an
- *   item. Sections are Commands, Threads, Tasks and Projects, capped. A
+ *   item. Sections are Commands, Threads and Projects, capped. A
  *   section sits where its best match sits among all matches, so the first
  *   row of the first section is always the best match overall.
  *

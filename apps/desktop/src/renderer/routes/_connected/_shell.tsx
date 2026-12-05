@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useState, type JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Outlet, redirect, useNavigate } from "@tanstack/react-router";
-import { listUrgentSignals } from "@hercule/client-core";
+import { appendToMessage, listUrgentSignals } from "@hercule/client-core";
 import { CleanupProvider } from "../../app/cleanup";
 import { DoneMovesProvider, useDoneMoves } from "../../app/done-moves";
 import { LOGIN_PATH } from "../../app/entry-guard";
 import { useLiveConnection } from "../../app/live";
+import { buildProjectDraftKey } from "../../app/pending-submissions";
 import { useSendOnChange } from "../../app/send-on-change";
 import { SessionPresentationProvider } from "../../app/session-presentation";
 import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../../app/queries";
 import { useWaiting } from "../../app/waiting";
-import { appendToMessage } from "@hercule/client-core";
-import { buildDraftKey } from "../../app/pending-submissions";
 import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
 import { Shell, toggleSidebar } from "../../shell";
 import {
@@ -123,7 +122,7 @@ function ShellScreen(): JSX.Element {
   const openDraft = useCallback(
     (projectId: string | undefined, prompt?: string) => {
       if (prompt !== undefined) {
-        const key = buildDraftKey(projectId ?? null, null);
+        const key = buildProjectDraftKey(projectId ?? null);
         pendingSubmissions.writeText(
           key,
           appendToMessage(pendingSubmissions.read(key).message.text, prompt),
@@ -177,10 +176,10 @@ function ShellScreen(): JSX.Element {
   // Only a signed-in user can start a thread, search, open the Office, Inbox,
   // Workflows or Settings, so only the shell listens for File > New Thread,
   // Go > Search, Go > Office, Go > Inbox, Go > Workflows and the app menu's
-  // Settings. Go > Search closes the palette while it is open, and does nothing while
-  // another dialog is. The
-  // Office, Inbox, Workflows and Settings, like a thread opened from the
-  // menu, replace whatever the user was doing, the project picker included.
+  // Settings. Go > Search closes the palette while it is open, and does
+  // nothing while another dialog is. The Office, Inbox, Workflows and
+  // Settings, like a thread opened from the menu, replace whatever the user
+  // was doing, the project picker included.
   useEffect(
     () =>
       bridge.menu.onCommand((command) => {

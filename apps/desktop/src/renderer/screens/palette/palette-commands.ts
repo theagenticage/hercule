@@ -9,7 +9,6 @@ import type { useNavigate } from "@tanstack/react-router";
 import type { GroupRow } from "@hercule/client-core";
 import { MENU_ACCELERATORS } from "../../../ipc/menu-accelerators";
 import { THEMES, type Theme } from "../../../ipc/appearance";
-import type { SettingsSectionPath } from "../../app/last-settings-section";
 import { CheckIcon } from "../../icons/check";
 import { ComposeIcon } from "../../icons/compose";
 import { DiscussionsIcon } from "../../icons/discussions";
@@ -25,6 +24,7 @@ import { UndoIcon } from "../../icons/undo";
 import { WikiIcon } from "../../icons/wiki";
 import { WorkflowsIcon } from "../../icons/workflows";
 import { THEME_NAMES } from "../settings/appearance/theme-names";
+import { BUILT_SETTINGS_ROWS } from "../settings/settings-list";
 
 /** A command of the palette. */
 export interface PaletteCommand {
@@ -62,24 +62,6 @@ export interface PaletteCommandContext {
     readonly reopen: (sessionIds: readonly string[]) => void;
   } | null;
 }
-
-/** The Settings sections the palette opens, with the names the Settings list shows. */
-const SETTINGS_SECTIONS: ReadonlyArray<{
-  readonly label: string;
-  readonly to: SettingsSectionPath;
-}> = [
-  { label: "Appearance", to: "/settings/appearance" },
-  { label: "Providers", to: "/settings/providers" },
-  { label: "Connections", to: "/settings/connections" },
-  { label: "Profile", to: "/settings/profile" },
-  { label: "MCP servers", to: "/settings/mcp-servers" },
-  { label: "Skills", to: "/settings/skills" },
-  { label: "Assistants", to: "/settings/assistants" },
-  { label: "Permission profiles", to: "/settings/permission-profiles" },
-  { label: "Signals", to: "/settings/signals" },
-  { label: "System", to: "/settings/system" },
-  { label: "Thread card", to: "/settings/thread-card" },
-];
 
 /**
  * Returns the palette's commands for `context`, in the order the palette
@@ -163,8 +145,8 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
       shortcut: "openWorkflows",
       Icon: WorkflowsIcon,
     }),
-    go("go-machines", "Go to Machines", "/fleet", {
-      keywords: ["fleet", "runners"],
+    go("go-fleet", "Go to Fleet", "/fleet", {
+      keywords: ["machines", "runners"],
       Icon: FleetIcon,
     }),
     go("go-discussions", "Go to Discussions", "/discussions", { Icon: DiscussionsIcon }),
@@ -174,10 +156,11 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
       shortcut: "openSettings",
       Icon: SlidersIcon,
     }),
-    ...SETTINGS_SECTIONS.map(({ label, to }): PaletteCommand => ({
+    ...BUILT_SETTINGS_ROWS.map(({ label, to, Icon }): PaletteCommand => ({
       key: `settings:${to}`,
       title: `Settings: ${label}`,
       keywords: ["preferences"],
+      Icon,
       run: () => {
         void navigate({ to });
       },

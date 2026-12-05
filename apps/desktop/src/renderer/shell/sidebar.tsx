@@ -2,6 +2,7 @@ import { memo, Suspense, useCallback, useEffect, useId, useMemo, useState, type 
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { DONE_SHELF_LIMIT, DONE_SHELF_STEP, planArchiveAll } from "@hercule/client-core";
 import { Link, useLocation, useMatch, useRouteContext } from "@tanstack/react-router";
+import { formatAccelerator, MENU_ACCELERATORS } from "../../ipc/menu-accelerators";
 import { useAssistantRows } from "../app/assistant-rows";
 import { useDoneMoves } from "../app/done-moves";
 import { useDraftThread } from "../app/draft-thread";
@@ -303,7 +304,12 @@ export const Sidebar = memo(function Sidebar({
           <ComposeIcon />
           <span>New thread</span> <kbd>⌘N</kbd>
         </button>
-        <button type="button" className="icon-btn" title="Search ⌘K" onClick={onSearch}>
+        <button
+          type="button"
+          className="icon-btn"
+          title={`Search ${formatAccelerator(MENU_ACCELERATORS.openPalette, bridge.platform)}`}
+          onClick={onSearch}
+        >
           <SearchIcon />
         </button>
         <Link

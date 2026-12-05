@@ -252,8 +252,11 @@ export function Palette({
     const row = rows[index];
     if (row === undefined) return;
     setSelectedKey(row.key);
-    // The row is drawn already, so it is found before the selection renders.
-    document.getElementById(buildRowId(index))?.scrollIntoView({ block: "nearest" });
+    // The first row sits under its section's heading, which "nearest" would
+    // leave scrolled away, so the list goes to its top instead. The row is
+    // drawn already, so it is found before the selection renders.
+    if (index === 0 && listRef.current !== null) listRef.current.scrollTop = 0;
+    else document.getElementById(buildRowId(index))?.scrollIntoView({ block: "nearest" });
   };
 
   // Selects the row `key` when the pointer has moved since the last time it was
@@ -339,8 +342,8 @@ export function Palette({
         className="pop-sec palette-list"
         hidden={rows.length === 0}
       >
-        {groups.map((group) => {
-          const headingId = `${listId}-${group.label}`;
+        {groups.map((group, groupIndex) => {
+          const headingId = `${listId}-group-${String(groupIndex)}`;
           return (
             <div key={group.label} role="group" aria-labelledby={headingId}>
               {/* The New thread row's group has no visible heading, but a name. */}

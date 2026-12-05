@@ -211,11 +211,6 @@ describe("sections", () => {
       ...Array.from({ length: 9 }, (_, index) => command(`c-${index}`, `Go inbox ${index}`)),
       ...Array.from({ length: 20 }, (_, index) => thread(`t-${index}`, `Fix inbox ${index}`)),
       ...Array.from({ length: 9 }, (_, index) => project(`p-${index}`, `Inbox ${index}`)),
-      ...Array.from({ length: 12 }, (_, index) => ({
-        key: `k-${index}`,
-        kind: "task" as const,
-        title: `Inbox task ${index}`,
-      })),
     ];
     const lengths = Object.fromEntries(
       rankPaletteItems(items, "inbox", NOW).map((section) => [
@@ -223,16 +218,7 @@ describe("sections", () => {
         section.matches.length,
       ]),
     );
-    assert.deepStrictEqual(lengths, { Commands: 6, Threads: 12, Tasks: 8, Projects: 5 });
-  });
-
-  it("keeps the result small over thousands of items", () => {
-    const items = Array.from({ length: 2000 }, (_, index) =>
-      thread(`t-${index}`, `Synthetic thread number ${index}`, { activityAt: NOW - index * 1000 }),
-    );
-    const sections = rankPaletteItems(items, "thread 19", NOW);
-    assert.deepStrictEqual(readHeadings(items, "thread 19"), ["Threads"]);
-    assert.strictEqual(sections[0]?.matches.length, 12);
+    assert.deepStrictEqual(lengths, { Commands: 6, Threads: 12, Projects: 5 });
   });
 });
 

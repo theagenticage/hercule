@@ -1083,7 +1083,6 @@ describe("the threads the user opens, for the command palette", () => {
   const runbook = FIXTURE_THREAD_IDS.runbook;
 
   it("remembers when a thread was opened on its own screen", async () => {
-    localStorage.clear();
     const before = Date.now();
     await startShell({ path: `/threads/${runbook}` });
     const opened = readThreadOpens(CONTROLLER_URL).get(runbook);
@@ -1092,20 +1091,17 @@ describe("the threads the user opens, for the command palette", () => {
   });
 
   it("remembers a thread opened in the Office's drawer", async () => {
-    localStorage.clear();
     const before = Date.now();
     await startShell({ path: `/office?session=${runbook}` });
     expect(readThreadOpens(CONTROLLER_URL).get(runbook)).toBeGreaterThanOrEqual(before);
   });
 
   it("does not remember an agent session opened in the Office's drawer", async () => {
-    localStorage.clear();
     await startShell({ handlers: WITH_ADA, path: `/office?session=${ADA_SESSION.id}` });
     expect(readThreadOpens(CONTROLLER_URL).has(ADA_SESSION.id)).toBe(false);
   });
 
   it("carries on when the opens cannot be stored", async () => {
-    localStorage.clear();
     const setItem = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });

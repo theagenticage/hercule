@@ -37,11 +37,13 @@ const openApp = async ({
   opens = [],
   handlers = {},
   saveAppearance,
+  platform,
 }: {
   readonly path?: string;
   readonly opens?: readonly string[];
   readonly handlers?: Readonly<Record<string, Handler>>;
   readonly saveAppearance?: NonNullable<Parameters<typeof createFakeBridge>[0]>["saveAppearance"];
+  readonly platform?: NonNullable<Parameters<typeof createFakeBridge>[0]>["platform"];
 } = {}) => {
   opens.forEach((sessionId, index) => {
     recordThreadOpen(CONTROLLER_URL, sessionId, 1_000 + index);
@@ -51,9 +53,12 @@ const openApp = async ({
     controllerUrl: CONTROLLER_URL,
     token: "bearer",
     ...(saveAppearance === undefined ? {} : { saveAppearance }),
+    ...(platform === undefined ? {} : { platform }),
   });
   const app = await renderApp(fake, { path });
-  const search = await screen.findByRole("button", { name: "Search ⌘K" });
+  const search = await screen.findByRole("button", {
+    name: platform === "linux" ? "Search Ctrl+K" : "Search ⌘K",
+  });
   return { calls, fake, search, ...app };
 };
 
@@ -150,6 +155,107 @@ describe("the command palette", () => {
 
     await userEvent.keyboard("{ArrowDown}");
     expect(readSelected(dialog)).toBe(options[0]);
+  });
+
+  it("names the Search button's shortcut for the platform", async () => {
+    const { search } = await openApp({ platform: "linux" });
+
+    expect(search.getAttribute("title")).toBe("Search Ctrl+K");
+  });
+
+  it("gives the group of the New thread row its name", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard("zzzz no match");
+
+    const group = within(dialog).getByRole("group", { name: "New thread" });
+    expect(within(group).getAllByRole("option")).toHaveLength(1);
+  });
+
+  it("opens a project's draft from its row", async () => {
+    const { search, router } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard(WEBSHOP!.name);
+    // The row's name is "New thread in webshop"; jsdom joins its two spans without the space.
+    await userEvent.click(
+      within(dialog).getByRole("option", {
+        name: new RegExp(`^New thread in\\s?${WEBSHOP!.name}`),
+      }),
+    );
+
+    await waitFor(() => {
+      expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
+    });
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+  });
+
+  it("finds the Fleet screen by Fleet or by machines, and Settings pages in the Settings list's order", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard(">machines");
+    expect(readOptions(dialog)).toEqual(["Go to Fleet"]);
+
+    await userEvent.clear(within(dialog).getByRole("combobox"));
+    await userEvent.keyboard(">");
+    const titles = readOptions(dialog).filter((title) => title.startsWith("Settings: "));
+    expect(titles.slice(0, 3)).toEqual([
+      "Settings: Profile",
+      "Settings: Appearance",
+      "Settings: Signals",
+    ]);
+    expect(titles).not.toContain("Settings: Machines");
+  });
+
+  it("runs a row on a click", async () => {
+    const { search, router } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.click(within(dialog).getByRole("option", { name: /Go to Inbox/ }));
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/inbox");
+    });
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+  });
+
+  it("keeps the keyboard's selection when the list redraws under a pointer that lies still", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+    const options = within(dialog).getAllByRole("option");
+    const at = { clientX: 20, clientY: 30 };
+
+    fireEvent.pointerMove(options[0]!, at);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(readSelected(dialog)).toBe(options[1]);
+    // The browser sends the pointer's place again when the rows move under it.
+    fireEvent.pointerMove(options[0]!, at);
+
+    expect(readSelected(dialog)).toBe(options[1]);
+    fireEvent.pointerMove(options[0]!, { clientX: 21, clientY: 30 });
+    expect(readSelected(dialog)).toBe(options[0]);
+  });
+
+  it("scrolls the list to its top when ↑ goes round to the first row, so its heading shows", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+    const list = within(dialog).getByRole("listbox");
+    let scrollTop = 40;
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+
+    await userEvent.keyboard("{ArrowUp}");
+    scrollTop = 40;
+    await userEvent.keyboard("{ArrowDown}");
+
+    expect(scrollTop).toBe(0);
   });
 
   it("closes on Esc and gives the focus back to Search", async () => {
