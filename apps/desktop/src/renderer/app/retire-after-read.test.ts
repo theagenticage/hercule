@@ -103,6 +103,22 @@ describe("retireAfterOrderedRead", () => {
     expect(store.getSnapshot()).toHaveLength(0);
   });
 
+  it("reads again an ordered read that someone cancelled, and ends the change after that read", async () => {
+    const { queryClient, client, held, read, store, token } = await setup();
+    queryClient.setQueryData(sessionQuery(client, "s1").queryKey, session("old"));
+
+    const done = retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    expect(read).toHaveBeenCalledTimes(1);
+    await queryClient.cancelQueries({ queryKey: sessionQuery(client, "s1").queryKey });
+    await flush();
+    expect(store.getSnapshot()).toHaveLength(1);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    held[1]!.answer(session("rewound"));
+    await done;
+    expect(store.getSnapshot()).toHaveLength(0);
+  });
+
   it("ends the change when a read fails", async () => {
     const { queryClient, client, read, store, token } = await setup();
     read.mockRejectedValueOnce(new Error("offline"));

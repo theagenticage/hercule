@@ -25,7 +25,8 @@ const ORDERED_READ_TIMEOUT_MS = 15_000;
  * one, and does so for a disabled query too. An entry that was reading when this
  * was called is read once more when that read settles, because the first read began
  * before the answer. Nothing is cancelled. The change ends when every read has
- * settled, whether it succeeded or failed, or after 15 seconds. Returns when it
+ * settled, whether it succeeded or failed, or after 15 seconds. A read that was
+ * cancelled, so it never landed, is read again, within that bound. Returns when it
  * has ended the change, and never fails.
  *
  * Call it without waiting for it, from the mutation's `onSuccess`: that runs
@@ -51,11 +52,25 @@ export const retireAfterOrderedRead = async (
     }),
   ];
   const cache = queryClient.getQueryCache();
+  let over = false;
   const reads = members
     .filter(({ queryKey }) => cache.find({ queryKey, exact: true }) !== undefined)
     .map(({ queryKey, read }) => {
       const wasReading = cache.find({ queryKey, exact: true })!.state.fetchStatus !== "idle";
-      const settled = (): Promise<unknown> => read().catch(() => undefined);
+      // A read cancelled with `cancelQueries` resolves with the data it reverted to and
+      // never lands, so the entry's count of reads that landed tells it. A read cancelled by
+      // a newer read (`invalidateQueries`) follows that read, which began later, and needs no
+      // second look.
+      const settled = async (): Promise<void> => {
+        const query = cache.find({ queryKey, exact: true });
+        if (query === undefined) return;
+        const landed = query.state.dataUpdateCount;
+        const failed = await read().then(
+          () => false,
+          () => true,
+        );
+        if (!failed && !over && query.state.dataUpdateCount === landed) await settled();
+      };
       return wasReading ? settled().then(settled) : settled();
     });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -64,5 +79,6 @@ export const retireAfterOrderedRead = async (
   });
   await Promise.race([Promise.all(reads), expired]);
   clearTimeout(timer);
+  over = true;
   store.remove(token);
 };
