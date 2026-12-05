@@ -86,6 +86,39 @@ export const lowerFirst = (text: string): string =>
 /** The longest search text. Longer than a sentence is not a search. */
 export const MAX_SEARCH_TEXT_LENGTH = 512;
 
+/**
+ * The most words a search text may hold. Every word of a search is one more
+ * index to walk and join, so the cost of a search grows with the number of its
+ * words, and a pasted paragraph is not a search. Twelve is what the Inbox's
+ * text filter allows, so one limit covers every search box.
+ */
+export const MAX_SEARCH_WORDS = 12;
+
+/**
+ * Splits a search text into its words: everything that is not a letter, a
+ * digit or a combining mark separates them. A piece with no letter or digit
+ * in it, such as a combining mark on its own, is not a word: the index's
+ * tokenizer reads it as nothing, and a search for nothing would match nothing.
+ * Every search in the controller and the bound `SearchText` below count words
+ * with this one function, so they cannot disagree.
+ */
+export const splitSearchWords = (text: string): ReadonlyArray<string> =>
+  text.split(/[^\p{L}\p{N}\p{M}]+/u).filter((piece) => /[\p{L}\p{N}]/u.test(piece));
+
+/**
+ * The text of a search that is searched as the user types (`task.query`,
+ * `session.query` and `transcript.query`): not empty, at most
+ * `MAX_SEARCH_TEXT_LENGTH` characters and `MAX_SEARCH_WORDS` words.
+ */
+export const SearchText = bounded(1, MAX_SEARCH_TEXT_LENGTH).check(
+  Schema.makeFilter((text: string) => {
+    const words = splitSearchWords(text).length;
+    return words > MAX_SEARCH_WORDS
+      ? `has ${words} words; a search takes at most ${MAX_SEARCH_WORDS}`
+      : undefined;
+  }),
+);
+
 /** A list of at most `maximum` items. */
 export const atMost = <S extends Schema.Top>(item: S, maximum: number) =>
   Schema.Array(item).check(Schema.isMaxLength(maximum));

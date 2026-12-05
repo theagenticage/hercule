@@ -4026,6 +4026,24 @@ describe("upgrading from the previous edge release", () => {
         ),
       );
       expect(rewrittenPassages).toMatchObject([{ sessionId, excerpt: SEEDED_USER_MESSAGE }]);
+      // Migration 149 rebuilt the index with prefix indexes for two and three
+      // letters: a prefix of two, of three and of more letters finds the same
+      // message, and the passage says where in the stream it is.
+      for (const text of ["ro", "roa", "roadm"]) {
+        const prefixed = readListedItems<{ sessionId: string; excerpt: string; position: number }>(
+          await runCli(
+            ["transcript", "list", "--text", text, "--session", sessionId, "--json"],
+            upgraded,
+          ),
+        );
+        expect(prefixed, text).toMatchObject([
+          {
+            sessionId,
+            excerpt: SEEDED_USER_MESSAGE,
+            position: upgradedUserMessage?.position,
+          },
+        ]);
+      }
 
       // Migration 145 indexed the titles of the sessions the edge binary wrote:
       // the session's title is found by a whole word and by the start of one.

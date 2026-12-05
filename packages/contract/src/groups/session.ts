@@ -46,7 +46,7 @@ import { TaskTitle } from "./task-title";
 import { Branch } from "./workspace";
 import { MAX_PAGE_LIMIT, page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
-import { DedupKey, MAX_SEARCH_TEXT_LENGTH, atMost, bounded, nonBlankLine } from "../strings";
+import { DedupKey, SearchText, atMost, bounded, nonBlankLine } from "../strings";
 
 /**
  * The request, subagent and usage vocabulary comes from the runner protocol;
@@ -1162,14 +1162,16 @@ export const SessionFilter = Schema.Struct({
   doneBefore: Schema.optionalKey(Timestamp),
   /**
    * A full-text search over the session's title and role, by words: every
-   * word must be found, and every word also matches the start of a word, so
-   * a search box can send what the user has typed so far. It keeps the Done
+   * word must be found, and every word of two letters or more also matches
+   * the start of a word (a word of one letter matches whole, and there are at
+   * most twelve words), so a search box can send what the user has typed so
+   * far. It keeps the Done
    * and the archived sessions the other filters keep, and the page is ordered
    * by relevance, so it cannot come with a `sort`. Pages of a text search are
    * counted by offset, so a session that changes between two pages can be
    * skipped or repeated.
    */
-  text: Schema.optionalKey(bounded(1, MAX_SEARCH_TEXT_LENGTH)),
+  text: Schema.optionalKey(SearchText),
 });
 
 /**

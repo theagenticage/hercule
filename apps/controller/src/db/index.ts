@@ -43,6 +43,7 @@ export {
   encodeOwnedCursor,
   buildKeyset,
   buildRelevanceScope,
+  buildSearchScope,
   buildPageInputFields,
   buildPage,
   hasSortKeys,

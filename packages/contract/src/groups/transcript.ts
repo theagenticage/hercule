@@ -13,8 +13,8 @@
  * `transcript.query` is the full-text search over every session's messages.
  * It returns passages: the text of one message that matched, with where it
  * came from. An assistant recalls its own conversations with `agentId: "me"`.
- * Without a `sort` the best of the newest 2,000 matches comes first; with one,
- * every match comes in time order.
+ * Without a `sort` the best of the newest 2,000 matches that pass the filters
+ * comes first; with one, every match comes in time order.
  *
  * A row carries the normalized `HarnessEvent`, which is the same document the
  * runner reported with two exceptions:
@@ -36,7 +36,7 @@ import { Forbidden, Internal, NotFound, Unauthenticated, Validation } from "../e
 import { Id, IdOrMe, OWN_SESSION_ALIAS, Timestamp } from "../ids";
 import { page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
-import { MAX_SEARCH_TEXT_LENGTH, bounded } from "../strings";
+import { SearchText } from "../strings";
 import { SessionFilter } from "./session";
 
 /**
@@ -99,7 +99,7 @@ export const PASSAGE_SORT_FIELDS = ["at"] as const;
 
 /** The filters of `transcript.query`, beside the search text. All of them narrow the search. */
 export const PassageFilter = Schema.Struct({
-  text: bounded(1, MAX_SEARCH_TEXT_LENGTH),
+  text: SearchText,
   sessionId: Schema.optionalKey(Id),
   /** The Agent whose sessions to search. `me` is the Agent the calling session runs as. */
   agentId: Schema.optionalKey(IdOrMe),
@@ -114,8 +114,14 @@ export const PassageFilter = Schema.Struct({
   /**
    * `true` returns only the best passage of each session, subagents' included,
    * so a session with many matches takes one place in the page instead of
-   * crowding out the others. It picks by relevance, so it cannot come with a
-   * `sort`. Absent or `false` returns every passage.
+   * crowding out the others. It picks among the ranked matches: the newest
+   * 2,000 that pass the filters, newest by the order the controller stored
+   * the messages in, and not among all of the history. One session can take
+   * all 2,000 places, and then it is the only one listed. A search without
+   * `bestPerSession` ends at those 2,000 too, so a short last page does not
+   * mean that no older message matches; a `sort` of `at` reaches them. It
+   * picks by relevance, so it cannot come with a `sort`. Absent or `false`
+   * returns every ranked passage.
    */
   bestPerSession: Schema.optionalKey(Schema.Boolean),
 });

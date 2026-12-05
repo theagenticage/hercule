@@ -191,6 +191,8 @@ export const answerGroupedWith =
             held: { ...reply.held, groups },
           },
         };
+      case "find":
+        return { body: reply };
       default:
         return { body: { ...reply, groups } };
     }

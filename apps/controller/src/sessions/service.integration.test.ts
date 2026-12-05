@@ -4127,7 +4127,7 @@ describe("SessionService.queryPassages", () => {
       expect(issues.flatMap((issue) => issue.path).sort()).toEqual(["bestPerSession", "sort"]);
     });
 
-    it("ranks the newest matches only, after the filters, while a time order walks them all", async () => {
+    it("ranks the newest stored matches only, after the filters, while a time order walks them all", async () => {
       const result = await run(
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
@@ -4137,27 +4137,31 @@ describe("SessionService.queryPassages", () => {
           const runnerId = mintId();
           const best = yield* insertQueuedSession(runnerId, { providerAccountId, spec });
           const flood = yield* insertQueuedSession(runnerId, { providerAccountId, spec });
-          const say = (text: string): HarnessEvent => ({
+          const say = (text: string, eventAt: string): HarnessEvent => ({
             _tag: "content.delta",
             eventId: "e",
             sessionId: "native",
-            at: t[0]!,
+            at: eventAt,
             turnId: "turn-1",
             itemId: "item-1",
             streamKind: "assistant_text",
             delta: text,
           });
-          // The best match is the oldest message; the cap and a few more
-          // messages follow it, each a worse match for being longer.
+          // The best match is the oldest message to be stored; the cap and
+          // five more messages follow it, each a worse match for being
+          // longer. The flood's first message is stored before the others
+          // but was written at the newest instant, as when a runner's clock
+          // is ahead: the cap follows the order the rows were stored in.
           yield* withTransaction(
             sql,
             Effect.gen(function* () {
-              yield* sessions.append(best, { seq: 1, at: t[0]!, event: say("deploy") });
+              yield* sessions.append(best, { seq: 1, at: t[0]!, event: say("deploy", t[0]!) });
               for (let seq = 1; seq <= MAX_RANKED_PASSAGES + 5; seq++) {
+                const writtenAt = seq === 1 ? t[5]! : t[1]!;
                 yield* sessions.append(flood, {
                   seq,
-                  at: t[1]!,
-                  event: say(`deploy of the staging cluster, attempt ${seq}`),
+                  at: writtenAt,
+                  event: say(`deploy of the staging cluster, attempt ${seq}`, writtenAt),
                 });
               }
             }),
@@ -4179,29 +4183,36 @@ describe("SessionService.queryPassages", () => {
               return found;
             });
           const ranked = yield* walk({});
-          const oldestFirst = yield* queryAs(USER, {
-            text: "deploy",
-            limit: 1,
-            sort: [{ field: "at", direction: "asc" }],
-          });
+          const timed = yield* walk({ sort: NEWEST_FIRST });
           yield* withTransaction(
             sql,
             sql`UPDATE sessions SET archived_at = ${at}, archived_by = 'user'
                 WHERE id = ${uuidFromString(flood)}`,
           );
           const rankedWithoutFlood = yield* walk({ archived: false });
-          return { best, ranked, oldestFirst, rankedWithoutFlood };
+          return { best, flood, ranked, timed, rankedWithoutFlood };
         }),
       );
 
-      // The walk ends at the cap, and the best match, being the oldest, is
-      // not among the ranked ones.
-      expect(result.ranked).toHaveLength(MAX_RANKED_PASSAGES);
-      expect(result.ranked.some((item) => item.sessionId === result.best)).toBe(false);
-      // A time order still reaches it.
-      expect(result.oldestFirst.items.map((item) => item.sessionId)).toEqual([result.best]);
+      const keyOf = (item: Passage) => `${item.sessionId}:${item.position}`;
+      // The ranked messages are the newest 2,000 stored: the flood's
+      // positions 6 to 2005, each once. The best match is the oldest stored
+      // and so is not among them, and nor is the flood's position 1, though it
+      // is the newest by its `at`.
+      expect(result.ranked.map(keyOf).sort()).toEqual(
+        Array.from(
+          { length: MAX_RANKED_PASSAGES },
+          (_, index) => `${result.flood}:${index + 6}`,
+        ).sort(),
+      );
+      // A time order walks past the cap and reaches every match, the newest
+      // by `at` first.
+      expect(result.timed).toHaveLength(MAX_RANKED_PASSAGES + 6);
+      expect(new Set(result.timed.map(keyOf)).size).toBe(MAX_RANKED_PASSAGES + 6);
+      expect(keyOf(result.timed[0]!)).toBe(`${result.flood}:1`);
+      expect(keyOf(result.timed.at(-1)!)).toBe(`${result.best}:1`);
       // The messages of the archived session do not use up the cap.
-      expect(result.rankedWithoutFlood.map((item) => item.sessionId)).toEqual([result.best]);
+      expect(result.rankedWithoutFlood.map(keyOf)).toEqual([`${result.best}:1`]);
     });
 
     it("refuses a cursor once the text, a filter or the order changes", async () => {
@@ -4228,6 +4239,57 @@ describe("SessionService.queryPassages", () => {
       );
 
       expect(refused).toEqual(Array.from({ length: 7 }, () => "validation"));
+    });
+
+    it("refuses a time-order cursor once the text, a filter or the direction changes", async () => {
+      const refused = await runRanking(() =>
+        Effect.gen(function* () {
+          const first = yield* queryAs(USER, { text: "deploy", limit: 1, sort: NEWEST_FIRST });
+          const cursor = first.nextCursor!;
+          const relevance = yield* queryAs(USER, { text: "deploy", limit: 1 });
+          const oldestFirst: PassageQueryInput["sort"] = [{ field: "at", direction: "asc" }];
+          const changed: ReadonlyArray<PassageQueryInput> = [
+            { text: "deplo", sort: NEWEST_FIRST, cursor },
+            { text: "deploy", sort: NEWEST_FIRST, archived: false, cursor },
+            { text: "deploy", sort: NEWEST_FIRST, kind: "thread", cursor },
+            { text: "deploy", sort: NEWEST_FIRST, sessionId: mintId(), cursor },
+            { text: "deploy", sort: oldestFirst, cursor },
+            { text: "deploy", cursor },
+            { text: "deploy", sort: NEWEST_FIRST, cursor: relevance.nextCursor! },
+          ];
+          const refusals = yield* Effect.forEach(changed, (input) =>
+            Effect.map(Effect.flip(queryAs(USER, input)), (error) =>
+              "error" in error ? error.error.code : error._tag,
+            ),
+          );
+          // The same search resumes from its own cursor.
+          const resumed = yield* queryAs(USER, {
+            text: "deploy",
+            limit: 1,
+            sort: NEWEST_FIRST,
+            cursor,
+          });
+          return { refusals, resumed: resumed.items.length };
+        }),
+      );
+
+      expect(refused.refusals).toEqual(Array.from({ length: 7 }, () => "validation"));
+      expect(refused.resumed).toBe(1);
+    });
+
+    it("refuses a cursor for text with no word in it, and no cursor was ever issued for it", async () => {
+      const error = await runRanking(() =>
+        Effect.gen(function* () {
+          const first = yield* queryAs(USER, { text: "deploy", limit: 1 });
+          return yield* Effect.flip(queryAs(USER, { text: "?!", cursor: first.nextCursor! }));
+        }),
+      );
+
+      expect(error).toMatchObject({ error: { code: "validation" } });
+      const issues = (
+        error as { error: { details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> } } }
+      ).error.details.issues;
+      expect(issues.flatMap((issue) => issue.path)).toEqual(["cursor"]);
     });
   });
 });

@@ -2697,7 +2697,8 @@ const make = Effect.gen(function* () {
      * `Validation` for any other caller. `bestPerSession` keeps the best
      * passage of each session and is a relevance question, so it fails with
      * `Validation` beside a `sort`. Text with no word in it matches nothing,
-     * so it returns an empty page.
+     * so it returns an empty page, and `Validation` with a cursor, which no
+     * search issued for it.
      */
     queryPassages: (input: PassageQueryInput): Effect.Effect<PassagePage, ReadError> =>
       Effect.gen(function* () {
@@ -2735,17 +2736,31 @@ const make = Effect.gen(function* () {
           agentId === OWN_AGENT_ALIAS ? yield* resolveOwnAgent(actor) : agentId;
         const createdBy = actorFilter === undefined ? undefined : yield* resolveOwnStamp(actor);
         const match = buildPrefixMatchExpression(text);
-        if (match === undefined) return { items: [] };
+        if (match === undefined) {
+          // No search was ever issued a cursor for text with no word in it.
+          return cursor === undefined
+            ? { items: [] }
+            : yield* Effect.fail(
+                createValidationError([
+                  {
+                    path: ["cursor"],
+                    message: "this text has no word to search for, so it has no next page",
+                  },
+                ]),
+              );
+        }
         const listing = yield* refuseCursor(
           sessions.queryPassages({
             match,
-            sessionId,
-            agentId: resolvedAgentId,
-            createdBy,
-            since,
-            until,
-            kinds: kind === undefined ? undefined : [kind].flat(),
-            archived,
+            filter: {
+              sessionId,
+              agentId: resolvedAgentId,
+              createdBy,
+              since,
+              until,
+              kinds: kind === undefined ? undefined : [kind].flat(),
+              archived,
+            },
             limit: limit ?? DEFAULT_PAGE_LIMIT,
             cursor,
             order: hasSortKeys(sort)

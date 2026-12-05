@@ -16,7 +16,8 @@
  * - `queryInbox`: the first page of "Someone waits on me" (order waiting) and
  *   of "Everything" (order newest), a `rows` read of 200 held things, a
  *   `refresh` that holds 400, and the page after the first. A page prints its median and 95th percentile, the
- *   statements sent and the bytes of the encoded reply;
+ *   statements sent and the bytes of the encoded reply. A `find` of 5 things,
+ *   as the palette reads, is timed for text of one and of four letters;
  * - `suggestInboxValues`: the values of a facet field and of the core key
  *   `from`;
  * - `readInboxOutline`: the rail's outline with every source open, and with
@@ -504,6 +505,16 @@ const runSize = (size: number) =>
           ],
           text: "checkout payment",
         }),
+        pages,
+      ),
+      yield* runCase(
+        "PALETTE find 1 letter",
+        inbox.readFound(ENVIRONMENT, { ...everything, text: "c" }, 5),
+        pages,
+      ),
+      yield* runCase(
+        "PALETTE find 4 letters",
+        inbox.readFound(ENVIRONMENT, { ...everything, text: "chec" }, 5),
         pages,
       ),
       yield* runCase(

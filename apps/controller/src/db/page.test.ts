@@ -17,6 +17,7 @@ import {
   buildKeyset,
   buildPage,
   buildRelevanceScope,
+  buildSearchScope,
   hasSortKeys,
   prepareKeysetListing,
   refuseSortedSearch,
@@ -439,6 +440,23 @@ describe("buildRelevanceScope", () => {
         ),
       ),
     ).toBe("CursorError");
+  });
+});
+
+describe("buildSearchScope", () => {
+  it("refuses a keyset cursor from a search with another term, filter or direction", async () => {
+    const scope = buildSearchScope("transcript.query", "at", "desc", '"run"*', { archived: false });
+    const cursor = encodeCursor(scope, ["2026-01-01"], ID);
+
+    expect((await Effect.runPromise(decodeCursor(cursor, scope, ["string"]))).id).toBe(ID);
+    for (const other of [
+      buildSearchScope("transcript.query", "at", "asc", '"run"*', { archived: false }),
+      buildSearchScope("transcript.query", "at", "desc", '"test"*', { archived: false }),
+      buildSearchScope("transcript.query", "at", "desc", '"run"*', { archived: true }),
+      buildSearchScope("transcript.query", "at", "desc", '"run"*', {}),
+    ]) {
+      expect(await readFailureTag(decodeCursor(cursor, other, ["string"]))).toBe("CursorError");
+    }
   });
 });
 

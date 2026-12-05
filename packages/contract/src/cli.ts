@@ -725,7 +725,7 @@ export const CLI = {
       },
       text: {
         flag: "text",
-        help: "Full-text search over title and description: every word must be found, and every word also matches the start of a word, so `flaky log` finds `flaky login`. A label or a ref is never found this way.",
+        help: "Full-text search over title and description: every word must be found, and every word of two letters or more also matches the start of a word, so `flaky log` finds `flaky login`; a word of one letter matches whole, and at most twelve words are searched. A label or a ref is never found this way.",
       },
     },
   },
@@ -1523,7 +1523,7 @@ export const CLI = {
       mode: {
         flag: "mode",
         default: "first",
-        help: "What to read. `first` (the default) reads the first page; `next` reads the page after --after. `refresh` and `rows` are for an app that keeps a list on screen: they need the refs it holds, which the command line cannot send, so they fail here.",
+        help: "What to read. `first` (the default) reads the first page; `next` reads the page after --after. `find` reads only the things that answer, flat (no groups, total, facets or cursor), at most 200; it is for an app's search box. `refresh` and `rows` are for an app that keeps a list on screen: they need the refs it holds, which the command line cannot send, so they fail here.",
       },
       after: {
         flag: "after",
@@ -5203,7 +5203,7 @@ export const CLI = {
       },
       text: {
         flag: "text",
-        help: "Full-text search over the title and the role: every word must be found, and every word also matches the start of a word, so `refund runn` finds `refund the runner`. Lists the best match first instead of newest first, so it cannot be combined with --sort. Pages are counted by offset, so a session that changes between two pages can be skipped or repeated.",
+        help: "Full-text search over the title and the role: every word must be found, and every word of two letters or more also matches the start of a word, so `refund runn` finds `refund the runner`; a word of one letter matches whole, and at most twelve words are searched. Lists the best match first instead of newest first, so it cannot be combined with --sort. Pages are counted by offset, so a session that changes between two pages can be skipped or repeated.",
       },
     },
   },
@@ -6045,7 +6045,7 @@ export const CLI = {
 
   "transcript.query": {
     command: "transcript list",
-    help: "Searches every session's transcript and lists the matching passages, best match first. --sort at:desc lists them newest first instead. Each passage names its session, title, position and turn, so `hercule transcript read` shows what happened around it. An assistant recalls its own conversations with --agent me.",
+    help: "Searches every session's transcript and lists the matching passages, best match first. Each passage names its session, title, position and turn, so `hercule transcript read` shows what happened around it. An assistant recalls its own conversations with --agent me. Best match first ranks only the newest 2,000 matches that pass the filters, newest by the order the controller stored them in, which it looks for among the newest 20,000 matches of the words; the pages end there, and a short last page does not mean no older message matches. --sort at:desc lists every match newest first, by the time the message was written, and so reaches them. Pages of a best-match listing are counted by offset, so a message that arrives between two pages can shift the next page.",
     examples: [
       { args: ["--text", "deploy", "--agent", "me"] },
       { args: ["--text", "flaky test", "--actor", "me"] },
@@ -6066,7 +6066,7 @@ export const CLI = {
     fields: {
       text: {
         flag: "text",
-        help: "The words to find: a message matches when it holds every word, and every word also matches the start of a word, so `refund runn` finds `refund the runner`. Lists the best match first unless --sort says otherwise; the best match is picked among the newest 2,000 matches, and --sort at walks them all. Pages of a best-match listing are counted by offset, so a message that arrives between two pages can shift the next page, and they end at those 2,000.",
+        help: "The words to find, at most twelve: a message matches when it holds every word. A word of two letters or more also matches the start of a word, so `refund runn` finds `refund the runner`; a word of one letter matches whole.",
       },
       sessionId: {
         flag: "session",
@@ -6094,7 +6094,7 @@ export const CLI = {
       },
       bestPerSession: {
         flag: "best-per-session",
-        help: "true lists only the best passage of each session, subagents' included, so a session with many matches takes one place instead of crowding out the others. It picks by relevance, so it cannot be combined with --sort. Without it, every passage is listed.",
+        help: "true lists only the best passage of each session, subagents' included, so a session with many matches takes one place instead of crowding out the others. It picks among the ranked matches, the newest 2,000, and not among all of the history; one session can hold all 2,000, and is then the only one listed. It picks by relevance, so it cannot be combined with --sort. Without it, every passage is listed.",
       },
     },
   },

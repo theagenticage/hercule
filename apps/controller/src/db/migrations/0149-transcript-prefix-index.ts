@@ -13,12 +13,23 @@
  * Only the index changes: its columns, tokenizer and content table are those
  * of migration 63, the trigger is the same, and the index is repopulated from
  * the `transcript_messages` view, so no row of any other table is touched.
+ *
+ * The repopulation reads every stream row once, which takes about a minute per
+ * million rows, and the controller does not listen until it is done. So this
+ * migration says when it starts and how long it took; spec 04 gives the cost.
  */
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const rows = (yield* sql<{ readonly n: number }>`SELECT count(*) AS n FROM session_stream`)[0]?.n;
+  const startedAt = yield* Clock.currentTimeMillis;
+  yield* Effect.logInfo(
+    `Rebuilding the transcript search index over ${String(rows)} stream rows. ` +
+      `This takes about a minute per million rows, and the controller listens once it is done.`,
+  );
 
   yield* sql`DROP TRIGGER transcript_fts_insert`;
   yield* sql`DROP TABLE transcript_fts`;
@@ -41,4 +52,8 @@ export default Effect.gen(function* () {
     END
   `;
   yield* sql`INSERT INTO transcript_fts (transcript_fts) VALUES ('rebuild')`;
+  const seconds = ((yield* Clock.currentTimeMillis) - startedAt) / 1000;
+  yield* Effect.logInfo(
+    `Rebuilt the transcript search index over ${String(rows)} stream rows in ${seconds.toFixed(1)} seconds.`,
+  );
 });
