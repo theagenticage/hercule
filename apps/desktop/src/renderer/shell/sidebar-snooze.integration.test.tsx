@@ -625,6 +625,40 @@ describe("a snoozed busy row", () => {
 });
 
 describe("a snooze that ends", () => {
+  it("keeps the highlight on the toggle when the wake turns Unsnooze into Snooze", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const until = new Date(Date.now() + 60_000).toISOString();
+    await start(
+      (session) => ({
+        ...session,
+        snoozedAt: new Date().toISOString(),
+        snoozeId: "call-1",
+        snoozedUntil: until,
+      }),
+      SETTINGS_OPEN,
+      [BUN],
+      `/threads/${BUN}`,
+    );
+    const end = await screen.findByRole("group", { name: "Thread actions" });
+    await userEvent.click(within(end).getByRole("button", { name: "More" }));
+    const toggle = document.querySelector<HTMLElement>(".more-menu [data-item='unsnooze']")!;
+    act(() => {
+      toggle.focus();
+    });
+    expect(toggle.classList.contains("is-active")).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+
+    // The same button, now Snooze, still focused and drawn active.
+    const after = document.querySelector<HTMLElement>(".more-menu [data-item='snooze']")!;
+    expect(after).toBe(toggle);
+    expect(after.textContent).toBe("Snooze");
+    expect(document.activeElement).toBe(after);
+    expect(after.classList.contains("is-active")).toBe(true);
+  });
+
   it("stops offering Unsnooze in a menu left open across the wake time", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     const until = new Date(Date.now() + 60_000).toISOString();

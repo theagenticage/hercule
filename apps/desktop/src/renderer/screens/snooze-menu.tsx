@@ -97,9 +97,11 @@ export function SnoozeToggleItem({
   readonly onOpen: () => void;
   readonly onUnsnooze: () => void;
 }): JSX.Element | null {
+  // One menu identity for both states ("snooze"), so the highlight follows the button when the
+  // wake flips it; `data-item` still names what it does now.
   if (snoozed) {
     return (
-      <button {...buildItemProps("unsnooze")} type="button" onClick={onUnsnooze}>
+      <button {...buildItemProps("snooze")} data-item="unsnooze" type="button" onClick={onUnsnooze}>
         <UndoIcon size={14} />
         <span>Unsnooze</span>
       </button>
