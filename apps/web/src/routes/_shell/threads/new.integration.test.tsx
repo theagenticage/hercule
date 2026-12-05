@@ -1659,10 +1659,9 @@ describe("Composer: the model options selector's label", () => {
 });
 
 /**
- * An account whose harness does not support `auto`, so `auto` runs as the
- * nearest supported mode below it. The account is labelled "Work", so its name
- * is "Anthropic · Work", yet the fallback note must name the harness "Claude
- * Code": it reads the harness definition, not the account.
+ * An account whose harness does not support `auto`. The account is labelled
+ * "Work", so its name is "Anthropic · Work", yet the reason must name the
+ * harness "Claude Code": it reads the harness definition, not the account.
  */
 const NO_AUTO: ProviderAccount = { ...ACCOUNT_A, label: "Work" };
 
@@ -1684,7 +1683,7 @@ const HARNESSES_WITHOUT_AUTO: Readonly<Record<string, Handler>> = {
 };
 
 describe("Composer: the access mode menu", () => {
-  it("lists four modes with no header, and shows the fallback of a mode that is not native", async () => {
+  it("lists four modes with no header, and greys out a mode the harness does not support so it cannot be picked", async () => {
     const user = userEvent.setup();
     await openApp([NO_AUTO], {}, HARNESSES_WITHOUT_AUTO);
 
@@ -1700,24 +1699,24 @@ describe("Composer: the access mode menu", () => {
     // The four modes need no introduction, so this menu has no header.
     expect(readPageText(menu)).not.toContain("Access mode");
 
-    // The unsupported mode keeps its row and can still be picked. The row
-    // shows which mode it will actually run as.
-    expect(readPageText(menu)).toContain("runs as Auto-accept edits on Claude Code");
+    // The unsupported mode keeps its row, says why, and is not a button, so
+    // a click on it changes nothing.
+    expect(readPageText(menu)).toContain("not supported by Claude Code");
+    expect(within(menu).queryByRole("button", { name: /harness-side reviewer/ })).toBeNull();
     await user.click(within(menu).getByText("Auto", { exact: true }));
     await user.keyboard("{Escape}");
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(screen.getByRole("button", { name: "Auto" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Approval required" })).toBeDefined();
   });
 
   /**
-   * The fallback annotation names the harness that caused the
-   * fallback, as in "runs as Auto-accept edits on pi". It is shown in the
-   * attention color below the mode's meaning, which every row keeps.
+   * The reason names the harness, as in "not supported by pi". It is shown in
+   * the attention color below the mode's meaning, which every row keeps.
    */
-  it("shows each mode's meaning and names the harness in the fallback annotation, in the attention color", async () => {
+  it("shows each mode's meaning and names the harness in the reason, in the attention color", async () => {
     const user = userEvent.setup();
     await openApp([NO_AUTO], {}, HARNESSES_WITHOUT_AUTO);
 
@@ -1730,13 +1729,13 @@ describe("Composer: the access mode menu", () => {
       "lets a harness-side reviewer judge routine actions",
       "allows everything",
     ];
-    // Four rows, each with its meaning. The row that falls back shows the
-    // fallback below its meaning, not instead of it.
+    // Four rows, each with its meaning. The greyed-out row shows its reason
+    // below its meaning, not instead of it.
     for (const meaning of MEANINGS) {
       expect(readPageText(menu)).toContain(meaning);
     }
 
-    const annotation = within(menu).getByText("runs as Auto-accept edits on Claude Code");
+    const annotation = within(menu).getByText("not supported by Claude Code");
     expect(annotation.className).toContain("text-attn");
     // The annotation names the harness, not a vague "this provider".
     expect(readPageText(menu)).not.toContain("on this provider");
