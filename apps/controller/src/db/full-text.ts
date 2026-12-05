@@ -4,12 +4,19 @@
  * of them treat the same text the same way.
  */
 
+import { splitSearchWords } from "@hercule/contract";
+
 /**
- * Splits a caller's text into its words: everything that is not a letter, a
- * digit or a combining mark separates them (see `buildMatchExpression`).
+ * The shortest word that is matched as a prefix. A one-letter prefix would
+ * read every term that starts with the letter, and no index holds those, so
+ * on a large transcript index one letter costs more than the rest of the
+ * search. A one-letter word is matched whole.
  */
-const splitSearchWords = (text: string): ReadonlyArray<string> =>
-  text.split(/[^\p{L}\p{N}\p{M}]+/u).filter((token) => token.length > 0);
+const MIN_PREFIX_LENGTH = 2;
+
+/** Returns whether the word has `MIN_PREFIX_LENGTH` letters or digits; its combining marks do not count. */
+const isPrefixWord = (word: string): boolean =>
+  Array.from(word.replace(/\p{M}/gu, "")).length >= MIN_PREFIX_LENGTH;
 
 /**
  * Builds the `MATCH` expression for a caller's plain words.
@@ -18,11 +25,14 @@ const splitSearchWords = (text: string): ReadonlyArray<string> =>
  *   rather than syntax.
  * - Tokens are joined with `AND`, so each extra word narrows the search, as a
  *   search box suggests.
- * - The text is split on everything that is not a letter, a digit or a
- *   combining mark, so no token contains a character that needs escaping. A
- *   combining mark stays in its word, because text typed as a base letter plus
- *   an accent (`e` and U+0301) would otherwise split into two words that the
- *   index never holds. The index's tokenizer folds the accent away.
+ * - The text is split into words by `splitSearchWords`: on everything that is
+ *   not a letter, a digit or a combining mark, so no token contains a
+ *   character that needs escaping. A combining mark stays in its word, because
+ *   text typed as a base letter plus an accent (`e` and U+0301) would
+ *   otherwise split into two words that the index never holds. The index's
+ *   tokenizer folds the accent away. A combining mark on its own is dropped,
+ *   because the index reads it as nothing and the whole search would match
+ *   nothing with it.
  *
  * Returns `undefined` when the text contains no word at all. The index holds
  * no punctuation either, so such a search can match nothing.
@@ -34,15 +44,18 @@ export const buildMatchExpression = (text: string): string | undefined => {
 
 /**
  * Builds the `MATCH` expression for a search box that is searched as the user
- * types. It is `buildMatchExpression` with one difference: every word is also
- * a prefix, so `run test` finds `runner tests`. The last word has to be one,
- * because it is unfinished. The earlier words are too, so the answer for
- * `run test` keeps every row the answer for `run` showed, and a row never
- * leaves the list because the user typed a space.
+ * types. It is `buildMatchExpression` with one difference: every word of two
+ * letters or more is also a prefix, so `run test` finds `runner tests`. The
+ * last word has to be one, because it is unfinished. The earlier words are
+ * too, so the answer for `run test` keeps every row the answer for `run`
+ * showed, and a row never leaves the list because the user typed a space. A
+ * word of one letter is matched whole (`MIN_PREFIX_LENGTH`).
  *
  * Returns `undefined` when the text contains no word at all.
  */
 export const buildPrefixMatchExpression = (text: string): string | undefined => {
   const tokens = splitSearchWords(text);
-  return tokens.length === 0 ? undefined : tokens.map((token) => `"${token}"*`).join(" AND ");
+  return tokens.length === 0
+    ? undefined
+    : tokens.map((token) => (isPrefixWord(token) ? `"${token}"*` : `"${token}"`)).join(" AND ");
 };

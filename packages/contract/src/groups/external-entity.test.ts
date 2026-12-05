@@ -75,6 +75,19 @@ describe("the `limit` of a first page", () => {
   });
 });
 
+describe("the `find` mode", () => {
+  const decode = Schema.decodeUnknownExit(InboxQuery);
+  const find = { mode: "find", list: { savedQuery: "everything" }, text: "checkout" };
+
+  it("takes a selection and a limit, and no cursor and no held refs", () => {
+    expect(decode(find)._tag).toBe("Success");
+    expect(decode({ ...find, limit: 5 })._tag).toBe("Success");
+    expect(decode({ ...find, limit: MAX_INBOX_PAGE + 1 })._tag).toBe("Failure");
+    expect(decode({ ...find, after: "x" })._tag).toBe("Failure");
+    expect(decode({ ...find, held: [] })._tag).toBe("Failure");
+  });
+});
+
 describe("InboxGroup", () => {
   const member = (ref: string) => ({
     id: "0190c000-0000-7000-8000-000000000001",

@@ -43,7 +43,7 @@ import type {
 } from "@hercule/contract";
 import {
   buildRelevanceScope,
-  buildMatchExpression,
+  buildPrefixMatchExpression,
   decodeOffsetCursor,
   encodeOffsetCursor,
   mintUuid,
@@ -2309,7 +2309,7 @@ const make = Effect.gen(function* () {
         const where = buildConditions(filter);
 
         if (request.order._tag === "relevance") {
-          const match = buildMatchExpression(request.order.text);
+          const match = buildPrefixMatchExpression(request.order.text);
           if (match === undefined) return { items: [], nextCursor: undefined };
           const scope = buildRelevanceScope("task.query", match, filter);
           const offset =

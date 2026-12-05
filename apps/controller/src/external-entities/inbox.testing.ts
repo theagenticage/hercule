@@ -64,6 +64,21 @@ export const inbox = {
       ),
       (reply) => narrowInboxReply("refresh", reply),
     ),
+  readFound: (
+    environment: Parameters<Inbox["queryInbox"]>[0],
+    selection: InboxSelection,
+    limit?: number,
+  ) =>
+    Effect.map(
+      Effect.flatMap(externalEntityInbox, (reads) =>
+        reads.queryInbox(environment, {
+          mode: "find",
+          ...selection,
+          ...(limit === undefined ? {} : { limit }),
+        }),
+      ),
+      (reply) => narrowInboxReply("find", reply),
+    ),
   countInbox: (...args: Parameters<Inbox["countInbox"]>) =>
     Effect.flatMap(externalEntityInbox, (reads) => reads.countInbox(...args)),
   readInboxOutline: (...args: Parameters<Inbox["readInboxOutline"]>) =>

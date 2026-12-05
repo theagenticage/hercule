@@ -26,7 +26,7 @@ import {
 import { Actor, ExternalRef, Id, Timestamp } from "../ids";
 import { page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
-import { MAX_SEARCH_TEXT_LENGTH, atMost, bounded } from "../strings";
+import { SearchText, atMost, bounded } from "../strings";
 import {
   EntityEdge,
   EntityGrouping,
@@ -367,7 +367,7 @@ export const TaskFilter = Schema.Struct({
    * the tasks without one.
    */
   handedOff: Schema.optionalKey(Schema.Boolean),
-  text: Schema.optionalKey(bounded(1, MAX_SEARCH_TEXT_LENGTH)),
+  text: Schema.optionalKey(SearchText),
 });
 
 export type TaskFilter = Schema.Schema.Type<typeof TaskFilter>;
