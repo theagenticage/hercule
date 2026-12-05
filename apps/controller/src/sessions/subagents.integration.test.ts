@@ -340,6 +340,67 @@ describe("the one rule: the session reads only its own agent", () => {
     });
   });
 
+  it("shows the first line of the own agent's latest finished message on its Task's card, never a subagent's or a streaming one", async () => {
+    await withAgentFleet(async (arranged) => {
+      const session = await startSession(arranged);
+      const id = session.id;
+      const readWorkingMessage = async (): Promise<string | undefined> => {
+        const response = await get(arranged.harness.base, "/api/v1/tasks/board", arranged.token);
+        expect(response.status, await response.clone().text()).toBe(200);
+        const board = (await response.json()) as {
+          readonly cards: ReadonlyArray<{ readonly id: string; readonly workingMessage?: string }>;
+        };
+        return board.cards.find((card) => card.id === session.taskId)?.workingMessage;
+      };
+      const waitForWorkingMessage = (expected: string) =>
+        waitUntil(`the card says ${expected}`, async () =>
+          (await readWorkingMessage()) === expected ? true : undefined,
+        );
+
+      let seq = reportEvents(arranged, 2, [
+        { ...buildBase(id), _tag: "turn.started", turnId: "t1" },
+        ...buildAssistantMessage(
+          id,
+          "t1",
+          "m1",
+          "\n  Tests pass; now wiring the CLI row.\nDetails follow.",
+        ),
+      ]);
+      await waitForWorkingMessage("Tests pass; now wiring the CLI row.");
+
+      // A subagent's finished message and a message still streaming leave the line as it was.
+      seq = reportEvents(arranged, seq, [
+        {
+          ...buildBase(id),
+          _tag: "subagent.started",
+          subagentId: "a1",
+          itemId: "call-1",
+          description: "Review the diff",
+        },
+        { ...buildBase(id, "a1"), _tag: "turn.started", turnId: "s1", model: "sonnet" },
+        ...buildAssistantMessage(id, "s1", "a1-text", "The diff looks fine.", "a1"),
+        ...buildAssistantMessage(id, "t1", "m2", "Still streaming").slice(0, 2),
+        { ...buildBase(id, "a1"), _tag: "turn.completed", turnId: "s1", state: "completed" },
+      ]);
+      await waitForSubagent(arranged, id, "a1", (one) => one.status === "completed");
+      expect(await readWorkingMessage()).toBe("Tests pass; now wiring the CLI row.");
+
+      const long = "word ".repeat(60).trim();
+      reportEvents(arranged, seq, [
+        {
+          ...buildBase(id),
+          _tag: "item.completed",
+          turnId: "t1",
+          itemId: "m2",
+          kind: "assistant_message",
+          status: "completed",
+        },
+        ...buildAssistantMessage(id, "t1", "m3", `${long}\nSecond line.`),
+      ]);
+      await waitForWorkingMessage(`${long.slice(0, 199)}…`);
+    });
+  });
+
   it("writes no reply and no notice for a subagent's messages and its failed turn", async () => {
     await withAgentFleet(async (arranged) => {
       const { conversation } = await readDefaultConversation(arranged);

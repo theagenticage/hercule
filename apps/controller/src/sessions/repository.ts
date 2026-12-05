@@ -737,6 +737,8 @@ export interface BoardSession {
   readonly createdAt: string;
   /** The Requests the session has open, oldest first. */
   readonly openRequests: ReadonlyArray<SessionRequest>;
+  /** The first line of the latest message its own agent finished; see `latestMessageWritten`. */
+  readonly latestMessage: string | undefined;
 }
 
 const make = Effect.gen(function* () {
@@ -2129,9 +2131,10 @@ const make = Effect.gen(function* () {
           readonly status: SessionStatus;
           readonly created_at: string;
           readonly open_requests: string;
+          readonly latest_message: string | null;
         }>`
-          SELECT id, task_id, kind, status, created_at, open_requests FROM (
-            SELECT id, task_id, kind, status, created_at, open_requests,
+          SELECT id, task_id, kind, status, created_at, open_requests, latest_message FROM (
+            SELECT id, task_id, kind, status, created_at, open_requests, latest_message,
                    ROW_NUMBER() OVER (PARTITION BY task_id, kind
                                       ORDER BY created_at DESC, id DESC) AS recency_of_kind,
                    ROW_NUMBER() OVER (PARTITION BY task_id
@@ -2156,6 +2159,7 @@ const make = Effect.gen(function* () {
             status: row.status,
             createdAt: row.created_at,
             openRequests: JSON.parse(row.open_requests) as ReadonlyArray<SessionRequest>,
+            latestMessage: row.latest_message ?? undefined,
           })),
         };
       }),
@@ -2181,6 +2185,22 @@ const make = Effect.gen(function* () {
               GROUP BY task_id`,
             (rows) => new Map(rows.map((row) => [uuidToString(row.task_id), row.working])),
           ),
+
+    /**
+     * Stores `line` as the first line of the latest message the session's own
+     * agent finished. The caller has cut it (`truncateToFirstLine`). An exited
+     * session is left alone, like `turnEnded`. Returns whether the stored line
+     * changed, so a message that repeats the first line changes nothing. It
+     * announces nothing: the caller announces the session's card.
+     */
+    latestMessageWritten: (sessionId: string, line: string): Effect.Effect<boolean, SqlError> =>
+      Effect.map(
+        sql`UPDATE sessions SET latest_message = ${line}
+            WHERE id = ${uuidFromString(sessionId)} AND status <> 'exited'
+              AND latest_message IS NOT ${line}
+            RETURNING id`,
+        (rows) => rows.length > 0,
+      ),
 
     /**
      * Sets the time the session's own agent last ended a turn to `at`. An
