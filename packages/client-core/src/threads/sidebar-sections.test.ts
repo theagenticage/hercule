@@ -118,6 +118,17 @@ describe("By state", () => {
   const threadsOf = (sessions: readonly Session[], choices: Partial<SidebarChoices> = {}) =>
     leads(readStateBody(select(sessions, choices)).threads.rows);
 
+  it("dates a row that waits and is also unread by its unseen turn end, so a newer read row does not outrank it", () => {
+    const sameGroup = (session: Session): Session => ({ ...session, workspaceId: "w-1" });
+    const sessions = [
+      sameGroup(thread("lead", 0, { status: "busy", openRequests: [ask] })),
+      sameGroup(thread("partner", 1, turn(5, 2))),
+      thread("newer-read", 30),
+    ];
+
+    expect(threadsOf(sessions)).toEqual(["lead", "newer-read"]);
+  });
+
   it("lists unread rows first, newest unseen turn end first, then every other row by when it last ended a turn or started", () => {
     const sessions = [
       thread("rest-new", 9),
@@ -355,6 +366,15 @@ describe("the Show choice", () => {
 
       expect(view.doneShelf).toMatchObject({ count: 2, open: true });
       expect(leads(view.doneShelf.rows)).toEqual(["gone-2", "gone-1"]);
+    });
+
+    it("keeps a done group that still runs on the shelf for Hide working, whose pose is working", () => {
+      const view = select([thread("gone-busy", 0, { ...done(10), status: "busy" })], {
+        ...withShow("state", "hideWorking"),
+        doneShelfLimit: 10,
+      });
+
+      expect(leads(view.doneShelf.rows)).toEqual(["gone-busy"]);
     });
 
     it("keeps only the open row for Only what needs me, and closes the shelf the user had opened", () => {

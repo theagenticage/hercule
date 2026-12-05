@@ -90,23 +90,15 @@ export const describeRowAttention = (row: GroupRow): RowAttention => {
 export const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
- * Returns `rows` sorted by `rankTier`, then newest first, then by key. A row
- * in the `unread` tier is dated by its newest unseen turn end, every other row
- * by `recencyAt`.
+ * Returns `rows` sorted by `place`'s rank, then newest first by its date, then
+ * by key.
  */
 const sortRows = (
   rows: readonly GroupRow[],
-  rankTier: (tier: AttentionTier) => number,
+  place: (attention: RowAttention) => { readonly rank: number; readonly newestAt: number },
 ): readonly GroupRow[] =>
   rows
-    .map((row) => {
-      const { tier, recencyAt, unreadAt } = describeRowAttention(row);
-      return {
-        row,
-        rank: rankTier(tier),
-        newestAt: tier === "unread" ? (unreadAt ?? recencyAt) : recencyAt,
-      };
-    })
+    .map((row) => ({ row, ...place(describeRowAttention(row)) }))
     .toSorted(
       (a, b) => a.rank - b.rank || b.newestAt - a.newestAt || compareText(a.row.key, b.row.key),
     )
@@ -120,15 +112,21 @@ const sortRows = (
  * never dropped by the pick.
  */
 export const orderRowsByAttention = (rows: readonly GroupRow[]): readonly GroupRow[] =>
-  sortRows(rows, (tier) => TIER_RANK[tier]);
+  sortRows(rows, ({ tier, recencyAt, unreadAt }) => ({
+    rank: TIER_RANK[tier],
+    newestAt: tier === "unread" ? (unreadAt ?? recencyAt) : recencyAt,
+  }));
 
 /**
  * Returns `rows` in the order of the By state grouping's Threads list: the
  * unread rows first, newest unseen turn end first, then every other row, the
- * waiting ones among them, newest `recencyAt` first, and ties by key.
+ * waiting ones among them, newest `recencyAt` first, and ties by key. A row
+ * that waits and is also unread counts as unread.
  */
 export const orderRowsUnreadFirst = (rows: readonly GroupRow[]): readonly GroupRow[] =>
-  sortRows(rows, (tier) => (tier === "unread" ? 0 : 1));
+  sortRows(rows, ({ recencyAt, unreadAt }) =>
+    unreadAt === null ? { rank: 1, newestAt: recencyAt } : { rank: 0, newestAt: unreadAt },
+  );
 
 /**
  * Returns the rows `show` keeps, in their order. `hideWorking` drops the rows

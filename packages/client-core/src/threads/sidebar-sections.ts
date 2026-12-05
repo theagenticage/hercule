@@ -18,9 +18,10 @@
  *   and the most recent first inside a tier. The groups in no project are
  *   capped the same way. A section the user expanded shows every group, and
  *   says it can be collapsed again once the cap would hide some.
- * - The Show choice, in both groupings, drops the groups that work with
- *   nothing for the user (`hideWorking`), or every group that neither waits
- *   nor holds an unseen result (`needsMe`) and closes the Done shelf. The
+ * - The Show choice, in both groupings, drops the live groups that work with
+ *   nothing for the user (`hideWorking`), or every live group that neither
+ *   waits nor holds an unseen result (`needsMe`), and with `needsMe` it also
+ *   closes the Done shelf, which `hideWorking` never touches. The
  *   group that holds the open session is always shown, so a project's list
  *   shows at most one more group than the cap, and a shelf that holds it
  *   shows it alone.
@@ -484,8 +485,12 @@ export const selectSidebar = (
             ),
           },
     doneShelf: buildDoneShelf(
-      keepShown(groupRows.filter((row) => row.doneAt !== null)),
-      // Only what needs the user hides the Done shelf, whatever the user opened.
+      // Only "Only what needs me" touches the Done shelf: it hides it, but for
+      // the open row. A done group that still runs keeps its working pose, so
+      // "Hide working" must not take it out of its shelf.
+      groupRows.filter(
+        (row) => row.doneAt !== null && (preferences.show !== "needsMe" || row === openRow),
+      ),
       preferences.show === "needsMe" ? null : doneShelfLimit,
       openRow,
       showRow,

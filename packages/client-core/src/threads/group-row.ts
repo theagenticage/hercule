@@ -471,26 +471,27 @@ export type RowLinePart =
  * Keep the old Grafana folder?" and an idle row "studio-mac · 1h".
  *
  * `projectName` is given where nothing else names the row's project, as in
- * the By state grouping. It goes between the state and the detail, and the
- * age moves to the start of the line, the one part that never shrinks, so the
- * longer line cuts the detail and the project before the age: "1h · webshop ·
- * studio-mac".
+ * the By state grouping. The line is then short: the state word, when the
+ * row has one, then the project, else the project, then the age. The detail
+ * is left out, because the long line cut the project and the detail both
+ * ("Approval · pay… · Run pnpm run pay…"); it stays in the hover card and
+ * the row's description, and the question shows in Waiting on you. So
+ * "Working · webshop", "Approval · payments-api" and "webshop · 20m".
  */
 export const buildRowSecondLine = (
   row: Pick<GroupRow, "status" | "activityAt" | "ask" | "placeLabel">,
   projectName?: string,
 ): readonly RowLinePart[] => {
+  if (projectName !== undefined) {
+    const project: RowLinePart = { kind: "project", name: projectName };
+    return row.status === "age"
+      ? [project, { kind: "age", at: row.activityAt }]
+      : [{ kind: "state", state: row.status, word: describeThreadRowState(row.status) }, project];
+  }
   const detail: RowLinePart =
     row.ask === null ? { kind: "place", label: row.placeLabel } : { kind: "ask", ask: row.ask };
-  const project: readonly RowLinePart[] =
-    projectName === undefined ? [] : [{ kind: "project", name: projectName }];
   if (row.status !== "age") {
-    return [
-      { kind: "state", state: row.status, word: describeThreadRowState(row.status) },
-      ...project,
-      detail,
-    ];
+    return [{ kind: "state", state: row.status, word: describeThreadRowState(row.status) }, detail];
   }
-  const age: RowLinePart = { kind: "age", at: row.activityAt };
-  return projectName === undefined ? [detail, age] : [age, ...project, detail];
+  return [detail, { kind: "age", at: row.activityAt }];
 };

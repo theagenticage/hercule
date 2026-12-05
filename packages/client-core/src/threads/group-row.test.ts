@@ -65,7 +65,7 @@ describe("buildRowSecondLine", () => {
     ]);
   });
 
-  it("puts the project's name between the state and the detail when it is given", () => {
+  it("shortens the line to the state and the project when the project's name is given, leaving the detail out", () => {
     const ask = { askerLabel: null, question: "Keep the old Grafana folder?" };
 
     expect(
@@ -76,30 +76,27 @@ describe("buildRowSecondLine", () => {
     ).toEqual([
       { kind: "state", state: "working", word: "Working" },
       { kind: "project", name: "webshop" },
-      { kind: "place", label: PLACE },
     ]);
     expect(
       buildRowSecondLine(
-        { status: "question", activityAt: ACTIVITY_AT, ask, placeLabel: PLACE },
-        "webshop",
+        { status: "approval", activityAt: ACTIVITY_AT, ask, placeLabel: PLACE },
+        "payments-api",
       ),
     ).toEqual([
-      { kind: "state", state: "question", word: "Question" },
-      { kind: "project", name: "webshop" },
-      { kind: "ask", ask },
+      { kind: "state", state: "approval", word: "Approval" },
+      { kind: "project", name: "payments-api" },
     ]);
   });
 
-  it("starts a row with no state with its age when the project's name is given, so a tight line cuts the detail first", () => {
+  it("ends a row with no state with its age after the project when the project's name is given", () => {
     expect(
       buildRowSecondLine(
         { status: "age", activityAt: ACTIVITY_AT, ask: null, placeLabel: PLACE },
         "No project",
       ),
     ).toEqual([
-      { kind: "age", at: ACTIVITY_AT },
       { kind: "project", name: "No project" },
-      { kind: "place", label: PLACE },
+      { kind: "age", at: ACTIVITY_AT },
     ]);
   });
 });
