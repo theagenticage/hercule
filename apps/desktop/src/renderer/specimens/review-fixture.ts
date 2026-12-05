@@ -131,6 +131,17 @@ export const REVIEW_COMMENTS: readonly ReviewComment[] = [
     minutes: 5,
     sentInputId: QUEUED_INPUT.id,
   }),
+  // The user's own, kept on the diff and not in the next message.
+  buildComment("01a23c00-0000-7000-8000-000000000006", {
+    path: "src/checkout/payment.test.ts",
+    startLine: 49,
+    endLine: 49,
+    excerpt: "    expect(stripe.handleNextAction).toHaveBeenCalledOnce();",
+    body: "Check it was called with the client secret, not only once.",
+    state: "open",
+    createdBy: "user",
+    minutes: 2,
+  }),
 ];
 
 /** The sent comment as the review block quotes it. */

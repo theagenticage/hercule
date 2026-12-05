@@ -126,7 +126,12 @@ async function hoverLine(path: string, line: number): Promise<HTMLElement> {
       clientY: box.top + box.height / 2,
     }),
   );
-  return waitFor("the gutter's +", () => host.querySelector<HTMLElement>(".changes-line-comment"));
+  return waitFor("the gutter's +", () => {
+    const button = host.shadowRoot?.querySelector<HTMLElement>("[data-utility-button]");
+    return button?.closest<HTMLElement>("[data-gutter-utility-slot]")?.style.visibility === "hidden"
+      ? null
+      : button;
+  });
 }
 
 if (overlaid) {
@@ -153,7 +158,19 @@ if (commented) {
   );
   const plus = await hoverLine("src/checkout/card-errors.ts", 4);
   if (state === "draft") {
-    plus.click();
+    // The library's "+" starts a press on the pointer's down and ends it on the pointer's up, on the document.
+    const box = plus.getBoundingClientRect();
+    const press = {
+      bubbles: true,
+      composed: true,
+      pointerType: "mouse",
+      pointerId: 1,
+      button: 0,
+      clientX: box.left + box.width / 2,
+      clientY: box.top + box.height / 2,
+    };
+    plus.dispatchEvent(new PointerEvent("pointerdown", press));
+    document.dispatchEvent(new PointerEvent("pointerup", press));
     const field = await waitFor("the comment's field", () =>
       document.querySelector<HTMLTextAreaElement>(".changes-form-field"),
     );

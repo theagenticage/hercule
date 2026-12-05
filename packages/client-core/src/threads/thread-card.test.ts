@@ -347,9 +347,9 @@ describe("buildThreadCard", () => {
     );
 
     const changes = card.active[0]!;
-    expect(changes).toMatchObject({ kind: "changes", waiting: 3 });
+    expect(changes).toMatchObject({ kind: "changes", waiting: 2 });
     expect(describeCardRow(changes)).toBe(
-      "4 files changed: 79 lines added, 5 lines removed. 3 review comments wait on you.",
+      "4 files changed: 79 lines added, 5 lines removed. 2 review comments wait on you.",
     );
     // A thread at rest with findings comes before one at rest without.
     expect(card.agents!.siblings.map((row) => [row.label, row.findings])).toEqual([

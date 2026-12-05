@@ -118,6 +118,12 @@ describe("the HttpApi declaration", () => {
  * the operation table row and the endpoint that serves it.
  */
 const NEW_OPERATIONS = [
+  {
+    id: "resource.listBranches",
+    requires: "workspace.read",
+    method: "GET",
+    path: "/api/v1/resources/:id/branches",
+  },
   { id: "task.query", requires: "task.read", method: "GET", path: "/api/v1/tasks" },
   { id: "task.queryBoard", requires: "task.read", method: "GET", path: "/api/v1/tasks/board" },
   {

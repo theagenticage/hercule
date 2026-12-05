@@ -206,6 +206,41 @@ button.line:hover {
 .pop-sec:has(> .menu-filter) {
   padding-top: 8px;
 }
+/* Not in the book. The branches under the starting revision menu's filter
+   scroll on their own, so the filter, the note under them and the menu's foot
+   stay in view. As for the model menu, the menu itself never scrolls: when
+   the space above the lip is short, the list gives up height, down to two
+   rows, and everything else keeps its own. */
+.menu:popover-open:has(.branch-list) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.menu:popover-open:has(.branch-list) > :not(.pop-sec:has(> .branch-list)) {
+  flex: none;
+}
+.menu:popover-open > .pop-sec:has(> .branch-list) {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.menu:popover-open > .pop-sec:has(> .branch-list) > :not(.branch-list) {
+  flex: none;
+}
+.branch-list {
+  flex: 0 1 auto;
+  min-height: 60px;
+  max-height: 280px;
+  margin-top: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* Set like a menu line's text, so it lines up with the branch names. */
+.branch-list-note {
+  margin: 0;
+  padding: 6px;
+}
 /* Not in the book, which has no model options. Each option is its label
    above a segmented control of its choices. */
 .menu-option {
@@ -229,8 +264,12 @@ button.line:hover {
   font-size: var(--t-11);
   text-overflow: ellipsis;
 }
+/* A warning wraps rather than ending in an ellipsis, because its end is
+   often the part that matters, such as the mode an access mode runs as. */
 .line .grow .line-warning {
   color: var(--you-ink);
+  white-space: normal;
+  text-wrap: balance;
 }
 /* What a row says about itself at the right: a machine's state, a branch's
    badge, why the row cannot be picked, or how long a step's visit took. */
