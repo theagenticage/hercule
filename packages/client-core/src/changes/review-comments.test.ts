@@ -6,12 +6,17 @@
  * taking one off a message does, and the order the keys step through.
  */
 import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH, type ReviewComment } from "@hercule/contract";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { HerculeClient } from "../client";
 import { cutExcerpt } from "./patch-lines";
 import {
   buildReviewContext,
-  decideChipRemoval,
+  decideRemovalFromMessage,
   describeCommentPlace,
+  describeCommentRange,
+  includeKeptComments,
+  planInclusionToggle,
+  showsReviewRow,
   groupCommentsByPath,
   listCheckoutComments,
   listIncludedComments,
@@ -19,6 +24,7 @@ import {
   listCarriedCommentIds,
   listUnlistedComments,
   orderSteppedComments,
+  planIncludeKept,
   putReviewComment,
   waitsOnUser,
 } from "./review-comments";
@@ -191,6 +197,11 @@ describe("placeReviewComment", () => {
   });
 });
 
+/** The origin of a quote of an outside review thread; the tests read only that it is there. */
+const QUOTE_ORIGIN = { entityId: "e-1", externalThreadId: "t-1" } as NonNullable<
+  ReviewComment["origin"]
+>;
+
 const comment = (
   id: string,
   fields: {
@@ -202,6 +213,7 @@ const comment = (
     readonly createdBy?: string;
     readonly checkoutId?: string;
     readonly updatedAt?: string;
+    readonly origin?: ReviewComment["origin"];
   } = {},
 ): ReviewComment => ({
   id,
@@ -220,6 +232,7 @@ const comment = (
   createdAt: "2026-12-03T10:00:00.000Z",
   createdBy: fields.createdBy ?? "user",
   updatedAt: fields.updatedAt ?? "2026-12-03T10:00:00.000Z",
+  ...(fields.origin === undefined ? {} : { origin: fields.origin }),
 });
 
 describe("placeFileComments", () => {
@@ -275,14 +288,22 @@ describe("the composer's chips", () => {
     );
   });
 
-  it("deletes the user's own comment and gives a session's back to the margin", () => {
-    expect(decideChipRemoval({ createdBy: "user" })).toBe("delete");
-    expect(decideChipRemoval({ createdBy: "session:01a0" })).toBe("open");
+  it("counts only a session's open findings as waiting on the user", () => {
+    expect(waitsOnUser({ state: "open", createdBy: "session:s-2" })).toBe(true);
+    expect(waitsOnUser({ state: "included", createdBy: "session:s-2" })).toBe(false);
+    expect(waitsOnUser({ state: "open", createdBy: "user" })).toBe(false);
   });
 
-  it("counts only open comments as waiting on the user", () => {
-    expect(waitsOnUser({ state: "open" })).toBe(true);
-    expect(waitsOnUser({ state: "included" })).toBe(false);
+  it("names the lines of a comment form: one line, a range, and the old side", () => {
+    const lines = (side: "new" | "old", startLine: number, endLine: number) => ({
+      side,
+      startLine,
+      endLine,
+    });
+    expect(describeCommentRange(lines("new", 44, 44))).toBe("line 44");
+    expect(describeCommentRange(lines("new", 43, 48))).toBe("lines 43 to 48");
+    expect(describeCommentRange(lines("old", 44, 44))).toBe("line 44 (old side)");
+    expect(describeCommentRange(lines("old", 43, 48))).toBe("lines 43 to 48 (old side)");
   });
 });
 
@@ -364,5 +385,99 @@ describe("groupCommentsByPath and listUnlistedComments", () => {
       ]),
     );
     expect(listUnlistedComments([a1, b, a2], ["a.ts"])).toEqual([b]);
+  });
+});
+
+describe("planIncludeKept", () => {
+  const open = (id: string, fields: Parameters<typeof comment>[1] = {}) =>
+    comment(id, { state: "open", ...fields });
+  const manyIncluded = (count: number) =>
+    Array.from({ length: count }, (_, index) => comment(`in-${String(index)}`));
+
+  it("adds nothing when nothing is kept", () => {
+    expect(planIncludeKept([])).toEqual({ kept: 0, add: [] });
+  });
+
+  it("adds nothing for one kept comment, which is left to its card", () => {
+    expect(planIncludeKept([open("a")])).toEqual({ kept: 1, add: [] });
+  });
+
+  it("adds every kept comment, in the order given, when they all fit", () => {
+    const [a, b, c] = [open("a"), open("b"), open("c")];
+    expect(planIncludeKept([a, comment("in"), b, c])).toEqual({ kept: 3, add: [a, b, c] });
+  });
+
+  it("adds the oldest that fit beside the included ones", () => {
+    const [a, b, c] = [open("a"), open("b"), open("c")];
+    const plan = planIncludeKept([...manyIncluded(48), a, b, c]);
+    expect(plan.kept).toBe(3);
+    expect(plan.add).toEqual([a, b]);
+  });
+
+  it("adds nothing when the message is full", () => {
+    const plan = planIncludeKept([...manyIncluded(50), open("a"), open("b")]);
+    expect(plan).toEqual({ kept: 2, add: [] });
+  });
+
+  it("leaves a quote of an outside thread to its thread's card", () => {
+    const own = open("a");
+    const plan = planIncludeKept([own, open("quote", { origin: QUOTE_ORIGIN }), open("b")]);
+    expect(plan.kept).toBe(2);
+    expect(plan.add.map((each) => each.id)).toEqual(["a", "b"]);
+  });
+
+  it("leaves a session's finding and a sent comment out", () => {
+    const own = open("a");
+    const other = open("b");
+    const plan = planIncludeKept([
+      own,
+      open("finding", { createdBy: "session:s-9" }),
+      comment("sent", { state: "sent" }),
+      other,
+    ]);
+    expect(plan).toEqual({ kept: 2, add: [own, other] });
+  });
+});
+
+describe("showsReviewRow", () => {
+  it("shows for a chip, or for two kept comments to add, and not for one", () => {
+    expect(showsReviewRow([])).toBe(false);
+    expect(showsReviewRow([comment("in")])).toBe(true);
+    expect(showsReviewRow([comment("a", { state: "open" })])).toBe(false);
+    expect(showsReviewRow([comment("a", { state: "open" }), comment("b", { state: "open" })])).toBe(
+      true,
+    );
+  });
+});
+
+describe("decideRemovalFromMessage", () => {
+  it("deletes a quote of an outside thread, and moves anything else back to open", () => {
+    expect(decideRemovalFromMessage({ origin: QUOTE_ORIGIN })).toBe("delete");
+    expect(decideRemovalFromMessage({})).toBe("open");
+  });
+});
+
+describe("planInclusionToggle", () => {
+  it("includes a kept comment, and takes an included one out as its removal is decided", () => {
+    expect(planInclusionToggle({ state: "open" })).toEqual({ update: { state: "included" } });
+    expect(planInclusionToggle({ state: "included" })).toEqual({ update: { state: "open" } });
+    expect(planInclusionToggle({ state: "included", origin: QUOTE_ORIGIN })).toEqual({
+      delete: true,
+    });
+  });
+});
+
+describe("includeKeptComments", () => {
+  it("includes each comment, and counts the writes that failed without stopping", async () => {
+    const update = vi.fn(({ params }: { params: { id: string } }) =>
+      params.id === "b"
+        ? Promise.reject(new Error("down"))
+        : Promise.resolve({ id: params.id, state: "included" } as ReviewComment),
+    );
+    const client = { reviewComment: { update } } as unknown as HerculeClient;
+    const result = await includeKeptComments(client, [comment("a"), comment("b"), comment("c")]);
+    expect(result.included.map((each) => each.id)).toEqual(["a", "c"]);
+    expect(result.failed).toBe(1);
+    expect(update).toHaveBeenCalledTimes(3);
   });
 });

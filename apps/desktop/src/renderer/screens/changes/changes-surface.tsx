@@ -23,6 +23,7 @@ import {
   listUnlistedComments,
   orderChangedFiles,
   orderSteppedComments,
+  planInclusionToggle,
   startsFolded,
   type DiffScopeChoice,
 } from "@hercule/client-core/changes";
@@ -387,10 +388,7 @@ export function ChangesSurface({
   const toggleFocusedComment = (): void => {
     const comment = comments.find((each) => each.id === readFocusedCommentId());
     if (comment === undefined || comment.state === "sent" || commentActions.pending) return;
-    commentActions.change({
-      comment,
-      update: { state: comment.state === "included" ? "open" : "included" },
-    });
+    commentActions.change({ comment, ...planInclusionToggle(comment) });
   };
 
   const actOnKey = (action: DiffKeyAction): void => {

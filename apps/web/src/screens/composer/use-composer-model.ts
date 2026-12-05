@@ -52,6 +52,7 @@ import {
 import { mcpServersQuery } from "../../app/screen-queries";
 import { useComposerDraft } from "../../app/thread-drafts";
 import { useStopAgent } from "../use-stop-agent";
+import { threadSendMutationKey } from "../review/use-review-comments";
 
 /**
  * Marks the comments `context` carried with the input `inputId` of the
@@ -223,7 +224,7 @@ export function useComposerModel(
   });
   // The send is keyed by the thread, so a composer mounted again while its send is still on
   // its way, after the user left the thread and came back, finds it running and waits.
-  const sendKey = ["thread-input", session?.id ?? null] as const;
+  const sendKey = threadSendMutationKey(session?.id ?? null);
   const inputRunning = useIsMutating({ mutationKey: sendKey }) > 0;
   const input = useMutation({
     mutationKey: sendKey,

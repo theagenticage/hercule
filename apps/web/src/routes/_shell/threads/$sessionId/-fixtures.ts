@@ -219,7 +219,7 @@ const CREATED_COMMENT_SLOTS = 5;
 /**
  * Plays the controller's Review Comments of the thread `sessionId`, which
  * hold `comments` at first: the list answers what the writes left; a create
- * stores the user's `included` comment of its anchor, body and origin, with
+ * stores an `open` comment of its anchor, body and origin, with
  * the id `buildCreatedCommentId` gives it, or answers the active comment
  * that already quotes the same outside thread, as the controller does; an
  * update changes a comment; and a delete removes one. `comments` is the live
@@ -260,7 +260,7 @@ export const buildReviewCommentHandlers = (
         anchor: payload.anchor,
         body: payload.body,
         ...(payload.origin === undefined ? {} : { origin: payload.origin }),
-        state: "included",
+        state: "open",
         createdAt: at,
         createdBy: "user",
         updatedAt: at,

@@ -26,6 +26,7 @@ import {
 } from "@hercule/contract";
 import {
   buildErrorBody,
+  buildCreatedCommentId,
   buildReviewCommentHandlers,
   SIDEBAR_FIXTURE,
   THREAD_FIXTURES,
@@ -513,13 +514,13 @@ describe("Review mode's Review Threads", () => {
     expect(within(section).queryByText("About done.")).toBeNull();
 
     await user.click(within(section).getByRole("button", { name: "Add all to message" }));
-    // One create per thread to add; the open twin's create answers the twin, which is included.
+    // A create for the thread no comment quotes; the open twin is included by its id, never created again.
     await waitFor(() => {
       expect(
         readCalls(calls, "POST", COMMENTS_PATH).map(
           (call) => (call.body as ReviewComment).origin?.externalThreadId,
         ),
-      ).toEqual(["tax", "gone"]);
+      ).toEqual(["tax"]);
     });
     await waitFor(() => {
       expect(readCalls(calls, "PATCH", `/api/v1/review-comments/${QUOTE_ID}`)).toHaveLength(1);
@@ -807,9 +808,9 @@ describe("Review mode's Add all to message", () => {
     const field = screen.getByRole("textbox", { name: "Comment" });
     await user.type(field, "Why two?");
     await user.keyboard("{Meta>}{Enter}{/Meta}");
-    const form = screen.getByRole("group", { name: "cart.ts:2" });
+    const form = screen.getByRole("group", { name: "line 2" });
     expect(
-      within(form).getByRole("button", { name: "Add to message" }).getAttribute("aria-disabled"),
+      within(form).getByRole("button", { name: "Comment" }).getAttribute("aria-disabled"),
     ).toBe("true");
 
     await gate.open();
@@ -842,6 +843,43 @@ describe("Review mode's Add all to message", () => {
     const alert = await within(section).findByRole("alert");
     expect(alert.textContent).toBe("The thread is gone.");
     expect(alert.previousElementSibling?.getAttribute("data-thread-row")).toBe("tax");
+  });
+
+  it("keeps a quote whose include failed, says so, and includes that comment on the next press", async () => {
+    const user = userEvent.setup();
+    const store: ReviewComment[] = [];
+    const base = buildReviewCommentHandlers(THREAD.session.id, store);
+    const quotePath = `/api/v1/review-comments/${buildCreatedCommentId(1)}`;
+    let refused = false;
+    const { calls } = await renderEntity(PULL_REQUEST, [], {
+      ...base,
+      [`PATCH ${quotePath}`]: (call) => {
+        if (!refused) {
+          refused = true;
+          return { status: 503, body: buildErrorBody("unavailable", "Down.") };
+        }
+        const handler = base[`PATCH ${quotePath}`]!;
+        return typeof handler === "function" ? handler(call) : handler;
+      },
+    });
+
+    const section = await screen.findByRole("region", { name: "Review threads" });
+    const add = { name: "Add the thread on cart.ts:9 to the next message" };
+    await user.click(await within(section).findByRole("button", add));
+    const alert = await within(section).findByRole("alert");
+    expect(alert.textContent).toBe("Quote saved. Couldn't add it to the message.");
+    expect(store.map((comment) => comment.state)).toEqual(["open"]);
+
+    await user.click(await within(section).findByRole("button", add));
+    await waitFor(() => {
+      expect(store.map((comment) => comment.state)).toEqual(["included"]);
+    });
+    // The retry updated the saved comment; it did not create a second one.
+    expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(1);
+    // The failure is the latest call's: the retry worked, so the row says nothing of it.
+    await waitFor(() => {
+      expect(within(section).queryByRole("alert")).toBeNull();
+    });
   });
 });
 
