@@ -531,17 +531,36 @@ const buildHoverDetails = (
   };
 };
 
+/** A project's name and tint as the card shows them. */
+type ProjectPlace = { readonly projectName: string; readonly tint: ProjectTint | null };
+
+/** The places of the projects of one read, by project id, kept for as long as the read is. */
+const placesByProjects = new WeakMap<readonly Project[], Map<string | null, ProjectPlace>>();
+
 /**
  * Returns the project's name and tint as the card shows them: "No project"
- * and no tint for a group in no project.
+ * and no tint for a group in no project. The place is worked out once for
+ * each project of `projects`, so a long list of rows looks each up in a map.
  */
 const buildProjectPlace = (
   projectId: string | null,
   projects: readonly Project[],
-): { readonly projectName: string; readonly tint: ProjectTint | null } => ({
-  projectName: projects.find((project) => project.id === projectId)?.name ?? "No project",
-  tint: projectId === null ? null : pickProjectTint(projectId, projects),
-});
+): ProjectPlace => {
+  let places = placesByProjects.get(projects);
+  if (places === undefined) {
+    places = new Map();
+    placesByProjects.set(projects, places);
+  }
+  let place = places.get(projectId);
+  if (place === undefined) {
+    place = {
+      projectName: projects.find((project) => project.id === projectId)?.name ?? "No project",
+      tint: projectId === null ? null : pickProjectTint(projectId, projects),
+    };
+    places.set(projectId, place);
+  }
+  return place;
+};
 
 /**
  * Returns the lines of the unfolded group of `shown`: a line for each session
@@ -995,40 +1014,75 @@ export const pickFocusFallback = (
 };
 
 /**
- * Returns the list to draw while the user holds still on the list: the items
- * of `held`, the list drawn so far, in the same order, each with the content
- * `next` now has for its key, so a state word, a dot or an unread mark stays
- * live.
+ * Checks whether an item of `kind` is a row that can change places: a group's
+ * row, a done group's, or a thread's or assistant's or run's row in Waiting
+ * on you. Headers, "more" and "fewer" rows, lines and the draft's row stay
+ * where the list puts them.
+ */
+const isMovableRow = (kind: SidebarItemKind): boolean =>
+  kind === "group-row" ||
+  kind === "done-group-row" ||
+  kind === "waiting-thread-row" ||
+  kind === "waiting-assistant-row" ||
+  kind === "waiting-run-row";
+
+/**
+ * Returns `next`, the newest list, with its rows put back in the order they
+ * had in `held`, the list drawn when the user began to hold still on it. Only
+ * the order is held; what an item shows, whether it is there at all and
+ * where a new item lands are the newest list's.
  *
- * - An item of `held` that `next` no longer has leaves at once. Its thing is
- *   gone, or no longer shown, and the list picks the focus fallback.
- * - An item `next` has and `held` has not waits: it is left out until the
- *   caller holds no longer and draws `next` as it is.
- * - A kept item stays in the section it was drawn in, and the space above
- *   each item is worked out again from its neighbours.
+ * Inside a section, the rows `held` also had in that section are put back in
+ * their held order, in the places those rows take in `next`, each with the
+ * lines that follow it. Every other item stays where `next` has it: a row
+ * that is new or came from another section, a header, a "more" row. A row
+ * that `next` no longer has is gone, so Done takes a row away at once.
+ * The space above each item is worked out again for its new neighbours.
  *
- * An item that did not change keeps its identity, so a memoized row does not
- * draw again.
+ * It returns `next` itself when no row changes places.
  */
 export const holdSidebarItems = (
   held: readonly SidebarItem[],
   next: readonly SidebarItem[],
 ): readonly SidebarItem[] => {
-  const newest = new Map(next.map((item) => [item.key, item]));
-  const kept: SidebarItem[] = [];
-  for (const drawn of held) {
-    const fresh = newest.get(drawn.key);
-    if (fresh === undefined) continue;
-    const previous = kept.at(-1);
-    const leading =
-      previous?.section !== drawn.section
-        ? SECTION_LEADING
-        : pickLeading(fresh.kind, previous.kind);
-    kept.push(
-      fresh.section === drawn.section && fresh.leading === leading
-        ? fresh
-        : { ...fresh, section: drawn.section, leading },
-    );
+  const heldPlace = new Map<string, { readonly section: SectionKey; readonly rank: number }>();
+  held.forEach((item, rank) => {
+    if (isMovableRow(item.kind)) heldPlace.set(item.key, { section: item.section, rank });
+  });
+  // A block is a movable row with the lines that follow it, or any other item alone.
+  const blocks: SidebarItem[][] = [];
+  for (const item of next) {
+    if (isLine(item.kind) && blocks.length > 0) blocks[blocks.length - 1]!.push(item);
+    else blocks.push([item]);
   }
-  return kept;
+  const rankOf = (block: readonly SidebarItem[]): number | null => {
+    const head = block[0]!;
+    const place = heldPlace.get(head.key);
+    return place !== undefined && place.section === head.section ? place.rank : null;
+  };
+  // The places of the held rows in each section, and the rows to put in them, held order first.
+  const places = new Map<SectionKey, number[]>();
+  blocks.forEach((block, index) => {
+    if (rankOf(block) === null) return;
+    const section = block[0]!.section;
+    places.set(section, [...(places.get(section) ?? []), index]);
+  });
+  const ordered = [...blocks];
+  let moved = false;
+  for (const indexes of places.values()) {
+    const sorted = indexes.map((index) => blocks[index]!).sort((a, b) => rankOf(a)! - rankOf(b)!);
+    indexes.forEach((index, position) => {
+      if (ordered[index] !== sorted[position]) moved = true;
+      ordered[index] = sorted[position]!;
+    });
+  }
+  if (!moved) return next;
+  const items: SidebarItem[] = [];
+  for (const item of ordered.flat()) {
+    const previous = items.at(-1);
+    const leading =
+      previous?.section !== item.section ? SECTION_LEADING : pickLeading(item.kind, previous.kind);
+    items.push(item.leading === leading ? item : { ...item, leading });
+  }
+  return items;
 };

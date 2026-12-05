@@ -41,7 +41,7 @@ import { SidebarFoot } from "./sidebar-foot";
 import { SidebarList } from "./sidebar-list";
 import { SystemSection } from "./system-section";
 import { useHeldSidebarItems } from "./use-held-sidebar-items";
-import { useSaveSidebarChoice, type SidebarChoice } from "./use-save-sidebar-choice";
+import { useSaveSidebarChoice } from "./use-save-sidebar-choice";
 import { toggleSidebar } from "./use-sidebar-layout";
 import { WorkSection } from "./work-section";
 import "./sidebar.css";
@@ -56,8 +56,9 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  * - one row of actions: New thread, which calls `onNewThread`, then Search,
  *   the Office and Arrange threads as square icon buttons, where the book
  *   draws New thread and Search as two rows and has no Office button.
- *   Arrange threads opens the menu of the grouping and of which rows show
- *   (`ArrangeMenu`), saved as the user's settings;
+ *   Arrange threads is on the threads face only. It opens the menu of the
+ *   grouping and of which rows show (`ArrangeMenu`), saved as the user's
+ *   settings;
  * - the list: Waiting on you, with the threads and the assistants that wait
  *   on the user, then the face's own rows.
  *   - On the threads face, the user's grouping
@@ -82,11 +83,11 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  * - the foot: how many sessions are working, waiting and idle, the
  *   signed-in user and the Settings button.
  *
- * The list holds still while the pointer is over it, a press began in it or
- * the keyboard focus is inside it: no row moves, appears or changes place,
- * though each row keeps its state and marks live, and a row that is gone
- * leaves (`useHeldSidebarItems`). The user's own actions, such as Done, a
- * choice in the menu or a fold, show the newest list at once.
+ * The list keeps the order of its rows while the pointer is over it, a press
+ * began in it or the keyboard focus is inside it, so no row moves under the
+ * user (`useHeldSidebarItems`). Everything else shows at once: a row's state
+ * and marks, a row that arrives or leaves, Done, a choice in the menu, a
+ * fold.
  *
  * The face follows the screen (`decideScreenFace`). The switch, and View ›
  * Threads and View › Work in the menu, change it without leaving the
@@ -295,56 +296,40 @@ export const Sidebar = memo(function Sidebar({
   // The list holds still while the user points at it, so the Go menu, the
   // keyboard and the virtual list all read the items it draws.
   const listRef = useRef<HTMLElement>(null);
-  const { items, commitNext } = useHeldSidebarItems(newestItems, listRef);
+  const items = useHeldSidebarItems(newestItems, listRef);
   useSendOnChange(listGoMenuItems(items), bridge.goMenu.set, "Could not update the Go menu:");
 
   // The toast reads its store on its own, so showing, fading or dismissing a
   // toast does not draw the sidebar again.
   const { markDone, reopen } = useDoneMoves();
-  // Each action the user takes on the list first asks the held list to draw
-  // the newest items once the action changes them (`useHeldSidebarItems`).
-  const listActions = useMemo(() => {
-    const own =
-      <Args extends readonly unknown[]>(act: (...args: Args) => void) =>
-      (...args: Args): void => {
-        commitNext();
-        act(...args);
-      };
-    return {
-      onExpand: own(expandSection),
-      onCollapse: own(collapseSection),
-      onMarkDone: own(markDone),
-      onReopen: own(reopen),
+  const listActions = useMemo(
+    () => ({
+      onExpand: expandSection,
+      onCollapse: collapseSection,
+      onMarkDone: markDone,
+      onReopen: reopen,
       onArchive: archiveRow,
       onArchiveAll: archiveAll,
-      onToggleDoneShelf: own(toggleDoneShelf),
-      onWorkingOpenChange: own(setWorkingOpen),
-      onToggleGroup: own(toggleGroup),
-      onShowQuiet: own(showQuiet),
+      onToggleDoneShelf: toggleDoneShelf,
+      onWorkingOpenChange: setWorkingOpen,
+      onToggleGroup: toggleGroup,
+      onShowQuiet: showQuiet,
       onOpenProjectMenu: openProjectMenu,
-    };
-  }, [
-    commitNext,
-    expandSection,
-    collapseSection,
-    markDone,
-    reopen,
-    archiveRow,
-    archiveAll,
-    toggleDoneShelf,
-    setWorkingOpen,
-    toggleGroup,
-    showQuiet,
-    openProjectMenu,
-  ]);
-  const chooseArrangement = useCallback(
-    (choice: SidebarChoice) => {
-      commitNext();
-      saveChoice(choice);
-    },
-    [commitNext, saveChoice],
+    }),
+    [
+      expandSection,
+      collapseSection,
+      markDone,
+      reopen,
+      archiveRow,
+      archiveAll,
+      toggleDoneShelf,
+      setWorkingOpen,
+      toggleGroup,
+      showQuiet,
+      openProjectMenu,
+    ],
   );
-
   return (
     <aside className="side">
       <div className="side-top">
@@ -379,7 +364,7 @@ export const Sidebar = memo(function Sidebar({
         >
           <OfficeIcon />
         </Link>
-        <ArrangeMenu preferences={preferences} onChoose={chooseArrangement} />
+        {face === "threads" && <ArrangeMenu preferences={preferences} onChoose={saveChoice} />}
       </div>
       {/* One list for both faces, so a focused row both faces show, such as
           a Waiting on you row, keeps its focus when the face changes. */}

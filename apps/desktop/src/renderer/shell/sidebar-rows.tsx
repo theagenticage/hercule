@@ -859,11 +859,13 @@ function GroupRowFrame({
  * Renders a group in its project, in two lines: a thread, or a lead with its
  * partners. The first line is its title, at the row's full width. The second
  * says, in the order `buildRowSecondLine` decides: the state in words while
- * the row has one, such as "Working" or "Question"; then the project's name
- * while `item.projectOnLine` has it; then the question while a session of the
- * group asks something (`item.row.ask`, see `AskText`), else where the lead
- * works (`item.row.placeLabel`, see `PlaceText`); then, for a row with no
- * state, its age, which goes first when the project is named.
+ * the row has one, such as "Working" or "Question"; then the question while a
+ * session of the group asks something (`item.row.ask`, see `AskText`), else
+ * where the lead works (`item.row.placeLabel`, see `PlaceText`); then, for a
+ * row with no state, its age. While `item.projectOnLine` has the project's
+ * name (the By state grouping), the line is the state and the project, or the
+ * project and the age; the question and the place are then only in the row's
+ * description and the card on hover.
  *
  * - While `item.receded` is true, the row's title is drawn in the muted ink
  *   instead of the ink, and comes back while the pointer is on the row or
@@ -944,6 +946,11 @@ export const GroupRow = memo(function GroupRow({
           {/* A screen reader reads the model and where the thread works
               from this text, which is never drawn: the model, the project,
               the machine and the branch show only in the card on hover. */}
+          {item.projectOnLine !== null && ask !== null ? (
+            <span hidden id={askId}>
+              <AskText askerLabel={ask.askerLabel} question={ask.question} />
+            </span>
+          ) : null}
           <span hidden id={placeId}>
             {model === null ? row.placeDescription : `${model} ${row.placeDescription}`}
           </span>

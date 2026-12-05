@@ -7,8 +7,8 @@
  * jsdom has no popover API, so the menu is drawn open: its items are found by
  * role with `hidden: true`, and a test cannot prove the browser opens it.
  */
-import { beforeEach, describe, expect, it } from "vitest";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
 import {
@@ -16,6 +16,7 @@ import {
   CONTROLLER_URL,
   createFakeBridge,
   FIXTURE_THREAD_IDS,
+  holdAnswer,
   renderApp,
   SIDEBAR_FIXTURE,
   stubApi,
@@ -225,6 +226,40 @@ describe("the Arrange threads menu", () => {
       expect(readChecked()).toEqual(["By state", "Everything"]);
     });
   });
+
+  it("keeps the later choice of a setting when an earlier save of it fails after the later one was made", async () => {
+    const first = holdAnswer();
+    let saves = 0;
+    let serverUser: Record<string, unknown> = {};
+    await startSidebar({
+      handlers: {
+        [`GET ${SETTINGS}`]: () => ({ body: { controller: {}, user: serverUser } }),
+        [`PATCH ${SETTINGS}`]: (call: Call) => {
+          saves += 1;
+          if (saves === 1) return first.handler();
+          serverUser = { ...serverUser, ...(call.body as { user: Record<string, unknown> }).user };
+          return { body: { controller: {}, user: serverUser } };
+        },
+      },
+    });
+    const choose = (name: string) =>
+      userEvent.click(within(getMenu()).getByRole("menuitemradio", { name, hidden: true }));
+
+    await choose("Hide working");
+    await choose("Only what needs me");
+    expect(readChecked()).toEqual(["By state", "Only what needs me"]);
+
+    first.answer({ status: 500, body: { _tag: "Internal", message: "disk full" } });
+
+    await screen.findByText(/Couldn't save the sidebar choice/);
+    await waitFor(() => {
+      expect(saves).toBe(2);
+    });
+    // Settings have no live topic, so the choice shows because the settings are read again.
+    await waitFor(() => {
+      expect(readChecked()).toEqual(["By state", "Only what needs me"]);
+    });
+  });
 });
 
 describe("the Working shelf's fold", () => {
@@ -276,6 +311,24 @@ describe("the list while the pointer is over it", () => {
     };
     return { ...started, push };
   };
+
+  // Whether the browser would match `:focus-visible` on the focused element:
+  // true for the focus a key press moves, false for the focus a click moves.
+  // jsdom never matches that selector, so the answer is stubbed.
+  let focusIsVisible = true;
+  beforeEach(() => {
+    focusIsVisible = true;
+    // oxlint-disable-next-line typescript/unbound-method -- called with `this` below
+    const matches = Element.prototype.matches;
+    vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector) {
+      return selector === ":focus-visible"
+        ? focusIsVisible && this === document.activeElement
+        : matches.call(this, selector);
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   /** Marks the pricing thread unread, which moves its row above the others. */
   const markPricingUnread = (session: Session): Session => ({ ...session, ...UNREAD });
@@ -348,12 +401,38 @@ describe("the list while the pointer is over it", () => {
     });
   });
 
-  it("leaves out a row whose thread is gone, and a thread that is new waits for the pointer to leave", async () => {
+  it("draws the change at once while the focus is one a click left on a row", async () => {
+    const { nav, push } = await startHeld();
+    focusIsVisible = false;
+
+    within(nav).getByRole("link", { name: "Bump the Bun pin, idle" }).focus();
+    push(markPricingUnread, PRICING);
+
+    await waitFor(() => {
+      expect(isDrawnAbove(nav, rowOf(PRICING), BUN_PIN_ROW)).toBe(true);
+    });
+  });
+
+  it("holds the list from the first key press after a click left the focus on a row", async () => {
+    const { nav, push } = await startHeld();
+    const before = readRowKeys(nav);
+    focusIsVisible = false;
+    const link = within(nav).getByRole("link", { name: "Bump the Bun pin, idle" });
+    link.focus();
+
+    focusIsVisible = true;
+    fireEvent.keyDown(link, { key: "ArrowDown" });
+    push(markPricingUnread, PRICING);
+
+    await within(nav).findByRole("link", { name: "Sketch the pricing page, idle, unread" });
+    expect(readRowKeys(nav)).toEqual(before);
+  });
+
+  it("shows a row that arrives, and takes a row whose thread is gone away, at once, while the pointer is over the list", async () => {
     let threads: readonly Session[] = THREADS;
     const { nav, live } = await startSidebar({ threads: () => threads });
     const gone = rowOf(FIXTURE_THREAD_IDS.backupsKey);
-    const rest = readRowKeys(nav).filter((key) => key !== gone);
-    expect(rest).toHaveLength(readRowKeys(nav).length - 1);
+    expect(readRowKeys(nav)).toContain(gone);
     const arrived: Session = {
       ...THREADS[4]!,
       id: "01a06d02-7400-7000-8000-000000009999",
@@ -367,21 +446,13 @@ describe("the list while the pointer is over it", () => {
       live.pushInvalidation("session", [arrived.id]);
     });
 
-    await waitFor(() => {
-      expect(readRowKeys(nav)).toEqual(rest);
-    });
-    expect(within(nav).queryByRole("link", { name: /^Pin the lockfile/ })).toBeNull();
-
-    await userEvent.unhover(nav);
-
-    await waitFor(() => {
-      expect(readRowKeys(nav)).toContain(rowOf(arrived.id));
-    });
+    await within(nav).findByRole("link", { name: /^Pin the lockfile/ });
+    expect(readRowKeys(nav)).not.toContain(gone);
   });
 
-  it("draws the newest list at once when the user marks a thread Done", async () => {
+  it("takes a thread marked Done away at once, and brings it back at once on Undo, while the pointer is over the list", async () => {
     let threads: readonly Session[] = THREADS;
-    const { nav, live, calls } = await startSidebar({
+    const { nav } = await startSidebar({
       threads: () => threads,
       handlers: {
         "POST /api/v1/sessions/mark-done": (call: Call) => {
@@ -393,19 +464,19 @@ describe("the list while the pointer is over it", () => {
           );
           return { body: threads.filter((session) => ids.includes(session.id)) };
         },
+        "POST /api/v1/sessions/reopen": (call: Call) => {
+          const ids = (call.body as { sessionIds: readonly string[] }).sessionIds;
+          threads = threads.map((session) => {
+            if (!ids.includes(session.id)) return session;
+            const { done, ...open } = session;
+            void done;
+            return open;
+          });
+          return { body: threads.filter((session) => ids.includes(session.id)) };
+        },
       },
     });
-    const before = readRowKeys(nav);
-
     await userEvent.hover(nav);
-    threads = threads.map((session) =>
-      session.id === PRICING ? markPricingUnread(session) : session,
-    );
-    act(() => {
-      live.pushInvalidation("session", [PRICING]);
-    });
-    await within(nav).findByRole("link", { name: "Sketch the pricing page, idle, unread" });
-    expect(readRowKeys(nav)).toEqual(before);
 
     const bunPin = within(nav).getByRole("link", { name: "Bump the Bun pin, idle" });
     await userEvent.click(
@@ -417,8 +488,29 @@ describe("the list while the pointer is over it", () => {
     await waitFor(() => {
       expect(readRowKeys(nav)).not.toContain(BUN_PIN_ROW);
     });
-    expect(isDrawnAbove(nav, rowOf(PRICING), rowOf(FIXTURE_THREAD_IDS.backupsKey))).toBe(true);
-    expect(calls.some((call) => call.path === "/api/v1/sessions/mark-done")).toBe(true);
+
+    // A click would move the pointer off the list and end the hold, so Undo is pressed without one.
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+
+    await waitFor(() => {
+      expect(readRowKeys(nav)).toContain(BUN_PIN_ROW);
+    });
+  });
+
+  it("shows a thread that is opened from outside the list while the pointer is over it, even from the folded Working shelf", async () => {
+    const { nav, router } = await startSidebar();
+    expect(within(nav).queryByRole("link", { name: /^Fix flaky webhook tests/ })).toBeNull();
+    await userEvent.hover(nav);
+
+    await act(async () => {
+      await router.navigate({
+        to: "/threads/$sessionId",
+        params: { sessionId: FIXTURE_THREAD_IDS.flaky },
+      });
+    });
+
+    const link = await within(nav).findByRole("link", { name: /^Fix flaky webhook tests/ });
+    expect(link.getAttribute("aria-current")).toBe("page");
   });
 
   it("sends the Go menu the list that is drawn, not the newest one", async () => {

@@ -98,11 +98,11 @@
 }
 
 /* Not the book's, which draws New thread and Search as two full-width rows.
-   Here they share one row with the Office: New thread takes the width the
-   two icon buttons leave. The buttons are as tall as the row, 30px, so
-   their hover and selected backgrounds line up with New thread's, and the
-   2px between them is the space the book puts between the buttons of a
-   pill or a segmented control. */
+   Here they share one row with the Office and Arrange threads: New thread
+   takes the width the three icon buttons leave. The buttons are 28px, square
+   and centred on the 30px row, so that New thread, its key cap and the three
+   of them fit the 272px sidebar. The 2px between them is the space the book
+   puts between the buttons of a pill or a segmented control. */
 .side-actions {
   display: flex;
   align-items: center;
@@ -117,10 +117,12 @@
   white-space: nowrap;
 }
 /* New thread stays on one line. Its label is cut with an ellipsis rather
-   than wrapped, and in a sidebar too narrow for both the label and the key
-   cap, about 270px or less, the key cap gives way first: the File menu still
-   shows the shortcut. The label, the key cap and three 28px buttons need
-   245px of the row. */
+   than wrapped. The label, the key cap and the three 28px buttons with their
+   2px gaps need a row 248px wide, which is what the 272px sidebar leaves
+   after its 12px of padding on each side. The key cap hides when the row is
+   narrower than 245px, 3px under what it needs: a font a little wider than
+   ours still shows it, and the label gives up that much to an ellipsis
+   first. The File menu still shows the shortcut. */
 .side-actions .nav-row > span {
   overflow: hidden;
   text-overflow: ellipsis;

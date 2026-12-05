@@ -202,11 +202,16 @@ describe("the sidebar", () => {
   });
 
   it("by state, lists Waiting on you, then one Threads list naming each row's project, then a Working shelf that unfolds from its heading", async () => {
+    // The controller keeps what is saved, because the sidebar reads the settings again once a save is done.
+    let user: Record<string, unknown> = {};
     const { nav } = await startSidebar({
       path: `/threads/${FIXTURE_THREAD_IDS.bunPin}`,
       handlers: {
-        "GET /api/v1/settings": { body: { controller: {}, user: {} } },
-        "PATCH /api/v1/settings": { body: { controller: {}, user: {} } },
+        "GET /api/v1/settings": () => ({ body: { controller: {}, user } }),
+        "PATCH /api/v1/settings": (call: Call) => {
+          user = { ...user, ...(call.body as { user: Record<string, unknown> }).user };
+          return { body: { controller: {}, user } };
+        },
       },
     });
 
@@ -1099,6 +1104,19 @@ describe("the sidebar's faces", () => {
         .map((segment) => segment.textContent),
     ).toEqual(["Threads", "Work"]);
     expect(readSelectedSegments()).toEqual(["Threads"]);
+  });
+
+  it("draws Arrange threads on the Threads face only", async () => {
+    await startSidebar({ path: `/threads/${FIXTURE_THREAD_IDS.flaky}` });
+    expect(screen.queryByRole("button", { name: "Arrange threads" })).not.toBeNull();
+
+    await userEvent.click(getSegment("Work"));
+
+    expect(screen.queryByRole("button", { name: "Arrange threads" })).toBeNull();
+
+    await userEvent.click(getSegment("Threads"));
+
+    expect(screen.queryByRole("button", { name: "Arrange threads" })).not.toBeNull();
   });
 
   it("shows Waiting on you, Work and the System section on the Hercule face, without leaving the screen", async () => {
