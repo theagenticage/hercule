@@ -6566,6 +6566,22 @@ The pane is most of the Inbox chunk's growth. The two block renderers load only 
 - **The goldens.** 24 are new (`thread-entity-review`, `-reference`, `-rate-limited` and `thread-changes-pull-request`, in the six themes). 6 moved: `thread-card-floating`, whose open side pane lists the promoted pull request and error under "Open a surface". The entity rows' link to the source is hidden until the row is hovered or holds the focus, so no other golden or number of the card moved. In `ui:metrics`, `thread-entity-review`'s Review Threads add 9 controls and 16 texts; each row's text is cut with an ellipsis by design, which the clipping counts (reflow 415 to 599 characters, larger text 214 to 245, wider spacing 241 to 295); End House draws 4 more ink texts above the contrast ceiling, the rows' authors; one more target is under 28px, "Add all to message"'s small button. With wider text spacing, 3 overlaps are the file's sticky header over the card the list brought into view, once the lines above it grow: the header does what it does on any scrolled diff. `thread-changes-pull-request` cuts one more character in the narrow reflow, the source's mark beside the count.
 - **Not measured:** memory and long tasks in the packaged app.
 
+**Landed is a column of cards,** measured 2026-12-05 for [#1111](https://github.com/theagenticage/hercule/issues/1111) with `pnpm --filter @hercule/desktop perf -- --work-only` and `pnpm build:desktop`'s bundle check, in the desktop container on Linux (16 cores), `main` at `e9d577fe2` then the branch, back to back, one pair. The machine was shared and loaded (load 12 to 21). The run on `main` stopped in its third launch, Work by repository, when a streaming thread did not turn idle within 60 seconds, so the comparison covers the two launches both runs finished. The perf seed holds 300 Tasks, 30 of them at Landed. Judged before against after only (ADR 0051). *(Added 2026-12-05, [#1111](https://github.com/theagenticage/hercule/issues/1111).)*
+
+| Measure | Target | Measured, before to after |
+|---|---|---|
+| Reads and pushes | none added | the same in every step both runs finished: 4 board reads (1,371.8 kB) and 4 task pushes while agents stream, 1 board read on reload and on a new Thread |
+| Processes | none added | 4 and 4 |
+| PSS summed, a thread open | - | 434 to 431 MB |
+| PSS summed, Work by Project, 300 Tasks | - | 434 to 436 MB; the renderer 122 to 125 MB |
+| Opening every cell | at most the fold limit's cards per lane more | 93 to 101 cards at the start, 2,447 to 2,514 elements: Landed now shows up to five cards in each lane, as every other cell does. With every cell open, 192 cards and 3,239 to 3,242 elements |
+| Idle, visible and hidden | none added | 2.0 and 1.0 switches a second both times; the age clock stopped while hidden both times |
+| Renderer main thread, agents streaming | unchanged per streamed token | 140.4 to 150.3 ms over the step, within the spread between steps of one run (176 to 226 ms on the next two) |
+| The first screen's JavaScript, gzipped | smaller or equal | 560.2 kB both times, in 48 chunks. Over the 250 kB guide as before |
+| Main's startup file | - | 174.3 kB both times |
+
+- **Verdict:** no read, push, process or timer added, nothing per streamed token, and memory within run-to-run noise. The board draws more cards because Landed is no longer folded away, which is the change.
+
 ## Slices
 
 Each slice is a reviewable change. The performance budgets guide it and do not gate it ([Performance](#performance)), except the Office's budgets, which gate slices 9 and 10 *(amended 2026-10-03, [#332](https://github.com/theagenticage/hercule/issues/332))*.
