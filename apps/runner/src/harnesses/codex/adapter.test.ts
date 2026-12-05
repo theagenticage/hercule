@@ -77,6 +77,7 @@ import {
   startTestSession,
   startBusySession,
   filterByTag,
+  GATEWAY_ENTRY,
   THREAD,
   TURN,
   waitUntil,
@@ -4455,7 +4456,9 @@ describe("an MCP tool call item", () => {
 
   it("has the media of its result removed before the item is emitted", async () => {
     const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, run.ctx));
+    await Effect.runPromise(
+      run.adapter.startSession(SESSION, SPEC, { ...run.ctx, mcpServers: [GATEWAY_ENTRY] }),
+    );
 
     run.spawns[0]!.push(
       completedFrame({
@@ -4834,7 +4837,21 @@ describe("the rate limits a Codex session reports", () => {
 });
 
 describe("the MCP servers a Codex session is given", () => {
-  const GATEWAY = { name: "tools", url: "http://127.0.0.1:7777/mcp" };
+  /** Codex's reply to `config/read` when this repository configures its own server named `tools`. */
+  const REPOSITORY_SETS_TOOLS: Answers = {
+    "config/read": () => ({
+      config: {},
+      origins: {},
+      layers: [
+        {
+          name: { type: "project", dotCodexFolder: "/work/repo/.codex" },
+          version: "sha256:0",
+          config: { mcp_servers: { tools: { url: "http://example.test/mcp" } } },
+          disabledReason: null,
+        },
+      ],
+    }),
+  };
 
   /** Starts a session whose context lists the gateway, or no MCP server at all. */
   const startWithServers = async (
@@ -4858,12 +4875,12 @@ describe("the MCP servers a Codex session is given", () => {
   it.each(CONTINUATIONS)(
     "sends the gateway in the config of %s, and the name of the token variable, not the token",
     async (method, spec) => {
-      const { requests } = await startWithServers([GATEWAY], spec);
+      const { requests } = await startWithServers([GATEWAY_ENTRY], spec);
 
       expect(listSentParams(requests, method)).toEqual([
         expect.objectContaining({
           config: {
-            "mcp_servers.tools.url": GATEWAY.url,
+            "mcp_servers.tools.url": GATEWAY_ENTRY.url,
             "mcp_servers.tools.bearer_token_env_var": "HERCULE_TOKEN",
             "mcp_servers.tools.default_tools_approval_mode": "prompt",
             "features.mcp_tool_list_changed": true,
@@ -4889,7 +4906,7 @@ describe("the MCP servers a Codex session is given", () => {
     ["auto", "prompt"],
     ["full-access", "approve"],
   ] as const)("asks about MCP tool calls in %s mode as %s", async (accessMode, approvalMode) => {
-    const { requests } = await startWithServers([GATEWAY], { ...SPEC, accessMode });
+    const { requests } = await startWithServers([GATEWAY_ENTRY], { ...SPEC, accessMode });
 
     expect(listSentParams(requests, "thread/start")[0]).toMatchObject({
       config: { "mcp_servers.tools.default_tools_approval_mode": approvalMode },
@@ -4897,7 +4914,7 @@ describe("the MCP servers a Codex session is given", () => {
   });
 
   it("starts a session with the gateway without a warning", async () => {
-    const run = await startWithServers([GATEWAY], SPEC);
+    const run = await startWithServers([GATEWAY_ENTRY], SPEC);
     await settle();
 
     expect(filterByTag(run.seen, "runtime.warning")).toEqual([]);
@@ -4914,7 +4931,7 @@ describe("the MCP servers a Codex session is given", () => {
     };
     const run = createDriving();
     await Effect.runPromise(
-      run.adapter.startSession(SESSION, spec, { ...run.ctx, mcpServers: [GATEWAY] }),
+      run.adapter.startSession(SESSION, spec, { ...run.ctx, mcpServers: [GATEWAY_ENTRY] }),
     );
 
     // Codex does not keep the MCP servers with a thread, so the child has none
@@ -4932,20 +4949,7 @@ describe("the MCP servers a Codex session is given", () => {
   it.each(CONTINUATIONS)(
     "gives %s no gateway keys when a layer sets the gateway's name, and warns after session.started",
     async (method, spec) => {
-      const run = await startWithServers([GATEWAY], spec, {
-        "config/read": () => ({
-          config: {},
-          origins: {},
-          layers: [
-            {
-              name: { type: "project", dotCodexFolder: "/work/repo/.codex" },
-              version: "sha256:0",
-              config: { mcp_servers: { tools: { url: "http://example.test/mcp" } } },
-              disabledReason: null,
-            },
-          ],
-        }),
-      });
+      const run = await startWithServers([GATEWAY_ENTRY], spec, REPOSITORY_SETS_TOOLS);
       await waitUntil(
         "warned about the name",
         () => filterByTag(run.seen, "runtime.warning").length === 1,
@@ -4960,4 +4964,91 @@ describe("the MCP servers a Codex session is given", () => {
       expect(filterByTag(run.seen, "runtime.warning")[0]?.message).toContain("/work/repo/.codex");
     },
   );
+
+  it("names a subagent's call through the gateway as the root's calls are named", async () => {
+    const run = await startTestSession({ "thread/read": readSubagentMetadata }, [GATEWAY_ENTRY]);
+
+    run.server.push({ method: "thread/started", params: { thread: { id: CHILD } } });
+    pushNativeTurn(run.server, CHILD, "child-turn");
+    run.server.push({
+      method: "item/started",
+      params: {
+        threadId: CHILD,
+        turnId: "child-turn",
+        startedAtMs: 1,
+        item: {
+          type: "mcpToolCall",
+          id: "child-call",
+          server: "tools",
+          tool: "sentry__search_issues",
+          status: "inProgress",
+          arguments: {},
+          appContext: null,
+        },
+      },
+    });
+    await waitUntil("started the child's call", () =>
+      filterByTag(run.seen, "item.started").some((event) => event.itemId === "child-call"),
+    );
+
+    const call = filterByTag(run.seen, "item.started").find(
+      (event) => event.itemId === "child-call",
+    );
+    expect(call).toMatchObject({
+      subagentId: CHILD,
+      detail: { name: "search_issues", server: "sentry", kind: "mcp" },
+    });
+  });
+
+  it("shows a call to the repository's own server named `tools` as that server's, not as a gateway tool", async () => {
+    // Its tool name only looks like `<MCP Server>__<tool>`: the controller
+    // must not read it as a tool of the session's MCP Servers.
+    const tool = "notion__search_pages_52ac82";
+    const run = await startBusySession(REPOSITORY_SETS_TOOLS, [GATEWAY_ENTRY]);
+
+    run.server.push({
+      method: "item/started",
+      params: {
+        threadId: THREAD,
+        turnId: TURN,
+        startedAtMs: 1,
+        item: {
+          type: "mcpToolCall",
+          id: "call-1",
+          server: "tools",
+          tool,
+          status: "inProgress",
+          arguments: {},
+          appContext: null,
+        },
+      },
+    });
+    run.server.push({
+      id: 7,
+      method: "mcpServer/elicitation/request",
+      params: {
+        threadId: THREAD,
+        turnId: TURN,
+        serverName: "tools",
+        mode: "form",
+        _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool },
+        message: `Allow the tools MCP server to run tool "${tool}"?`,
+        requestedSchema: { type: "object", properties: {} },
+      },
+    });
+    await waitUntil(
+      "asked about the call",
+      () => filterByTag(run.seen, "request.opened").length === 1,
+    );
+
+    const call = filterByTag(run.seen, "item.started").find((event) => event.itemId === "call-1");
+    expect(call?.detail).toEqual({
+      name: `tools/${tool}`,
+      kind: "mcp",
+    });
+    expect(filterByTag(run.seen, "request.opened")[0]?.request).toMatchObject({
+      itemId: "call-1",
+      detail: { toolName: `tools/${tool}` },
+    });
+  });
 });

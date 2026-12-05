@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import type { WorkCard } from "@hercule/contract";
 import type { WorkInitiative } from "@hercule/client-core/work";
-import { buildCard, FAILURE, QUESTION } from "@hercule/client-core/work/testing";
+import { buildCard, buildSummary, FAILURE, QUESTION } from "@hercule/client-core/work/testing";
 import { WorkCardView } from "./work-card";
 
 const BLOCKER = { id: "blocker-1", title: "Round loyalty points", stage: "building" } as const;
@@ -101,19 +101,46 @@ describe("a card that waits on another Task", () => {
     expect(element.querySelector(".card-lock")).toBeNull();
   });
 
-  it("draws as landed, not quiet, once it is in Landed", () => {
-    render(<Card card={buildBlockedCard({ stage: "landed" })} />);
-    const element = findCardElement();
-    expect(element.dataset["state"]).toBe("landed");
-    expect(element.dataset["blockedBy"]).toBeUndefined();
-  });
-
   it("draws like any card when nothing holds it back", () => {
     render(<Card card={buildCard("free-1")} />);
     const element = findCardElement();
     expect(element.dataset["state"]).toBeUndefined();
     expect(element.dataset["blockedBy"]).toBeUndefined();
     expect(element.querySelector(".card-lock")).toBeNull();
+  });
+});
+
+describe("a card at Landed", () => {
+  it("is a card like any other: its sheet, title, second line and age", () => {
+    render(
+      <Card
+        card={buildCard("landed-1", {
+          title: "Gift card balance on the receipt",
+          stage: "landed",
+          summary: buildSummary("Balance prints under the total."),
+        })}
+      />,
+    );
+    const element = findCardElement();
+    expect(element.dataset["state"]).toBeUndefined();
+    expect(element.querySelector(".card-stock")).not.toBeNull();
+    expect(element.querySelector(".card-now")?.textContent).toBe("Balance prints under the total.");
+    expect(element.querySelector(".card-meta time")).not.toBeNull();
+  });
+
+  it("is drawn quiet while it waits on another Task", () => {
+    render(<Card card={buildBlockedCard({ stage: "landed" })} />);
+    const element = findCardElement();
+    expect(element.dataset["state"]).toBe("blocked");
+    expect(element.dataset["blockedBy"]).toBe("blocker-1");
+    expect(element.querySelector(".card-now")?.textContent).toBe("Waits on Round loyalty points.");
+  });
+
+  it("is drawn failed when a run on it failed", () => {
+    render(<Card card={buildCard("landed-1", { stage: "landed", failure: FAILURE })} />);
+    const element = findCardElement();
+    expect(element.dataset["state"]).toBeUndefined();
+    expect(element.dataset["now"]).toBe("failed");
   });
 });
 

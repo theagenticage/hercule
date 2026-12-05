@@ -8,7 +8,7 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { AccessMode } from "@hercule/protocol";
+import { MCP_GATEWAY_ENTRY_NAME, type AccessMode } from "@hercule/protocol";
 import { SESSION_TOKEN_VARIABLE } from "../../credentials/helper";
 import type { ResolvedMcpServer } from "../index";
 import type { Rpc } from "./rpc";
@@ -152,6 +152,11 @@ export const buildMcpServerConfig = (
 interface McpConfigDecision {
   /** The dotted keys to send with `thread/start`, `thread/resume` and `thread/fork`, or `undefined` to send no `config`. */
   readonly config: Record<string, JsonValue> | undefined;
+  /**
+   * Whether `config` gives the MCP Gateway. When it does not, a server named
+   * `tools` that the thread has is one Codex's own configuration set up.
+   */
+  readonly hasMcpGateway: boolean;
   /** What to tell the user, to show once the session has started. */
   readonly warnings: ReadonlyArray<string>;
 }
@@ -182,9 +187,12 @@ export const decideMcpConfig = (input: {
 }): Effect.Effect<McpConfigDecision> => {
   const unread = (reason: string): McpConfigDecision => ({
     config: undefined,
+    hasMcpGateway: false,
     warnings: [buildMcpConfigUnreadWarning(reason)],
   });
-  if (input.servers.length === 0) return Effect.succeed({ config: undefined, warnings: [] });
+  if (input.servers.length === 0) {
+    return Effect.succeed({ config: undefined, hasMcpGateway: false, warnings: [] });
+  }
   return Effect.match(
     input.rpc.request("config/read", {
       cwd: input.cwd,
@@ -205,6 +213,7 @@ export const decideMcpConfig = (input: {
         }
         return {
           config: free.length === 0 ? undefined : buildMcpServerConfig(free, input.accessMode),
+          hasMcpGateway: free.some((server) => server.name === MCP_GATEWAY_ENTRY_NAME),
           warnings,
         };
       },

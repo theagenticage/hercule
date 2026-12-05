@@ -36,20 +36,25 @@ function Board(): JSX.Element {
   } as unknown as WorkView;
   const { toggleCell } = useViewMotion(view, scrollRef, NO_ROWS);
   return (
-    <div ref={scrollRef} data-testid="scroller">
-      <section className="board-lane" data-lane-id="lane" data-open={isOpen}>
-        <div className="board-cell" data-cell-id="lane/stage" data-stage="building">
-          <button
-            type="button"
-            data-more-cell-id="lane/stage"
-            onClick={() => {
-              toggleCell("lane/stage");
-            }}
-          >
-            {isOpen ? "Show fewer" : "13 more"}
-          </button>
-        </div>
-      </section>
+    <div className="work-desk">
+      <div ref={scrollRef} data-testid="scroller">
+        <section className="board-lane" data-lane-id="lane" data-open={isOpen}>
+          <div className="board-cell" data-cell-id="lane/stage" data-stage="building">
+            {Array.from({ length: isOpen ? 6 : 4 }, (_, index) => (
+              <div key={index} className="desk-card" data-card-id={`c${String(index + 1)}`} />
+            ))}
+            <button
+              type="button"
+              data-more-cell-id="lane/stage"
+              onClick={() => {
+                toggleCell("lane/stage");
+              }}
+            >
+              {isOpen ? "Show fewer" : "13 more"}
+            </button>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }
@@ -72,6 +77,33 @@ describe("useViewMotion toggleCell", () => {
     const before = button.getBoundingClientRect().top;
     fireEvent.click(button);
     expect(button.getBoundingClientRect().top).toBe(before);
+  });
+});
+
+describe("useViewMotion toggleCell flights", () => {
+  beforeEach(() => {
+    document.documentElement.style.setProperty("--dur-2", "200ms");
+    // jsdom has no layout: every part is the same 40px strip, which is in view of the scroller.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 10, 100, 40),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.documentElement.style.removeProperty("--dur-2");
+  });
+
+  it("sends each card a closing cell hides back to its button, a card alone as well", () => {
+    const { container } = render(<Board />);
+    const button = container.querySelector<HTMLElement>("button")!;
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(
+      [...container.querySelectorAll<HTMLElement>("[data-flight-card]")].map(
+        (flight) => flight.dataset["flightCard"],
+      ),
+    ).toEqual(["c5", "c6"]);
   });
 });
 

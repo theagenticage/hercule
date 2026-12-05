@@ -1,4 +1,4 @@
-/** Tests what a cell shows: the row limit, loud cards, failures leading, Landed as a line, filters, stacks. */
+/** Tests what a cell shows: the row limit, loud cards, failures leading, filters, stacks. */
 import { describe, expect, it } from "vitest";
 import type { WorkCard, WorkStackCandidate } from "@hercule/contract";
 import { arrangeCell, type CellView } from "./arrange-cell";
@@ -8,7 +8,7 @@ import { buildCard, FAILURE, listIds, QUESTION } from "./cards.testing";
 const buildPlain = (count: number): readonly WorkCard[] =>
   Array.from({ length: count }, (_, index) => buildCard(`c${String(index + 1)}`));
 
-const CLOSED: CellView = { stage: "building", opened: false, filtered: false };
+const CLOSED: CellView = { opened: false, filtered: false };
 
 describe("arrangeCell", () => {
   it.each([0, 3, 4, 5])("shows all of a cell of %i cards, with no line", (count) => {
@@ -94,56 +94,6 @@ describe("arrangeCell", () => {
     const arranged = arrangeCell(buildPlain(17), { ...CLOSED, filtered: true }, []);
     expect(arranged.cards).toHaveLength(17);
     expect(arranged.foot).toBe("none");
-  });
-
-  describe("Landed", () => {
-    const LANDED: CellView = { stage: "landed", opened: false, filtered: false };
-
-    it("shows three cards as one '3 landed' line", () => {
-      const arranged = arrangeCell(buildPlain(3), LANDED, []);
-      expect(arranged.cards).toEqual([]);
-      expect(arranged.hiddenCards).toHaveLength(3);
-      expect(arranged.foot).toBe("landed");
-    });
-
-    it("shows a failed card as a card above the line, which counts the others", () => {
-      const cards = [buildCard("a"), buildCard("broke", { failure: FAILURE }), buildCard("b")];
-      const arranged = arrangeCell(cards, LANDED, []);
-      expect(listIds(arranged.cards)).toEqual(["broke"]);
-      expect(listIds(arranged.hiddenCards)).toEqual(["a", "b"]);
-      expect(arranged.foot).toBe("landed");
-    });
-
-    it("shows a card with a question as a card above the line", () => {
-      const arranged = arrangeCell(
-        [buildCard("a"), buildCard("asks", { openQuestion: QUESTION })],
-        LANDED,
-        [],
-      );
-      expect(listIds(arranged.cards)).toEqual(["asks"]);
-    });
-
-    it("has no line when every card is loud", () => {
-      const arranged = arrangeCell([buildCard("broke", { failure: FAILURE })], LANDED, []);
-      expect(arranged.foot).toBe("none");
-    });
-
-    it("opens like any cell, failed card first", () => {
-      const cards = [buildCard("a"), buildCard("broke", { failure: FAILURE })];
-      const arranged = arrangeCell(cards, { ...LANDED, opened: true }, []);
-      expect(listIds(arranged.cards)).toEqual(["broke", "a"]);
-      expect(arranged.foot).toBe("fewer");
-    });
-
-    it("shows every card when a filter is on", () => {
-      const arranged = arrangeCell(buildPlain(3), { ...LANDED, filtered: true }, []);
-      expect(arranged.cards).toHaveLength(3);
-      expect(arranged.foot).toBe("none");
-    });
-
-    it("has no line for an empty cell", () => {
-      expect(arrangeCell([], LANDED, []).foot).toBe("none");
-    });
   });
 
   describe("stacks", () => {
@@ -303,18 +253,6 @@ describe("arrangeCell", () => {
         expect(ids(arranged.cards)).toEqual(["c1", "c2", "c3", "c4"]);
         expect(ids(arranged.hiddenCards)).toEqual(["c5", "t", "m1", "m2"]);
         expect(arranged.foot).toBe("more");
-      });
-
-      it("shows a loud stack in Landed as a card above the line", () => {
-        const cards = [
-          buildCard("t"),
-          buildCard("asks", { openQuestion: QUESTION }),
-          buildCard("x"),
-        ];
-        const arranged = arrangeCell(cards, { ...CLOSED, stage: "landed" }, [pair("t", "asks")]);
-        expect(ids(arranged.cards)).toEqual(["t"]);
-        expect(ids(arranged.hiddenCards)).toEqual(["x"]);
-        expect(arranged.foot).toBe("landed");
       });
     });
   });

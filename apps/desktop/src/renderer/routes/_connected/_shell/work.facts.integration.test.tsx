@@ -182,7 +182,7 @@ describe("a card that a fact moves", () => {
     );
   });
 
-  it("moves a card into Landed into the line that counts what landed, and says why", async () => {
+  it("moves a card into Landed, where it stays a card, and says why", async () => {
     let hasMerged = false;
     const { live } = await openWork(() =>
       buildBoard(...(hasMerged ? [NEIGHBOUR, moveByFact(SLOTS, "landed")] : [SLOTS, NEIGHBOUR])),
@@ -193,8 +193,11 @@ describe("a card that a fact moves", () => {
     hasMerged = true;
     live.pushInvalidation("task", [SLOTS.id]);
 
-    expect(await screen.findByRole("button", { name: "1 landed" })).toBeTruthy();
-    expect(queryCard("Cache delivery slot lookups")).toBeNull();
+    await waitFor(() => {
+      expect(getCard("Cache delivery slot lookups").dataset["stage"]).toBe("landed");
+    });
+    expect(getWebshopCell("Landed").contains(getCard("Cache delivery slot lookups"))).toBe(true);
+    expect(screen.queryByRole("button", { name: "1 landed" })).toBeNull();
     expect(readLine()).toBe("Pull request #6221 merged");
   });
 

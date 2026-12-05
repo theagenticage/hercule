@@ -224,7 +224,7 @@ export function ChangesSurface({
   const unlisted = read === undefined ? NO_COMMENTS : listUnlistedComments(comments, paths);
   const commentActions = useReviewCommentActions(sessionId);
 
-  // The change reviews on this checkout's branch, and their open review threads, overlaid.
+  // The change reviews on this checkout's branch, and their review threads, overlaid.
   const resources = useSuspenseQuery(resourcesQuery(client)).data;
   const linked =
     useQuery({
@@ -241,19 +241,15 @@ export function ChangesSurface({
           (entity) => entity.access === "ok",
         );
   const threadReads = useQueries({
-    queries: reviews.map((entity) => ({
-      ...entityReviewThreadsQuery(client, entity.id),
-      subscribed: visible,
-    })),
+    queries: reviews.map((entity) => entityReviewThreadsQuery(client, entity.id)),
+    subscribed: visible,
   });
   const overlay: FileThread[] = reviews.flatMap((entity, index) =>
-    (threadReads[index]?.data?.threads ?? [])
-      .filter((thread) => !thread.resolved)
-      .map((thread) => ({
-        entity,
-        thread,
-        comment: findThreadComment(sessionComments, entity.id, thread.id),
-      })),
+    (threadReads[index]?.data?.threads ?? []).map((thread) => ({
+      entity,
+      thread,
+      comment: findThreadComment(sessionComments, entity.id, thread),
+    })),
   );
   const openThreads = countOpenThreadsByPath(overlay.map((each) => each.thread));
   const threadsByPath = groupThreadsByPath(overlay);

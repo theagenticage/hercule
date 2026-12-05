@@ -219,8 +219,9 @@ export function DraftCommentForm({
  *   a press of which takes it out again;
  * - `sent`: quiet, read only, "Sent".
  *
- * The user's own comment, not sent yet, can be edited and deleted. With
- * `quoted`, as in the outdated strip, the card shows the lines the comment
+ * The user's own comment, not sent yet, can be edited and deleted; once
+ * posted on GitHub it can be neither, since that would change only
+ * Hercule's copy. With `quoted`, as in the outdated strip, the card shows the lines the comment
  * quotes, which the diff no longer has. The card takes the focus once drawn
  * when `takeFocus` is true, and calls `onFocusTaken`; a and the keys n and p
  * act on the focused card (`ChangesSurface`). While any write to the
@@ -323,7 +324,7 @@ export function CommentCard({
             Dismiss
           </Button>
         ) : null}
-        {own && state !== "sent" ? (
+        {own && state !== "sent" && comment.publication === undefined ? (
           <>
             {comment.origin === undefined ? (
               <Button
