@@ -5,7 +5,6 @@
  */
 import {
   useContext,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -13,9 +12,14 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useRouteContext } from "@tanstack/react-router";
-import { SUBAGENTS_TAB, openSidePaneTab, type SidePaneTab } from "@hercule/client-core";
+import {
+  SUBAGENTS_TAB,
+  findModelName,
+  openSidePaneTab,
+  type SidePaneTab,
+} from "@hercule/client-core";
 import {
   buildSiblingLine,
   buildSubagentLine,
@@ -25,7 +29,6 @@ import {
   isWebUrl,
   listSiblingSubagents,
   nestSubagents,
-  pickSplitIds,
   signalCardRow,
   splitSiblings,
   type ChangesCardRow,
@@ -37,7 +40,7 @@ import {
   type ThreadCardRow,
 } from "@hercule/client-core/thread-card";
 import type { Subagent } from "@hercule/contract";
-import { subagentsQuery } from "../../app/queries";
+import { providerAccountsQuery, subagentsQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
 import { BranchIcon } from "../../icons/branch";
 import { ChevronRightIcon } from "../../icons/chevron-right";
@@ -54,9 +57,8 @@ import { EntityStatusIcon } from "../desk/status-shape";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
 import { AgentLineBody, FoldOpenContext } from "./agent-line-body";
-import { useModelName } from "./agent-provider";
 import { useLinkedUnfolded } from "./thread-card-state";
-import { useHeldKeys, useHeldValue, useHold } from "./use-hold";
+import { useHeldValue, useHold } from "./use-hold";
 import "./thread-card.css";
 
 /** How far one step of indent moves a row, in px. */
@@ -340,7 +342,11 @@ function SubagentRow({
   readonly actions: CardActions;
 }): JSX.Element {
   const line = buildSubagentLine(subagent, parent);
-  const modelName = useModelName(line);
+  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const providerId = useSuspenseQuery({
+    ...providerAccountsQuery(client),
+    select: (accounts) => accounts.find((each) => each.id === parent.providerAccountId)?.providerId,
+  }).data;
   return (
     <Row
       indent={indent}
@@ -349,10 +355,10 @@ function SubagentRow({
           className={PRESS}
           to="/threads/$sessionId/subagents/$subagentId"
           params={{ sessionId, subagentId: subagent.id }}
-          title={describeAgentLine(line, modelName)}
+          title={describeAgentLine(line, undefined)}
           onClick={actions.onOpened}
         >
-          <AgentLineBody line={line} />
+          <AgentLineBody line={line} providerId={providerId} />
         </Link>
       }
     />
@@ -380,10 +386,7 @@ function SiblingSubagentRows({
   readonly actions: CardActions;
 }): JSX.Element {
   const live = listSiblingSubagents(subagents);
-  const held = useHeldValue(
-    pickSplitIds(live, (subagent) => subagent.id),
-    holding,
-  );
+  const held = useHeldValue(live, holding);
   const { shown, folded } = held === undefined ? live : listSiblingSubagents(subagents, held);
   return (
     <>
@@ -433,16 +436,26 @@ function SiblingRow({
   readonly group: GroupState;
   readonly actions: CardActions;
 }): JSX.Element {
-  // The group keeps the fold, so it stays open when the thread moves between
-  // the shown rows and the folded ones and this row is drawn anew.
-  const fold = group.siblingFolds.get(row.sessionId);
-  const open = fold?.open === true;
-  const pressed = fold?.pressed === true;
+  // The group keeps whether the fold is open, so it stays open when the thread
+  // moves between the shown rows and the folded ones and this row is drawn anew.
+  const open = group.openFolds.has(row.sessionId);
+  // Whether the user pressed the chevron since this row was drawn: only a press grows the body.
+  const [pressed, setPressed] = useState(false);
   const unfoldRef = useRef<HTMLButtonElement>(null);
   const { total } = row.subagentCounts;
   const line = buildSiblingLine(row);
-  const modelName = useModelName(line);
   const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const { providerId, modelName } = useSuspenseQuery({
+    ...providerAccountsQuery(client),
+    select: (accounts) => {
+      const account = accounts.find((each) => each.id === row.providerAccountId);
+      return {
+        providerId: account?.providerId,
+        modelName:
+          row.model === undefined ? undefined : findModelName(account, row.harnessId, row.model),
+      };
+    },
+  }).data;
   const queryClient = useQueryClient();
   const visible = useWindowVisible();
   const read = subagentsQuery(client, row.sessionId);
@@ -456,13 +469,6 @@ function SiblingRow({
   };
   const subagentsRead = useQuery({ ...read, enabled: open, subscribed: open && visible });
   const subagents = subagentsRead.data;
-  const bodyDrawn = open && (subagents !== undefined || subagentsRead.isError);
-  const { settleSiblingFold } = group;
-  // Once the body is drawn open, the press has had its grow: a body drawn
-  // anew later, as the thread moves between shown and folded, shows open at once.
-  useEffect(() => {
-    if (bodyDrawn && pressed) settleSiblingFold(row.sessionId);
-  }, [bodyDrawn, pressed, settleSiblingFold, row.sessionId]);
   return (
     <>
       <Row
@@ -477,6 +483,7 @@ function SiblingRow({
           >
             <AgentLineBody
               line={line}
+              providerId={providerId}
               before={
                 <>
                   <CommentBubble count={row.findings} />
@@ -493,6 +500,7 @@ function SiblingRow({
               label={`Subagents of ${row.name}`}
               onToggle={() => {
                 if (!open) readAgain();
+                setPressed(true);
                 group.toggleSiblingFold(row.sessionId);
               }}
               onIntent={readAgain}
@@ -627,26 +635,17 @@ function LinkedFold({
   );
 }
 
-/** One pressed sibling fold: whether it is open now, and whether its press still waits for its grow. */
-interface SiblingFold {
-  readonly open: boolean;
-  readonly pressed: boolean;
-}
-
 /** What the Agents group keeps for the rows drawn inside it. */
 interface GroupState {
   /** Whether the group holds its rows still. */
   readonly holding: boolean;
   /**
-   * The sibling threads whose subagent fold the user pressed, with whether it
-   * is open now. Kept here, not in the row, because a thread that changes
-   * state moves between the shown rows and the folded ones, and its row is
-   * then drawn anew.
+   * The sibling threads whose subagent fold is open. Kept here, not in the
+   * row, because a thread that changes state moves between the shown rows and
+   * the folded ones, and its row is then drawn anew.
    */
-  readonly siblingFolds: ReadonlyMap<string, SiblingFold>;
+  readonly openFolds: ReadonlySet<string>;
   readonly toggleSiblingFold: (sessionId: string) => void;
-  /** Called once a fold's body is drawn open: its press has had its grow. */
-  readonly settleSiblingFold: (sessionId: string) => void;
 }
 
 /** The work's other threads past the first five, behind one fold. */
@@ -703,7 +702,7 @@ function OwnSubagentRows({
     subscribed: open,
   }).data;
   const live = subagents === undefined ? NO_SUBAGENTS : nestSubagents(subagents);
-  const held = useHeldKeys(
+  const held = useHeldValue(
     live.map((each) => each.subagent.id),
     holding,
   );
@@ -742,32 +741,18 @@ function AgentsGroup({
   // pointer is over the group, a press is on it or the keyboard is in it.
   const { holding, handlers } = useHold();
   const live = splitSiblings(agents.siblings);
-  const heldSplit = useHeldValue(
-    pickSplitIds(live, (row) => row.sessionId),
-    holding,
-  );
+  const heldSplit = useHeldValue(live, holding);
   const { shown, folded, foldedLabel } =
     heldSplit === undefined ? live : splitSiblings(agents.siblings, heldSplit);
-  const [siblingFolds, setSiblingFolds] = useState<ReadonlyMap<string, SiblingFold>>(
-    () => new Map(),
-  );
+  const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
   const group: GroupState = {
     holding,
-    siblingFolds,
+    openFolds,
     toggleSiblingFold: (sessionId) => {
-      setSiblingFolds((current) =>
-        new Map(current).set(sessionId, {
-          open: current.get(sessionId)?.open !== true,
-          pressed: true,
-        }),
-      );
-    },
-    settleSiblingFold: (sessionId) => {
-      setSiblingFolds((current) => {
-        const fold = current.get(sessionId);
-        return fold === undefined || !fold.pressed
-          ? current
-          : new Map(current).set(sessionId, { ...fold, pressed: false });
+      setOpenFolds((current) => {
+        const next = new Set(current);
+        if (!next.delete(sessionId)) next.add(sessionId);
+        return next;
       });
     },
   };

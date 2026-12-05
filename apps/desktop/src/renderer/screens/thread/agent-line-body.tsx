@@ -22,7 +22,8 @@ function AgentAge({ restedAt }: { readonly restedAt: string }): JSX.Element {
 }
 
 /**
- * Renders `line` inside the press that the caller gives. `before` is drawn
+ * Renders `line`, which runs on the provider `providerId` (undefined when its
+ * account is gone), inside the press that the caller gives. `before` is drawn
  * ahead of the end, such as a thread's findings and its subagents.
  *
  * The end says what is not normal (a question, an approval, failed,
@@ -31,16 +32,18 @@ function AgentAge({ restedAt }: { readonly restedAt: string }): JSX.Element {
  */
 export function AgentLineBody({
   line,
+  providerId,
   before,
 }: {
   readonly line: AgentLine;
+  readonly providerId: string | undefined;
   readonly before?: ReactNode;
 }): JSX.Element {
   const { signal } = line;
   return (
     <>
       <span className="agent-line-glyph">
-        <AgentProviderMark providerAccountId={line.runsOn.providerAccountId} />
+        <AgentProviderMark providerId={providerId} />
         {signal === undefined || signal.tone === "quiet" ? null : (
           <span className="agent-line-pip" data-tone={signal.tone} />
         )}

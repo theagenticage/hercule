@@ -596,37 +596,27 @@ const buildAgents = (
   return { siblings, subagents };
 };
 
+/** A list split into the rows shown and the rows behind a folded row. */
+interface Split<T> {
+  /** The items shown. */
+  readonly shown: readonly T[];
+  /** The items past those. */
+  readonly folded: readonly T[];
+}
+
 /** The threads of an order, split into the rows the card shows and the ones behind its folded row. */
-export interface SplitSiblings {
-  /** At most `SIBLING_ROWS`. */
-  readonly shown: readonly SiblingCardRow[];
-  /** The threads past those, behind one row. */
-  readonly folded: readonly SiblingCardRow[];
+interface SplitSiblings extends Split<SiblingCardRow> {
   /** The folded row's label, "3 at rest" when every folded thread rests and "3 more" otherwise; undefined with none folded. */
   readonly foldedLabel: string | undefined;
 }
 
-/** The ids of the rows a list shows and of the rows it folds, as they were when a hold began. */
-export interface HeldSplit {
-  readonly shown: readonly string[];
-  readonly folded: readonly string[];
-}
-
-/**
- * Returns `split`'s rows as ids, the form `splitList` and `splitSiblings`
- * take as `held`.
- */
-export const pickSplitIds = <T>(
-  split: { readonly shown: readonly T[]; readonly folded: readonly T[] },
-  readKey: (item: T) => string,
-): HeldSplit => ({ shown: split.shown.map(readKey), folded: split.folded.map(readKey) });
-
 /**
  * Returns `items`, in the order given, split into the first `limit` and the
- * rest. With `held`, the split is the held one instead:
+ * rest. With `held`, the split as it was, only its keys count:
  *
- * - a held id that has an item stays in its list, in its place, and one with
- *   no item leaves a gap, so no folded item moves up into the shown rows;
+ * - a held item that has a live item of its key stays in its list, in its
+ *   place, and one with none leaves a gap, so no folded item moves up into
+ *   the shown rows;
  * - an item that was not held comes last: in the folded list when anything
  *   is folded, and otherwise in the shown one while it has fewer than
  *   `limit`, so a list never shows more than `limit`.
@@ -634,17 +624,22 @@ export const pickSplitIds = <T>(
  * It keeps a list still, and focus inside the folded part where it is,
  * while the user's hand is on it.
  */
-export const splitList = <T>(
+const splitList = <T>(
   items: readonly T[],
   readKey: (item: T) => string,
   limit: number,
-  held?: HeldSplit,
-): { readonly shown: readonly T[]; readonly folded: readonly T[] } => {
+  held?: Split<T>,
+): Split<T> => {
   if (held === undefined) return { shown: items.slice(0, limit), folded: items.slice(limit) };
   const byKey = new Map(items.map((item) => [readKey(item), item]));
-  const shown: T[] = held.shown.flatMap((key) => (byKey.has(key) ? [byKey.get(key) as T] : []));
-  const folded: T[] = held.folded.flatMap((key) => (byKey.has(key) ? [byKey.get(key) as T] : []));
-  const heldKeys = new Set([...held.shown, ...held.folded]);
+  const live = (split: readonly T[]): T[] =>
+    split.flatMap((item) => {
+      const current = byKey.get(readKey(item));
+      return current === undefined ? [] : [current];
+    });
+  const shown = live(held.shown);
+  const folded = live(held.folded);
+  const heldKeys = new Set([...held.shown, ...held.folded].map(readKey));
   for (const item of items) {
     if (heldKeys.has(readKey(item))) continue;
     if (folded.length === 0 && shown.length < limit) shown.push(item);
@@ -659,7 +654,7 @@ export const splitList = <T>(
  */
 export const splitSiblings = (
   siblings: readonly SiblingCardRow[],
-  held?: HeldSplit,
+  held?: Split<SiblingCardRow>,
 ): SplitSiblings => {
   const { shown, folded } = splitList(siblings, (row) => row.sessionId, SIBLING_ROWS, held);
   return {
@@ -865,16 +860,15 @@ export const buildSubagentLine = (
     kind: "subagent",
     name,
     roleLabel: subagent.agentType === name ? undefined : subagent.agentType,
-    signal:
-      subagent.status === "running"
-        ? asks === undefined
-          ? { text: "working", tone: "live" }
-          : { text: asks === "question" ? "Question" : "Approval", tone: "need" }
-        : subagent.status === "failed"
-          ? { text: "failed", tone: "fail" }
-          : subagent.status === "stopped"
-            ? { text: "stopped", tone: "quiet" }
-            : undefined,
+    signal: running
+      ? asks === undefined
+        ? { text: "working", tone: "live" }
+        : { text: asks === "question" ? "Question" : "Approval", tone: "need" }
+      : subagent.status === "failed"
+        ? { text: "failed", tone: "fail" }
+        : subagent.status === "stopped"
+          ? { text: "stopped", tone: "quiet" }
+          : undefined,
     restedAt: subagent.endedAt,
     runsOn: {
       providerAccountId: parent.providerAccountId,
@@ -978,9 +972,8 @@ export const describeCardRow = (row: ThreadCardRow): string => {
     }
     case "task":
       return `Task: ${row.title}. ${row.stage}.`;
-    case "sibling": {
+    case "sibling":
       return describeSiblingRow(row, undefined);
-    }
     case "subagents":
       return `This thread has ${describeSubagents({ total: row.total, running: row.running })}.`;
   }
@@ -1027,8 +1020,8 @@ export const nestSubagents = (
  */
 export const listSiblingSubagents = (
   subagents: readonly Subagent[],
-  held?: HeldSplit,
-): { readonly shown: readonly Subagent[]; readonly folded: readonly Subagent[] } =>
+  held?: Split<Subagent>,
+): Split<Subagent> =>
   splitList(
     subagents.toSorted(compareSubagentActivity),
     (subagent) => subagent.id,

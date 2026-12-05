@@ -18,7 +18,6 @@ import {
   listSiblingSubagents,
   nestSubagents,
   pickCardSession,
-  pickSplitIds,
   pickWaitingComments,
   signalCardRow,
   splitSiblings,
@@ -630,8 +629,8 @@ describe("listSiblingSubagents", () => {
     const subagents = Array.from({ length: 8 }, (_, index) =>
       buildSubagent({ id: `a-${String(index)}`, status: "completed", startedAt: at(index) }),
     );
-    const held = pickSplitIds(listSiblingSubagents(subagents), (each) => each.id);
-    expect(held.shown).toEqual(["a-7", "a-6", "a-5", "a-4", "a-3", "a-2"]);
+    const held = listSiblingSubagents(subagents);
+    expect(held.shown.map((each) => each.id)).toEqual(["a-7", "a-6", "a-5", "a-4", "a-3", "a-2"]);
 
     // A shown one is gone and a new one runs, which would sort first.
     const now = [
@@ -770,10 +769,10 @@ describe("splitSiblings while held", () => {
     ids.map((id) => ({ sessionId: id, state: "resting" }) as SiblingCardRow);
   const ids = (list: readonly SiblingCardRow[]): string[] => list.map((row) => row.sessionId);
   const six = rows("a", "b", "c", "d", "e", "f");
-  const held = pickSplitIds(splitSiblings(six), (row) => row.sessionId);
+  const held = splitSiblings(six);
 
   it("splits at the limit while nothing is held", () => {
-    expect(held).toEqual({ shown: ["a", "b", "c", "d", "e"], folded: ["f"] });
+    expect([ids(held.shown), ids(held.folded)]).toEqual([["a", "b", "c", "d", "e"], ["f"]]);
     expect(splitSiblings(six, undefined).foldedLabel).toBe("1 at rest");
   });
 
@@ -796,9 +795,9 @@ describe("splitSiblings while held", () => {
   });
 
   it("puts a new thread in the shown ones only while none is folded and there is room", () => {
-    const fewer = pickSplitIds(splitSiblings(rows("a", "b", "c")), (row) => row.sessionId);
+    const fewer = splitSiblings(rows("a", "b", "c"));
     expect(ids(splitSiblings(rows("x", "a", "b", "c"), fewer).shown)).toEqual(["a", "b", "c", "x"]);
-    const full = pickSplitIds(splitSiblings(rows("a", "b", "c", "d", "e")), (row) => row.sessionId);
+    const full = splitSiblings(rows("a", "b", "c", "d", "e"));
     const split = splitSiblings(rows("x", "a", "b", "c", "d", "e"), full);
     expect(ids(split.shown)).toEqual(["a", "b", "c", "d", "e"]);
     expect(ids(split.folded)).toEqual(["x"]);
@@ -842,14 +841,6 @@ describe("nestSubagents while held", () => {
       ["a", 0],
       ["a1", 1],
       ["a2", 1],
-      ["b", 0],
-    ]);
-  });
-
-  it("keeps the held order over the activity order", () => {
-    expect(read(nestSubagents([a, b, a1], ["a", "a1", "b"]))).toEqual([
-      ["a", 0],
-      ["a1", 1],
       ["b", 0],
     ]);
   });

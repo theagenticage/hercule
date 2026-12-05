@@ -113,12 +113,3 @@ export const useHeldValue = <T>(value: T, holding: boolean): T | undefined => {
   if (!holding && held !== null) setHeld(null);
   return holding && held !== null ? held.value : undefined;
 };
-
-/**
- * Returns the keys `keys` had when `holding` began, and undefined while it
- * is false. The caller orders its rows by them (`nestSubagents`).
- */
-export const useHeldKeys = (
-  keys: readonly string[],
-  holding: boolean,
-): readonly string[] | undefined => useHeldValue(keys, holding);
