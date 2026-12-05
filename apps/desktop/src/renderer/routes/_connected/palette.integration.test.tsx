@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { focusManager } from "@tanstack/react-query";
+import { focusManager, type QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import type { InboxThing, Passage, Session, Task } from "@hercule/contract";
 import {
@@ -1070,6 +1070,24 @@ describe("the command palette", () => {
     const waitQuietly = (ms: number): Promise<void> =>
       new Promise((resolve) => setTimeout(resolve, ms));
 
+    /**
+     * Waits until the app has taken in the answer of the palette's search of
+     * `source` for `text`, so a test that says the list has not changed yet
+     * knows the answer is in and the list's own rule held it back.
+     */
+    const waitUntilAnswered = (
+      queryClient: QueryClient,
+      source: "olderThreads" | "transcripts" | "tasks" | "inbox",
+      text: string,
+    ): Promise<void> =>
+      waitFor(() => {
+        expect(queryClient.getQueryState(["palette-search", source, text])?.status).toBe("success");
+      });
+
+    /** Lets the query cache tell the components that read it, which it does in the next task. */
+    const flushQueryNotifications = (): Promise<void> =>
+      act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
     /** Returns whether the app has sent a search of Tasks for `text`. */
     const hasAskedTasks = (calls: readonly Call[], text: string): boolean =>
       calls.some(
@@ -1218,7 +1236,7 @@ describe("the command palette", () => {
 
     it("lists the answers of one pause together, not as each one comes in", async () => {
       const older = buildGate();
-      const { search, calls } = await openApp({
+      const { search, context } = await openApp({
         handlers: {
           ...buildSearchHandlers(older.handler),
           [`GET ${TASKS_PATH}`]: {
@@ -1229,14 +1247,7 @@ describe("the command palette", () => {
       const dialog = await openPalette(search);
 
       await userEvent.keyboard("billing");
-      // Both requests are out, and the Tasks, answered at once, have had time to arrive.
-      await waitFor(() => {
-        expect(readSearches(calls)).toHaveLength(1);
-      });
-      await waitFor(() => {
-        expect(hasAskedTasks(calls, "billing")).toBe(true);
-      });
-      await waitQuietly(150);
+      await waitUntilAnswered(context.queryClient, "tasks", "billing");
       // They wait for the slowest search, which is still inside the 600 ms.
       expect(within(dialog).queryByRole("group", { name: "Tasks" })).toBeNull();
 
@@ -1248,7 +1259,7 @@ describe("the command palette", () => {
 
     it("lists what is in 600 ms after the pause, and puts a section that answers later at the bottom", async () => {
       const transcripts = buildGate();
-      const { search, calls } = await openApp({
+      const { search, context } = await openApp({
         handlers: {
           ...buildSearchHandlers({ body: { items: [BILLING_THREAD] } }),
           [`GET ${TRANSCRIPTS_PATH}`]: transcripts.handler,
@@ -1260,10 +1271,7 @@ describe("the command palette", () => {
       const dialog = await openPalette(search);
 
       await userEvent.keyboard("billing");
-      await waitFor(() => {
-        expect(hasAskedTasks(calls, "billing")).toBe(true);
-      });
-      await waitQuietly(150);
+      await waitUntilAnswered(context.queryClient, "tasks", "billing");
       // The transcripts are still out: the Tasks wait for them until the 600 ms are over.
       expect(within(dialog).queryByRole("group", { name: "Tasks" })).toBeNull();
       await within(dialog).findByRole("group", { name: "Tasks" }, { timeout: 2000 });
@@ -1283,7 +1291,7 @@ describe("the command palette", () => {
 
     it("keeps the rows of the last commit while the next search is pending, then replaces them", async () => {
       const second = buildGate();
-      const { search } = await openApp({
+      const { search, calls } = await openApp({
         handlers: {
           ...buildSearchHandlers({ body: { items: [] } }),
           [`GET ${TASKS_PATH}`]: (call) =>
@@ -1297,7 +1305,9 @@ describe("the command palette", () => {
       await within(dialog).findByRole("group", { name: "Tasks" });
 
       await userEvent.keyboard(" run");
-      await waitQuietly(350);
+      await waitFor(() => {
+        expect(hasAskedTasks(calls, "billing run")).toBe(true);
+      });
       expect(readOptions(dialog).join()).toContain("Fix the billing export");
 
       second.release({ items: [buildTask(TASK_ID, "Fix the billing run")] });
@@ -1394,6 +1404,111 @@ describe("the command palette", () => {
 
       expect(readOptions(dialog).join()).not.toContain("Fix the billing export");
       expect(readSelected(dialog).textContent).toContain("Plan the billing release");
+    });
+
+    it("says it is searching when only the rows of earlier words are drawn, which nothing can select", async () => {
+      const { search } = await openApp({
+        handlers: {
+          ...buildSearchHandlers({ body: { items: [] } }),
+          [`GET ${TASKS_PATH}`]: (call) =>
+            new URLSearchParams(call.search).get("text") === "billing"
+              ? { body: { items: [buildTask(TASK_ID, "Fix the billing export")] } }
+              : buildGate().handler(),
+        },
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Tasks" });
+
+      await userEvent.keyboard("x");
+
+      await waitFor(() => {
+        expect(within(dialog).getByRole("status").textContent).toBe("Searching…");
+      });
+      expect(readOptions(dialog).join()).toContain("Fix the billing export");
+    });
+
+    describe("when the user goes back to words already listed", () => {
+      it("shows no failure of the words typed past", async () => {
+        const failure = vi.spyOn(console, "error").mockImplementation(() => {});
+        const { search, context } = await openApp({
+          handlers: {
+            ...buildSearchHandlers({ body: { items: [] } }),
+            // For the longer words one search fails and one stays out, so they never commit.
+            [`GET ${TRANSCRIPTS_PATH}`]: (call) =>
+              new URLSearchParams(call.search).get("text") === "zzzzx"
+                ? buildGate().handler()
+                : { body: { items: [] } },
+            [`GET ${TASKS_PATH}`]: (call) =>
+              new URLSearchParams(call.search).get("text") === "zzzzx"
+                ? { status: 500, body: buildErrorBody("internal", "search is down") }
+                : { body: { items: [] } },
+          },
+        });
+        const dialog = await openPalette(search);
+        await userEvent.keyboard("zzzz");
+        // The answers of all four searches are in, so the words have committed.
+        for (const source of ["olderThreads", "transcripts", "tasks", "inbox"] as const)
+          await waitUntilAnswered(context.queryClient, source, "zzzz");
+        await flushQueryNotifications();
+        await userEvent.keyboard("x");
+        await waitFor(() => {
+          expect(
+            context.queryClient.getQueryState(["palette-search", "tasks", "zzzzx"])?.status,
+          ).toBe("error");
+        });
+
+        await userEvent.keyboard("{Backspace}");
+
+        expect(within(dialog).getByRole("status").textContent).toBe("Nothing matches.");
+        failure.mockRestore();
+      });
+
+      it("lists the answers of the new pause together, not as each one comes in", async () => {
+        const transcripts = buildGate();
+        let asked = 0;
+        const { search, calls, context } = await openApp({
+          handlers: {
+            ...buildSearchHandlers({ body: { items: [] } }),
+            // The first pause for "billing" is answered at once, the second waits for the test.
+            [`GET ${TRANSCRIPTS_PATH}`]: (call) => {
+              if (new URLSearchParams(call.search).get("text") !== "billing")
+                return buildGate().handler();
+              asked += 1;
+              return asked === 1 ? { body: { items: [] } } : transcripts.handler();
+            },
+            [`GET ${TASKS_PATH}`]: (call) =>
+              new URLSearchParams(call.search).get("text") !== "billing"
+                ? buildGate().handler()
+                : {
+                    body: {
+                      items: [
+                        buildTask(
+                          TASK_ID,
+                          asked === 1 ? "Fix the billing export" : "Fix the billing run",
+                        ),
+                      ],
+                    },
+                  },
+          },
+        });
+        const dialog = await openPalette(search);
+        await userEvent.keyboard("billing");
+        await within(dialog).findByText("Fix the billing export");
+        await userEvent.keyboard("x");
+        await waitFor(() => {
+          expect(hasAskedTasks(calls, "billingx")).toBe(true);
+        });
+
+        await userEvent.keyboard("{Backspace}");
+        await waitUntilAnswered(context.queryClient, "tasks", "billing");
+        await flushQueryNotifications();
+
+        // The Tasks have answered the new pause, and wait for the transcripts like any first answer.
+        expect(readOptions(dialog).join()).toContain("Fix the billing export");
+        transcripts.release({ items: [] });
+        await within(dialog).findByText("Fix the billing run");
+      });
     });
 
     it("lists nothing for an answer that arrives while the user has typed on, until the next pause answers", async () => {

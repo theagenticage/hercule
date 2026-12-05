@@ -150,27 +150,6 @@ const estimateBlockHeight = (block: ThreadBlock): number => {
   }
 };
 
-/**
- * A request to open the transcript at a block: a `MessageJump` whose `index`
- * counts the transcript's blocks, or is `"lead"` for the lead drawn above
- * them.
- */
-export interface TranscriptJump {
-  readonly position: MessageJump["position"];
-  readonly index: MessageJump["index"] | "lead";
-}
-
-/**
- * Returns `jump` as the list sees it, where the lead, when there is one, is
- * item 0 and the blocks follow it. A jump to the lead of a transcript that
- * has none ends at once.
- */
-const placeJumpInList = (jump: TranscriptJump, leadCount: number): MessageJump => {
-  const { position, index } = jump;
-  if (index === "lead") return { position, index: leadCount === 0 ? "none" : 0 };
-  return { position, index: typeof index === "number" ? index + leadCount : index };
-};
-
 /** What the thread screen can ask of the transcript. */
 export interface TranscriptHandle {
   /** Scrolls to the bottom at once, and follows new content from there. */
@@ -193,10 +172,10 @@ export interface TranscriptHandle {
  * - `composerStack` and `onBottomChange` are as `useMessageList` takes
  *   them. The transcript opens at the bottom.
  * - `jump`, when set, opens the transcript at a block instead of the bottom:
- *   `position` identifies the jump, and `index` is the block's index in
- *   `blocks`, `"lead"` for the lead, `"waiting"` while no block draws the row
- *   yet, or `"none"` when none ever will. `onJumped` is called when the jump
- *   is over. See `useMessageList`. The block the jump landed on carries
+ *   `position` identifies the jump, and `index` is the block's index among
+ *   the transcript's items (the lead, when there is one, is item 0 and the
+ *   blocks follow it), `"waiting"` while no block draws the row yet, or
+ *   `"none"` when none ever will. `onJumped` is called when the jump is over. See `useMessageList`. The block the jump landed on carries
  *   `data-landed` for a moment, which thread.css draws.
  * - `lead`, when set, is drawn above the first block, and scrolls with the
  *   blocks.
@@ -236,7 +215,7 @@ export function Transcript({
   readonly attachOpenParagraph: AttachOpenParagraph;
   readonly composerStack: HTMLElement | null;
   readonly onBottomChange: (atBottom: boolean) => void;
-  readonly jump?: TranscriptJump | undefined;
+  readonly jump?: MessageJump | undefined;
   readonly onJumped?: (() => void) | undefined;
   readonly lead?: ReactNode;
   readonly renderSpawnLines?: (items: readonly ThreadItem[], onScreen: boolean) => ReactNode;
@@ -295,7 +274,7 @@ export function Transcript({
       scrollMargin: clearance,
       composerStack,
       onBottomChange,
-      jump: jump === undefined ? undefined : placeJumpInList(jump, leadCount),
+      jump,
       onJumped,
     });
 
@@ -435,7 +414,7 @@ export function Transcript({
             key={key}
             ref={virtualizer.measureElement}
             data-index={index}
-            data-landed={landed?.key === key ? (landed.fading ? "fading" : "shown") : undefined}
+            data-landed={landed === key ? "" : undefined}
             {...(index === firstMessageIndex ? { [FIRST_MESSAGE_ATTRIBUTE]: "" } : {})}
             className="tx-item"
           >

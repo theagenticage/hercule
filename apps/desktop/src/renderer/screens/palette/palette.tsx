@@ -22,7 +22,6 @@ import { isPrimaryModifierHeld } from "../../app/primary-modifier";
 import { pluginsQuery, projectsQuery, type PaletteSearchSource } from "../../app/queries";
 import { readThreadOpens } from "../../app/recent-threads";
 import { useOpenSessionId, useReadSessionPresentation } from "../../app/session-presentation";
-import { showSidebarFace } from "../../app/sidebar-face";
 import type { ThreadPassage } from "../../app/thread-search";
 import { SearchIcon } from "../../icons/search";
 import { GlassDialog } from "../glass-dialog";
@@ -129,7 +128,7 @@ const findOpenThreadRow = (
  * A thread or a passage calls `onOpenThread`, a project `onOpenDraft`, a Task
  * opens Work on it, a pull request or issue opens the Inbox on it, and a command does
  * what the shell's own action does (see `buildPaletteCommands`), among them
- * `onNewThread`, `onToggleSidebar` and `showSidebarFace`.
+ * `onNewThread` and `onToggleSidebar`.
  *
  * `onClose` is called when the palette closes, whether a row ran or not. The
  * caller then unmounts it. It is called in the same task as the close, not
@@ -170,7 +169,6 @@ export function Palette({
       navigate,
       openNewThread: onNewThread,
       toggleSidebar: onToggleSidebar,
-      showFace: showSidebarFace,
       saveTheme: (theme) => {
         appearance.save({ followSystem: false, theme }).catch((error: unknown) => {
           doneMoves.toasts.showFailure(`Couldn't save the theme: ${readErrorMessage(error)}`, null);
@@ -287,7 +285,6 @@ export function Palette({
     ...listGroups.flatMap((group) => group.rows),
     ...(newThreadRow === null ? [] : [newThreadRow]),
   ];
-  const hasMatches = listGroups.length > 0;
   // A server section keeps its last rows until the answer for the typed words
   // replaces them. Those rows are drawn, but the keyboard never selects or
   // runs them, so ⏎ never opens something the user's words no longer ask for.
@@ -295,6 +292,8 @@ export function Palette({
     listGroups.filter((group) => group.isStale).flatMap((group) => group.rows.map((r) => r.key)),
   );
   const choices = rows.filter((row) => !staleKeys.has(row.key));
+  // Whether anything but New thread answers the typed words, which is what the status line is about.
+  const hasCurrentMatches = choices.some((row) => row.kind !== "new-thread");
   // The selection is pinned to a row the moment the query changes, and what
   // arrives later (the server sections) is added around it without moving it:
   // only the user's own keystroke, arrow or pointer moves the selection, or a
@@ -492,7 +491,7 @@ export function Palette({
         />
       </div>
       <p role="status" className="palette-empty">
-        {text === "" || hasMatches
+        {text === "" || hasCurrentMatches
           ? null
           : commandsOnly
             ? "No commands match."
@@ -500,7 +499,9 @@ export function Palette({
               ? `Could not search ${joinNames(search.failed.map((source) => SEARCH_NAMES[source]))}.`
               : search.isSlow
                 ? "Searching…"
-                : "Nothing matches."}
+                : listGroups.length > 0
+                  ? null
+                  : "Nothing matches."}
       </p>
       <div
         id={listId}

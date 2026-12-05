@@ -49,9 +49,22 @@ export function SubagentPage({
  * place: the tally pill, the dock of the subagent's own Requests, and the
  * status card.
  */
-const drawSubagentParts: DrawSubagentParts = ({ session, subagent, subagents, brief }) => ({
+const drawSubagentParts: DrawSubagentParts = ({
+  session,
+  subagent,
+  subagents,
+  brief,
+  isJumpTarget,
+}) => ({
   header: <SubagentHeader session={session} subagent={subagent} subagents={subagents} />,
-  lead: <BriefCard subagent={subagent} subagents={subagents} brief={brief} />,
+  lead: (
+    <BriefCard
+      subagent={subagent}
+      subagents={subagents}
+      brief={brief}
+      isJumpTarget={isJumpTarget}
+    />
+  ),
   bottom: (
     <>
       <div className="fold tally-fold">

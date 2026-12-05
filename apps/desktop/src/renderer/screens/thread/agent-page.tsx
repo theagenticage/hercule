@@ -35,13 +35,16 @@ export interface SubagentParts {
 /**
  * Returns what a subagent's page draws of its own, for `subagent`, given the
  * thread's session, its subagents, and the brief the subagent's parent gave
- * it (undefined while the transcript does not hold it yet).
+ * it (undefined while the transcript does not hold it yet), and whether the
+ * page is opening at the brief.
  */
 export type DrawSubagentParts = (records: {
   readonly session: Session;
   readonly subagent: Subagent;
   readonly subagents: readonly Subagent[];
   readonly brief: string | undefined;
+  /** True while the page opens at the brief, the lead's passage a search found. */
+  readonly isJumpTarget: boolean;
 }) => SubagentParts;
 
 /**
@@ -174,7 +177,13 @@ export function AgentPage({
   const subagentParts =
     subagent === undefined || drawSubagentParts === undefined
       ? undefined
-      : drawSubagentParts({ session, subagent, subagents, brief });
+      : drawSubagentParts({
+          session,
+          subagent,
+          subagents,
+          brief,
+          isJumpTarget: positionIndex === 0,
+        });
 
   const page = (
     <>

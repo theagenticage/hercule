@@ -3,8 +3,9 @@
  * it shows the block that draws that transcript row near the top instead of
  * the bottom, marks the block for a moment, and removes the param, whether
  * the thread opens with it or is already open. A row that no block draws, or
- * that never comes, ends the same way at the bottom, with no mark. A
- * maximized side pane returns to the split so the block lands in view.
+ * that the transcript read once more does not hold, ends the same way at the
+ * bottom, with no mark. A row the cached rows lack lands when that read has
+ * it. A maximized side pane returns to the split so the block lands in view.
  *
  * jsdom lays nothing out, so each block measures 100px, the view is 800px
  * tall, and a write to the view's `scrollTop` is reported as the scroll event
@@ -22,17 +23,22 @@ import {
   buildSidebarHandlers,
   buildThreadHandlers,
   buildTranscript,
+  buildErrorBody,
   CONTROLLER_URL,
   createFakeBridge,
+  holdAnswer,
   renderApp,
   SIDEBAR_FIXTURE,
   stubApi,
   stubBlockSize,
   stubElementSize,
   THREAD_FIXTURES,
+  type Answer,
+  type Call,
   type EventBody,
   type TranscriptStep,
 } from "../../../../../app/testing";
+import { answerTranscriptRead, readTranscriptReads } from "../../../../../app/testing-transcript";
 import {
   changeSidePaneLayout,
   forgetSidePaneLayouts,
@@ -88,14 +94,45 @@ const findAnswerPosition = (n: number): number =>
     (row) => row.event._tag === "content.delta" && row.event.itemId === `turn-${String(n)}-answer`,
   )!.position;
 
-/** Starts the app signed in at `path`, with the long thread's reads. */
-const openApp = (path: string) => {
-  stubApi({
+/**
+ * Starts the app signed in at `path`, with the long thread's reads. The
+ * transcript is answered by `readTranscript` when it is given.
+ */
+const openApp = async (
+  path: string,
+  readTranscript?: (call: Call, readNumber: number) => Answer | Promise<Answer>,
+) => {
+  let reads = 0;
+  const calls = stubApi({
     ...buildSidebarHandlers(SIDEBAR_FIXTURE),
     ...buildThreadHandlers(LONG_THREAD),
+    ...(readTranscript === undefined
+      ? {}
+      : {
+          [`GET /api/v1/sessions/${SESSION_ID}/transcript`]: (call: Call) => {
+            reads += 1;
+            return readTranscript(call, reads);
+          },
+        }),
   });
-  return renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }), { path });
+  const app = await renderApp(
+    createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
+    { path },
+  );
+  return { ...app, calls };
 };
+
+/**
+ * Returns the answer of a controller that holds the long thread's rows up to
+ * `lastRow`: the rows after `after`, and no row past `lastRow`.
+ */
+const answerUpTo =
+  (lastRow: { current: number }) =>
+  (call: Call): Answer => {
+    const answer = answerTranscriptRead(LONG_THREAD)(call);
+    const { items } = answer.body as { items: typeof LONG_THREAD.transcript };
+    return { body: { items: items.filter((row) => row.position <= lastRow.current) } };
+  };
 
 /** Returns the block of the message `text`, the element the mark sits on. */
 const findBlock = async (text: string): Promise<Element> =>
@@ -139,20 +176,20 @@ describe("a thread opened at a position", () => {
     // Not at the bottom: the last answer is far below what the transcript draws.
     expect(screen.queryByText(`Answer ${String(TURNS)}`)).toBeNull();
     await waitFor(() => {
-      expect(block.getAttribute("data-landed")).toBe("shown");
+      expect(block.getAttribute("data-landed")).toBe("");
     });
     await waitFor(() => {
       expect(router.state.location.search).toEqual({});
     });
     expect(router.state.location.pathname).toBe(`/threads/${SESSION_ID}`);
 
-    // The mark fades and goes by itself.
-    await waitFor(() => {
-      expect(block.getAttribute("data-landed")).toBe("fading");
-    });
-    await waitFor(() => {
-      expect(block.hasAttribute("data-landed")).toBe(false);
-    });
+    // The mark's animation fades it, and it goes by itself when the animation is over.
+    await waitFor(
+      () => {
+        expect(block.hasAttribute("data-landed")).toBe(false);
+      },
+      { timeout: 3000 },
+    );
   });
 
   it.each([-3, 0])(
@@ -179,20 +216,82 @@ describe("a thread opened at a position", () => {
     expect(document.querySelector("[data-landed]")).toBeNull();
   });
 
-  it("stays at the bottom and removes the param when the row never comes", async () => {
+  it("reads the transcript once more for a row the cached rows lack, and lands when the read has it", async () => {
+    const lastRow = { current: findAnswerPosition(20) - 1 };
+    const refresh = holdAnswer();
+    const answerRows = answerUpTo(lastRow);
+    let refreshCall: Call | undefined;
     const { router } = await openApp(
-      `/threads/${SESSION_ID}?position=${String(LONG_THREAD.transcript.length + 1000)}`,
+      `/threads/${SESSION_ID}?position=${String(findAnswerPosition(20))}`,
+      (call, readNumber) => {
+        if (readNumber === 1) return answerRows(call);
+        refreshCall = call;
+        return refresh.handler();
+      },
     );
 
-    expect(await screen.findByText(`Answer ${String(TURNS)}`)).toBeTruthy();
-    // The stream's replay may still bring the row, so the page waits a few seconds for it.
+    // The page waits for the read: the param stays and the page is at the bottom.
+    expect(await screen.findByText("Answer 19")).toBeTruthy();
     expect(router.state.location.search).not.toEqual({});
-    await waitFor(
-      () => {
-        expect(router.state.location.search).toEqual({});
-      },
-      { timeout: 6000 },
+
+    refresh.answer(answerTranscriptRead(LONG_THREAD)(refreshCall!));
+    const block = await findBlock("Answer 20");
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("");
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+  });
+
+  it("stays at the bottom and removes the param when the read once more lacks the row, and tries again for the same row later", async () => {
+    const position = findAnswerPosition(20);
+    const lastRow = { current: position - 1 };
+    const { router, calls } = await openApp(
+      `/threads/${SESSION_ID}?position=${String(position)}`,
+      answerUpTo(lastRow),
     );
+
+    expect(await screen.findByText("Answer 19")).toBeTruthy();
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    expect(document.querySelector("[data-landed]")).toBeNull();
+    // The first read, and one more.
+    expect(readTranscriptReads(calls, SESSION_ID)).toHaveLength(2);
+
+    // The row has come since: the same request lands now.
+    lastRow.current = Infinity;
+    await act(() =>
+      router.navigate({
+        to: "/threads/$sessionId",
+        params: { sessionId: SESSION_ID },
+        search: { position },
+      }),
+    );
+    const block = await findBlock("Answer 20");
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("");
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+  });
+
+  it("stays at the bottom and removes the param when the read once more fails", async () => {
+    const answerRows = answerUpTo({ current: findAnswerPosition(20) - 1 });
+    const { router } = await openApp(
+      `/threads/${SESSION_ID}?position=${String(findAnswerPosition(20))}`,
+      (call, readNumber) =>
+        readNumber === 1
+          ? answerRows(call)
+          : { status: 500, body: buildErrorBody("internal", "The controller failed.") },
+    );
+
+    expect(await screen.findByText("Answer 19")).toBeTruthy();
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
     expect(document.querySelector("[data-landed]")).toBeNull();
   });
 });
@@ -213,7 +312,7 @@ describe("a thread that is already open", () => {
 
     const block = await findBlock("Answer 8");
     await waitFor(() => {
-      expect(block.getAttribute("data-landed")).toBe("shown");
+      expect(block.getAttribute("data-landed")).toBe("");
     });
     await waitFor(() => {
       expect(router.state.location.search).toEqual({});
@@ -255,7 +354,7 @@ describe("a thread whose side pane is maximized", () => {
     expect(document.querySelector(".thread-split-main")!.hasAttribute("inert")).toBe(false);
     const block = await findBlock("Answer 8");
     await waitFor(() => {
-      expect(block.getAttribute("data-landed")).toBe("shown");
+      expect(block.getAttribute("data-landed")).toBe("");
     });
   });
 });

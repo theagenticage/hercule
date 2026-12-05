@@ -49,6 +49,7 @@ import {
   LIVE_SESSION_STATUSES,
   MAX_INBOX_TEXT_LENGTH,
   MAX_PAGE_LIMIT,
+  MAX_SEARCH_WORDS,
   type ConversationMessage,
   type EntityCard,
   type EntitySearchQuery,
@@ -1081,9 +1082,6 @@ const PALETTE_OLDER_THREADS_LIMIT = 20;
 /** How many rows the palette asks for in each of its other server sections. */
 const PALETTE_SECTION_LIMIT = 5;
 
-/** The most words the Inbox's search accepts; a text with more is refused with a validation error. */
-const MAX_INBOX_TEXT_WORDS = 12;
-
 /** The palette's server sections: the places its searches look in. */
 export type PaletteSearchSource = "olderThreads" | "transcripts" | "tasks" | "inbox";
 
@@ -1192,7 +1190,7 @@ export const paletteTasksQuery = (client: HerculeClient, text: string | undefine
  */
 export const paletteInboxQuery = (client: HerculeClient, text: string | undefined) =>
   paletteSearchQuery("inbox", text, async (words, signal) => {
-    if (words.length > MAX_INBOX_TEXT_LENGTH || words.split(/\s+/).length > MAX_INBOX_TEXT_WORDS)
+    if (words.length > MAX_INBOX_TEXT_LENGTH || words.split(/\s+/).length > MAX_SEARCH_WORDS)
       return [];
     const reply = await client.externalEntity.queryInbox(
       {

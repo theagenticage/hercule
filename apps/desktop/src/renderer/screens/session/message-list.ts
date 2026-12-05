@@ -103,11 +103,13 @@ const JUMP_STABLE_FRAMES = 2;
  */
 const JUMP_MAX_FRAMES = 120;
 
-/** How long the block a jump landed on keeps its mark at full strength, in milliseconds. */
-const LANDED_HOLD_MS = 1200;
-
-/** How long the mark fades out, in milliseconds: `--dur-3`, which Reduce motion sets to 0s. */
-const LANDED_FADE_MS = 320;
+/**
+ * How long the block a jump landed on keeps its mark, in milliseconds: five
+ * times `--dur-3`, the length of the animation thread.css plays on it, which
+ * holds the mark and then fades it out. Reduce motion plays no animation, so
+ * the mark shows for the whole time.
+ */
+const LANDED_MS = 1600;
 
 /** How far the composer's stack sits above the pane's bottom edge: `.composer-wrap`'s bottom padding. */
 const COMPOSER_BOTTOM_OFFSET = 18;
@@ -216,11 +218,8 @@ export interface MessageList {
    * observer keeps the bottom instead.
    */
   readonly keepReadingPlace: (shift: number) => void;
-  /**
-   * The block a jump has landed on, for a moment: its key, and whether its
-   * mark is fading out. `undefined` when no block is marked.
-   */
-  readonly landed: { readonly key: string; readonly fading: boolean } | undefined;
+  /** The key of the block a jump has landed on, for `LANDED_MS`. `undefined` when no block is marked. */
+  readonly landed: string | undefined;
 }
 
 /**
@@ -522,7 +521,7 @@ export const useMessageList = ({
     scrollRef.current!.scrollTop += shift;
   };
 
-  const [landed, setLanded] = useState<{ readonly key: string; readonly fading: boolean }>();
+  const [landed, setLanded] = useState<string>();
 
   /**
    * Puts the view where the jump's block starts, from the virtualizer's own
@@ -551,15 +550,10 @@ export const useMessageList = ({
     return inPlace && virtualizer.elementsCache.get(item.key)?.isConnected === true;
   };
 
-  /** Stops the frame loop of the jump, and forgets the frame. */
-  const stopFrame = (): void => {
+  /** Ends the jump under way, if any, and its frame loop, without telling the caller or the list. */
+  const dropRun = (): void => {
     cancelAnimationFrame(frameRef.current);
     frameRef.current = 0;
-  };
-
-  /** Ends the jump under way, if any, without telling the caller or the list. */
-  const dropRun = (): void => {
-    stopFrame();
     runRef.current = undefined;
   };
 
@@ -592,23 +586,22 @@ export const useMessageList = ({
    * request. `how` says why it ends:
    *
    * - `"landed"` marks the block, and `"gave-up"` leaves the view where it
-   *   is;
+   *   is: the jump took too long, or the block never comes;
    * - `"taken"` is the reader taking the view, whose own scrolling decides
-   *   from here whether the list follows the bottom;
-   * - `"nothing"` is a request for a block that never comes.
+   *   from here whether the list follows the bottom.
    *
    * A jump that was placing its block, other than one the reader took, then
    * makes the list follow the bottom or not from where the view is
    * (`followFromView`).
    */
-  const settleJump = useEffectEvent((how: "landed" | "gave-up" | "taken" | "nothing"): void => {
+  const settleJump = useEffectEvent((how: "landed" | "gave-up" | "taken"): void => {
     if (jumpPosition === undefined || settledRef.current === jumpPosition) return;
     const run = runRef.current;
     settledRef.current = jumpPosition;
     dropRun();
     if (how === "landed" && run !== undefined) {
       const item = virtualizer.measurementsCache[run.index];
-      if (item !== undefined) setLanded({ key: String(item.key), fading: false });
+      if (item !== undefined) setLanded(String(item.key));
     }
     if (run !== undefined && how !== "taken") followFromView();
     onJumped?.();
@@ -652,7 +645,7 @@ export const useMessageList = ({
     }
     if (settledRef.current === jumpPosition) return;
     if (jumpIndex === "none") {
-      settleJump("nothing");
+      settleJump("gave-up");
       return;
     }
     if (typeof jumpIndex !== "number") {
@@ -672,13 +665,7 @@ export const useMessageList = ({
 
   // The frame loop does not outlive the list. React runs this cleanup and the
   // effect above again when it replays the mount, which starts the frames.
-  useLayoutEffect(
-    () => () => {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = 0;
-    },
-    [],
-  );
+  useLayoutEffect(() => dropRun, []);
 
   // The reader taking the view ends the jump, so it never fights them.
   const dropJump = useEffectEvent((event: Event): void => {
@@ -697,15 +684,13 @@ export const useMessageList = ({
     };
   }, []);
 
-  // The mark stays at full strength for a moment, fades out, and goes.
+  // The mark's animation (thread.css) holds it and fades it out, and this
+  // takes it away when the animation is over.
   useEffect(() => {
     if (landed === undefined) return;
-    const timer = setTimeout(
-      () => {
-        setLanded(landed.fading ? undefined : { key: landed.key, fading: true });
-      },
-      landed.fading ? LANDED_FADE_MS : LANDED_HOLD_MS,
-    );
+    const timer = setTimeout(() => {
+      setLanded(undefined);
+    }, LANDED_MS);
     return () => {
       clearTimeout(timer);
     };

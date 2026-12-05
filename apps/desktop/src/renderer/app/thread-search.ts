@@ -1,4 +1,4 @@
-import { useNavigate } from "@tanstack/react-router";
+import { trimPathRight, useMatch, useNavigate, useRouter } from "@tanstack/react-router";
 
 /**
  * A passage of a thread's transcript to open the thread at: the `position` of
@@ -45,10 +45,27 @@ export const validateThreadSearch = (search: Record<string, unknown>): ThreadSea
  * `position` or the reader has scrolled away: it removes the param with a
  * history replace, so Back, a reload and the stream's later rows do not jump
  * again.
+ *
+ * It removes the param only while the router is still at the page and the
+ * `position` the page rendered with. A relative replace resolves against the
+ * router's latest location, which is the next page's while that page's loader
+ * runs, so a jump that ends then would take the param off the next page.
  */
 export const useDropPosition = (): (() => void) => {
+  const router = useRouter();
   const navigate = useNavigate();
+  // The page's own match, which stays the page's while the next one loads.
+  // The location hooks answer with the next page's.
+  const pathname = useMatch({ strict: false, select: (match) => match.pathname });
+  const position = useMatch({ strict: false, select: (match) => match.search.position });
   return () => {
+    const { latestLocation } = router;
+    if (
+      trimPathRight(latestLocation.pathname) !== trimPathRight(pathname) ||
+      latestLocation.search.position !== position
+    ) {
+      return;
+    }
     void navigate({
       to: ".",
       search: (previous) => ({ ...previous, position: undefined }),

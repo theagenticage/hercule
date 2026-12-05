@@ -2355,11 +2355,11 @@ describe("findBlockIndexAtPosition", () => {
     const blocks = buildThreadBlocks(rows, buildSessionAgentState(IDLE));
 
     // The turn's start and its completion draw nothing.
-    expect(findBlockIndexAtPosition(rows, blocks, rows[0]!.position)).toBe("not-drawn");
-    expect(findBlockIndexAtPosition(rows, blocks, rows.at(-1)!.position)).toBe("not-drawn");
+    expect(findBlockIndexAtPosition(rows, blocks, rows[0]!.position)).toBe("none");
+    expect(findBlockIndexAtPosition(rows, blocks, rows.at(-1)!.position)).toBe("none");
     // A saved copy that has not read this far yet.
-    expect(findBlockIndexAtPosition(rows, blocks, rows.at(-1)!.position + 100)).toBe("not-loaded");
+    expect(findBlockIndexAtPosition(rows, blocks, rows.at(-1)!.position + 100)).toBe("waiting");
     // A message whose block the caller took out, such as a subagent's brief.
-    expect(findBlockIndexAtPosition(rows, blocks.slice(1), user[0]!.position)).toBe("not-drawn");
+    expect(findBlockIndexAtPosition(rows, blocks.slice(1), user[0]!.position)).toBe("none");
   });
 });

@@ -10,6 +10,7 @@ import { buildProjectDraftKey } from "../../app/pending-submissions";
 import { useSendOnChange } from "../../app/send-on-change";
 import { SessionPresentationProvider } from "../../app/session-presentation";
 import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../../app/queries";
+import type { ThreadPassage } from "../../app/thread-search";
 import { useWaiting } from "../../app/waiting";
 import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
 import { THREAD_MESSAGE_ID } from "../../screens/thread/composer";
@@ -18,7 +19,6 @@ import {
   buildWaitingRequest,
   useOpenAppLinkDestination,
   useOpenDestination,
-  type ThreadPassage,
 } from "./-destinations";
 import { AppLinkNavigationProvider } from "../../screens/app-link-navigation";
 import { ShellDialogs, type ShellDialog } from "./-shell-dialogs";

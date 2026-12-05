@@ -280,7 +280,7 @@ function JumpList({
             ref={virtualizer.measureElement}
             data-index={index}
             data-start={start}
-            data-landed={landed?.key === key ? "shown" : undefined}
+            data-landed={landed === key ? "" : undefined}
           >
             Block {index}
           </div>
@@ -336,7 +336,7 @@ describe("useMessageList jump", () => {
     expect(start).toBeGreaterThan(CLEARANCE + 10 * ESTIMATE);
     expect(list.scrollTop).toBe(start - PLACE);
     // The block is marked, and the last block was never drawn.
-    expect(screen.getByText("Block 10").getAttribute("data-landed")).toBe("shown");
+    expect(screen.getByText("Block 10").getAttribute("data-landed")).toBe("");
     expect(screen.queryByText(`Block ${BLOCKS - 1}`)).toBeNull();
   });
 
@@ -396,7 +396,7 @@ describe("useMessageList jump", () => {
     await waitFor(() => {
       expect(onJumped).toHaveBeenCalledOnce();
     });
-    expect(screen.getByText("Block 10").getAttribute("data-landed")).toBe("shown");
+    expect(screen.getByText("Block 10").getAttribute("data-landed")).toBe("");
   });
 
   it("ends a jump to a block the list never holds at once, without a mark, and leaves the view and the bottom alone", () => {
@@ -423,7 +423,7 @@ describe("useMessageList jump", () => {
     await waitFor(() => {
       expect(onJumped).toHaveBeenCalledOnce();
     });
-    expect(screen.getByText("Block 12").getAttribute("data-landed")).toBe("shown");
+    expect(screen.getByText("Block 12").getAttribute("data-landed")).toBe("");
     expect(screen.getByText("Block 10").getAttribute("data-landed")).toBeNull();
   });
 

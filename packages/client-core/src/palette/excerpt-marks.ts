@@ -38,7 +38,8 @@ const WORD = /[\p{L}\p{N}]+/gu;
  * - A word of the excerpt is marked when it starts with a word of the query,
  *   and the marked part is the query word's length. Only word starts count:
  *   there are no initials, no letters in the middle of a word and no gaps, as
- *   the ranker of titles allows.
+ *   the ranker of titles allows. A query word of one letter or digit marks
+ *   only a whole word, as the controller's search matches it.
  * - Case and accents are folded, so `cafe` marks `Café`, also when the
  *   excerpt writes the accent as a separate combining mark.
  * - The controller's search and this function may cut words differently, and
@@ -46,10 +47,11 @@ const WORD = /[\p{L}\p{N}]+/gu;
  *   excerpt may come back with no mark at all.
  * - With a mark, the text is clipped to start at most three words and 40
  *   characters before the first mark, with a leading `…`, so a one-line row
- *   shows the match. A word is never cut: when the word before the mark is
- *   itself longer than 40 characters, the text starts at the marked word.
- *   Without a mark, or when the first mark is near the start, the excerpt is
- *   returned as it is.
+ *   shows the match. The 40 characters are counted from where the text starts
+ *   now, so leading punctuation counts. A word is never cut: when the word
+ *   before the mark is itself longer than 40 characters, the text starts at
+ *   the marked word. Without a mark, or when the first mark is near the start,
+ *   the excerpt is returned as it is.
  *
  * Never fails.
  */
@@ -66,7 +68,9 @@ export function buildExcerptMarks(excerpt: string, query: string): ExcerptMarks 
     const start = match.index;
     wordStarts.push(start);
     const longestHit = queryWords
-      .filter((queryWord) => word.startsWith(queryWord))
+      .filter((queryWord) =>
+        [...queryWord].length === 1 ? word === queryWord : word.startsWith(queryWord),
+      )
       .reduce((longest, queryWord) => Math.max(longest, queryWord.length), 0);
     if (longestHit === 0) continue;
     if (firstMarkedWord < 0) firstMarkedWord = wordStarts.length - 1;
@@ -76,14 +80,20 @@ export function buildExcerptMarks(excerpt: string, query: string): ExcerptMarks 
 
   const ranges = mapToOriginalRanges(folded, foldedRanges);
   const firstMarkAt = folded.originalStart[wordStarts[firstMarkedWord]!]!;
+  // Where the text starts when it is shown from word `index`: the first word
+  // follows whatever punctuation the excerpt opens with, which stays unless
+  // the text is clipped.
+  const startOf = (index: number): number =>
+    index === 0 ? 0 : folded.originalStart[wordStarts[index]!]!;
   let firstShownWord = Math.max(0, firstMarkedWord - WORDS_BEFORE_FIRST_MARK);
   while (
     firstShownWord < firstMarkedWord &&
-    firstMarkAt - folded.originalStart[wordStarts[firstShownWord]!]! > MAX_CHARS_BEFORE_FIRST_MARK
+    firstMarkAt - startOf(firstShownWord) > MAX_CHARS_BEFORE_FIRST_MARK
   ) {
     firstShownWord++;
   }
-  if (firstShownWord === 0) return { text: excerpt, ranges };
+  if (firstShownWord === 0 && firstMarkAt <= MAX_CHARS_BEFORE_FIRST_MARK)
+    return { text: excerpt, ranges };
 
   const cutAt = folded.originalStart[wordStarts[firstShownWord]!]!;
   const shift = ELLIPSIS.length - cutAt;

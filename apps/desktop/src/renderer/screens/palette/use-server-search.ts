@@ -90,10 +90,22 @@ export interface PaletteServerSearch {
   readonly failed: readonly PaletteSearchSource[];
 }
 
+/**
+ * One pause in typing. The words alone do not identify it: typing past the
+ * words and back to them is a new pause, whose answers must not be taken as
+ * the earlier one's.
+ */
+interface Pause {
+  /** Counts the pauses, from 1; 0 is no pause. */
+  readonly id: number;
+  /** The words searched, or an empty string when nothing is. */
+  readonly text: string;
+}
+
 /** What the palette holds: the rows of the last commit, and of what arrived after it. */
 interface ListedSections {
-  /** The words of the pause last committed. */
-  readonly text: string;
+  /** The pause last committed. */
+  readonly pauseId: number;
   /** The answers of the older-thread searches the words still start with, oldest first. */
   readonly older: readonly Answer<Session>[];
   readonly transcripts: Answer<Passage>;
@@ -106,7 +118,7 @@ interface ListedSections {
 const NO_ROWS: readonly never[] = [];
 const NO_ANSWER = { text: "", rows: NO_ROWS };
 const EMPTY_LISTING: ListedSections = {
-  text: "",
+  pauseId: 0,
   older: [],
   transcripts: NO_ANSWER,
   tasks: NO_ANSWER,
@@ -125,23 +137,23 @@ const replaceSettledAnswer = <Row>(
     : { text, rows: search.data ?? NO_ROWS };
 
 /**
- * Returns `listed` with what the searches for the words `text` have settled
- * with, or `listed` itself when that is nothing new. A commit lists the
- * sections that have rows in the fixed order. After it, a section that newly
- * has rows goes to the bottom, and one already listed keeps its place.
+ * Returns `listed` with what the searches of `pause` have settled with, or
+ * `listed` itself when that is nothing new. A commit lists the sections that
+ * have rows in the fixed order. After it, a section that newly has rows goes
+ * to the bottom, and one already listed keeps its place.
  */
 const applySettledSearches = (
   listed: ListedSections,
-  text: string,
+  pause: Pause,
   searches: Searches,
   isCommit: boolean,
 ): ListedSections => {
+  const { text } = pause;
   const kept = listed.older.filter((answer) => text.startsWith(answer.text));
   const { olderThreads } = searches;
   const isNewOlder =
     !olderThreads.isFetching && olderThreads.isSuccess && kept.at(-1)?.rows !== olderThreads.data;
   const next = {
-    text,
     older: isNewOlder
       ? [...kept, { text, rows: olderThreads.data }]
       : kept.length === listed.older.length
@@ -169,8 +181,8 @@ const applySettledSearches = (
     next.transcripts === listed.transcripts &&
     next.tasks === listed.tasks &&
     next.inbox === listed.inbox &&
-    text === listed.text;
-  return isSame ? listed : { ...next, order };
+    pause.id === listed.pauseId;
+  return isSame ? listed : { ...next, pauseId: pause.id, order };
 };
 
 /** Returns the sections `listed` lists for the words `wanted` the user has typed, top to bottom. */
@@ -249,47 +261,29 @@ export const usePaletteServerSearch = (
     text.length <= MAX_SEARCH_TEXT_LENGTH && splitSearchWords(text).length <= MAX_SEARCH_WORDS
       ? text
       : "";
-  // The words the searches are for: `wanted` once typing has paused.
-  const [pausedText, setPausedText] = useState("");
+  // The pause the searches are for: `wanted` once typing has paused.
+  const [pause, setPause] = useState<Pause>({ id: 0, text: "" });
   useEffect(() => {
-    if (wanted === pausedText) return;
+    if (wanted === pause.text) return;
     const timer = setTimeout(() => {
-      setPausedText(wanted);
+      setPause((before) => ({ id: before.id + 1, text: wanted }));
     }, TYPING_PAUSE_MS);
     return () => {
       clearTimeout(timer);
     };
-  }, [wanted, pausedText]);
+  }, [wanted, pause.text]);
   // Cleared words end the searches now, so the next words never meet the old rows.
-  if (wanted === "" && pausedText !== "") setPausedText("");
+  if (wanted === "" && pause.text !== "") setPause({ id: pause.id, text: "" });
 
-  const searched = pausedText === "" ? undefined : pausedText;
+  const searched = pause.text === "" ? undefined : pause.text;
+  // The text of a search that needs a word of `minLength`, or `undefined` for no search.
+  const textFor = (minLength: number): string | undefined =>
+    searched !== undefined && hasSearchWordOfLength(searched, minLength) ? searched : undefined;
   const searches: Searches = {
     olderThreads: useQuery(paletteOlderThreadsQuery(client, searched)),
-    transcripts: useQuery(
-      paletteTranscriptsQuery(
-        client,
-        searched !== undefined && hasSearchWordOfLength(searched, MIN_TRANSCRIPT_WORD_LENGTH)
-          ? searched
-          : undefined,
-      ),
-    ),
-    tasks: useQuery(
-      paletteTasksQuery(
-        client,
-        searched !== undefined && hasSearchWordOfLength(searched, MIN_TASK_WORD_LENGTH)
-          ? searched
-          : undefined,
-      ),
-    ),
-    inbox: useQuery(
-      paletteInboxQuery(
-        client,
-        searched !== undefined && hasSearchWordOfLength(searched, MIN_TASK_WORD_LENGTH)
-          ? searched
-          : undefined,
-      ),
-    ),
+    transcripts: useQuery(paletteTranscriptsQuery(client, textFor(MIN_TRANSCRIPT_WORD_LENGTH))),
+    tasks: useQuery(paletteTasksQuery(client, textFor(MIN_TASK_WORD_LENGTH))),
+    inbox: useQuery(paletteInboxQuery(client, textFor(MIN_TASK_WORD_LENGTH))),
   };
   const hasAllSettled = SOURCES.every((source) => !searches[source].isFetching);
   const isDeadlinePast = useHasStayedFor(searched ?? "", COMMIT_AFTER_MS);
@@ -298,10 +292,12 @@ export const usePaletteServerSearch = (
   if (wanted === "" && listed !== EMPTY_LISTING) setListed(EMPTY_LISTING);
   // The searches may be for words the user has typed past, whose answers the
   // list must not take in: they are for the next pause.
-  if (searched !== undefined && searched === wanted) {
-    const isCommit = listed.text !== searched && (hasAllSettled || isDeadlinePast);
-    if (isCommit || listed.text === searched) {
-      const next = applySettledSearches(listed, searched, searches, isCommit);
+  const isCurrent = searched !== undefined && searched === wanted;
+  const hasCommitted = isCurrent && listed.pauseId === pause.id;
+  if (isCurrent) {
+    const isCommit = !hasCommitted && (hasAllSettled || isDeadlinePast);
+    if (isCommit || hasCommitted) {
+      const next = applySettledSearches(listed, pause, searches, isCommit);
       if (next !== listed) setListed(next);
     }
   }
@@ -313,7 +309,6 @@ export const usePaletteServerSearch = (
     () => (wanted === "" ? [] : buildSections(listed, wanted)),
     [listed, wanted],
   );
-  const hasCommitted = wanted !== "" && listed.text === wanted;
   return {
     sections,
     hasCommitted,

@@ -20,8 +20,6 @@ import { runnersQuery, sessionQuery } from "../../app/queries";
 import { useReadSessionPresentation } from "../../app/session-presentation";
 import type { ThreadPassage } from "../../app/thread-search";
 
-export type { ThreadPassage };
-
 /**
  * Returns what main is sent of an entry of Waiting on you: where its
  * notification opens, its open Requests, the newest of which the

@@ -38,16 +38,7 @@ import {
 import { buildAgentFaceSeed } from "../subagents/subagent-face";
 import { UNREADABLE_STREAM_MESSAGE } from "../session/unreadable-stream";
 import { useSessionLive, type AttachOpenParagraph } from "../session/use-session-live";
-import type { TranscriptJump } from "./transcript";
-
-/**
- * How long, in milliseconds, a row the transcript's rows do not hold is
- * awaited once no read of the transcript is running. A row can still arrive
- * on the stream, whose replay brings what the rows lack, such as what the
- * agent wrote since the page's rows were cached. After that the row counts as
- * one that does not exist.
- */
-const ROW_WAIT_MS = 3000;
+import type { MessageJump } from "../session/message-list";
 
 /**
  * Returns the error that closes a transcript whose stream the app cannot read,
@@ -84,12 +75,13 @@ export interface LiveThreadBlocks {
   readonly isGone: boolean;
   /**
    * Where the block that draws the transcript row at the `position` the
-   * caller asked for is, as `Transcript`'s `jump` takes it: its index in
-   * `blocks`, `"lead"` when it is the brief the subagent's page draws as the
-   * lead, `"waiting"` while the row may still arrive, or `"none"` when no
-   * block will ever draw it. `undefined` when no position was asked for.
+   * caller asked for is, as `Transcript`'s `jump` takes it: its index among
+   * the transcript's items, where the subagent's page draws the brief as
+   * item 0, the lead, and the blocks after it. `"waiting"` while the row may
+   * still arrive, or `"none"` when no block will ever draw it. `undefined`
+   * when no position was asked for.
    */
-  readonly positionIndex: TranscriptJump["index"] | undefined;
+  readonly positionIndex: MessageJump["index"] | undefined;
 }
 
 /**
@@ -107,8 +99,10 @@ export interface LiveThreadBlocks {
  *
  * With a `position`, the result's `positionIndex` says which block draws that
  * row. It is looked up only while a position is asked for. A row the rows do
- * not hold is awaited while the transcript is being read, and for
- * `ROW_WAIT_MS` after that.
+ * not hold is awaited while the transcript is being read. When no read is
+ * running, the transcript is read once more, because the rows can lack what
+ * the agent wrote since they were cached. The row does not exist when that
+ * read lacks it too, or fails.
  */
 export const useLiveThreadBlocks = (
   sessionId: string,
@@ -170,10 +164,10 @@ export const useLiveThreadBlocks = (
   }).data;
   const found =
     position === undefined ? undefined : findBlockIndexAtPosition(rows, threadBlocks, position);
-  const hasWaitedOut = useHasWaitedOutForRow(
-    position,
-    found === "not-loaded",
-    transcript.isFetching,
+  const isRowAbsent = useIsRowAbsent(
+    sessionId,
+    subagentId,
+    found === "waiting" ? position : undefined,
   );
   const { attachOpenParagraph, streamUnreadableAt } = useSessionLive({
     live,
@@ -222,52 +216,67 @@ export const useLiveThreadBlocks = (
     describeAgent: (model) => describeAgentModel(providers, account, session.harnessId, model),
     attachOpenParagraph,
     isGone: isNotFound(transcript.error),
-    positionIndex:
-      found === undefined
-        ? undefined
-        : readPositionIndex(found, threadBlocks, shownBlocks, subagent !== undefined, hasWaitedOut),
+    positionIndex: readPositionIndex(
+      found,
+      isRowAbsent,
+      threadBlocks,
+      shownBlocks,
+      subagent === undefined ? 0 : 1,
+    ),
   };
 };
 
 /**
- * Returns whether the wait for the row at `position` is over: the rows do not
- * hold it (`isMissing`), no read of them is running (`isReading`), and
- * `ROW_WAIT_MS` have passed since. The wait starts again for another position.
+ * Returns whether the transcript, read again, lacks the row at `position`, or
+ * the read failed. `position` is the row the rows do not hold, or undefined
+ * when none is awaited. The read is the transcript's own query, refreshed
+ * once per `position`: a read already running is reused, not started again.
+ * It answers false until it has ended, and again once `position` is
+ * undefined, so the same position asked for later is read anew.
  */
-const useHasWaitedOutForRow = (
+const useIsRowAbsent = (
+  sessionId: string,
+  subagentId: string | undefined,
   position: number | undefined,
-  isMissing: boolean,
-  isReading: boolean,
 ): boolean => {
-  const [waitedOutFor, setWaitedOutFor] = useState<number>();
+  const { controller } = useRouteContext({ from: "/_connected" });
+  const queryClient = useQueryClient();
+  const [absent, setAbsent] = useState<number>();
+  if (position === undefined && absent !== undefined) setAbsent(undefined);
   useEffect(() => {
-    if (position === undefined || !isMissing || isReading) return;
-    const timer = setTimeout(() => {
-      setWaitedOutFor(position);
-    }, ROW_WAIT_MS);
-    return () => {
-      clearTimeout(timer);
+    if (position === undefined) return;
+    let isCurrent = true;
+    const end = () => {
+      if (isCurrent) setAbsent(position);
     };
-  }, [position, isMissing, isReading]);
-  return waitedOutFor === position;
+    queryClient
+      .fetchQuery({ ...transcriptQuery(controller.client, sessionId, subagentId), staleTime: 0 })
+      .then((rows) => {
+        if (!rows.some((row) => row.position === position)) end();
+      }, end);
+    return () => {
+      isCurrent = false;
+    };
+  }, [queryClient, controller.client, sessionId, subagentId, position]);
+  return position !== undefined && absent === position;
 };
 
 /**
  * Returns `Transcript`'s `jump` index for what `findBlockIndexAtPosition`
  * found in `threadBlocks`, the blocks built from the rows. `shownBlocks` are
  * the blocks the page draws: the same blocks, but for the subagent's brief,
- * which its page takes out and draws as the lead (`hasLead`).
+ * which its page takes out and draws as the lead, item 0, ahead of the
+ * blocks (`leadCount` is 1 there).
  */
 const readPositionIndex = (
-  found: ReturnType<typeof findBlockIndexAtPosition>,
+  found: ReturnType<typeof findBlockIndexAtPosition> | undefined,
+  isRowAbsent: boolean,
   threadBlocks: readonly ThreadBlock[],
   shownBlocks: readonly ThreadBlock[],
-  hasLead: boolean,
-  hasWaitedOut: boolean,
-): TranscriptJump["index"] => {
-  if (found === "not-loaded") return hasWaitedOut ? "none" : "waiting";
-  if (found === "not-drawn") return "none";
+  leadCount: number,
+): MessageJump["index"] | undefined => {
+  if (found === "waiting") return isRowAbsent ? "none" : "waiting";
+  if (found === undefined || found === "none") return found;
   const shown = shownBlocks.indexOf(threadBlocks[found]!);
-  if (shown !== -1) return shown;
-  return hasLead ? "lead" : "none";
+  return shown === -1 ? 0 : shown + leadCount;
 };

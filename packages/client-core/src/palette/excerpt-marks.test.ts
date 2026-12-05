@@ -47,6 +47,12 @@ describe("marking words", () => {
     assert.deepEqual(readMarked("call getUserName first", "get"), ["get"]);
   });
 
+  it("marks a query word of one letter only as a whole word", () => {
+    assert.deepEqual(readMarked("Plan a trip, then add an apple and a b", "a"), ["a", "a"]);
+    assert.deepEqual(readMarked("Plan A trip, then add an apple", "a"), ["A"]);
+    assert.deepEqual(readMarked("run 7 jobs, then 70 more", "7"), ["7"]);
+  });
+
   it("returns the excerpt unmarked when no word of it starts with a query word", () => {
     const excerpt = "…the retry runbook says to wait…";
 
@@ -137,5 +143,21 @@ describe("clipping", () => {
     const clipped = buildExcerptMarks(text, "billing");
 
     assert.equal(clipped.text, "…billing webhooks");
+  });
+
+  it("counts the characters before the mark from the start of the text, leading punctuation included", () => {
+    const clipped = buildExcerptMarks("-".repeat(60) + " billing webhooks", "billing");
+
+    assert.equal(clipped.text, "…billing webhooks");
+    assert.deepEqual(
+      clipped.ranges.map(([start, end]) => clipped.text.slice(start, end)),
+      ["billing"],
+    );
+  });
+
+  it("keeps leading punctuation that leaves the mark in view", () => {
+    const excerpt = "-".repeat(20) + " billing webhooks";
+
+    assert.deepEqual(buildExcerptMarks(excerpt, "billing"), { text: excerpt, ranges: [[21, 28]] });
   });
 });

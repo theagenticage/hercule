@@ -1,5 +1,5 @@
 import { lazy, Suspense, type Dispatch, type JSX, type SetStateAction } from "react";
-import type { ThreadPassage } from "./-destinations";
+import type { ThreadPassage } from "../../app/thread-search";
 
 // Each dialog is loaded the first time it opens, so its code is not part of
 // the first screen's scripts (spec 17 §Performance).

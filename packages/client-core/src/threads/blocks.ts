@@ -940,9 +940,9 @@ export const appendSendingMessages = (
  *   end) is in the user or agent block of the message's item, however many
  *   text rows the block merged, and a row that sits after a message that
  *   started elsewhere still lands where its item is drawn;
- * - `"not-loaded"` when `rows` do not hold the row, such as a saved copy that
+ * - `"waiting"` when `rows` do not hold the row, such as a saved copy that
  *   has not read this far yet. It can still arrive;
- * - `"not-drawn"` when `rows` hold the row and no block draws it: a row that
+ * - `"none"` when `rows` hold the row and no block draws it: a row that
  *   starts no item, or an item the caller took out of `blocks`, such as the
  *   brief of a subagent's page. Waiting does not change that.
  */
@@ -950,9 +950,9 @@ export const findBlockIndexAtPosition = (
   rows: readonly TranscriptRow[],
   blocks: readonly ThreadBlock[],
   position: number,
-): number | "not-loaded" | "not-drawn" => {
+): number | "waiting" | "none" => {
   const row = rows.find((each) => each.position === position);
-  if (row === undefined) return "not-loaded";
+  if (row === undefined) return "waiting";
   const event = row.event;
   switch (event._tag) {
     case "item.started":
@@ -964,9 +964,9 @@ export const findBlockIndexAtPosition = (
           ? block.items.some((item) => item.itemId === event.itemId)
           : (block.kind === "user" || block.kind === "agent") && block.itemId === event.itemId,
       );
-      return index === -1 ? "not-drawn" : index;
+      return index === -1 ? "none" : index;
     }
     default:
-      return "not-drawn";
+      return "none";
   }
 };
