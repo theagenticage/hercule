@@ -945,7 +945,8 @@ export const GroupRow = memo(function GroupRow({
   const describedBy = [
     ...(ask === null ? [] : [askId]),
     placeId,
-    ...(row.status === "working" ? [] : [statusId]),
+    // A working row's state word is not drawn, but a snoozed one's wake time is.
+    ...(row.status === "working" && item.wake === null ? [] : [statusId]),
   ].join(" ");
   const { model } = item.details;
   return (

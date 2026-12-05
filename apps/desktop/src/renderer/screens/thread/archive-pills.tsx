@@ -93,7 +93,7 @@ export function ThreadMorePill({
           else view.reset();
         }}
       >
-        {view.snoozing ? (
+        {view.snoozing && canSnooze ? (
           <SnoozeChoices
             buildItemProps={buildItemProps}
             onBack={view.showItems}

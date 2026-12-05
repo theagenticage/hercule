@@ -77,10 +77,12 @@ export function SnoozeItem({
 }
 
 /**
- * Renders the choices (`listSnoozeChoices`, worked out when they appear) under
+ * Renders the choices (`listSnoozeChoices`) under
  * a Back row that calls `onBack`. A choice shows when it wakes the row, in
  * the faint ink, except "Until there's news", which has no time. Pressing one
- * calls `onPick` with when the snooze ends, `null` for until news.
+ * calls `onPick` with when the snooze ends, `null` for until news, worked
+ * out at the press; a choice that is no longer offered then (the evening has
+ * passed) draws the current list instead.
  */
 export function SnoozeChoices({
   buildItemProps,
@@ -91,8 +93,11 @@ export function SnoozeChoices({
   readonly onBack: () => void;
   readonly onPick: (until: Date | null) => void;
 }): JSX.Element {
-  const [now] = useState(() => new Date());
-  const [choices] = useState(() => listSnoozeChoices(now));
+  const [shown, setShown] = useState(() => {
+    const now = new Date();
+    return { now, choices: listSnoozeChoices(now) };
+  });
+  const { now, choices } = shown;
   return (
     <>
       <button {...buildItemProps("back")} type="button" className="snooze-back" onClick={onBack}>
@@ -105,7 +110,12 @@ export function SnoozeChoices({
           {...buildItemProps(`snooze:${choice.id}`)}
           type="button"
           onClick={() => {
-            onPick(choice.until);
+            // The target is worked out now: the menu may have been open past midnight.
+            const at = new Date();
+            const current = listSnoozeChoices(at);
+            const same = current.find(({ id }) => id === choice.id);
+            if (same === undefined) setShown({ now: at, choices: current });
+            else onPick(same.until);
           }}
         >
           <span className="snooze-name">{CHOICE_NAMES[choice.id]}</span>

@@ -66,6 +66,7 @@ export function SessionRowMenu({
       session={canUnread ? session : undefined}
       row={row}
       snoozed={isRowSnoozed(row, openedAt)}
+      canSnooze={canSnooze}
       x={x}
       y={y}
       onClose={onClose}
@@ -78,6 +79,7 @@ function Menu({
   session,
   row,
   snoozed,
+  canSnooze,
   x,
   y,
   onClose,
@@ -85,6 +87,8 @@ function Menu({
   readonly session: Session | undefined;
   readonly row: GroupRow;
   readonly snoozed: boolean;
+  /** Whether the row still waits on nothing: the choices close back when it does not. */
+  readonly canSnooze: boolean;
   readonly x: number;
   readonly y: number;
   readonly onClose: () => void;
@@ -96,7 +100,7 @@ function Menu({
   // Opens the menu where the user clicked, moved in if it would run past the
   // window's edge. The popover must be shown before its size can be measured.
   const { ref: menuRef } = menuProps;
-  const { snoozing } = view;
+  const snoozing = view.snoozing && canSnooze;
   useLayoutEffect(() => {
     const menu = menuRef.current!;
     // The choices are not as tall as the items, or taller, so the menu is placed again.
@@ -123,7 +127,7 @@ function Menu({
         if (event.newState === "closed") onClose();
       }}
     >
-      {view.snoozing ? (
+      {snoozing ? (
         <SnoozeChoices
           buildItemProps={buildItemProps}
           onBack={view.showItems}
@@ -145,9 +149,9 @@ function Menu({
               }}
             />
           )}
-          {row.ask !== null ? null : (
+          {canSnooze ? (
             <SnoozeItem itemProps={buildItemProps("snooze")} onOpen={view.showChoices} />
-          )}
+          ) : null}
           {snoozed ? (
             <button
               type="button"

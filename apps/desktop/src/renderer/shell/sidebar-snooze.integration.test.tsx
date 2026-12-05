@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
+import { threadAndAgentSessionsQuery } from "../app/queries";
+import type { RouterContext } from "../app/context";
 import {
   buildErrorBody,
   buildSidebarHandlers,
@@ -55,9 +57,11 @@ const start = async (
     [`POST ${UNSNOOZE_PATH}`]: () => ({ body: {} }),
     ...handlers,
   });
-  await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }));
+  const { context } = await renderApp(
+    createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
+  );
   const nav = await screen.findByRole("navigation", { name: "Threads" });
-  return { calls, nav };
+  return { calls, nav, context };
 };
 
 /** Returns the bodies of the calls to `path`. */
@@ -83,6 +87,9 @@ const BUN_ROW = /^Bump the Bun pin/;
 
 describe("snoozing from a row's context menu", () => {
   it("moves the row to the folded Snoozed shelf at once and sends the members' ids", async () => {
+    // A Wednesday morning, so every preset is offered: the list on a Sunday differs.
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 11, 2, 10));
     const held = holdAnswer();
     const { calls, nav } = await start((session) => session, {
       [`POST ${SNOOZE_PATH}`]: held.handler,
@@ -101,7 +108,7 @@ describe("snoozing from a row's context menu", () => {
       "Until there's news",
       "In 1 hour",
       "In 3 hours",
-      ...(document.querySelector("[data-item='snooze:evening']") === null ? [] : ["This evening"]),
+      "This evening",
       "Tomorrow",
       "Next week",
     ]);
@@ -194,6 +201,124 @@ describe("snoozing from a row's context menu", () => {
     fireEvent.contextMenu(waitingRow, { clientX: 40, clientY: 90 });
 
     expect(document.querySelector(".session-menu [data-item='snooze']")).toBeNull();
+  });
+});
+
+const SETTINGS_OPEN = {
+  [`GET ${SETTINGS_PATH}`]: () => ({
+    body: { controller: {}, user: { "ui.sidebar.snoozedOpen": true } },
+  }),
+};
+
+describe("the choices follow the row", () => {
+  const approval = SIDEBAR_FIXTURE.threads.find(
+    (thread) => thread.id === FIXTURE_THREAD_IDS.runbook,
+  )!.openRequests[0]!;
+  /** Puts `openRequests` on the Bun pin thread in the cached list, as a push would. */
+  const setRequests = (context: RouterContext, openRequests: Session["openRequests"]): void => {
+    context.queryClient.setQueryData(
+      threadAndAgentSessionsQuery(context.controller!.client).queryKey,
+      (sessions) =>
+        sessions?.map((session) => (session.id === BUN ? { ...session, openRequests } : session)),
+    );
+  };
+
+  it("closes the choices back to the items when a Request arrives and Mark as unread remains", async () => {
+    const { nav, context } = await start((session) => ({
+      ...session,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      lastTurnEndedAt: "2026-09-01T00:00:00.000Z",
+    }));
+    await openRowMenu(nav, BUN_ROW);
+    expect(document.querySelector(".session-menu [data-item='mark-unread']")).not.toBeNull();
+    await pressItem("snooze");
+    expect(document.querySelector("[data-item='snooze:news']")).not.toBeNull();
+
+    act(() => {
+      setRequests(context, [approval]);
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector("[data-item='snooze:news']")).toBeNull();
+    });
+    expect(document.querySelector(".session-menu [data-item='mark-unread']")).not.toBeNull();
+    expect(document.querySelector(".session-menu [data-item='snooze']")).toBeNull();
+  });
+
+  it("clears the menu request when no item remains, so it does not come back", async () => {
+    const { nav, context } = await start((session) => session);
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("snooze");
+
+    act(() => {
+      setRequests(context, [approval]);
+    });
+    await waitFor(() => {
+      expect(document.querySelector(".session-menu")).toBeNull();
+    });
+    act(() => {
+      setRequests(context, []);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(document.querySelector(".session-menu")).toBeNull();
+  });
+});
+
+describe("the choices are worked out when pressed", () => {
+  it("snoozes to tomorrow's 09:00 of the day the press happens on, not of the day the menu opened", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 11, 2, 23, 59, 30));
+    const { calls, nav } = await start((session) => session);
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("snooze");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    await pressItem("snooze:tomorrow");
+
+    await waitFor(() => {
+      expect(readBodies(calls, SNOOZE_PATH)).toEqual([
+        { sessionIds: [BUN], until: new Date(2026, 11, 4, 9).toISOString() },
+      ]);
+    });
+  });
+
+  it("draws the current list instead of acting when the pressed choice is no longer offered", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 11, 2, 16, 30));
+    const { calls, nav } = await start((session) => session);
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("snooze");
+    expect(document.querySelector("[data-item='snooze:evening']")).not.toBeNull();
+
+    // Past 17:00 the evening is under an hour away.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45 * 60_000);
+    });
+    await pressItem("snooze:evening");
+
+    expect(document.querySelector("[data-item='snooze:evening']")).toBeNull();
+    expect(document.querySelector("[data-item='snooze:tomorrow']")).not.toBeNull();
+    expect(readBodies(calls, SNOOZE_PATH)).toEqual([]);
+  });
+});
+
+describe("a snoozed busy row", () => {
+  it("describes the row with its wake time", async () => {
+    const { nav } = await start(
+      (session) => ({ ...session, status: "busy", snoozedAt: "2026-09-10T09:00:00.000Z" }),
+      SETTINGS_OPEN,
+    );
+    const row = await within(nav).findByRole("link", { name: BUN_ROW });
+    const described = row
+      .getAttribute("aria-describedby")!
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent ?? "");
+    expect(described.join(" ")).toContain("Until news");
   });
 });
 

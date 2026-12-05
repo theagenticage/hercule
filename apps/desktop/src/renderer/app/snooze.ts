@@ -130,32 +130,42 @@ export function useSnooze(row: GroupRow): {
   };
 }
 
+/** Returns the first local midnight after `at`, in milliseconds. */
+const nextLocalMidnight = (at: number): number => {
+  const day = new Date(at);
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime();
+};
+
 /**
  * Returns the time the sidebar selects its rows at, in milliseconds since the
- * epoch, so a snoozed row wakes when its time passes. It is the age clock's
- * time (`ageClock`), which keeps one timer for every label on screen: here
- * the timer is set for the first wake among `rows`, and set again when that
- * moment changes. The clock also reads the time when the window is shown or
- * gets focus, which follows a wake of the machine. With no timed snooze,
- * nothing is watched and no timer is set, and no work is done while a turn
- * streams.
+ * epoch, so a snoozed row wakes when its time passes and a wake time written
+ * as "Tomorrow 09:00" is written again at midnight. It moves only at the
+ * first wake among `rows` or the next local midnight, whichever comes first,
+ * and when the window is shown or gets focus after either has passed, which
+ * follows a wake of the machine. The timer is the age clock's (`ageClock`),
+ * which keeps one for every label on screen; its ticks in between, such as a
+ * live turn's seconds, find nothing to do here and draw nothing. With no
+ * timed snooze, nothing is watched.
  */
 export function useSnoozeNow(rows: readonly GroupRow[]): number {
   const [now, setNow] = useState(Date.now);
   const wakeAt = nextSnoozeWakeAt(rows, now);
+  const target = wakeAt === null ? null : Math.min(wakeAt, nextLocalMidnight(now));
   useEffect(() => {
-    if (wakeAt === null) return undefined;
-    // Another label's timer may have moved the clock past `wakeAt` already.
+    if (target === null) return undefined;
+    // Another label's timer may have moved the clock past `target` already.
     // The clock then finds a moment that has passed and fires at once, so the
-    // row wakes without this effect setting state itself.
-    let woke = false;
+    // sidebar moves on without this effect setting state itself.
+    let reached = false;
     return ageClock.watch(
-      (at) => (at.getTime() < wakeAt || !woke ? new Date(wakeAt) : NEVER),
+      (at) => (at.getTime() < target || !reached ? new Date(target) : NEVER),
       () => {
-        woke = true;
-        setNow(ageClock.readNow().getTime());
+        const time = ageClock.readNow().getTime();
+        if (time < target) return;
+        reached = true;
+        setNow(time);
       },
     );
-  }, [wakeAt]);
+  }, [target]);
   return now;
 }
