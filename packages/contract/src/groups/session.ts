@@ -36,7 +36,7 @@ import {
   Unauthenticated,
   Validation,
 } from "../errors";
-import { Actor, Id, Timestamp } from "../ids";
+import { Actor, Id, Timestamp, TimestampWithOffset } from "../ids";
 import { UnenforcedSpecField } from "./agent";
 import { AttachmentId, MAX_ATTACHMENTS_PER_INPUT } from "./attachment";
 import { McpServerIds, SessionMcpServer } from "./mcp-server";
@@ -435,6 +435,20 @@ export const Session = Schema.Struct({
    * comes back at the top.
    */
   reopenedAt: Schema.optionalKey(Timestamp),
+  /**
+   * When the session's own agent last ended a turn, however it ended:
+   * completed, failed or interrupted. Absent until a turn has ended. It is the
+   * controller's clock, as is `seenThroughAt`, so the two compare.
+   */
+  lastTurnEndedAt: Schema.optionalKey(Timestamp),
+  /**
+   * How far the user has seen the session: the end of the latest turn they
+   * saw, or the session's creation. Absent means the user has never seen it.
+   * A session is unread when `lastTurnEndedAt` is later than this. A Thread
+   * the user starts has it set to `createdAt`; a session an agent or a run
+   * starts has none until the user marks it seen (`session.markSeen`).
+   */
+  seenThroughAt: Schema.optionalKey(Timestamp),
   /**
    * The fields this session was spawned with that its harness ignores.
    * Computed from the harness's declared capabilities every time the session
@@ -1208,6 +1222,26 @@ export const SessionMoveToTaskInput = Schema.Struct({
 
 export type SessionMoveToTaskInput = Schema.Schema.Type<typeof SessionMoveToTaskInput>;
 
+/** The payload of `session.markSeen`. */
+export const SessionMarkSeenInput = Schema.Struct({
+  /**
+   * The point the user has seen the session through: the `lastTurnEndedAt` of
+   * the session as the client showed it, or its `createdAt` when no turn has
+   * ended. It is refused with `Validation` when it is later than both, because
+   * a turn end that has not happened cannot be seen, and when it is no real
+   * time, such as `2020-99-99T00:00:00.000Z`. An older point is accepted and
+   * never moves `seenThroughAt` back; one before `createdAt` counts as it.
+   */
+  seenThroughAt: TimestampWithOffset,
+});
+
+export type SessionMarkSeenInput = Schema.Schema.Type<typeof SessionMarkSeenInput>;
+
+/** What `session.markSeen` answers: the point the user has now seen the session through. */
+export const SessionMarkSeenOutput = Schema.Struct({ seenThroughAt: Timestamp });
+
+export type SessionMarkSeenOutput = Schema.Schema.Type<typeof SessionMarkSeenOutput>;
+
 export const session = HttpApiGroup.make("session")
   .add(
     HttpApiEndpoint.get("query", "/sessions", {
@@ -1303,6 +1337,18 @@ export const session = HttpApiGroup.make("session")
       payload: SessionMoveToTaskInput,
       success: Session,
       error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
+    }),
+    /**
+     * Records that the user has seen a session through a point, and returns
+     * the point it is now seen through. Only the user marks a session seen: an agent's token is
+     * refused with `Forbidden`. The mark only moves forward, and a call that
+     * changes nothing writes and announces nothing.
+     */
+    HttpApiEndpoint.post("markSeen", "/sessions/:id/seen", {
+      params: { id: Id },
+      payload: SessionMarkSeenInput,
+      success: SessionMarkSeenOutput,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, Internal],
     }),
     HttpApiEndpoint.post("markDone", "/sessions/mark-done", {
       payload: SessionIdsInput,

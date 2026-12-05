@@ -53,6 +53,7 @@ const insertSession = Effect.gen(function* () {
     modelSelection: { model: "clever", options: {} },
     parentSessionId: undefined,
     createdBy: "user",
+    seenThroughAt: undefined,
     at: AT,
   });
   return id;

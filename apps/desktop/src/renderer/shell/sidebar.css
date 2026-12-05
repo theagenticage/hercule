@@ -307,6 +307,34 @@
 .side-thread:focus-within .side-name {
   color: var(--ink);
 }
+/* An unread row: its group holds a result the user has not seen. A 6px dot
+   in the ink sits in the list's outer margin, left of the row's background,
+   centred in the 12px between the sidebar's edge and the background and level
+   with the middle of the first line, so it moves nothing and no hover or
+   selected background passes under it. The title is a weight heavier in the
+   ink (`unread` in sidebar-items.ts; the open row is never marked). It never
+   recedes. The ink, not the accent: the accent means a working session or
+   the suggested answer, and the ink reads in grayscale. */
+.side-unread {
+  position: absolute;
+  left: -9px;
+  top: calc(6px + var(--line-18) / 2 - 3px);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink);
+  pointer-events: none;
+}
+.side-thread.is-unread .side-name {
+  color: var(--ink);
+  font-weight: var(--w-bold);
+}
+/* The same dot for an unfolded line, in the same column, level with the
+   line's middle. */
+.side-unread--line {
+  top: calc(50% - 3px);
+}
+
 /* A row's second line: the state word, then the question or where the
    thread works, then the age of a row with no state, with " · " between
    them. It starts under the title. The state word, the separators and the

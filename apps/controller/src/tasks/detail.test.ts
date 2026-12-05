@@ -143,6 +143,7 @@ const insertSession = (session: SessionToWrite) =>
       modelSelection: { model: "clever", options: {} },
       parentSessionId: undefined,
       createdBy: "user",
+      seenThroughAt: undefined,
       at: session.createdAt,
     });
     yield* sql`

@@ -98,6 +98,7 @@ const readStoredRows = <A>(
         modelSelection: { model: "clever", options: {} },
         parentSessionId: undefined,
         createdBy: "user",
+        seenThroughAt: undefined,
         at,
       });
       for (const [index, row] of rows.entries()) {
