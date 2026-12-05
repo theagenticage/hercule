@@ -22,6 +22,7 @@ import {
   buildFixtureAssistantSession,
   buildSidebarHandlers,
   buildThreadHandlers,
+  BY_PROJECT_SETTINGS,
   CONTROLLER_URL,
   createFakeBridge,
   FIXTURE_THREAD_IDS,
@@ -122,6 +123,7 @@ const startSidebar = async ({
 } = {}) => {
   const calls = stubApi({
     ...buildSidebarHandlers(records),
+    ...BY_PROJECT_SETTINGS,
     ...(readThreads === undefined
       ? {}
       : { "GET /api/v1/sessions": () => ({ body: { items: readThreads() } }) }),
@@ -188,8 +190,8 @@ describe("the sidebar", () => {
       "Write the retry runbook, waiting on you",
       "New thread in webshop",
       "Write the retry runbook, waiting on you",
-      "Fix flaky webhook tests, working",
       "Bump the Bun pin, idle",
+      "Fix flaky webhook tests, working",
       "New thread in ops",
       "Rotate the backups key, can't be reached",
       "New thread in no project",
@@ -197,6 +199,34 @@ describe("the sidebar", () => {
     ]);
     expect(readCounts()).toBe("1 working · 1 waiting · 2 idle");
     expect(screen.getByText("rogier")).toBeTruthy();
+  });
+
+  it("by state, lists Waiting on you, then one Threads list naming each row's project, then a Working shelf that unfolds from its heading", async () => {
+    const { nav } = await startSidebar({
+      path: `/threads/${FIXTURE_THREAD_IDS.bunPin}`,
+      handlers: { "GET /api/v1/settings": { body: { controller: {}, user: {} } } },
+    });
+
+    expect(
+      within(nav)
+        .getAllByRole("heading")
+        .map((heading) => heading.textContent),
+    ).toEqual(["Waiting on you 1", "Threads", "Working 1"]);
+    const bunPin = within(nav).getByRole("link", { name: "Bump the Bun pin, idle" });
+    expect(bunPin.textContent).toContain("webshop");
+    expect(
+      within(nav).getByRole("link", { name: "Sketch the pricing page, idle" }).textContent,
+    ).toContain("No project");
+    expect(within(nav).queryByRole("link", { name: /^Fix flaky webhook tests/ })).toBeNull();
+
+    const shelf = within(nav).getByRole("button", { name: "Working 1" });
+    expect(shelf.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(shelf);
+
+    expect(shelf.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(nav).getByRole("link", { name: "Fix flaky webhook tests, working" }).textContent,
+    ).toContain("webshop");
   });
 
   it(`heads the threads in no project "No project", with an outline tile and a +, above those threads`, async () => {
@@ -421,14 +451,14 @@ describe("the sidebar", () => {
       path: `/?project=${webshop!.id}&workspace=${thread3f1!.id}`,
     });
 
-    /** Returns the key of each item from the draft's project heading to its last thread row. */
+    /** Returns the key of each item from the draft's project heading to its last thread row, the working one. */
     const readDraftProject = (): readonly (string | null)[] => {
       const keys = [...nav.querySelectorAll(".side-item")].map(
         (item) => findKeyed(item)?.getAttribute("data-key") ?? null,
       );
       return keys.slice(
         keys.indexOf(`header:project:${webshop!.id}`),
-        keys.indexOf(`group:workspace:${primary!.id}`) + 1,
+        keys.indexOf(`group:workspace:${flakyWorktree!.id}`) + 1,
       );
     };
     const draft = await waitFor(() => {
@@ -444,8 +474,8 @@ describe("the sidebar", () => {
       `header:project:${webshop!.id}`,
       "draft",
       `group:workspace:${thread3f1!.id}`,
-      `group:workspace:${flakyWorktree!.id}`,
       `group:workspace:${primary!.id}`,
+      `group:workspace:${flakyWorktree!.id}`,
     ]);
 
     const { pendingSubmissions } = router.options.context.controller!;

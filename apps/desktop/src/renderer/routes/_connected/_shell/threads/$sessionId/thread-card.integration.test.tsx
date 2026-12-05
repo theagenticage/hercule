@@ -382,12 +382,10 @@ describe("the Thread Card", () => {
 
     expect(queryInlineCard()).toBeNull();
     expect(screen.queryByRole("button", { name: "Thread card" })).toBeNull();
-    // The card's own reads: its Task, what the Task links, and the settings.
-    expect(
-      calls.filter(
-        (call) => call.path.includes(`/tasks/${taskId}`) || call.path === "/api/v1/settings",
-      ),
-    ).toEqual([]);
+    // The card's own reads: its Task, what the Task links, and the settings. The
+    // shell read the settings once as it loaded, which is the only read of them.
+    expect(calls.filter((call) => call.path.includes(`/tasks/${taskId}`))).toEqual([]);
+    expect(calls.filter((call) => call.path === "/api/v1/settings")).toHaveLength(1);
   });
 
   it("is inline at the thread's first paint when it holds only the Task, so the composer never moves for it", async () => {

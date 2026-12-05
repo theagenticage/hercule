@@ -23,9 +23,11 @@ import {
   type SidebarRow,
   type SidebarView,
   type SessionPresentation,
+  type ThreadsSection,
   type Waiting,
   type WaitingRunSession,
   type WaitingSection,
+  type WorkingShelf,
   type ExpandedSections,
   type WorkspaceLabel,
 } from "@hercule/client-core";
@@ -36,10 +38,12 @@ import { pickProjectTint, type ProjectTint } from "../screens/project-tile";
 import type { ThreadHoverDetails } from "./thread-hover-card";
 
 /**
- * Which section an item belongs to: `waiting`, `project:<id>`, with `none`
- * for the threads in no project, or `done`, the Done shelf.
+ * Which section an item belongs to: `waiting`; in the By state grouping
+ * `threads` and `working`, the Working shelf; in the By project grouping
+ * `project:<id>`, with `none` for the threads in no project; and `done`, the
+ * Done shelf.
  */
-export type SectionKey = "waiting" | `project:${string}` | "done";
+export type SectionKey = "waiting" | "threads" | "working" | `project:${string}` | "done";
 
 /**
  * What an item draws. Its `key` is unique in the list, and stays the same for
@@ -83,6 +87,16 @@ export type SidebarItemContent =
       readonly title: string;
       readonly question: string;
     }
+  /** The heading of the By state grouping's Threads list: a label with no count, because the list is every thread that is not working or done. */
+  | { readonly kind: "threads-header"; readonly key: string }
+  /** The Working shelf's heading, which unfolds and folds the shelf. */
+  | {
+      readonly kind: "working-header";
+      readonly key: string;
+      /** How many groups the shelf holds, shown or hidden. */
+      readonly count: number;
+      readonly open: boolean;
+    }
   | {
       readonly kind: "project-header";
       readonly key: string;
@@ -119,6 +133,12 @@ export type SidebarItemContent =
        * session, because the user is looking at it.
        */
       readonly unread: boolean;
+      /**
+       * The name of the group's project, which the second line shows after the
+       * state, or `null` when a heading above the row already names it, as in
+       * the By project grouping. "No project" for a group in none.
+       */
+      readonly projectOnLine: string | null;
       /** Whether the composer of any session of the group holds text or images the user has not sent. */
       readonly unsent: boolean;
       /** Whether the group's lines are drawn under the row. */
@@ -247,8 +267,9 @@ export type SidebarItemOf<Kind extends SidebarItemKind> = Extract<SidebarItem, {
  * app's group row is 52, so two lines read apart at a glance (spec 17 §The
  * sidebar): 6px of padding above and below, the 13px title on an 18px line,
  * 6px, then the 12px second line on a 16px line. The draft's row and a done
- * group's row are drawn the same way. The Done shelf's heading is a section
- * header. A line of an unfolded group, and the "n quiet" line, are 32.
+ * group's row are drawn the same way. The headings of the Threads list, the
+ * Working shelf and the Done shelf are section headers. A line of an unfolded
+ * group, and the "n quiet" line, are 32.
  */
 export const ITEM_HEIGHT_PROPERTIES: Readonly<Record<SidebarItemKind, string>> = {
   "waiting-header": "--side-height-header",
@@ -256,6 +277,8 @@ export const ITEM_HEIGHT_PROPERTIES: Readonly<Record<SidebarItemKind, string>> =
   "waiting-assistant-row": "--side-height-waiting-row",
   "waiting-runs-label": "--side-height-runs-label",
   "waiting-run-row": "--side-height-waiting-row",
+  "threads-header": "--side-height-header",
+  "working-header": "--side-height-header",
   "project-header": "--side-height-header",
   "group-row": "--side-height-thread-row",
   "group-line": "--side-height-group-line",
@@ -548,14 +571,16 @@ const buildLineContents = ({ row, lines }: SidebarRow): SidebarItemContent[] =>
   });
 
 /**
- * Returns the items of one group of the project list: its row, then, while
- * the group is unfolded, its lines.
+ * Returns the items of one group of a list of groups: its row, then, while
+ * the group is unfolded, its lines. `nameProject` says whether the row's
+ * second line names the project, which it does where no heading does.
  */
 const buildGroupContents = (
   shown: SidebarRow,
   { openGroupKey }: SidebarView,
   sources: SidebarSources,
   place: { readonly projectName: string; readonly tint: ProjectTint | null },
+  nameProject: boolean,
 ): SidebarItemContent[] => {
   const { row, openId, seated, unfolded } = shown;
   const { unsentKeys } = sources;
@@ -569,6 +594,7 @@ const buildGroupContents = (
       seated,
       receded: row.status === "working" && !isOpen && !row.unread,
       unread: shown.unread,
+      projectOnLine: nameProject ? place.projectName : null,
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
       unfolded,
       details: buildHoverDetails(row, place),
@@ -607,15 +633,10 @@ const buildProjectContents = (
     },
   ];
   if (sources.draft !== null && project.holdsDraft) {
-    contents.push({
-      kind: "draft-row",
-      key: "draft",
-      placeClip: sources.draft.rowPlaceLabel.clip,
-      placeKeep: sources.draft.rowPlaceLabel.keep,
-    });
+    contents.push(buildDraftContent(sources.draft));
   }
   for (const shown of project.rows) {
-    contents.push(...buildGroupContents(shown, view, sources, place));
+    contents.push(...buildGroupContents(shown, view, sources, place, false));
   }
   if (project.hiddenCount > 0) {
     contents.push({
@@ -634,6 +655,74 @@ const buildProjectContents = (
   }
   return contents;
 };
+
+/** Returns the content of the draft's row. */
+const buildDraftContent = (draft: NonNullable<SidebarSources["draft"]>): SidebarItemContent => ({
+  kind: "draft-row",
+  key: "draft",
+  placeClip: draft.rowPlaceLabel.clip,
+  placeKeep: draft.rowPlaceLabel.keep,
+});
+
+/**
+ * Returns the items of the group rows `shownRows` in the By state grouping,
+ * where each row's second line names its project because no heading does.
+ */
+const buildStateGroupContents = (
+  shownRows: readonly SidebarRow[],
+  view: SidebarView,
+  sources: SidebarSources,
+): SidebarItemContent[] =>
+  shownRows.flatMap((shown) =>
+    buildGroupContents(
+      shown,
+      view,
+      sources,
+      buildProjectPlace(shown.row.projectId, sources.projects),
+      true,
+    ),
+  );
+
+/**
+ * Returns what the Threads list draws, or nothing when it holds no group and
+ * no draft: its heading, then the draft's row while a Draft Thread is open,
+ * then its groups, each followed by its lines while unfolded. The list has no
+ * "more" row, because it has no cap.
+ */
+const buildThreadsContents = (
+  threads: ThreadsSection,
+  view: SidebarView,
+  sources: SidebarSources,
+): SidebarItemContent[] => {
+  if (threads.rows.length === 0 && !threads.holdsDraft) return [];
+  return [
+    { kind: "threads-header", key: buildHeaderKey("threads") },
+    ...(sources.draft !== null && threads.holdsDraft ? [buildDraftContent(sources.draft)] : []),
+    ...buildStateGroupContents(threads.rows, view, sources),
+  ];
+};
+
+/**
+ * Returns what the Working shelf draws, or nothing when no group works: its
+ * heading with the count, then, while it is unfolded or holds the open
+ * session, its groups, each followed by its lines while unfolded.
+ */
+const buildWorkingContents = (
+  working: WorkingShelf | null,
+  view: SidebarView,
+  sources: SidebarSources,
+): SidebarItemContent[] =>
+  working === null
+    ? []
+    : [
+        {
+          kind: "working-header",
+          key: buildHeaderKey("working"),
+          count: working.count,
+          open: working.open,
+        },
+        ...buildStateGroupContents(working.rows, view, sources),
+      ];
 
 /**
  * Returns the items of a group on the Done shelf: its row, then, while the
@@ -675,10 +764,9 @@ const buildDoneContents = (doneShelf: DoneShelf, sources: SidebarSources): Sideb
       kind: "done-header",
       key: buildHeaderKey("done"),
       count: doneShelf.count,
-      open: sources.doneShelfLimit !== null,
+      open: doneShelf.open,
       canArchiveAll:
-        sources.doneShelfLimit !== null &&
-        planArchiveAll(sources.presentation.groupRows).rows.length > 0,
+        doneShelf.open && planArchiveAll(sources.presentation.groupRows).rows.length > 0,
     },
     ...doneShelf.rows.flatMap((shown) => buildDoneGroupContents(shown, sources)),
   ];
@@ -694,20 +782,28 @@ const buildDoneContents = (doneShelf: DoneShelf, sources: SidebarSources): Sideb
 
 /**
  * Returns the sidebar's items, top to bottom: Waiting on you when a thread,
- * an assistant or a run's session is waiting, then each project's section in
- * the order of `view.projects`, then the Done shelf when a group is done.
+ * an assistant or a run's session is waiting, then the body of the grouping
+ * the user chose, then the Done shelf when a group is done.
+ *
+ * - By state: the Threads list, then the Working shelf when a group works.
+ * - By project: each project's section, in the order of `view.body.projects`.
  */
 const buildSidebarItems = (view: SidebarView, sources: SidebarSources): readonly SidebarItem[] => [
   ...placeInSection(
     "waiting",
     buildWaitingContents(view.waiting, sources.waitingRunSessions, sources.expanded.has("waiting")),
   ),
-  ...view.projects.flatMap((project) =>
-    placeInSection(
-      buildProjectSectionKey(project.projectId),
-      buildProjectContents(project, view, sources),
-    ),
-  ),
+  ...(view.body.grouping === "state"
+    ? [
+        ...placeInSection("threads", buildThreadsContents(view.body.threads, view, sources)),
+        ...placeInSection("working", buildWorkingContents(view.body.working, view, sources)),
+      ]
+    : view.body.projects.flatMap((project) =>
+        placeInSection(
+          buildProjectSectionKey(project.projectId),
+          buildProjectContents(project, view, sources),
+        ),
+      )),
   ...placeInSection("done", buildDoneContents(view.doneShelf, sources)),
 ];
 
@@ -798,6 +894,8 @@ const buildGoMenuEntry = (item: SidebarItem): GoMenuEntry | null => {
     case "waiting-run-row":
     case "waiting-runs-label":
     case "waiting-header":
+    case "threads-header":
+    case "working-header":
     case "project-header":
     case "group-line":
     case "quiet-line":
@@ -812,10 +910,11 @@ const buildGoMenuEntry = (item: SidebarItem): GoMenuEntry | null => {
 
 /**
  * Returns the first nine threads and assistants the sidebar's list shows,
- * top to bottom, for the Go menu. A group is listed once, where the list
- * shows it first: a group with a session waiting on the user shows under
- * Waiting on you, then again as its row in the project, and the Go menu keeps
- * the first, so it opens the session that asks. An assistant is listed only
+ * top to bottom, for the Go menu, in the order the list draws them. A group
+ * is listed once, where the list shows it first: a group with a session
+ * waiting on the user shows under Waiting on you, then again as its row in
+ * the Threads list or its project, and the Go menu keeps the first, so it
+ * opens the session that asks. An assistant is listed only
  * while Waiting on you shows it: the Assistants section is not part of the
  * list. A run's session is not listed.
  */

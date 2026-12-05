@@ -661,9 +661,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The Done shelf's heading: a button across the heading, with a chevron
-   that turns down while the shelf is open, and the count. */
-.side-h--done > button {
+/* A shelf's heading, the Working shelf's and the Done shelf's: a button
+   across the heading, with a chevron that turns down while the shelf is open,
+   and the count. */
+.side-h--shelf > button {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -674,20 +675,20 @@
   text-transform: inherit;
   text-rendering: inherit;
 }
-.side-h--done .ic {
+.side-h--shelf .ic {
   transition: transform var(--dur-1);
 }
-.side-h--done > button[aria-expanded="true"] .ic {
+.side-h--shelf > button[aria-expanded="true"] .ic {
   transform: rotate(90deg);
 }
-.side-h--done .count {
+.side-h--shelf .count {
   font-weight: var(--w-bold);
   font-variant-numeric: tabular-nums;
 }
 /* Not in the book. "Archive all", at the end of the open shelf's heading:
    quiet text that takes the heading's size and turns to the ink under the
    pointer. The heading's capitals and tracking are for labels, not buttons. */
-.side-h--done > .side-h-act {
+.side-h--shelf > .side-h-act {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -702,11 +703,11 @@
   text-transform: none;
   transition: background var(--dur-1);
 }
-.side-h--done > .side-h-act:hover:not([aria-disabled="true"]) {
+.side-h--shelf > .side-h-act:hover:not([aria-disabled="true"]) {
   background: var(--hover);
   color: var(--ink);
 }
-.side-h--done > .side-h-act[aria-disabled="true"] {
+.side-h--shelf > .side-h-act[aria-disabled="true"] {
   color: var(--faint);
   cursor: default;
 }

@@ -55,8 +55,12 @@ function pressMoreRow(label: string): void {
  * or when the shelf is still closed afterwards.
  */
 function openDoneShelf(): void {
-  const heading = document.querySelector<HTMLElement>(".side-h--done > button");
-  if (heading === null) throw new Error("The sidebar has no Done shelf: no thread is marked done.");
+  const heading = [...document.querySelectorAll<HTMLElement>(".side-h--shelf > button")].find(
+    (button) => button.textContent?.startsWith("Done") === true,
+  );
+  if (heading === undefined) {
+    throw new Error("The sidebar has no Done shelf: no thread is marked done.");
+  }
   flushSync(() => {
     heading.click();
   });

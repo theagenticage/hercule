@@ -27,11 +27,13 @@ import {
   MoreRow,
   ProjectHeader,
   QuietLine,
+  ThreadsHeader,
   WaitingAssistantRow,
   WaitingHeader,
   WaitingRunRow,
   WaitingRunsLabel,
   WaitingThreadRow,
+  WorkingHeader,
 } from "./sidebar-rows";
 import { ThreadHoverCard } from "./thread-hover-card";
 import { useThreadHover } from "./use-thread-hover";
@@ -50,6 +52,8 @@ import { useThreadHover } from "./use-thread-hover";
  * - `onArchive`: a Done shelf row's Archive button, with the row's group key.
  * - `onArchiveAll`: the Done shelf heading's "Archive all".
  * - `onToggleDoneShelf`: the Done shelf's heading.
+ * - `onWorkingOpenChange`: the Working shelf's heading, with whether the shelf
+ *   should be open afterwards.
  * - `onToggleGroup`: the dots button of a group's row, in a project or on the
  *   Done shelf, and the arrow keys, with the group's key and whether to
  *   unfold it (true) or fold it (false).
@@ -65,6 +69,7 @@ export interface SidebarListActions {
   readonly onArchive: (groupKey: string) => void;
   readonly onArchiveAll: () => void;
   readonly onToggleDoneShelf: () => void;
+  readonly onWorkingOpenChange: (open: boolean) => void;
   readonly onToggleGroup: (groupKey: string, unfold: boolean) => void;
   readonly onShowQuiet: (groupKey: string) => void;
   readonly onOpenProjectMenu: (projectId: string, x: number, y: number) => void;
@@ -93,6 +98,12 @@ const renderItem = (
       return <WaitingRunsLabel key={item.key} item={item} />;
     case "waiting-run-row":
       return <WaitingRunRow key={item.key} item={item} officeOpen={officeOpen} />;
+    case "threads-header":
+      return <ThreadsHeader key={item.key} item={item} />;
+    case "working-header":
+      return (
+        <WorkingHeader key={item.key} item={item} onOpenChange={actions.onWorkingOpenChange} />
+      );
     case "project-header":
       return <ProjectHeader key={item.key} item={item} onOpenMenu={actions.onOpenProjectMenu} />;
     case "group-row":

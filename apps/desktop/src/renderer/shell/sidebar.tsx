@@ -1,12 +1,17 @@
 import { memo, Suspense, useCallback, useEffect, useId, useMemo, useState, type JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { DONE_SHELF_LIMIT, DONE_SHELF_STEP, planArchiveAll } from "@hercule/client-core";
+import {
+  DONE_SHELF_LIMIT,
+  DONE_SHELF_STEP,
+  planArchiveAll,
+  readSidebarPreferences,
+} from "@hercule/client-core";
 import { Link, useLocation, useMatch, useRouteContext } from "@tanstack/react-router";
 import { useAssistantRows } from "../app/assistant-rows";
 import { useDoneMoves } from "../app/done-moves";
 import { useDraftThread } from "../app/draft-thread";
 import { useUnsentKeys } from "../app/pending-submissions";
-import { projectsQuery, userQuery } from "../app/queries";
+import { projectsQuery, settingsQuery, userQuery } from "../app/queries";
 import { useSendOnChange } from "../app/send-on-change";
 import { useOpenSessionId, useSessionPresentation } from "../app/session-presentation";
 import { useWaiting, useWaitingRunSessions } from "../app/waiting";
@@ -40,9 +45,14 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  *   and Search as two rows and has no Office button;
  * - the list: Waiting on you, with the threads and the assistants that wait
  *   on the user, then the face's own rows.
- *   - On the threads face, the groups of each project, the most recently
- *     started (created or reopened) first, with the Draft Thread's row, while
- *     one is open, first in its project. A group is the Threads and Agent
+ *   - On the threads face, the user's grouping
+ *     (`SidebarPreferences.grouping`). By state, the default: one Threads
+ *     list of every group that is not working, the ones with a result the
+ *     user has not seen first, each row naming its project on its second
+ *     line, then the Working shelf, folded until its heading is pressed. By
+ *     project: the groups of each project, waiting first, then unread, then
+ *     the rest, then working. Either way the Draft Thread's row, while one is
+ *     open, is first in its list. A group is the Threads and Agent
  *     sessions that work in one workspace. A group of several unfolds into a
  *     line for each session, by its dots or the arrow keys. A row whose
  *     composer holds unsent work is tinted. A row's Done button marks the
@@ -99,6 +109,12 @@ export const Sidebar = memo(function Sidebar({
   const presentation = useSessionPresentation();
   const projects = useSuspenseQuery(projectsQuery(client)).data;
   const { username } = useSuspenseQuery(userQuery(client)).data;
+  // The user's sidebar choices. The select keeps the same object while they
+  // are unchanged, so another setting changing never draws the list again.
+  const { data: savedPreferences } = useSuspenseQuery({
+    ...settingsQuery(client),
+    select: (settings) => readSidebarPreferences(settings.user),
+  });
   const assistantRows = useAssistantRows();
   const waiting = useWaiting();
   const waitingRunSessions = useWaitingRunSessions();
@@ -183,6 +199,13 @@ export const Sidebar = memo(function Sidebar({
   const toggleDoneShelf = useCallback(() => {
     setDoneShelfLimit((limit) => (limit === null ? DONE_SHELF_LIMIT : null));
   }, []);
+  // Whether the Working shelf is unfolded. It starts as the user last left it
+  // in the settings; the fold is not saved yet.
+  const [workingOpen, setWorkingOpen] = useState(savedPreferences.workingOpen);
+  const preferences = useMemo(
+    () => ({ ...savedPreferences, workingOpen }),
+    [savedPreferences, workingOpen],
+  );
   // The project whose context menu is open, and where the user clicked.
   const [projectMenu, setProjectMenu] = useState<{
     readonly projectId: string;
@@ -233,6 +256,7 @@ export const Sidebar = memo(function Sidebar({
       onArchive: archiveRow,
       onArchiveAll: archiveAll,
       onToggleDoneShelf: toggleDoneShelf,
+      onWorkingOpenChange: setWorkingOpen,
       onToggleGroup: toggleGroup,
       onShowQuiet: showQuiet,
       onOpenProjectMenu: openProjectMenu,
@@ -264,6 +288,7 @@ export const Sidebar = memo(function Sidebar({
     unfolded,
     quietShown,
     lastOpen,
+    preferences,
   });
   // The row of a group opens the session last open in it, however that was
   // opened. The row already opens the open session while the group holds it,

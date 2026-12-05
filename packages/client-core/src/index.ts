@@ -912,6 +912,15 @@ export {
 export { indexRowMembers, type RowMember } from "./threads/row-members";
 export { decideMarkSeenThrough, isSessionUnread } from "./threads/unread";
 export {
+  describeRowAttention,
+  filterRowsByShow,
+  orderRowsByAttention,
+  readSidebarPreferences,
+  type AttentionTier,
+  type RowAttention,
+  type SidebarPreferences,
+} from "./threads/sidebar-order";
+export {
   DONE_SHELF_LIMIT,
   DONE_SHELF_STEP,
   selectSidebar,
@@ -919,11 +928,14 @@ export {
   type DoneShelfRow,
   type ExpandedSections,
   type ProjectSection,
+  type SidebarBody,
   type SidebarChoices,
   type SidebarLine,
   type SidebarRow,
   type SidebarView,
+  type ThreadsSection,
   type WaitingSection,
+  type WorkingShelf,
 } from "./threads/sidebar-sections";
 export {
   buildSiblingTabs,

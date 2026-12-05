@@ -347,6 +347,7 @@ export {
   buildFixtureAssistantSession,
   buildMemoryDocument,
   buildSidebarHandlers,
+  BY_PROJECT_SETTINGS,
   FIXTURE_THREAD_IDS,
   NO_SIDEBAR_RECORDS,
   SIDEBAR_FIXTURE,

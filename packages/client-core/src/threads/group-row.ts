@@ -81,6 +81,12 @@ export interface GroupMember extends SessionTab {
    * `selectSidebar` makes.
    */
   readonly unread: boolean;
+  /**
+   * When the session's agent last ended a turn (`Session.lastTurnEndedAt`), or
+   * `null` when it never has. Unlike `activityAt`, it does not move while an
+   * agent streams, so the sidebar can order rows by it without rows jumping.
+   */
+  readonly turnEndedAt: string | null;
   /** The oldest open Request's question, or `null` when nothing waits in this session. */
   readonly question: string | null;
 }
@@ -317,6 +323,7 @@ export const describeGroupRows = ({
         seated: seatedIds.has(session.id),
         working: WORKING_STATUSES.has(session.status),
         dot: decideDot(counted, pose),
+        turnEndedAt: session.lastTurnEndedAt ?? null,
         question: oldest === null ? null : formatRequestQuestion(oldest),
         // A Thread counts only while it is counted. An Agent session, even an
         // ended one, counts while the row still has a counted member.
@@ -439,12 +446,14 @@ export const findWorkspaceGroupRow = (
  *
  * - `state`: the status in words, such as "Working", in the status's colour;
  * - `ask`: what waits on the user, see `GroupAsk`;
+ * - `project`: the name of the row's project, or "No project";
  * - `place`: where the lead works, see `GroupRow.placeLabel`;
  * - `age`: how long ago `at` was, which the row formats with its own clock.
  */
 export type RowLinePart =
   | { readonly kind: "state"; readonly state: ThreadRowState; readonly word: string }
   | { readonly kind: "ask"; readonly ask: GroupAsk }
+  | { readonly kind: "project"; readonly name: string }
   | { readonly kind: "place"; readonly label: WorkspaceLabel }
   | { readonly kind: "age"; readonly at: string };
 
@@ -460,13 +469,28 @@ export type RowLinePart =
  *
  * So a working row reads "Working · studio-mac", a waiting row "Question ·
  * Keep the old Grafana folder?" and an idle row "studio-mac · 1h".
+ *
+ * `projectName` is given where nothing else names the row's project, as in
+ * the By state grouping. It goes between the state and the detail, and the
+ * age moves to the start of the line, the one part that never shrinks, so the
+ * longer line cuts the detail and the project before the age: "1h · webshop ·
+ * studio-mac".
  */
 export const buildRowSecondLine = (
   row: Pick<GroupRow, "status" | "activityAt" | "ask" | "placeLabel">,
+  projectName?: string,
 ): readonly RowLinePart[] => {
   const detail: RowLinePart =
     row.ask === null ? { kind: "place", label: row.placeLabel } : { kind: "ask", ask: row.ask };
-  return row.status === "age"
-    ? [detail, { kind: "age", at: row.activityAt }]
-    : [{ kind: "state", state: row.status, word: describeThreadRowState(row.status) }, detail];
+  const project: readonly RowLinePart[] =
+    projectName === undefined ? [] : [{ kind: "project", name: projectName }];
+  if (row.status !== "age") {
+    return [
+      { kind: "state", state: row.status, word: describeThreadRowState(row.status) },
+      ...project,
+      detail,
+    ];
+  }
+  const age: RowLinePart = { kind: "age", at: row.activityAt };
+  return projectName === undefined ? [detail, age] : [age, ...project, detail];
 };
