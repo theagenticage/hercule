@@ -16,6 +16,7 @@ import type { Session } from "@hercule/contract";
 import { useDoneMoves } from "./done-moves";
 import { ageClock, NEVER } from "./age-clock";
 import { readCachedCopies } from "./cached-session-copies";
+import { isLater } from "./mark-unread";
 import type { PendingSessionChanges, SessionPatch } from "./pending-session-changes";
 import { sessionQuery, threadAndAgentSessionsQuery } from "./queries";
 
@@ -46,8 +47,7 @@ export const isSnoozeAcknowledged = (
     (copy.lastTurnEndedAt !== undefined &&
       (turnEndedAt === null || Date.parse(copy.lastTurnEndedAt) > Date.parse(turnEndedAt)));
   // Not older than the call's `snoozedAt`: a later snooze of the session has heard of this one too.
-  const isSnoozed =
-    copy.snoozedAt !== undefined && Date.parse(copy.snoozedAt) >= Date.parse(acknowledgedAt);
+  const isSnoozed = copy.snoozedAt === acknowledgedAt || isLater(copy.snoozedAt, acknowledgedAt);
   return isSnoozed || isNews;
 };
 
