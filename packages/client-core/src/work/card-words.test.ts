@@ -88,11 +88,6 @@ describe("chooseCardSecondLine", () => {
       { text: "Should refunds go back to the original card?", tone: "question" },
     ],
     [
-      "the summary of a card at Landed, which waits on nothing any more",
-      { ...WAITING, stage: "landed", summary: SUMMARY },
-      { text: "Three designs, depots worried.", tone: "summary" },
-    ],
-    [
       "the summary line",
       { summary: SUMMARY },
       { text: "Three designs, depots worried.", tone: "summary" },

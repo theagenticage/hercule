@@ -268,19 +268,24 @@ describe("describeThreadPlace", () => {
 describe("planQuoteAll", () => {
   const entity = { id: "pr-87", ref: "github:pr:acme/shop#87" };
 
-  it("quotes each open thread that can be quoted and is not in the message, an open twin included", () => {
+  it("writes for each open thread not in the message: a create, or the include of its open comment by id", () => {
     const plan = planQuoteAll(
       entity,
       [
         thread("new"),
-        thread("twin"),
+        thread("kept", { line: null, originalLine: null }),
         thread("in"),
         thread("gone", { resolved: true }),
         thread("whole", { line: null, originalLine: null }),
       ],
-      [quoting("c1", "pr-87", "twin", "open"), quoting("c2", "pr-87", "in", "included")],
+      [quoting("c1", "pr-87", "kept", "open"), quoting("c2", "pr-87", "in", "included")],
     );
-    expect(plan.inputs.map((input) => input.origin?.externalThreadId)).toEqual(["new", "twin"]);
+    expect(
+      plan.steps.map((step) =>
+        "include" in step ? step.include : step.create.origin?.externalThreadId,
+      ),
+    ).toEqual(["new", "c1"]);
+    expect(plan.steps.map((step) => Object.keys(step)[0])).toEqual(["create", "include"]);
     expect(plan.over).toBe(0);
   });
 
@@ -289,7 +294,7 @@ describe("planQuoteAll", () => {
       quoting(`c${String(index)}`, "pr-87", `old${String(index)}`, "included"),
     );
     const plan = planQuoteAll(entity, [thread("a"), thread("b"), thread("c")], included);
-    expect(plan.inputs.map((input) => input.origin?.externalThreadId)).toEqual(["a"]);
+    expect(plan.steps).toHaveLength(1);
     expect(plan.over).toBe(2);
   });
 });

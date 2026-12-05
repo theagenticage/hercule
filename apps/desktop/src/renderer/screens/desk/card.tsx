@@ -102,10 +102,9 @@ function useIsTitleLong(hasSecondLine: boolean): {
  * - `also` is a short line at the bottom left, such as "In 2 repositories".
  *   `names` shows on hover.
  * - `colleague` stands behind the top edge. Only a live Thread has one.
- * - `landed` draws the card as only words, with no sheet.
  * - `blocked` draws the card quiet, on a flat sheet with a hairline and its
  *   words stepped back, because another Task holds it back. It does not
- *   change how the card is touched. A `landed` card is never drawn blocked.
+ *   change how the card is touched.
  * - `selected` is for a page where cards can be selected: `true` draws the
  *   card with a 1.5px ink ring and a check in its top left corner that grows
  *   in, and `false` keeps the check ready, hidden, so it can grow in when the
@@ -113,8 +112,8 @@ function useIsTitleLong(hasSecondLine: boolean): {
  *   no card is: the card then draws no check at all. The caller names the
  *   selected state for assistive technology (`aria-pressed`).
  *
- * `data-state` is `landed` or `blocked` while the card is drawn so, for the
- * stylesheet and for code that finds cards by state.
+ * `data-state` is `blocked` while the card is drawn so, for the stylesheet
+ * and for code that finds cards by state.
  *
  * `data-now` holds the second line's tone while there is one, so the
  * stylesheet can shorten the title of a card that asks or failed without a
@@ -131,7 +130,6 @@ export function Card({
   meta,
   also,
   colleague,
-  landed,
   blocked,
   selected,
   className,
@@ -144,7 +142,6 @@ export function Card({
   readonly meta?: ReactNode;
   readonly also?: { readonly words: string; readonly names: string };
   readonly colleague?: CardColleague | null;
-  readonly landed: boolean;
   readonly blocked?: boolean | undefined;
   readonly selected?: boolean | undefined;
   readonly ref?: Ref<HTMLDivElement>;
@@ -163,7 +160,7 @@ export function Card({
       {...rest}
       ref={ref}
       className={classes}
-      data-state={landed ? "landed" : blocked === true ? "blocked" : undefined}
+      data-state={blocked === true ? "blocked" : undefined}
       data-now={hasSecondLine ? nowTone : undefined}
     >
       <i className="card-stock" />

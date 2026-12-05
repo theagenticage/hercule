@@ -29,6 +29,15 @@ describe("buildInitiativeLine", () => {
     ["an open card", buildCard("x", { stage: "building" }), "open"],
     ["a card at Landed", buildCard("x", { stage: "landed" }), "landed"],
     [
+      "a card at Landed that waits, as its card is drawn",
+      buildCard("x", {
+        stage: "landed",
+        blockedBy: [{ id: "b", title: "B", stage: "building" }],
+        blockedByCount: 1,
+      }),
+      "blocked",
+    ],
+    [
       "a blocked card",
       buildCard("x", {
         blockedBy: [{ id: "b", title: "B", stage: "building" }],

@@ -147,6 +147,7 @@ import checkoutChangeTotals from "./0139-checkout-change-totals";
 import reviewComments from "./0140-review-comments";
 import reviewGrants from "./0141-review-grants";
 import sessionSeen from "./0142-session-seen";
+import checkoutBranchLists from "./0143-checkout-branch-lists";
 import oauthCreatedClients from "./0146-oauth-created-clients";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
@@ -289,6 +290,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [140, "review-comments", Effect.succeed(reviewComments)],
   [141, "review-grants", Effect.succeed(reviewGrants)],
   [142, "session-seen", Effect.succeed(sessionSeen)],
+  [143, "checkout-branch-lists", Effect.succeed(checkoutBranchLists)],
   [146, "oauth-created-clients", Effect.succeed(oauthCreatedClients)],
 ];
 

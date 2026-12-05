@@ -473,14 +473,15 @@ describe("Work", () => {
     expect(await blockedCard.textContent()).toContain("Waits on Add a refund button");
     expect((await readCard(refundEmails.id)).blockedByCount).toBe(1);
 
-    // Open in place, the Initiative shows its card. Moved to Landed, the
-    // card lets go of the one that waited on it, and the row's words follow.
-    // The key is pressed once: the card leaves the row when it lands, so a
-    // second try would wait for a card that is no longer there.
+    // Open in place, the Initiative shows its card. Moved to Landed, it stays
+    // a card, lets go of the one that waited on it, and the row's words follow.
     await head.click();
     await findCard(page, refundButton.id).focus();
     await page.keyboard.press("5");
     await expect.poll(async () => (await readCard(refundButton.id)).stage).toBe("landed");
+    const landedCard = findCard(page, refundButton.id);
+    await expect.poll(() => landedCard.getAttribute("data-stage")).toBe("landed");
+    expect(await landedCard.getAttribute("data-state")).toBeNull();
     await expect.poll(() => blockedCard.getAttribute("data-blocked-by")).toBeNull();
     expect(await blockedCard.textContent()).not.toContain("Waits on");
     expect((await readCard(refundEmails.id)).blockedByCount).toBe(0);

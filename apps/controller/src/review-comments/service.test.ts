@@ -104,8 +104,8 @@ const arrange = Effect.gen(function* () {
       ] as const) {
         yield* sql`INSERT INTO workspaces (id, runner_id, kind, status, created_at, provisioned_at)
           VALUES (${workspace}, ${ids.runner}, 'ephemeral', 'ready', ${NOW}, ${NOW})`;
-        yield* sql`INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, branches, position, created_at)
-          VALUES (${checkout}, ${workspace}, ${ids.resource}, 'worktree', 'main', '["main"]', 0, ${NOW})`;
+        yield* sql`INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, position, created_at)
+          VALUES (${checkout}, ${workspace}, ${ids.resource}, 'worktree', 'main', 0, ${NOW})`;
       }
       const sessions = yield* sessionRepository;
       for (const [session, workspace] of [
@@ -259,12 +259,12 @@ const readState = (id: string) =>
   );
 
 describe("reviewComment.create", () => {
-  it("starts the user's comment included and a session's open, stamped with the author", async () => {
+  it("starts the user's comment open, as a session's, stamped with the author", async () => {
     const { result, announced } = await runTest((arranged) =>
       Effect.all([createOnCheckout(USER, arranged), createOnCheckout(REVIEWER, arranged)]),
     );
     const [mine, finding] = result;
-    expect(mine).toMatchObject({ state: "included", createdBy: "user" });
+    expect(mine).toMatchObject({ state: "open", createdBy: "user" });
     expect(finding).toMatchObject({
       state: "open",
       createdBy: `session:${(REVIEWER as { sessionId: string }).sessionId}`,
@@ -414,6 +414,7 @@ describe("reviewComment.update and delete", () => {
         );
         const reopened = yield* as(USER, comments.update(finding.id, { state: "open" }));
         const mine = yield* createOnCheckout(USER, arranged);
+        yield* as(USER, comments.update(mine.id, { state: "included" }));
         const skipped = yield* failureAs(USER, comments.update(mine.id, { state: "dismissed" }));
         return { dismissed, byOther, reopened, skipped };
       }),
@@ -552,6 +553,28 @@ describe("the comments a message carries", () => {
     expect(result[2]?.message).toContain("dismissed");
   });
 
+  it("lets a session send an included comment and its own open one, never the user's kept one", async () => {
+    const { result } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const kept = yield* createOnCheckout(USER, arranged, "Kept, not chosen.");
+        const included = yield* createOnCheckout(USER, arranged, "Chosen.");
+        yield* as(USER, comments.update(included.id, { state: "included" }));
+        const own = yield* createOnCheckout(REVIEWER, arranged, "My finding.");
+        const refusal = yield* readRefusal(send(REVIEWER, arranged.sessionId, [kept.id]));
+        const sentBySession = yield* send(REVIEWER, arranged.sessionId, [included.id, own.id]);
+        const sentByUser = yield* send(USER, arranged.sessionId, [kept.id]);
+        return { refusal, sentBySession, sentByUser, keptId: kept.id };
+      }),
+    );
+    expect(result.refusal.code).toBe("invalid_state");
+    expect(result.refusal.message).toContain(result.keptId);
+    expect(result.refusal.message).toContain("not yours");
+    expect(result.sentBySession.block).toContain("Chosen.");
+    expect(result.sentBySession.block).toContain("My finding.");
+    expect(result.sentByUser.block).toContain("Kept, not chosen.");
+  });
+
   it("refuses words and comments together longer than a prompt, at context", async () => {
     const { result } = await runTest((arranged) =>
       Effect.gen(function* () {
@@ -626,7 +649,7 @@ describe("a cancelled input's comments", () => {
       ),
     );
     expect(result.first).toEqual({ state: "dismissed", sent_by: null });
-    expect(result.twin).toEqual({ state: "included", sent_by: null });
+    expect(result.twin).toEqual({ state: "open", sent_by: null });
   });
 
   it("dismisses the later of two given back in one call for the same thread", async () => {
@@ -705,6 +728,7 @@ describe("reviewComment.query", () => {
         for (const actor of [USER, REVIEWER, USER, REVIEWER]) {
           created.push(yield* createOnCheckout(actor, arranged));
         }
+        yield* as(USER, comments.update(created[0]!.id, { state: "included" }));
         const first = yield* as(
           USER,
           comments.query(arranged.sessionId, { state: ["open", "included"], limit: 3 }),
@@ -723,7 +747,7 @@ describe("reviewComment.query", () => {
     const ids = result.created.map((comment) => comment.id);
     expect([...result.first.items, ...result.rest.items].map((comment) => comment.id)).toEqual(ids);
     expect(result.rest.nextCursor).toBeUndefined();
-    expect(result.open.items.map((comment) => comment.id)).toEqual([ids[1], ids[3]]);
+    expect(result.open.items.map((comment) => comment.id)).toEqual([ids[1], ids[2], ids[3]]);
   });
 
   it("reads one session's comments through its index", async () => {
