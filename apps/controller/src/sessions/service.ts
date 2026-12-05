@@ -1728,7 +1728,9 @@ const make = Effect.gen(function* () {
    * Task as a derived change, which clients read at the slow pace. Stores
    * nothing when the message has no text, or only a blank first line, so a
    * message of only white space keeps the line before it. A first line equal
-   * to the stored one announces nothing.
+   * to the stored one announces nothing. A session with no Task stores
+   * nothing, because only a card reads the line; one that joins a Task later
+   * shows its next message.
    */
   const writeLatestMessage = (
     session: Pick<StoredSession, "id" | "taskId">,
@@ -1736,11 +1738,12 @@ const make = Effect.gen(function* () {
     itemId: string,
   ): Effect.Effect<void, SqlError> =>
     Effect.gen(function* () {
+      if (session.taskId === null) return;
       const texts = yield* readAssistantTexts(sql, { sessionId: session.id, turnId, itemId });
       const line = truncateToFirstLine(texts.at(-1)?.text ?? "");
       if (line === undefined) return;
       const changed = yield* sessions.latestMessageWritten(session.id, line);
-      if (changed && session.taskId !== null) yield* announceTaskCardChange(session.taskId);
+      if (changed) yield* announceTaskCardChange(session.taskId);
     });
 
   /**

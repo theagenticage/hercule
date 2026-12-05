@@ -147,7 +147,7 @@ import checkoutChangeTotals from "./0139-checkout-change-totals";
 import reviewComments from "./0140-review-comments";
 import reviewGrants from "./0141-review-grants";
 import sessionSeen from "./0142-session-seen";
-import sessionLatestMessage from "./0146-session-latest-message";
+import sessionLatestMessage from "./0143-session-latest-message";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -289,7 +289,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [140, "review-comments", Effect.succeed(reviewComments)],
   [141, "review-grants", Effect.succeed(reviewGrants)],
   [142, "session-seen", Effect.succeed(sessionSeen)],
-  [146, "session-latest-message", Effect.succeed(sessionLatestMessage)],
+  [143, "session-latest-message", Effect.succeed(sessionLatestMessage)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */
