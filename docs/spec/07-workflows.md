@@ -680,7 +680,7 @@ How the numbered steps above apply to a start by request:
 *(Amended 2026-09-28, [#82](https://github.com/theagenticage/hercule/issues/82).)* **Starting a run from a trigger effect, as built.** The delivery of a trigger effect (section 2.1) starts the run with the same checks as `run.start`, with the inputs the trigger mapped from the event, except two. No grant is checked.
 
 - The nesting limit is not checked, because the run is 1 deep.
-- Whether a runner can run the plan is not checked. A run that no runner can run starts, and its first workspace step fails with `workspace-failed`, as for a run whose runner was retired after it started. Which runners are connected says nothing about the workflow, so this is not a validation failure, and its notification is not held back.
+- Whether a runner can run the plan is not checked. A run that no runner can run starts, and its first workspace step fails with ~~`workspace-failed`, as for a run whose runner was retired after it started~~ `no-runner`, as for a run whose capable runners were retired after it started *(amended 2026-12-05, [#1274](https://github.com/theagenticage/hercule/issues/1274): no workspace was ever made, so `workspace-failed` blamed the wrong thing)*. Which runners are connected says nothing about the workflow, so this is not a validation failure, and its notification is not held back.
 
 
 - The delivery first checks that the trigger is still active and its workflow still enabled. A trigger paused, or a workflow disabled, after the match and before the delivery starts no run: the effect is marked `discarded`, and the delivery logs why. This keeps the promise that a paused trigger starts no run.
@@ -722,6 +722,7 @@ type FailureReason =                   // closed set, grows additively
   | "step-failed"                      // an action threw; the message is in the step record's error
   | "session-failed"                   // an agent step's session ended abnormally; the session's reason is in error
   | "workspace-failed"                 // the run's workspace never provisioned: the setup command failed (section 4.4; ./03 section 6.3); or its runner was retired (amended 2026-09-25, #257)
+  | "no-runner"                        // no runner can take the run, so its first workspace step never ran (./03 section 5) (amended 2026-12-05, #1274)
 
 interface StepRecord {
   stepId: string                       // step id or signal trigger id
@@ -757,7 +758,7 @@ interface Run {
   workspaceId?: string                 // the run's workspace, set at the same time (amended 2026-09-25, #257)
   status: "pending" | "running" | "completed" | "failed" | "cancelled"
   failureReason?: "expression-error" | "step-failed" | "iteration-limit" | "controller-error" | "workspace-failed"
-    | "schema-failure" | "session-failed"  // (amended 2026-09-25, #80, #257; 2026-10-04, #83)
+    | "schema-failure" | "session-failed" | "no-runner"  // (amended 2026-09-25, #80, #257; 2026-10-04, #83; 2026-12-05, #1274)
   failedStepId?: string
   failedEdge?: { index: number; message: string }  // the edge a run failed at, by index in plan.edges, and what went wrong there (amended 2026-09-25, #80)
   steps: StepRecord[]                  // in the order they were created
@@ -831,6 +832,7 @@ interface StepRecord {
   - **A controller restart does not cut off a workspace step.** A workspace step record found `running` when the controller starts stays `running`: the run resumes asleep, and its runner's reconnect sends the step again. A plugin action found `running` still fails with `interrupted`, because only a workspace step can be delivered again safely.
   - **Cancel.** The cancel transaction ends the records as before. After it commits, the controller settles every workspace step it cancelled with the runner, which stops the step. A settle that cannot be delivered is caught by the runner's report when it returns.
   - **`workspace-failed`.** The run fails with `workspace-failed` when its workspace cannot be set up (a failed setup command), or when the user retires the runner it is pinned to (the message is "runner X was retired"). `failedStepId` is set when a workspace step was running, and that step's record is `failed`. A failed setup always has one: the first workspace step, whose start began the provisioning. A runner retired between two workspace steps has none, and `failedStepId` is absent.
+  - *(Amended 2026-12-05, [#1274](https://github.com/theagenticage/hercule/issues/1274).)* **`no-runner`.** The run fails with `no-runner` when its first workspace step is about to start and no runner can take the run ([./03-controller-and-runners.md](./03-controller-and-runners.md) section 5): none that is neither retired nor reserved offers every workspace action in the plan, or none of those can run every Agent its agent steps name. `failedStepId` names that step, and its record is `failed` with the code `no_runner` and a message that says what is missing and how to fix it. No workspace was opened. Where a client names a failure reason and its step, as in "step failed at create", it says "no machine could take the run" and names no step, because the step never ran. A run that is already pinned never fails with `no-runner`: retiring its runner ends it as before.
   - **Error codes of a workspace step.** Beside the codes above, a runner reports `action_failed` (the action ran and failed; for a git action, the message holds the tail of git's error output), `timeout` (the action ran past its 10-minute deadline and was stopped), `unsupported_action` (the runner's build does not implement the action) and `interrupted` (the step was stopped before it finished). *(Amended 2026-10-08, [#476](https://github.com/theagenticage/hercule/issues/476).)* A runner also reports `output_too_large` when the step completed but its output was too large to send in one frame (2 MiB); the message gives the size ([./03-controller-and-runners.md](./03-controller-and-runners.md) section 2.2). `validation` is the code for a step whose `resourceId` is not a checkout of the run's workspace. A workspace step that fails with one of these codes fails the run with `step-failed`, as any action does.
 - *(Amended 2026-09-28, [#82](https://github.com/theagenticage/hercule/issues/82).)* **Runs started by a trigger, as built.**
   - **`origin`** has a fourth kind, `{ kind: "trigger"; triggerId: string; eventId: number }`: the trigger's id in the workflow's source, and the event's position in the event log.

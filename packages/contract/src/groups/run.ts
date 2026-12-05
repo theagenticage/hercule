@@ -87,9 +87,14 @@ export type StepStatus = Schema.Schema.Type<typeof StepStatus>;
  *   reason of its own, such as a bug. `failedStepId` names the step the run
  *   was at, if it was at one. The controller's log has the details.
  * - `workspace-failed`: the run's workspace could not be set up, for example
- *   because a setup command failed, the runner that holds it was retired, or
- *   no runner can run the workspace steps of a run a start trigger started.
+ *   because a setup command failed, or the runner that holds it was retired.
  *   `failedStepId` names the workspace step that was running, if one was.
+ * - `no-runner`: no runner can take the run, so its first workspace step
+ *   never ran: none that is neither retired nor reserved offers every
+ *   capability the plan needs, or none of those can run every Agent its
+ *   agent steps name, for example because the harness is missing or too old
+ *   there. `failedStepId` names that step, and its step record's error says
+ *   what is missing and how to fix it.
  * - `schema-failure`: an agent step declares an output schema, and its turn
  *   ended without a value that matches it: the harness gave up after its
  *   retries, or the turn ended without a structured result. Or a text
@@ -113,6 +118,7 @@ const FAILURE_REASONS = [
   "workspace-failed",
   "schema-failure",
   "session-failed",
+  "no-runner",
 ] as const;
 
 export const FailureReason = Schema.Literals(FAILURE_REASONS);
@@ -247,10 +253,9 @@ export type StepRecord = Schema.Schema.Type<typeof StepRecord>;
  * - `completed`: `startedAt` and `finishedAt`, and the fields only a
  *   completed run has (`output`), which `completedFields` holds.
  * - `failed` at a step (`expression-error`, `step-failed`,
- *   `iteration-limit`, `schema-failure` or `session-failed`): `failedStepId`,
- *   `startedAt` and `finishedAt`, and
- *   the fields only a run failed at a step has (`failedEdge`), which
- *   `failedAtStepFields` holds.
+ *   `iteration-limit`, `schema-failure`, `session-failed` or `no-runner`):
+ *   `failedStepId`, `startedAt` and `finishedAt`, and the fields only a run
+ *   failed at a step has (`failedEdge`), which `failedAtStepFields` holds.
  * - `failed` with `validation-error`: `finishedAt` and `failureMessage`. The
  *   run never started, so it has no `startedAt`.
  * - `failed` with `controller-error`: `finishedAt`, and `failedStepId` and
@@ -297,6 +302,7 @@ const buildRunStatusVariants = <
         "iteration-limit",
         "schema-failure",
         "session-failed",
+        "no-runner",
       ]),
       failedStepId: Schema.String,
       startedAt: Timestamp,

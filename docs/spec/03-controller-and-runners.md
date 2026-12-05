@@ -459,7 +459,7 @@ Placement ignores models. A session whose harness on that runner does not know t
 
 - **At `run.start`**, a plan whose workspace actions no runner that is neither retired nor reserved offers is refused with `validation`, naming the missing actions: "No runner can run git.commit; update a runner to this version." When each action is offered by some runner but no runner offers them all, every workspace action in the plan is named. An offline or draining runner still counts, because it may take the run later. A reserved runner does not count: a run names no runner, so it is never pinned to a reserved one (above), and counting one would let the run wait forever. A plan that only reserved runners offer is refused with the same message.
 - A plan that some runner offers, but no placeable one, starts, and its step record stays `pending` until a capable runner is placeable, as above.
-- **At pinning time**, if every runner that offered the plan's workspace actions has been retired or reserved since the run started, the run fails with `workspace-failed` at the step about to start, with the same message. Retiring a runner wakes every run waiting for a runner, so such a run fails at once rather than waiting for a runner that will never come.
+- **At pinning time**, if every runner that offered the plan's workspace actions has been retired or reserved since the run started, the run fails with ~~`workspace-failed`~~ `no-runner` *(amended 2026-12-05, [#1274](https://github.com/theagenticage/hercule/issues/1274))* at the step about to start, with the same message. Retiring a runner wakes every run waiting for a runner, so such a run fails at once rather than waiting for a runner that will never come.
 - A run that is already pinned is not checked again. If its runner comes back on a build without the action, the runner answers the step with `unsupported_action`.
 
 *(Amended 2026-10-04, [#83](https://github.com/theagenticage/hercule/issues/83).)* **Pinning a run with an agent step.** An agent step is a workspace step, so the run is pinned in the transaction that starts its first agent step or workspace action, by the rules above, with two more conditions on the runner:
@@ -468,6 +468,8 @@ Placement ignores models. A session whose harness on that runner does not know t
 - its negotiated capabilities hold `agentSteps` (section 2.2).
 
 A run with an agent step and no workspace policy is still pinned. Its sessions have no workspace, and all of them run on that runner.
+
+*(Amended 2026-12-05, [#1274](https://github.com/theagenticage/hercule/issues/1274).)* When no runner that is neither retired nor reserved meets these conditions, for example because the Agent's harness is missing or too old on every machine, the run fails with `no-runner` at the step about to start. The message says what stops the run and how to fix it.
 
 ### 5.2 Pin once landed
 
