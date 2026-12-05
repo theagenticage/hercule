@@ -150,13 +150,13 @@ const startWithSeen = async (
     }),
     [`POST ${UNREAD_PATH}`]: handler,
   });
-  const { live, context } = await renderApp(
+  const { live, context, router } = await renderApp(
     createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
     { retryFailedReads },
   );
   const nav = await screen.findByRole("navigation", { name: "Threads" });
   const row = within(nav).getByRole("link", { name: /^Bump the Bun pin/ });
-  return { calls, nav, row, held, live, context };
+  return { calls, nav, row, held, live, context, router };
 };
 
 /** Returns the row context menu's item, or `null` when no menu is mounted. */
@@ -250,6 +250,35 @@ describe("a row's context menu", () => {
     });
     await waitFor(() => {
       expect(nav.querySelector(".side-unread")).toBeNull();
+    });
+  });
+
+  it("retires the pending change of a thread that is not open, whose record is cached", async () => {
+    const { nav, row, held, context, router } = await startWithSeen(
+      (session) => session,
+      () => ({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } }),
+    );
+    // Opening the thread caches its record; leaving it makes the record inactive.
+    await userEvent.click(row);
+    await screen.findByRole("group", { name: "Thread actions" });
+    await act(async () => {
+      await router.navigate({ to: "/" });
+    });
+    held.threads = held.threads.map((thread) =>
+      thread.id === FIXTURE_THREAD_IDS.bunPin
+        ? { ...thread, seenThroughAt: "2026-09-10T09:09:59.999Z" }
+        : thread,
+    );
+    fireEvent.contextMenu(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }), {
+      clientX: 40,
+      clientY: 90,
+    });
+    await waitFor(() => {
+      expect(findMarkUnread()).not.toBeNull();
+    });
+    await userEvent.click(findMarkUnread()!);
+    await waitFor(() => {
+      expect(context.controller!.pendingSessionChanges.getSnapshot()).toHaveLength(0);
     });
   });
 

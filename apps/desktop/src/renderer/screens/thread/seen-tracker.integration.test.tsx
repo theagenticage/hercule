@@ -98,6 +98,8 @@ const openThread = async (
   const unmarked: unknown[] = [];
   // What the controller holds now; a test replaces it before it pushes.
   const held = { session };
+  // While set, the session's own read waits for it.
+  const gates = { record: null as Promise<void> | null };
   const sidebar = () =>
     buildSidebarHandlers({
       ...SIDEBAR_FIXTURE,
@@ -132,7 +134,10 @@ const openThread = async (
       }
       return answer;
     },
-    [`GET /api/v1/sessions/${SESSION_ID}`]: () => ({ body: held.session }),
+    [`GET /api/v1/sessions/${SESSION_ID}`]: async () => {
+      await gates.record;
+      return { body: held.session };
+    },
   });
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
   const { router, live } = await renderApp(fake, { path: `/threads/${SESSION_ID}` });
@@ -144,7 +149,7 @@ const openThread = async (
   });
   await settle(300);
   vi.setTimerTickMode("manual");
-  return { written, unmarked, router, live, held, fake };
+  return { written, unmarked, router, live, held, fake, gates };
 };
 
 describe("the seen tracker", () => {
@@ -376,6 +381,37 @@ describe("the seen tracker", () => {
     await settle();
     await wait(10);
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+  });
+
+  it("marks the thread seen on a revisit while the mark's refresh of the session's own read is still out", async () => {
+    const { written, router, gates } = await openThread({
+      ...UNSEEN,
+      seenThroughAt: TURN_ENDED_AT,
+    });
+    setWindowFocus(true);
+    // The list answers at once; the session's own read is held.
+    let release!: () => void;
+    gates.record = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+    await wait(10);
+
+    const visit = async (to: "/" | "/threads/$sessionId") => {
+      await act(async () => {
+        await router.navigate(to === "/" ? { to } : { to, params: { sessionId: SESSION_ID } });
+      });
+    };
+    await visit("/");
+    await visit("/threads/$sessionId");
+    await wait(300);
+    await visit("/");
+    await settle();
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+    release();
   });
 
   // Last: the split stays open after it, which the layout keeps for the rest of the file.
