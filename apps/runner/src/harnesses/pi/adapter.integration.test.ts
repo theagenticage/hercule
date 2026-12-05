@@ -53,9 +53,6 @@ const createScratchDir = (): string => createScratchHome("pi-live");
 
 const BUDGET_MS = 180_000;
 
-/** Long enough for a model to answer, and short enough to leave room in the budget. */
-const PATIENCE_MS = BUDGET_MS / 2;
-
 /** Builds a context with the real binary, the given key, and fresh directories for this run. */
 const buildLiveContext = (zaiApiKey: string | null): SessionStartContext => ({
   ...buildContext(
@@ -79,11 +76,7 @@ const waitReportingEvents = (
   what: string,
   ready: () => boolean,
 ): Promise<void> =>
-  waitUntil(
-    `${what}, having reported ${seen.map((event) => event._tag).join(", ")}`,
-    ready,
-    PATIENCE_MS,
-  );
+  waitUntil(`${what}, having reported ${seen.map((event) => event._tag).join(", ")}`, ready);
 
 const readAssistantText = (seen: ReadonlyArray<HarnessEvent>): string =>
   filterByTag(seen, "content.delta")
@@ -363,7 +356,7 @@ const sendFirstRequest = async (
     ),
   );
   await Effect.runPromise(pi.sendInput(sessionId, { text: "What is the code word?" }));
-  await waitUntil("pi asked the model", () => upstream.asked() >= 1, PATIENCE_MS);
+  await waitUntil("pi asked the model", () => upstream.asked() >= 1);
   await Effect.runPromise(pi.stopSession(sessionId, "stopped"));
   return upstream.requests()[0]!;
 };

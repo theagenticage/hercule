@@ -5,9 +5,10 @@
  * and `sidebar-large-project.test.ts` test the rest of it:
  *
  * - the live socket connects from `app://hercule` under the release policy;
- * - the list groups the threads by project, then by workspace: the threads that
- *   work in one workspace are one row, with dots for its threads, and the other
- *   rows come newest first; each row names its workspace and ends in the right
+ * - the list, grouped by project (`arrangeFleet` sets that), groups the threads
+ *   by workspace: the threads that work in one workspace are one row, with dots
+ *   for its threads, and the rows come waiting first, then unread, then the
+ *   rest, then working; each row names its workspace and ends in the right
  *   mark, word or age;
  * - a Request that opens brings its thread into Waiting on you within 1 s, and
  *   takes it out again when it closes; a Request from a thread in a shared
@@ -133,7 +134,7 @@ describe("the sidebar", () => {
     expect(refusals).toEqual([]);
   });
 
-  it("lists the rows by project, newest started first, each row naming its state, where it works and, with no state, its age, and holds the threads of one workspace in one row", async () => {
+  it("lists the rows by project, the rows that need the user first, each row naming its state, where it works and, with no state, its age, and holds the threads of one workspace in one row", async () => {
     const { url, fleet, client, waitForStatus } = await arrangeFleet();
     const webshop = await fleet.createProject("Webshop");
     const payments = await fleet.createProject("Payments");
@@ -184,12 +185,13 @@ describe("the sidebar", () => {
 
     const { page } = await openSignedIn(url);
 
-    // Payments comes first: its newest thread, Thread 6, is the newest of
-    // all. Inside a project the row that started last comes first. Thread 3
-    // works in the same main workspace as Thread 1, so they are one row,
-    // named by Thread 1, the lead, and it started when Thread 1 did: Thread 2,
-    // in a worktree of its own, comes before it. The row waits because Thread
-    // 3 asks, so its second line is Thread 3's question, and Waiting on you
+    // The sidebar groups by project here (see `arrangeFleet`). Payments comes
+    // first: its newest thread, Thread 6, is the newest of all. Inside a
+    // project the rows that need the user come first: waiting, then unread,
+    // then the rest, then working. Thread 3 works in the same main workspace
+    // as Thread 1, so they are one row, named by Thread 1, the lead. The row
+    // waits because Thread 3 asks, so it comes before Thread 2, in a worktree
+    // of its own, which only works. Its second line is Thread 3's question, and Waiting on you
     // lists Thread 3's question under the row's name. Both threads on the
     // offline laptop are away: the idle one shows "offline", and the exited
     // one shows its age, as spec 17's pose table has it for a session that
@@ -207,8 +209,8 @@ describe("the sidebar", () => {
         "Thread 5, can't be reached, unread | Offline · laptop",
         "Thread 4, working | Queued · studio",
         "project Webshop",
-        "Thread 2, working | Working · studio",
         "Thread 1, waiting on you | Approval · Thread 3 asks · Run pnpm test? | 2 threads: 1 waiting on you, 1 working. Unfold",
+        "Thread 2, working | Working · studio",
         "project No project",
         "New thread | Draft",
       ]);

@@ -361,6 +361,30 @@ export const WaitingRunRow = memo(function WaitingRunRow({
 }, areSameData);
 
 /**
+ * Renders the heading of the Threads list of the By state grouping: the word
+ * "Threads" in a section header's caps, as Waiting on you's heading and the
+ * shelves' draw theirs, with no count. It is a label of the same kind as they
+ * are, not a project's heading, which names a project in its own words and
+ * carries a tile and a `+`.
+ */
+export const ThreadsHeader = memo(function ThreadsHeader({
+  item,
+}: {
+  readonly item: SidebarItemOf<"threads-header">;
+}): JSX.Element {
+  return (
+    <h3
+      className="side-h side-item"
+      data-key={item.key}
+      tabIndex={-1}
+      style={{ marginTop: item.leading, height: buildItemHeight("threads-header") }}
+    >
+      <span>Threads</span>
+    </h3>
+  );
+}, areSameData);
+
+/**
  * Renders a project's heading: the project's tile in its tint, its name,
  * "1 needs you" or "2 need you" when `item.waitingCount` of its threads wait
  * on the user, and a `+` that opens a new thread in the project.
@@ -505,6 +529,8 @@ function RowLinePartText({
           <AskText askerLabel={part.ask.askerLabel} question={part.ask.question} />
         </span>
       );
+    case "project":
+      return <span className="side-detail-clip">{part.name}</span>;
     case "place":
       return <PlaceText clip={part.label.clip} keep={part.label.keep} />;
     case "age":
@@ -804,6 +830,7 @@ function GroupRowFrame({
       >
         <span className="side-text">
           <span className="side-line">
+            {unread ? <span className="side-unread" aria-hidden="true" /> : null}
             <span className="side-name">
               {unsent ? <ComposeIcon size={UNSENT_ICON_SIZE} /> : null}
               {row.title}
@@ -812,7 +839,6 @@ function GroupRowFrame({
           {secondLine}
         </span>
       </ThreadLink>
-      {unread ? <span className="side-unread" aria-hidden="true" /> : null}
       {action}
       {summary === null ? null : (
         <DotsButton
@@ -833,10 +859,13 @@ function GroupRowFrame({
  * Renders a group in its project, in two lines: a thread, or a lead with its
  * partners. The first line is its title, at the row's full width. The second
  * says, in the order `buildRowSecondLine` decides: the state in words while
- * the row has one, such as "Working" or "Question"; then the question while
- * a session of the group asks something (`item.row.ask`, see `AskText`),
- * else where the lead works (`item.row.placeLabel`, see `PlaceText`); then,
- * for a row with no state, its age.
+ * the row has one, such as "Working" or "Question"; then the question while a
+ * session of the group asks something (`item.row.ask`, see `AskText`), else
+ * where the lead works (`item.row.placeLabel`, see `PlaceText`); then, for a
+ * row with no state, its age. While `item.projectOnLine` has the project's
+ * name (the By state grouping), the line is the state and the project, or the
+ * project and the age; the question and the place are then only in the row's
+ * description and the card on hover.
  *
  * - While `item.receded` is true, the row's title is drawn in the muted ink
  *   instead of the ink, and comes back while the pointer is on the row or
@@ -904,7 +933,7 @@ export const GroupRow = memo(function GroupRow({
       secondLine={
         <>
           <DetailLine
-            parts={buildRowSecondLine(row).map((part) => (
+            parts={buildRowSecondLine(row, item.projectOnLine ?? undefined).map((part) => (
               <RowLinePartText
                 key={part.kind}
                 part={part}
@@ -917,6 +946,11 @@ export const GroupRow = memo(function GroupRow({
           {/* A screen reader reads the model and where the thread works
               from this text, which is never drawn: the model, the project,
               the machine and the branch show only in the card on hover. */}
+          {item.projectOnLine !== null && ask !== null ? (
+            <span hidden id={askId}>
+              <AskText askerLabel={ask.askerLabel} question={ask.question} />
+            </span>
+          ) : null}
           <span hidden id={placeId}>
             {model === null ? row.placeDescription : `${model} ${row.placeDescription}`}
           </span>
@@ -971,7 +1005,7 @@ const buildFoldOnLeftArrow =
  * The line is the session's link, marked as the current page while the
  * session is open, and carries the session's full title as its tooltip. It
  * is named `member.accessibleName`, with ", unread" after it while
- * `item.unread` is true, and a dot in its left margin. A
+ * `item.unread` is true, and a dot first. A
  * screen reader reads "In <group title>" after the name, and then the status
  * in words except "Working", because a flat, virtualized list cannot wrap
  * the lines in a group. It opens the session in the Office's drawer while
@@ -1014,6 +1048,7 @@ export const GroupLine = memo(function GroupLine({
         aria-describedby={member.status === "working" ? groupId : `${groupId} ${statusId}`}
         onKeyDown={buildFoldOnLeftArrow(item.groupKey, onToggleGroup)}
       >
+        {item.unread ? <span className="side-unread" aria-hidden="true" /> : null}
         <SessionMark dot={member.dot} done={member.done} />
         <span className="side-m-name">{member.label}</span>
         <AgentLabel harnessId={member.harnessId} model={member.model} />
@@ -1024,7 +1059,6 @@ export const GroupLine = memo(function GroupLine({
           onScreen={onScreen}
         />
       </ThreadLink>
-      {item.unread ? <span className="side-unread side-unread--line" aria-hidden="true" /> : null}
       <span hidden id={groupId}>{`In ${item.groupTitle}`}</span>
     </div>
   );
@@ -1072,6 +1106,63 @@ export const QuietLine = memo(function QuietLine({
 }, areSameData);
 
 /**
+ * Renders the button that opens and closes a shelf, a chevron that turns down
+ * while the shelf is open, the shelf's `label` and the count of its groups.
+ * Pressing it calls `onToggle`. It carries the heading's `data-key`.
+ */
+function ShelfButton({
+  itemKey,
+  label,
+  count,
+  open,
+  onToggle,
+}: {
+  readonly itemKey: string;
+  readonly label: string;
+  readonly count: number;
+  readonly open: boolean;
+  readonly onToggle: () => void;
+}): JSX.Element {
+  return (
+    <button type="button" data-key={itemKey} aria-expanded={open} onClick={onToggle}>
+      <ChevronRightIcon size={12} />
+      {/* The space keeps the button's name "Done 12", not "Done12". */}
+      <span>{label}</span> <b className="count">{count}</b>
+    </button>
+  );
+}
+
+/**
+ * Renders the Working shelf's heading: "Working" and the count of the groups
+ * whose agents work, as a button that unfolds and folds the shelf. Pressing it
+ * calls `onOpenChange` with whether the shelf should be open afterwards.
+ */
+export const WorkingHeader = memo(function WorkingHeader({
+  item,
+  onOpenChange,
+}: {
+  readonly item: SidebarItemOf<"working-header">;
+  readonly onOpenChange: (open: boolean) => void;
+}): JSX.Element {
+  return (
+    <h3
+      className="side-h side-h--shelf side-item"
+      style={{ marginTop: item.leading, height: buildItemHeight("working-header") }}
+    >
+      <ShelfButton
+        itemKey={item.key}
+        label="Working"
+        count={item.count}
+        open={item.open}
+        onToggle={() => {
+          onOpenChange(!item.open);
+        }}
+      />
+    </h3>
+  );
+}, areSameData);
+
+/**
  * Renders the Done shelf's heading: "Done" and the count of Done groups, as
  * a button that opens and closes the shelf. Pressing it calls `onToggle`.
  *
@@ -1090,14 +1181,16 @@ export const DoneHeader = memo(function DoneHeader({
 }): JSX.Element {
   return (
     <h3
-      className="side-h side-h--done side-item"
+      className="side-h side-h--shelf side-item"
       style={{ marginTop: item.leading, height: buildItemHeight("done-header") }}
     >
-      {/* The space keeps the button's name "Done 12", not "Done12". */}
-      <button type="button" data-key={item.key} aria-expanded={item.open} onClick={onToggle}>
-        <ChevronRightIcon size={12} />
-        <span>Done</span> <b className="count">{item.count}</b>
-      </button>
+      <ShelfButton
+        itemKey={item.key}
+        label="Done"
+        count={item.count}
+        open={item.open}
+        onToggle={onToggle}
+      />
       {item.open && (
         <button
           type="button"

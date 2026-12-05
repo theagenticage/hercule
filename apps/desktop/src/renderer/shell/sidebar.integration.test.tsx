@@ -22,6 +22,7 @@ import {
   buildFixtureAssistantSession,
   buildSidebarHandlers,
   buildThreadHandlers,
+  BY_PROJECT_SETTINGS,
   CONTROLLER_URL,
   createFakeBridge,
   FIXTURE_THREAD_IDS,
@@ -122,6 +123,7 @@ const startSidebar = async ({
 } = {}) => {
   const calls = stubApi({
     ...buildSidebarHandlers(records),
+    ...BY_PROJECT_SETTINGS,
     ...(readThreads === undefined
       ? {}
       : { "GET /api/v1/sessions": () => ({ body: { items: readThreads() } }) }),
@@ -188,8 +190,8 @@ describe("the sidebar", () => {
       "Write the retry runbook, waiting on you",
       "New thread in webshop",
       "Write the retry runbook, waiting on you",
-      "Fix flaky webhook tests, working",
       "Bump the Bun pin, idle",
+      "Fix flaky webhook tests, working",
       "New thread in ops",
       "Rotate the backups key, can't be reached",
       "New thread in no project",
@@ -197,6 +199,42 @@ describe("the sidebar", () => {
     ]);
     expect(readCounts()).toBe("1 working · 1 waiting · 2 idle");
     expect(screen.getByText("rogier")).toBeTruthy();
+  });
+
+  it("by state, lists Waiting on you, then one Threads list naming each row's project, then a Working shelf that unfolds from its heading", async () => {
+    // The controller keeps what is saved, because the sidebar reads the settings again once a save is done.
+    let user: Record<string, unknown> = {};
+    const { nav } = await startSidebar({
+      path: `/threads/${FIXTURE_THREAD_IDS.bunPin}`,
+      handlers: {
+        "GET /api/v1/settings": () => ({ body: { controller: {}, user } }),
+        "PATCH /api/v1/settings": (call: Call) => {
+          user = { ...user, ...(call.body as { user: Record<string, unknown> }).user };
+          return { body: { controller: {}, user } };
+        },
+      },
+    });
+
+    expect(
+      within(nav)
+        .getAllByRole("heading")
+        .map((heading) => heading.textContent),
+    ).toEqual(["Waiting on you 1", "Threads", "Working 1"]);
+    const bunPin = within(nav).getByRole("link", { name: "Bump the Bun pin, idle" });
+    expect(bunPin.textContent).toContain("webshop");
+    expect(
+      within(nav).getByRole("link", { name: "Sketch the pricing page, idle" }).textContent,
+    ).toContain("No project");
+    expect(within(nav).queryByRole("link", { name: /^Fix flaky webhook tests/ })).toBeNull();
+
+    const shelf = within(nav).getByRole("button", { name: "Working 1" });
+    expect(shelf.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(shelf);
+
+    expect(shelf.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(nav).getByRole("link", { name: "Fix flaky webhook tests, working" }).textContent,
+    ).toContain("webshop");
   });
 
   it(`heads the threads in no project "No project", with an outline tile and a +, above those threads`, async () => {
@@ -323,19 +361,20 @@ describe("the sidebar", () => {
     expect(router.state.location.pathname).toBe("/");
   });
 
-  it("puts New thread, Search and the Office in one row, each named with its shortcut", async () => {
+  it("puts New thread, Search, the Office and Arrange threads in one row, each named", async () => {
     await startSidebar();
 
     const actions = document.querySelector(".side-actions")!;
     expect(
-      [...actions.children].map((action) => [
-        action.tagName,
-        action.getAttribute("title") ?? action.textContent,
-      ]),
+      // The Arrange threads menu sits in the row too, as a popover that takes no room.
+      [...actions.children]
+        .filter((action) => !action.hasAttribute("popover"))
+        .map((action) => [action.tagName, action.getAttribute("title") ?? action.textContent]),
     ).toEqual([
       ["BUTTON", "New thread ⌘N"],
       ["BUTTON", "Search ⌘K"],
       ["A", "Office ⌘⇧O"],
+      ["BUTTON", "Arrange threads"],
     ]);
   });
 
@@ -421,14 +460,14 @@ describe("the sidebar", () => {
       path: `/?project=${webshop!.id}&workspace=${thread3f1!.id}`,
     });
 
-    /** Returns the key of each item from the draft's project heading to its last thread row. */
+    /** Returns the key of each item from the draft's project heading to its last thread row, the working one. */
     const readDraftProject = (): readonly (string | null)[] => {
       const keys = [...nav.querySelectorAll(".side-item")].map(
         (item) => findKeyed(item)?.getAttribute("data-key") ?? null,
       );
       return keys.slice(
         keys.indexOf(`header:project:${webshop!.id}`),
-        keys.indexOf(`group:workspace:${primary!.id}`) + 1,
+        keys.indexOf(`group:workspace:${flakyWorktree!.id}`) + 1,
       );
     };
     const draft = await waitFor(() => {
@@ -444,8 +483,8 @@ describe("the sidebar", () => {
       `header:project:${webshop!.id}`,
       "draft",
       `group:workspace:${thread3f1!.id}`,
-      `group:workspace:${flakyWorktree!.id}`,
       `group:workspace:${primary!.id}`,
+      `group:workspace:${flakyWorktree!.id}`,
     ]);
 
     const { pendingSubmissions } = router.options.context.controller!;
@@ -830,6 +869,8 @@ describe("the sidebar's Done moves", () => {
     );
     held.answer(controller.markDone([FIXTURE_THREAD_IDS.bunPin]));
 
+    // The pointer goes from the list to the toast, which user-event does not send as a leave.
+    await userEvent.unhover(nav);
     await userEvent.click(within(toast).getByRole("button", { name: "Undo" }));
 
     expect(await within(nav).findByRole("link", { name: "Bump the Bun pin, idle" })).toBeTruthy();
@@ -968,6 +1009,7 @@ describe("the sidebar's Done moves", () => {
     const toast = screen.getByText("Reopened").parentElement!;
     expect(toast.getAttribute("role")).toBe("status");
 
+    await userEvent.unhover(nav);
     await userEvent.click(within(toast).getByRole("button", { name: "Undo" }));
 
     // The shelf is still open, so the Thread is back on it.
@@ -1028,6 +1070,7 @@ describe("the sidebar's Done moves", () => {
       expect(readSentIds(calls, MARK_DONE_PATH)).toEqual([[LEAD, THIRD].sort()]);
       const toast = screen.getByText("Marked 2 done").parentElement!;
 
+      await userEvent.unhover(nav);
       await userEvent.click(within(toast).getByRole("button", { name: "Undo" }));
 
       await waitFor(() => {
@@ -1061,6 +1104,19 @@ describe("the sidebar's faces", () => {
         .map((segment) => segment.textContent),
     ).toEqual(["Threads", "Work"]);
     expect(readSelectedSegments()).toEqual(["Threads"]);
+  });
+
+  it("draws Arrange threads on the Threads face only", async () => {
+    await startSidebar({ path: `/threads/${FIXTURE_THREAD_IDS.flaky}` });
+    expect(screen.queryByRole("button", { name: "Arrange threads" })).not.toBeNull();
+
+    await userEvent.click(getSegment("Work"));
+
+    expect(screen.queryByRole("button", { name: "Arrange threads" })).toBeNull();
+
+    await userEvent.click(getSegment("Threads"));
+
+    expect(screen.queryByRole("button", { name: "Arrange threads" })).not.toBeNull();
   });
 
   it("shows Waiting on you, Work and the System section on the Hercule face, without leaving the screen", async () => {

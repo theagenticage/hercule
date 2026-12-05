@@ -64,4 +64,39 @@ describe("buildRowSecondLine", () => {
       { kind: "age", at: ACTIVITY_AT },
     ]);
   });
+
+  it("shortens the line to the state and the project when the project's name is given, leaving the detail out", () => {
+    const ask = { askerLabel: null, question: "Keep the old Grafana folder?" };
+
+    expect(
+      buildRowSecondLine(
+        { status: "working", activityAt: ACTIVITY_AT, ask: null, placeLabel: PLACE },
+        "webshop",
+      ),
+    ).toEqual([
+      { kind: "state", state: "working", word: "Working" },
+      { kind: "project", name: "webshop" },
+    ]);
+    expect(
+      buildRowSecondLine(
+        { status: "approval", activityAt: ACTIVITY_AT, ask, placeLabel: PLACE },
+        "payments-api",
+      ),
+    ).toEqual([
+      { kind: "state", state: "approval", word: "Approval" },
+      { kind: "project", name: "payments-api" },
+    ]);
+  });
+
+  it("ends a row with no state with its age after the project when the project's name is given", () => {
+    expect(
+      buildRowSecondLine(
+        { status: "age", activityAt: ACTIVITY_AT, ask: null, placeLabel: PLACE },
+        "No project",
+      ),
+    ).toEqual([
+      { kind: "project", name: "No project" },
+      { kind: "age", at: ACTIVITY_AT },
+    ]);
+  });
 });

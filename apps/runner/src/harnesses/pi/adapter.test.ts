@@ -1251,12 +1251,10 @@ describe("a pi that exits while its turn is running", () => {
 
     run.child.crashHoldingStderr(complaint);
 
-    // The budget is the wait on stderr plus a margin; without the limit the
-    // exit is never reported.
+    // Without the limit on the wait on stderr, the exit is never reported.
     await waitUntil(
       "said the session ended",
       () => filterByTag(run.seen, "session.exited").length === 1,
-      Duration.toMillis(STDERR_WAIT) + 1_500,
     );
     const exited = filterByTag(run.seen, "session.exited")[0];
     expect(exited?.reason).toBe("process_exit");

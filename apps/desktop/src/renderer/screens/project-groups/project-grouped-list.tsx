@@ -17,12 +17,12 @@
  * when the last item is mounted.
  */
 import { memo, useCallback, useRef, type JSX, type ReactNode } from "react";
-import { readErrorMessage } from "@hercule/client-core";
 import type { ProjectGroupEntry, RepositoryRecord } from "@hercule/client-core/project-groups";
 import type { Project } from "@hercule/contract";
 import type { ListPaneWidth } from "../list-pane/list-with-open-pane";
 import { useMeasuredAtTextSize } from "../../app/text-size";
 import { COLUMN_ROW_LEADING, readListHeights, type ListHeights } from "../list-pane/list-row-sizes";
+import { canReadNextPage, NextPageFailure, type NextPageRead } from "../next-page-read";
 import { useShowsClassicScrollbar } from "../session/classic-scrollbar";
 import { pickProjectTint, ProjectTile, type ProjectTint } from "../project-tile";
 import { VirtualList } from "../virtual-list";
@@ -31,21 +31,6 @@ import "./project-grouped-list.css";
 
 /** The list's two widths: the table fills the pane, and the column sits beside the open item. */
 type ProjectGroupedListWidth = Exclude<ListPaneWidth, "full">;
-
-/**
- * The state of the paged read the list's items come from, as the query that
- * reads them reports it: `useSuspenseInfiniteQuery`'s result fits.
- */
-export interface NextPageRead {
-  readonly hasNextPage: boolean;
-  /** True while any read of the list runs: the next page, or every page read again after a push. */
-  readonly isFetching: boolean;
-  readonly isFetchingNextPage: boolean;
-  /** True while the last read of the next page failed, which `error` then describes. */
-  readonly isFetchNextPageError: boolean;
-  readonly error: Error | null;
-  readonly fetchNextPage: () => Promise<unknown>;
-}
 
 /**
  * Where a row sits: what the list tells the screen's row to draw itself at.
@@ -271,15 +256,7 @@ function ProjectGroupedListAtWidth<Item extends RepositoryRecord>({
       placedEntry.marginTop + computeEntryHeight(heights, width, placedEntry.entry, tableRow),
     [heights, width, tableRow],
   );
-  const { hasNextPage, isFetching, isFetchingNextPage, isFetchNextPageError, fetchNextPage } =
-    nextPage;
-  // The next page waits for any read of the list to end, not only a read of
-  // the next page. Reading the next page cancels a read of every page that a
-  // push started, and the push then reads every page again. While a read of
-  // the next page fails, each of those reads clears the failure, so the two
-  // would cancel each other and read the failing page without end.
-  const readNextPage =
-    hasNextPage && !isFetching && !isFetchNextPageError ? () => void fetchNextPage() : undefined;
+  const readNextPage = canReadNextPage(nextPage) ? () => void nextPage.fetchNextPage() : undefined;
 
   const renderEntry = (
     { key, entry, marginTop }: PlacedEntry<Item>,
@@ -336,19 +313,7 @@ function ProjectGroupedListAtWidth<Item extends RepositoryRecord>({
           <span>{empty.text}</span>
         </p>
       ) : null}
-      {isFetchNextPageError ? (
-        <p className="list-failure" role="alert">
-          <span>Could not read the next page: {readErrorMessage(nextPage.error)}</span>
-          <button
-            type="button"
-            className="btn btn--sm btn--quiet"
-            disabled={isFetchingNextPage}
-            onClick={() => void fetchNextPage()}
-          >
-            Retry
-          </button>
-        </p>
-      ) : null}
+      <NextPageFailure read={nextPage} />
     </VirtualList>
   );
 }

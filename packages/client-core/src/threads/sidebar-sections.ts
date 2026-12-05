@@ -3,33 +3,53 @@
  * desktop sidebar shows, in which order, how many more each section hides
  * behind its "more" row, and which lines an unfolded row draws.
  *
- * - Waiting on you shows the first 3 entries of `listWaiting`.
- * - A project shows at most 5 groups, picked by priority: a group with a
- *   waiting session first, then one with a working session, then the rest.
- *   Inside a tier the most recent comes first: the later of the group's last
- *   activity and when it last started, so a group reopened from the Done
- *   shelf is never hidden behind the "more" row by newer idle ones. The
- *   groups in no project are capped the same way.
- * - The group that holds the selected session is always shown in its
- *   project, so a project shows at most 6. Unfolded lines never count toward
- *   the cap.
- * - A section the user expanded shows every group, and says it can be
- *   collapsed again once the cap would hide some.
- * - A group is in its project's list until it is done: every Thread marked
- *   Done and every Agent session ended. The Done shelf at the bottom lists
- *   the done groups, closed until the user opens it, then 10 at a time and 25
+ * - Waiting on you shows the first 3 entries of `listWaiting`. No choice
+ *   below changes it.
+ * - The By state grouping (the default) follows Waiting on you with one
+ *   Threads list of every group that is not done and not working, with no
+ *   cap: the groups with a result the user has not seen first, the one that
+ *   ended a turn last first, then every other group by `recencyAt`, newest
+ *   first. A waiting group is in Waiting on you instead, unless it is open
+ *   or also holds an unseen result. The groups whose agents work and
+ *   have nothing for the user are in the Working shelf below, which is
+ *   folded until the user unfolds it. A folded shelf shows only the open row.
+ * - The By project grouping follows it with one section per project. A
+ *   project shows at most 5 groups, picked and drawn in the order of
+ *   `orderRowsByAttention`: waiting, then unread, then the rest, then working,
+ *   and the most recent first inside a tier. The groups in no project are
+ *   capped the same way. A section the user expanded shows every group, and
+ *   says it can be collapsed again once the cap would hide some.
+ * - The Show choice, in both groupings, drops the live groups that work with
+ *   nothing for the user (`hideWorking`), or every live group that neither
+ *   waits nor holds an unseen result (`needsMe`), and with `needsMe` it also
+ *   closes the Done shelf, which `hideWorking` never touches. The
+ *   group that holds the open session is always shown, so a project's list
+ *   shows at most one more group than the cap, and a shelf that holds it
+ *   shows it alone.
+ * - A group is in the lists above until it is done: every Thread marked Done
+ *   and every Agent session ended. The Done shelf at the bottom lists the
+ *   done groups, closed until the user opens it, then 10 at a time and 25
  *   more on each press, the most recently done first.
  * - An unfolded row draws a line for each session, with the quiet ones
  *   folded into one "n quiet" line.
  *
- * A project's shown rows keep the order of the group rows, so capping a
- * project only removes rows, it never moves one.
+ * The order never depends on a session's `activityAt`, which moves while an
+ * agent streams, so no row moves until an agent ends a turn or a group
+ * starts.
  */
 import type { Waiting } from "../waiting";
 import type { GroupMember, GroupRow } from "./group-row";
 import { decideGroupProjectId, type DraftPlace } from "./groups";
 import { orderGroupProjectIds } from "./session-groups";
 import type { SessionPresentation } from "./session-presentation";
+import {
+  compareText,
+  describeRowAttention,
+  filterRowsByShow,
+  orderRowsByAttention,
+  orderRowsUnreadFirst,
+  type SidebarPreferences,
+} from "./sidebar-order";
 
 /** How many entries Waiting on you shows before it is expanded. */
 const WAITING_LIMIT = 3;
@@ -72,6 +92,8 @@ export interface SidebarChoices {
   readonly quietShown: ReadonlySet<string>;
   /** The session last open in each group, by the group's key. */
   readonly lastOpen: ReadonlyMap<string, string>;
+  /** How the user chose to group and filter the rows. */
+  readonly preferences: SidebarPreferences;
 }
 
 /** One line of an unfolded row: a session, or the "n quiet" line that stands for several. */
@@ -143,71 +165,73 @@ export type DoneShelfRow = SidebarRow & { readonly doneAt: string };
 
 /** The Done shelf at the bottom of the desktop sidebar. */
 export interface DoneShelf {
-  /** How many groups are done: the number in the shelf's header. */
+  /** How many groups are done and not hidden by the Show choice: the number in the shelf's header. */
   readonly count: number;
+  /**
+   * Whether the shelf is open: the user opened it and the Show choice does
+   * not close it. A closed shelf shows at most the open row, and its heading
+   * draws no "Archive all", so that never archives a row the shelf hides.
+   */
+  readonly open: boolean;
   /** The groups the shelf shows, the most recently done first. */
   readonly rows: readonly DoneShelfRow[];
   /** How many done groups the open shelf hides behind its "more" row, or 0 for none. */
   readonly hiddenCount: number;
 }
 
-/** What the sidebar draws, top to bottom: Waiting on you, one section per project, the Done shelf. */
+/** The Threads list of the By state grouping: every group that is not done and not working. */
+export interface ThreadsSection {
+  /** Whether a Draft Thread is being written, so its row is drawn first. */
+  readonly holdsDraft: boolean;
+  /** The groups, in the order of `orderRowsUnreadFirst`. */
+  readonly rows: readonly SidebarRow[];
+}
+
+/** The Working shelf of the By state grouping: the groups whose agents work and have nothing for the user. */
+export interface WorkingShelf {
+  /** How many groups the shelf holds, shown or hidden: the number in its header. */
+  readonly count: number;
+  /** Whether the user unfolded the shelf. */
+  readonly open: boolean;
+  /** The groups it shows, the most recent first: all of them while it is open, else only the open row. */
+  readonly rows: readonly SidebarRow[];
+}
+
+/**
+ * What the sidebar draws between Waiting on you and the Done shelf, which
+ * depends on how the user groups the rows (`SidebarPreferences.grouping`).
+ */
+export type SidebarBody =
+  | {
+      readonly grouping: "state";
+      readonly threads: ThreadsSection;
+      /** `null` when no group works, because the shelf is then not drawn. */
+      readonly working: WorkingShelf | null;
+    }
+  | {
+      readonly grouping: "project";
+      /** One section per project, in the order described at `buildProjectSections`. */
+      readonly projects: readonly ProjectSection[];
+    };
+
+/** What the sidebar draws, top to bottom: Waiting on you, the body, the Done shelf. */
 export interface SidebarView {
   /** `null` when nothing is waiting, because the section is then not drawn. */
   readonly waiting: WaitingSection | null;
-  /** One section per project, in the order described at `buildProjectSections`. */
-  readonly projects: readonly ProjectSection[];
+  readonly body: SidebarBody;
   readonly doneShelf: DoneShelf;
   /** The key of the group that holds the open session, shown or not, or `null` when it is in none. */
   readonly openGroupKey: string | null;
 }
 
-/** Compares two strings by code unit, returning a negative, zero or positive number as `sort` expects. */
-const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
 /**
- * Returns a row's priority tier in its project: 0 when a counted session
- * waits, 1 when one works, 2 otherwise. A lower tier is picked first.
- */
-const rankPriorityTier = (row: GroupRow): number => {
-  if (row.members.some((member) => member.dot === "waiting")) return 0;
-  if (row.members.some((member) => member.dot === "working")) return 1;
-  return 2;
-};
-
-/**
- * Returns the time, in milliseconds, a row counts as recent for the pick: the
- * later of when its group last started and when its counted sessions were
- * last active.
- */
-const findRecency = (row: GroupRow): number =>
-  Math.max(
-    Date.parse(row.lastStartedAt),
-    ...row.members.filter((member) => member.counted).map((m) => Date.parse(m.activityAt)),
-  );
-
-/**
- * Returns a project's capped rows: the groups it picks by priority, plus the
- * open row, which is `undefined` when the open session is in none.
+ * Returns a project's capped rows: the first few of `ordered`, plus the open
+ * row, which is `undefined` when the open session is in none.
  */
 const pickProjectRows = (
-  rows: readonly GroupRow[],
+  ordered: readonly GroupRow[],
   openRow: GroupRow | undefined,
-): readonly GroupRow[] => {
-  const picked = new Set(
-    rows
-      .map((row) => ({ row, recency: findRecency(row) }))
-      .sort(
-        (a, b) =>
-          rankPriorityTier(a.row) - rankPriorityTier(b.row) ||
-          b.recency - a.recency ||
-          compareText(a.row.key, b.row.key),
-      )
-      .slice(0, PROJECT_LIMIT)
-      .map(({ row }) => row.key),
-  );
-  return rows.filter((row) => picked.has(row.key) || row === openRow);
-};
+): readonly GroupRow[] => ordered.filter((row, index) => index < PROJECT_LIMIT || row === openRow);
 
 /**
  * Returns the project sections, in the order the sidebar lists them:
@@ -217,12 +241,15 @@ const pickProjectRows = (
  * - otherwise in the order of `orderGroupProjectIds`: by when the project's
  *   newest group started, newest first, and projects that tie by project id.
  *
- * The draft's project is listed even when it holds no group yet. A draft for
- * a project the list does not hold sits with the groups of no project, as
- * that project's groups do.
+ * `rows` is every group that is not done, which decides the projects' order
+ * whatever the Show choice is; `shownRows` is those the Show choice keeps. A
+ * project with none of them is not listed. The draft's project is listed even
+ * when it holds no group yet. A draft for a project the list does not hold
+ * sits with the groups of no project, as that project's groups do.
  */
 const buildProjectSections = (
   rows: readonly GroupRow[],
+  shownRows: readonly GroupRow[],
   { listedProjectIds }: SessionPresentation,
   { draft, expanded }: SidebarChoices,
   openRow: GroupRow | undefined,
@@ -231,7 +258,7 @@ const buildProjectSections = (
   const draftProjectId =
     draft === null ? undefined : decideGroupProjectId(draft.projectId, listedProjectIds);
   const rowsByProject = new Map<string | null, GroupRow[]>();
-  for (const row of rows) {
+  for (const row of shownRows) {
     const held = rowsByProject.get(row.projectId);
     if (held === undefined) rowsByProject.set(row.projectId, [row]);
     else held.push(row);
@@ -242,13 +269,14 @@ const buildProjectSections = (
 
   // The sort is stable, so projects the two rules do not separate keep their newest-first order.
   return projectIds
+    .filter((projectId) => projectId === draftProjectId || rowsByProject.has(projectId))
     .toSorted(
       (a, b) =>
         Number(a === null) - Number(b === null) ||
         Number(b === draftProjectId) - Number(a === draftProjectId),
     )
     .map((projectId) => {
-      const held = rowsByProject.get(projectId) ?? [];
+      const held = orderRowsByAttention(rowsByProject.get(projectId) ?? []);
       const capped = pickProjectRows(held, openRow);
       const isExpanded = expanded.projectIds.has(projectId);
       const shown = isExpanded ? held : capped;
@@ -267,9 +295,55 @@ const buildProjectSections = (
 };
 
 /**
+ * Returns the body of the By state grouping from `rows`, the groups that are
+ * not done and that the Show choice keeps:
+ *
+ * - the Threads list holds every group that neither works nor waits, and a
+ *   waiting group that is open or unread, in the order of
+ *   `orderRowsUnreadFirst`, with no cap;
+ * - the Working shelf holds the groups whose agents work, the most recent
+ *   first, and is `null` when there are none. While it is folded it shows
+ *   only the open row.
+ */
+const buildStateBody = (
+  rows: readonly GroupRow[],
+  { draft, preferences }: SidebarChoices,
+  openRow: GroupRow | undefined,
+  showRow: (row: GroupRow) => SidebarRow,
+): SidebarBody => {
+  const tierOf = (row: GroupRow) => describeRowAttention(row).tier;
+  const working = orderRowsByAttention(rows.filter((row) => tierOf(row) === "working"));
+  const { workingOpen } = preferences;
+  // A waiting group is listed in Waiting on you, so Threads leaves it out,
+  // and nothing shows twice. It stays when it also holds an unseen result,
+  // which Waiting on you does not show, and when it is open, because the
+  // open row always shows.
+  const inThreads = (row: GroupRow): boolean => {
+    const tier = tierOf(row);
+    return tier === "waiting" ? row.unread || row === openRow : tier !== "working";
+  };
+  return {
+    grouping: "state",
+    threads: {
+      holdsDraft: draft !== null,
+      rows: orderRowsUnreadFirst(rows.filter(inThreads)).map(showRow),
+    },
+    working:
+      working.length === 0
+        ? null
+        : {
+            count: working.length,
+            open: workingOpen,
+            rows: working.filter((row) => workingOpen || row === openRow).map(showRow),
+          },
+  };
+};
+
+/**
  * Returns the Done shelf: every done group, the most recently done first,
  * with ties in key order.
  *
+ * - `rows` is the done groups the Show choice keeps.
  * - `limit` is how many the shelf shows, or `null` while it is closed.
  * - The open row is always shown, even when the shelf is closed or the group
  *   is beyond `limit`, so the open session always has a row.
@@ -291,6 +365,7 @@ const buildDoneShelf = (
   if (limit === null) {
     return {
       count: done.length,
+      open: false,
       rows: done.filter((each) => each.row === openRow).map(toShelfRow),
       hiddenCount: 0,
     };
@@ -301,6 +376,7 @@ const buildDoneShelf = (
   const shown = sorted.filter((each, index) => index < limit || each.row === openRow);
   return {
     count: sorted.length,
+    open: true,
     rows: shown.map(toShelfRow),
     hiddenCount: sorted.length - shown.length,
   };
@@ -360,7 +436,8 @@ const pickOpenId = (
  * Returns what the desktop sidebar draws for `presentation` under the user's
  * `choices`, top to bottom: Waiting on you (`waiting` is `listWaiting`'s
  * output, a Done Thread's entry included, because a question never hides),
- * one section per project, and the Done shelf.
+ * the body, which is the Threads list and the Working shelf or one section
+ * per project (`preferences.grouping`), and the Done shelf.
  *
  * Every decision is made here: which rows show, their order, the session a
  * row opens and whether the Office seats it, which lines an unfolded row
@@ -370,7 +447,8 @@ export const selectSidebar = (
   presentation: SessionPresentation,
   choices: SidebarChoices,
 ): SidebarView => {
-  const { waiting, selectedId, doneShelfLimit, unfolded, quietShown, lastOpen } = choices;
+  const { waiting, selectedId, doneShelfLimit, unfolded, quietShown, lastOpen, preferences } =
+    choices;
   const { groupRows, seatedIds } = presentation;
   const openRow =
     selectedId === null
@@ -388,6 +466,10 @@ export const selectSidebar = (
       lines: isUnfolded ? listLines(row, selectedId, quietShown.has(row.key)) : [],
     };
   };
+  const keepShown = (rows: readonly GroupRow[]): readonly GroupRow[] =>
+    filterRowsByShow(rows, preferences.show, openRow?.key ?? null);
+  const live = groupRows.filter((row) => row.doneAt === null);
+  const shownLive = keepShown(live);
   const shownWaiting = choices.expanded.waiting ? waiting : waiting.slice(0, WAITING_LIMIT);
   return {
     waiting:
@@ -398,14 +480,31 @@ export const selectSidebar = (
             hiddenCount: waiting.length - shownWaiting.length,
             canCollapse: choices.expanded.waiting && waiting.length > WAITING_LIMIT,
           },
-    projects: buildProjectSections(
-      groupRows.filter((row) => row.doneAt === null),
-      presentation,
-      choices,
+    body:
+      preferences.grouping === "state"
+        ? buildStateBody(shownLive, choices, openRow, showRow)
+        : {
+            grouping: "project",
+            projects: buildProjectSections(
+              live,
+              shownLive,
+              presentation,
+              choices,
+              openRow,
+              showRow,
+            ),
+          },
+    doneShelf: buildDoneShelf(
+      // Only "Only what needs me" touches the Done shelf: it hides it, but for
+      // the open row. A done group that still runs keeps its working pose, so
+      // "Hide working" must not take it out of its shelf.
+      groupRows.filter(
+        (row) => row.doneAt !== null && (preferences.show !== "needsMe" || row === openRow),
+      ),
+      preferences.show === "needsMe" ? null : doneShelfLimit,
       openRow,
       showRow,
     ),
-    doneShelf: buildDoneShelf(groupRows, doneShelfLimit, openRow, showRow),
     openGroupKey: openRow?.key ?? null,
   };
 };

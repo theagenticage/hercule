@@ -1,5 +1,5 @@
 /**
- * The records of the sidebar states specimen (sidebar-states.tsx): twelve
+ * The records of the sidebar states specimen (sidebar-states.tsx): eighteen
  * scenes that draw the sidebar states the Bureau book never draws, for a
  * check by eye. `node scripts/capture-sidebar-states.ts` captures each scene
  * in both themes.
@@ -49,6 +49,11 @@
  *   partner is unread, an unread idle thread with an unsent message, an
  *   unread working thread that does not recede beside a read one that does,
  *   and the open thread, which is unread too but never shows it.
+ * - Scenes 14 to 18 draw one thread in every state (see `SCENE_14_THREADS`).
+ *   Scene 14 is By state with the Working shelf folded, scene 15 has it
+ *   unfolded and the Done shelf open, scene 16 is By project, scene 17 is
+ *   scene 14 with the Arrange threads menu open, and scene 18 is By project
+ *   showing only what needs the user, with the menu open.
  * - Scene 11 is scene 8 with the card of the group of ten on show.
  * - Scene 12 is scene 10 with the group on the Done shelf unfolded: its three
  *   Threads and the Agent session that ended, folded into the "4 quiet" line.
@@ -76,6 +81,7 @@ import {
   type SpecimenModel,
 } from "./sidebar-fixture";
 import type { SidebarFace } from "../shell/sidebar-face";
+import type { SidebarChoice } from "../shell/use-save-sidebar-choice";
 import { FAILED_CONNECTION } from "./settings-assistants-fixture";
 import type { SidebarRecords } from "./shell-page";
 
@@ -824,11 +830,89 @@ const SCENE_13_THREADS: ReadonlyArray<Session> = [
 ];
 
 /**
+ * Scenes 14 to 18's threads, one in every state, in four projects: Payout
+ * report waits on an approval, "Tidy product image alt text" and "Add iDEAL
+ * research" hold a result the user has not seen, "Investigate intermittent
+ * 502s" is idle and its project's name is long, "Rotate staging secrets" is
+ * on a runner that is offline, "Rebuild the metrics dashboard" is queued,
+ * "Refactor cart totals" and "Fix the flaky checkout e2e test" work, and
+ * "Audit IAM roles" is marked Done.
+ */
+const SCENE_14_THREADS: ReadonlyArray<Session> = [
+  PAYMENTS_THREADS[0]!,
+  markUnread(
+    buildSpecimenSession({
+      id: THREAD_IDS.altText,
+      title: "Tidy product image alt text",
+      projectId: "p-webshop",
+      status: "idle",
+      minutesAgo: 20,
+      model: CLAUDE_SONNET,
+    }),
+  ),
+  markUnread(IDEAL_NOTES),
+  buildSpecimenSession({
+    id: THREAD_IDS.proxy502,
+    title: "Investigate intermittent 502s from the image resizing proxy under load",
+    projectId: "p-onboarding",
+    status: "idle",
+    minutesAgo: 15,
+    model: GPT,
+  }),
+  buildSpecimenSession({
+    id: "s-rotate-secrets",
+    title: "Rotate staging secrets",
+    projectId: "p-ops",
+    runnerId: BUILD_BOX.id,
+    status: "idle",
+    minutesAgo: 25,
+    model: CLAUDE_SONNET,
+  }),
+  buildSpecimenSession({
+    id: "s-metrics-rebuild",
+    title: "Rebuild the metrics dashboard",
+    projectId: "p-ops",
+    status: "queued",
+    minutesAgo: 6,
+    model: CLAUDE_SONNET,
+  }),
+  buildSpecimenSession({
+    id: "s-cart-totals",
+    title: "Refactor cart totals",
+    projectId: "p-webshop",
+    status: "busy",
+    minutesAgo: 8,
+    model: CLAUDE_SONNET,
+  }),
+  buildSpecimenSession({
+    id: THREAD_IDS.flakyTest,
+    title: "Fix the flaky checkout e2e test",
+    projectId: "p-webshop",
+    status: "busy",
+    minutesAgo: 3,
+    model: CLAUDE_SONNET,
+  }),
+  buildSpecimenSession({
+    id: "s-iam-audit",
+    title: "Audit IAM roles",
+    projectId: "p-ops",
+    status: "idle",
+    minutesAgo: 2 * 24 * 60,
+    model: CLAUDE_SONNET,
+    done: { at: buildTimeBefore(60), by: "user" },
+  }),
+];
+
+/**
  * Returns every list the sidebar reads, holding `threads` and every scene's
  * projects, workspaces and runners, and the group worktrees of scenes 6 to 11.
  */
-const buildSceneRecords = (threads: ReadonlyArray<Session>): SidebarRecords => ({
+const buildSceneRecords = (
+  threads: ReadonlyArray<Session>,
+  sidebarChoices: SidebarChoice = {},
+): SidebarRecords => ({
   threads,
+  sidebarChoices,
   assistants: [],
   projects: PROJECTS,
   workspaces: [...WORKSPACES, RESULT_WORKSPACE, THREE_DS_WORKSPACE],
@@ -855,6 +939,8 @@ export interface SidebarScene {
   readonly unfoldGroup: string | null;
   /** The title of the group whose card the page shows once the sidebar is drawn, as the pointer resting on its row would, or `null` to show none. */
   readonly showCardOf: string | null;
+  /** Whether the page opens the Arrange threads menu once the sidebar is drawn, as a press on its button would. */
+  readonly openArrangeMenu: boolean;
 }
 
 /** The title of scene 8's group of ten. */
@@ -868,6 +954,7 @@ const SCENE_DEFAULTS = {
   face: "threads",
   unfoldGroup: null,
   showCardOf: null,
+  openArrangeMenu: false,
 } as const satisfies Omit<SidebarScene, "records" | "path">;
 
 /** The scenes, in order: `?scene=1` is the first. */
@@ -950,5 +1037,37 @@ export const SIDEBAR_SCENES: ReadonlyArray<SidebarScene> = [
     path: "/threads/s-ideal-notes",
     unsentThreadIds: [THREAD_IDS.altText],
     unfoldGroup: "Fix 3-D Secure checkout for EU cards",
+  },
+  // Scenes 14 to 18: the sidebar's By state and By project groupings and its menu.
+  {
+    ...SCENE_DEFAULTS,
+    records: buildSceneRecords(SCENE_14_THREADS),
+    path: "/threads/s-cart-totals",
+  },
+  {
+    ...SCENE_DEFAULTS,
+    records: buildSceneRecords(SCENE_14_THREADS, { "ui.sidebar.workingOpen": true }),
+    path: "/threads/s-cart-totals",
+    openDoneShelf: true,
+  },
+  {
+    ...SCENE_DEFAULTS,
+    records: buildSceneRecords(SCENE_14_THREADS, { "ui.sidebar.grouping": "project" }),
+    path: "/threads/s-cart-totals",
+  },
+  {
+    ...SCENE_DEFAULTS,
+    records: buildSceneRecords(SCENE_14_THREADS),
+    path: "/threads/s-cart-totals",
+    openArrangeMenu: true,
+  },
+  {
+    ...SCENE_DEFAULTS,
+    records: buildSceneRecords(SCENE_14_THREADS, {
+      "ui.sidebar.grouping": "project",
+      "ui.sidebar.show": "needsMe",
+    }),
+    path: "/threads/s-cart-totals",
+    openArrangeMenu: true,
   },
 ];

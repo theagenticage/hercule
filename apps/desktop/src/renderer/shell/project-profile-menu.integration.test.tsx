@@ -11,6 +11,7 @@ import type { ModelProfile, Project } from "@hercule/contract";
 import {
   buildErrorBody,
   buildSidebarHandlers,
+  BY_PROJECT_SETTINGS,
   CONTROLLER_URL,
   createFakeBridge,
   FIXTURE_MODEL_PROFILE,
@@ -61,6 +62,7 @@ const startApp = async ({
       projects: [project, ...SIDEBAR_FIXTURE.projects.slice(1)],
       modelProfiles: profiles,
     }),
+    ...BY_PROJECT_SETTINGS,
     [`PATCH /api/v1/projects/${project.id}`]: update,
   });
   await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }));
