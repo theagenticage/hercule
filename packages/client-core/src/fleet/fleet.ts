@@ -13,6 +13,7 @@
  * re-exported from the package index, so the first screen does not carry it.
  */
 import type { Runner, RunnerMetricsPoint, Session } from "@hercule/contract";
+import { runnerNeedsAttention } from "../runner-attention";
 import { RUNNING_STATUSES } from "../runner-capacity";
 import { forecastDiskLimit, type DiskForecast } from "./disk-forecast";
 import {
@@ -98,7 +99,8 @@ const COUNT_WORDS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eig
  * for 40 more right now." `needing` is the number of machines with at least
  * one need.
  *
- * - The headline counts the machines that need the user. With none it is
+ * - The headline counts the machines that need the user. A Runner Problem is not a need, so a
+ *   machine that has only a problem is not counted. With none it is
  *   "Every machine is healthy.". The count is a word up to ten ("Three"),
  *   digits after that.
  * - With no machine at all the headline is "No machine has joined yet." and
@@ -165,6 +167,12 @@ export interface MachineSummary {
   /** The most serious need, or `undefined` when the machine needs nothing. */
   readonly need: MachineNeed | undefined;
   /**
+   * Whether the machine has a Runner Problem. Its card and row draw a dot after
+   * the name, and its page says what is wrong. A problem adds no need line and
+   * is not counted in the lead or the Machines link.
+   */
+  readonly hasProblem: boolean;
+  /**
    * The disk as a gauge: the percentage full, or the free space while the
    * runner does not report its total disk size (spec 17 §Graphs). Its `level`
    * is `fail` while the free space is below the machine's disk limit, else
@@ -201,6 +209,7 @@ const summarizeMachine = (
     drawing: buildSessionsDrawing(machine),
     roomText: describeRoom(machine)?.short ?? null,
     need,
+    hasProblem: runnerNeedsAttention(runner),
     disk,
     diskCaption:
       forecast === null
@@ -216,6 +225,7 @@ export interface FleetPage {
   /**
    * The Machines section's jump link in the page header: "2 need you" with
    * `isYou` set while some machines need the user, else the number of machines.
+   * A machine with only a Runner Problem does not count.
    */
   readonly machinesSection: { readonly text: string; readonly isYou: boolean };
   /**
@@ -282,6 +292,8 @@ export const describeFleetPage = (
     return { machine, forecast, need: decideMachineNeed(machine, forecast, timezone, today) };
   });
   const machines = entries.map((entry) => entry.machine);
+  // A Runner Problem is not a need: the card's and the row's dot says it, and the lead and the
+  // Machines link do not count a machine for it. A machine with a need counts once, problem or not.
   const needing = entries.filter((entry) => entry.need !== undefined).length;
   return {
     lead: describeLead(machines, needing),

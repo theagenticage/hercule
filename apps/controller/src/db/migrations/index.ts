@@ -140,7 +140,13 @@ import dropIntakeIndexes from "./0131-drop-intake-indexes";
 import dropSignalSnoozes from "./0132-drop-signal-snoozes";
 import mcpServerSignInGeneration from "./0133-mcp-server-sign-in-generation";
 import wikiPageArchive from "./0134-wiki-page-archive";
-import oauthCreatedClients from "./0135-oauth-created-clients";
+import stageReports from "./0136-stage-reports";
+import runnerProblems from "./0137-runner-problems";
+import accountUsageScope from "./0138-account-usage-scope";
+import checkoutChangeTotals from "./0139-checkout-change-totals";
+import reviewComments from "./0140-review-comments";
+import reviewGrants from "./0141-review-grants";
+import oauthCreatedClients from "./0142-oauth-created-clients";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -275,7 +281,13 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [132, "drop-signal-snoozes", Effect.succeed(dropSignalSnoozes)],
   [133, "mcp-server-sign-in-generation", Effect.succeed(mcpServerSignInGeneration)],
   [134, "wiki-page-archive", Effect.succeed(wikiPageArchive)],
-  [135, "oauth-created-clients", Effect.succeed(oauthCreatedClients)],
+  [136, "stage-reports", Effect.succeed(stageReports)],
+  [137, "runner-problems", Effect.succeed(runnerProblems)],
+  [138, "account-usage-scope", Effect.succeed(accountUsageScope)],
+  [139, "checkout-change-totals", Effect.succeed(checkoutChangeTotals)],
+  [140, "review-comments", Effect.succeed(reviewComments)],
+  [141, "review-grants", Effect.succeed(reviewGrants)],
+  [142, "oauth-created-clients", Effect.succeed(oauthCreatedClients)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */

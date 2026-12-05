@@ -8,7 +8,9 @@
  *
  * `?screen=inbox` opens the Inbox on 300 waiting things; `?screen=work` opens
  * Work on 300 Tasks in 10 Projects; `?screen=mcp` opens Settings > MCP servers
- * on three servers, with a thread that has them (perf-counts-mcp-world.ts).
+ * on three servers, with a thread that has them (perf-counts-mcp-world.ts);
+ * `?screen=changes` opens a working thread whose workspace holds a 40-file
+ * diff (perf-counts-changes-world.ts).
  * The page exposes `window.perfCounts`
  * (`PerfCountsPage`) for the check to read the counters and to change the
  * world and push, as the controller would.
@@ -33,6 +35,8 @@ import {
 } from "@hercule/client-core/inbox/testing";
 import { buildBoard, buildCard } from "@hercule/client-core/work/testing";
 import {
+  buildAgentStreamTopic,
+  buildAgentTapTopic,
   CORE_SAVED_QUERY_IDS,
   type InboxQuery,
   type InboxThing,
@@ -42,6 +46,12 @@ import {
 } from "@hercule/contract";
 import { DEFAULT_APPEARANCE } from "../../ipc/appearance";
 import { BOOT_HANDLERS, buildSidebarHandlers, SIDEBAR_FIXTURE } from "../app/fake-controller";
+import {
+  ANSWER_STARTED,
+  buildChangesWorld,
+  CHANGES_STREAM,
+  CHANGES_THREAD,
+} from "./perf-counts-changes-world";
 import { buildMcpWorld, MCP_THREAD } from "./perf-counts-mcp-world";
 import type { PerfCountsPage } from "./perf-counts-page";
 import { mountProductionApp } from "./production-page";
@@ -233,6 +243,7 @@ function buildWorkWorld(): {
     id: card.id,
     title: card.title,
     description: "",
+    leadSessionId: null,
     status: "open",
     stage: card.stage,
     priority: card.priority,
@@ -287,12 +298,23 @@ const worlds = {
   inbox: buildInboxWorld,
   work: buildWorkWorld,
   mcp: () => ({ handlers: buildMcpWorld(), changes: {} as Record<string, () => void> }),
+  changes: () => ({ handlers: buildChangesWorld(), changes: {} as Record<string, () => void> }),
 } as const;
 /** The address each screen opens at. */
-const START_PATHS = { inbox: "/inbox", work: "/work", mcp: "/settings/mcp-servers" } as const;
-if (screenName !== "inbox" && screenName !== "work" && screenName !== "mcp") {
+const START_PATHS = {
+  inbox: "/inbox",
+  work: "/work",
+  mcp: "/settings/mcp-servers",
+  changes: `/threads/${CHANGES_THREAD.id}`,
+} as const;
+if (
+  screenName !== "inbox" &&
+  screenName !== "work" &&
+  screenName !== "mcp" &&
+  screenName !== "changes"
+) {
   throw new Error(
-    `Unknown screen "${String(screenName)}" in the URL. Use ?screen=inbox, ?screen=work or ?screen=mcp.`,
+    `Unknown screen "${String(screenName)}" in the URL. Use ?screen=inbox, ?screen=work, ?screen=mcp or ?screen=changes.`,
   );
 }
 const world = worlds[screenName]();
@@ -339,6 +361,22 @@ window.perfCounts = {
     const socket = sockets.at(-1);
     if (socket === undefined) throw new Error("The app has not opened its live connection.");
     socket.push(topic, { _tag: "invalidate", ids, kind: "updated" });
+  },
+  startAnswer: () => {
+    const socket = sockets.at(-1);
+    if (socket === undefined) throw new Error("The app has not opened its live connection.");
+    const topic = buildAgentStreamTopic(CHANGES_THREAD.id, undefined);
+    // The stream's first delivery is its replay, which the transcript reads as old rows.
+    socket.push(topic, { _tag: "delta", cursor: "1", items: [] });
+    socket.push(topic, { _tag: "delta", cursor: "2", items: [ANSWER_STARTED] });
+  },
+  pushAnswerText: (deltas) => {
+    const socket = sockets.at(-1);
+    if (socket === undefined) throw new Error("The app has not opened its live connection.");
+    socket.push(buildAgentTapTopic(CHANGES_THREAD.id, undefined), {
+      _tag: "delta",
+      items: deltas.map((delta) => ({ ...CHANGES_STREAM, streamKind: "assistant_text", delta })),
+    });
   },
   changeWorld: (change) => {
     const apply = world.changes[change];

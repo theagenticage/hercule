@@ -27,9 +27,18 @@ import * as Scope from "effect/Scope";
 import { createSessionMarksDir, openFileClock } from "../edit-marks";
 import { writeStartMark } from "../edit-marks/testing";
 import { buildSubstrateEnv } from "../workspaces";
-import { cleanTemporaries, createTemporaryDir, runGitOrThrow } from "../workspaces/testing";
+import {
+  cleanTemporaries,
+  createTemporaryDir,
+  registerTestCheckout,
+  runGitOrThrow,
+} from "../workspaces/testing";
+import { buildSessionCheckouts } from "./edited-files";
 import { takeInitialState, type InitialState } from "./checkout-edits";
 import { startEditWatch, type AttachedConnection, type EditWatchConnection } from "./edit-watch";
+
+/** The runner storage the listings make their shadow Git directories in. */
+const STORAGE_DIR = createTemporaryDir("hercule-edit-watch-storage-");
 
 const watchScopes: Array<Scope.Closeable> = [];
 
@@ -49,7 +58,10 @@ const makeRepository = () => {
   writeFileSync(join(dir, "kept.txt"), "kept\n");
   runGitOrThrow(dir, "add", ".");
   commit({ dir }, "-m", "first");
-  return { dir, checkout: { resourceId: "r-1", path: dir } };
+  return {
+    dir,
+    checkout: buildSessionCheckouts([registerTestCheckout(dir, { resourceId: "r-1" })])[0]!,
+  };
 };
 
 type Repository = ReturnType<typeof makeRepository>;
@@ -104,7 +116,7 @@ const makeConnection = (
   const frames: Array<RunnerToController> = [];
   const state = { writing: 0, failing: false };
   const connection: EditWatchConnection = {
-    machine: { baseEnv },
+    machine: { baseEnv, storageDir: STORAGE_DIR },
     send: (frame) =>
       Effect.gen(function* () {
         state.writing += 1;
@@ -147,21 +159,6 @@ const makeSlowGit = (subcommand?: string) => {
     release: () => rmSync(holdFile),
     hasEntered: () => existsSync(enteredFile),
   };
-};
-
-/**
- * Makes a `git` whose `diff-index` fails the first `failures` times, and
- * returns the environment to run it in. A test uses it to make a listing fail.
- */
-const makeFailingGit = (failures: number) => {
-  const dir = realpathSync(createTemporaryDir("hercule-failing-git-"));
-  const counterFile = join(dir, "failures");
-  writeFileSync(
-    join(dir, "git"),
-    `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "diff-index" ]; then\n    n=$(cat "${counterFile}" 2>/dev/null || echo 0)\n    if [ "$n" -lt ${String(failures)} ]; then echo $((n + 1)) > "${counterFile}"; echo "simulated git failure" >&2; exit 1; fi\n  fi\ndone\nexec "${Bun.which("git") ?? "git"}" "$@"\n`,
-  );
-  chmodSync(join(dir, "git"), 0o755);
-  return { PATH: `${dir}:${process.env["PATH"] ?? ""}`, HOME: process.env["HOME"] };
 };
 
 /** Waits long enough for the worker to finish a pass that runs no git, before a test checks that something did not happen. */
@@ -208,7 +205,7 @@ const start = async (
   const initialState =
     options.initialState ??
     (await Effect.runPromise(
-      takeInitialState([repository.checkout], buildSubstrateEnv(BASE_ENV), clock),
+      takeInitialState([repository.checkout], buildSubstrateEnv(BASE_ENV), clock, STORAGE_DIR),
     ));
   const logs: Array<string> = [];
   const warnLogs: Array<string> = [];
@@ -679,24 +676,24 @@ describe("a listing that fails", () => {
   });
 
   it("is tried again for an exited session while another session keeps the watch alive", async () => {
-    const { repository, connection, watch, markStart, remove, countFailedListings } = await start({
-      baseEnv: makeFailingGit(1),
-    });
+    const { repository, connection, watch, markStart, remove, countFailedListings } = await start();
     markStart(WORKER, "c-1");
     write(repository, "partial.txt");
+    renameSync(join(repository.dir, ".git"), join(repository.dir, ".git-away"));
     remove(WORKER);
     await vi.waitFor(() => expect(countFailedListings()).toBe(1));
+    renameSync(join(repository.dir, ".git-away"), join(repository.dir, ".git"));
     // A new connection makes the watch run the listing that is still due.
     watch.requestReport();
     await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["partial.txt"]));
   });
 
   it("ends the watch with a warning in the log when no session is left to try again", async () => {
-    const { markStart, remove, state, warnLogs } = await start({
+    const { repository, markStart, remove, state, warnLogs } = await start({
       sessions: [WORKER],
-      baseEnv: makeFailingGit(1000),
     });
     markStart(WORKER, "c-1");
+    renameSync(join(repository.dir, ".git"), join(repository.dir, ".git-away"));
     remove(WORKER);
     await vi.waitFor(() => expect(state.ended).toBe(1));
     expect(warnLogs).toHaveLength(1);

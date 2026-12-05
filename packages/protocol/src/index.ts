@@ -18,8 +18,10 @@ import {
   HarnessAccount,
   HarnessCredential,
   HarnessHome,
+  HERCULE_ID_PATTERN,
   ModelArgument,
   ProviderAccountId,
+  RECORDED_FOLDER_NAME_PATTERN,
   MAX_FACT_ITEMS,
   MAX_FACT_LENGTH,
   MAX_MESSAGE_LENGTH,
@@ -35,6 +37,7 @@ import {
   UsageWindow,
   WorkspaceStepKey,
 } from "./primitives";
+import { FolderProblemsReport } from "./folder-problems";
 import { ModelDescriptor } from "./models";
 import {
   AccountUsageReported,
@@ -66,6 +69,10 @@ import {
   RepositorySkillsInspect,
   RepositorySkillsInspection,
   RepositorySkillsPreview,
+  WorkspaceChangesReport,
+  WorkspaceChangesRequest,
+  WorkspaceFileDiffReport,
+  WorkspaceFileDiffRequest,
 } from "./workspaces";
 import {
   WorkspaceStepResult,
@@ -76,6 +83,7 @@ import {
 
 export * from "./adapter-errors";
 export * from "./attachments";
+export * from "./folder-problems";
 export * from "./image-signatures";
 export * from "./identity-port";
 export * from "./models";
@@ -94,8 +102,10 @@ export {
   HarnessAccount,
   HarnessCredential,
   HarnessHome,
+  HERCULE_ID_PATTERN,
   ModelArgument,
   ProviderAccountId,
+  RECORDED_FOLDER_NAME_PATTERN,
   MAX_FACT_ITEMS,
   MAX_FACT_LENGTH,
   MAX_MESSAGE_LENGTH,
@@ -191,8 +201,25 @@ export {
  *   error, so the two refuse each other at hello. It also raised the most models a probe
  *   result may list from 256 to 1024 (`MAX_PROBE_MODELS`), because pi ships 366
  *   OpenRouter models. A controller on 18 cannot decode more than 256 models.
+ * - Version 20 widened `SessionSpec.autoCompaction` to also carry
+ *   `{ tokenLimit }`, and added `UsageWindow.scope` for a window that limits
+ *   only part of an account. A runner on 19 cannot decode a spec with a token
+ *   limit and would fail the start, and a controller on 19 would refuse a
+ *   probe result with a scoped window, so the two refuse each other at hello.
+ * - Version 21 added `CheckoutReport.changeTotals` and the four frames that
+ *   read a checkout's changes (`workspaceChangesRequest`,
+ *   `workspaceChangesReport`, `workspaceFileDiffRequest`,
+ *   `workspaceFileDiffReport`). It also renamed the metrics report on the
+ *   wire, from `watermarkReport { watermark }` to `metricsReport { metrics }`.
+ *   A peer on 20 cannot decode the new frames or the renamed report, so the
+ *   two refuse each other at hello.
+ * - Version 22 added `LoginStart.loginVariant`, the harness-declared sign-in
+ *   flow for an account kind (such as Antigravity's `"business"` sign-in for
+ *   Google Workspace / Gemini Enterprise accounts). A runner on 21 would drop
+ *   the key and silently run personal OAuth for a business account, so the two
+ *   refuse each other at hello.
  */
-export const PROTOCOL_VERSION = 19;
+export const PROTOCOL_VERSION = 22;
 
 /**
  * The close code and reason the controller uses to end the connection of a
@@ -311,8 +338,8 @@ export const RunnerFacts = Schema.Struct({
   /**
    * The qualified harness ids (such as `claude-code/claude-code`) this runner
    * build has an adapter for. A fact about the binary rather than the machine,
-   * so the fleet view can show "no adapter in this runner build" instead of
-   * finding out by trying and failing.
+   * so the fleet view can say that this machine's Hercule cannot run a harness,
+   * instead of finding out by trying and failing.
    */
   adapters: Schema.Array(Fact).check(Schema.isMaxLength(MAX_FACT_ITEMS)),
   /**
@@ -399,6 +426,13 @@ export const JoinAnswer = Schema.Struct({
 export type JoinAnswer = Schema.Schema.Type<typeof JoinAnswer>;
 
 /**
+ * The most characters of the message a stopped local runner leaves for its
+ * controller (the `failed` line) and of the exit problem the controller records
+ * from it. A `failed` line is therefore at most about one kilobyte.
+ */
+export const MAX_RUNNER_FAILURE_LENGTH = 1000;
+
+/**
  * The first line a runner started by a controller writes to its stdout: the id
  * it already holds, or a request to be enrolled. No stored record tells the
  * controller which runner is the local one, and `runner.json` belongs to the
@@ -406,10 +440,17 @@ export type JoinAnswer = Schema.Schema.Type<typeof JoinAnswer>;
  *
  * After a request to be enrolled, the child writes a second line once the join
  * succeeds: the `runnerId` form, with the id the join gave it.
+ *
+ * When the child exits on a failure, it writes one last line, the `failed`
+ * form, with the failure's message. The controller shows it to the user as the
+ * reason the local runner keeps stopping.
  */
 export const LocalAnnouncement = Schema.Union([
   Schema.Struct({ runnerId: Fact }),
   Schema.Struct({ join: Schema.Literal(true) }),
+  Schema.Struct({
+    failed: Schema.String.check(Schema.isBetweenLength(1, MAX_RUNNER_FAILURE_LENGTH)),
+  }),
 ]);
 
 export type LocalAnnouncement = Schema.Schema.Type<typeof LocalAnnouncement>;
@@ -474,18 +515,11 @@ export type RunnerFactsReport = Schema.Schema.Type<typeof RunnerFactsReport>;
 /**
  * A runner's latest Runner Metrics, sent right after every hello and on the
  * runner's periodic check.
- *
- * The frame was named for the report before the report became the Runner
- * Metrics. On the wire it keeps the old tag `watermarkReport` and the old key
- * `watermark`, so a runner and a controller of either age read each other's
- * report. `encodeKeys` renames the key between the wire and the decoded
- * `metrics` field. The next raise of `PROTOCOL_VERSION` renames both on the
- * wire.
  */
 export const MetricsReport = Schema.Struct({
-  _tag: Schema.Literal("watermarkReport"),
+  _tag: Schema.Literal("metricsReport"),
   metrics: RunnerMetrics,
-}).pipe(Schema.encodeKeys({ metrics: "watermark" }));
+});
 
 export type MetricsReport = Schema.Schema.Type<typeof MetricsReport>;
 
@@ -614,6 +648,12 @@ export const LoginStart = Schema.Struct({
   harnessId: Fact,
   harnessAccount: HarnessAccount,
   method: LoginMethod,
+  /**
+   * Which of the harness's own sign-in flows to run (such as `"business"` for
+   * Antigravity's Google Workspace / Gemini Enterprise sign-in), as declared on
+   * `HarnessKindSupport.loginVariant`. Absent means the harness's default flow.
+   */
+  loginVariant: Schema.optionalKey(Fact),
 });
 
 export type LoginStart = Schema.Schema.Type<typeof LoginStart>;
@@ -750,6 +790,7 @@ export const RunnerToController = Schema.Union([
   RunnerFactsReport,
   MetricsReport,
   DiskUsageReport,
+  FolderProblemsReport,
   ProbeReport,
   InstallResult,
   LoginUrl,
@@ -766,6 +807,8 @@ export const RunnerToController = Schema.Union([
   WorkspaceReport,
   WorkspaceInspection,
   RepositorySkillsInspection,
+  WorkspaceChangesReport,
+  WorkspaceFileDiffReport,
   CredentialRequest,
   WorkspaceStepResult,
   WorkspaceStepsReport,
@@ -861,6 +904,8 @@ export const ControllerToRunner = Schema.Union([
   WorkspaceInspect,
   RepositorySkillsInspect,
   RepositorySkillsPreview,
+  WorkspaceChangesRequest,
+  WorkspaceFileDiffRequest,
   CredentialAnswer,
   GithubTokenAnswer,
   WorkspaceStepStart,

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import { buildSessionAgentState, buildThreadBlocks, type Pose } from "@hercule/client-core";
+import { composePrompt, formatReviewContext } from "@hercule/contract";
 import {
   buildNextRows,
   RUNNING_ITEM_ID,
@@ -226,6 +227,57 @@ describe("Transcript", () => {
     const note = container.querySelector(".error-note")!;
     expect(within(note as HTMLElement).getByRole("img", { name: "Error" })).toBeDefined();
     expect(note.querySelector("p")?.firstChild?.textContent).toBe(message);
+  });
+
+  it("folds the Review Comments a later message carried under its bubble, with its words above", () => {
+    const words = "Fix these before you push.";
+    const text = composePrompt(
+      words,
+      formatReviewContext(
+        words,
+        [
+          {
+            id: "01a23c00-0000-7000-8000-0000000000a1",
+            path: "src/webhooks/retry.ts",
+            side: "new",
+            startLine: 3,
+            endLine: 3,
+            excerpt: "retry();",
+            body: "Back off between retries.",
+            author: "user",
+          },
+        ],
+        () => "0a1b2c3d",
+      ),
+    );
+    const rows = [
+      ...THREAD.transcript,
+      ...buildNextRows(THREAD.session.id, THREAD.transcript, {
+        _tag: "item.started",
+        turnId: "turn-1",
+        itemId: "turn-1-review",
+        kind: "user_message",
+        detail: { text, steered: true },
+      }),
+    ];
+    render(
+      <Transcript
+        sessionId={THREAD.session.id}
+        faceSeed={THREAD.session.id}
+        blocks={buildThreadBlocks(rows, buildSessionAgentState(THREAD.session))}
+        pose="working"
+        describeAgent={() => "Claude Code · Claude Sonnet 5"}
+        attachOpenParagraph={() => undefined}
+        composerStack={null}
+        onBottomChange={() => {}}
+      />,
+    );
+
+    const fold = screen.getByRole("button", { name: "Review · 1 comment" });
+    const message = fold.closest<HTMLElement>(".msg--me")!;
+    // The bubble holds the words only: the block is folded, never drawn as text.
+    expect(message.querySelector(".bubble")?.textContent).toBe(words);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("draws a runtime notice as a note named Notice, with the runner's text", () => {

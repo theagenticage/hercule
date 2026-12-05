@@ -152,6 +152,7 @@ describe("preparation after a real runner process dies", () => {
       const childCode = `
         import { Effect } from "effect";
         import { connect } from ${JSON.stringify(join(moduleRoot, "socket.ts"))};
+        import { buildFixtureConnectOptions } from ${JSON.stringify(join(moduleRoot, "socket.testing.ts"))};
         import { makeCredentialRelay } from ${JSON.stringify(join(moduleRoot, "credentials/index.ts"))};
         import { harnessLogins } from ${JSON.stringify(join(moduleRoot, "harnesses/index.ts"))};
         import { sessions } from ${JSON.stringify(join(moduleRoot, "sessions/index.ts"))};
@@ -161,14 +162,11 @@ describe("preparation after a real runner process dies", () => {
         const socketPath = storageDir + "/credential.sock";
         await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
         const workspaces = yield* makeWorkspaces({ storageDir, gitEnv });
-        yield* connect({
-          pin, facts, probe: Effect.succeed(facts),
-          readDiskAndMemory: Effect.succeed({ diskFreeBytes: 200 * 1024 ** 3, availableMemoryBytes: 1024 ** 3 }),
-          storageDir, scratchDir: storageDir + "/scratch",
-          workspaces, diskMeasurements: { reportTo: () => Effect.never }, workspaceSteps: makeWorkspaceSteps({ storageDir, workspaces, socketPath, baseEnv: process.env }),
-          socketPath, credentials: makeCredentialRelay(), harnessLogins, sessions,
-          binDir: storageDir + "/bin", herculeTool: { skill: "# fixture", claudePluginDir: storageDir + "/claude-plugin" }
-        });
+        yield* connect(buildFixtureConnectOptions({
+          pin, facts, storageDir, workspaces, socketPath,
+          workspaceSteps: makeWorkspaceSteps({ storageDir, workspaces, socketPath, baseEnv: process.env }),
+          credentials: makeCredentialRelay(), harnessLogins, sessions,
+        }));
         })));
       `;
       const children: Array<ReturnType<typeof Bun.spawn>> = [];

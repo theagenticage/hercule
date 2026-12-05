@@ -45,7 +45,11 @@ import { attributeChangedFiles } from "./edit-attribution";
 
 /** What a watch needs from the connection it reports on. */
 export interface EditWatchConnection {
-  readonly machine: { readonly baseEnv: Readonly<Record<string, string | undefined>> };
+  readonly machine: {
+    readonly baseEnv: Readonly<Record<string, string | undefined>>;
+    /** The runner's storage, where the listing's shadow git directory is made. */
+    readonly storageDir: string;
+  };
   /** The error type is left to the transport. A failed write means the connection is closing. */
   readonly send: (frame: RunnerToController) => Effect.Effect<void, unknown>;
 }
@@ -255,7 +259,11 @@ export const startEditWatch = (
       // compares with this one.
       const startedAtNs = clock.takeMark();
       const listed = yield* Effect.result(
-        listChangesSince(previousStates, buildSubstrateEnv(connection.machine.baseEnv)),
+        listChangesSince(
+          previousStates,
+          buildSubstrateEnv(connection.machine.baseEnv),
+          connection.machine.storageDir,
+        ),
       );
       if (listed._tag === "Failure") return yield* handleListingFailure(listed.failure);
       // Taken after git and the ctimes, before the windows are read: a file

@@ -12,6 +12,7 @@ import { ActorMark, ActorName } from "../actor/actor-mark";
 import { ArchiveIcon } from "../../icons/archive";
 import { BranchIcon } from "../../icons/branch";
 import { ClockIcon } from "../../icons/clock";
+import { CopyLinkButton } from "../copy-link-button";
 import { useListTime } from "../workflows/list-time";
 import { SELECTED_LINK_PROPS } from "../selected-link-props";
 import "../session/messages.css";
@@ -99,11 +100,13 @@ export function ArchivedBand({
  * `acme/storefront`.
  */
 export function WikiPageLead({
+  pageId,
   headingId,
   title,
   summary,
   repository,
 }: {
+  readonly pageId?: string | undefined;
   readonly headingId: string;
   readonly title: string;
   readonly summary: string;
@@ -115,6 +118,7 @@ export function WikiPageLead({
         <h1 id={headingId} title={title}>
           {title}
         </h1>
+        {pageId === undefined ? null : <CopyLinkButton kind="wiki" target={pageId} label={title} />}
       </div>
       <p className="open-gist">{summary}</p>
       <ul className="chip-row" aria-label="About this page">

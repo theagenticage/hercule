@@ -1,4 +1,6 @@
 /** Verifies pre-change workspace and native-session associations through migration and public resume. */
+import { unobservedFolderProblems } from "../../../../runner/src/folder-problems.testing";
+import { unrecordedFolders } from "../../../../runner/src/recorded-folders.testing";
 import {
   existsSync,
   lstatSync,
@@ -25,7 +27,7 @@ import {
   makeTestWorkspaces,
   cleanTemporaries,
   createTemporaryDir,
-  hashContents,
+  snapshotContents,
   makeRemote,
   runGitOrThrow,
 } from "../../../../runner/src/workspaces/testing";
@@ -207,9 +209,9 @@ const createLegacyInstallation = async () => {
     streams: reader.query("SELECT * FROM session_stream ORDER BY session_id").all(),
     checkouts: reader.query("SELECT * FROM checkouts ORDER BY id").all(),
     primaryPaths: readPaths(primary),
-    primary: hashContents(primary),
-    ephemeral: hashContents(ephemeral),
-    provider: hashContents(providerHome),
+    primary: snapshotContents(primary),
+    ephemeral: snapshotContents(ephemeral),
+    provider: snapshotContents(providerHome),
     primaryHead: runGitOrThrow(primary, "rev-parse", "HEAD"),
     ephemeralHead: runGitOrThrow(ephemeral, "rev-parse", "HEAD"),
   };
@@ -341,6 +343,10 @@ const withLegacyController = async (
           base_commit: null,
           head_commit: null,
           remote_branches: "[]",
+          changed_files: null,
+          changed_additions: null,
+          changed_deletions: null,
+          changed_unpushed: null,
         })),
       );
       expect(reader.query("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -375,9 +381,9 @@ describe("pre-change controller and provider-state upgrade", () => {
     "retains %s files, IDs and provider association through the real migration and public resume",
     async (kind) => {
       await withLegacyController(async (fixture, controller, wire, token) => {
-        expect(hashContents(fixture.primary)).toBe(fixture.before.primary);
-        expect(hashContents(fixture.ephemeral)).toBe(fixture.before.ephemeral);
-        expect(hashContents(fixture.providerHome)).toBe(fixture.before.provider);
+        expect(snapshotContents(fixture.primary)).toBe(fixture.before.primary);
+        expect(snapshotContents(fixture.ephemeral)).toBe(fixture.before.ephemeral);
+        expect(snapshotContents(fixture.providerHome)).toBe(fixture.before.provider);
         const original = fixture.sessions[kind === "primary" ? 0 : 1]!;
         const workspaceResponse = await get(
           controller.base,
@@ -454,6 +460,8 @@ describe("pre-change controller and provider-state upgrade", () => {
                 skill: "# fixture",
                 claudePluginDir: join(fixture.storageDir, "claude-plugin"),
               },
+              recordedFolders: unrecordedFolders,
+              folderProblems: unobservedFolderProblems,
               controllerUrl: controller.base,
               baseEnv: { PATH: process.env["PATH"] ?? "" },
               findBinary: () => "/fixture/claude",
@@ -466,9 +474,9 @@ describe("pre-change controller and provider-state upgrade", () => {
         expect(context.ctx.cwd).toBe(original.cwd);
         expect(context.ctx.home).toBe(fixture.providerHome);
         expect(context.scratch).toBeUndefined();
-        expect(hashContents(fixture.primary)).toBe(fixture.before.primary);
-        expect(hashContents(fixture.ephemeral)).toBe(fixture.before.ephemeral);
-        expect(hashContents(fixture.providerHome)).toBe(fixture.before.provider);
+        expect(snapshotContents(fixture.primary)).toBe(fixture.before.primary);
+        expect(snapshotContents(fixture.ephemeral)).toBe(fixture.before.ephemeral);
+        expect(snapshotContents(fixture.providerHome)).toBe(fixture.before.provider);
         expect(runGitOrThrow(fixture.primary, "rev-parse", "HEAD")).toBe(
           fixture.before.primaryHead,
         );
@@ -559,8 +567,8 @@ describe("pre-change controller and provider-state upgrade", () => {
         ).toBe(true);
       }
       expect(runGitOrThrow(fixture.primary, "rev-parse", "HEAD")).toBe(fixture.before.primaryHead);
-      expect(hashContents(fixture.ephemeral)).toBe(fixture.before.ephemeral);
-      expect(hashContents(fixture.providerHome)).toBe(fixture.before.provider);
+      expect(snapshotContents(fixture.ephemeral)).toBe(fixture.before.ephemeral);
+      expect(snapshotContents(fixture.providerHome)).toBe(fixture.before.provider);
     });
   });
 });

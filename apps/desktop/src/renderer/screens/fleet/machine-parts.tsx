@@ -5,7 +5,11 @@ import type {
   MachineNeed,
   MachineStatus,
 } from "@hercule/client-core/fleet";
+import { AttentionDot } from "../attention-dot";
 import "./machine-parts.css";
+
+/** The text of the dot after the name of a machine that has a Runner Problem, as its tooltip and its accessible name. */
+const MACHINE_ATTENTION = "This machine needs attention. Its page says why.";
 
 /**
  * Renders the dot before a machine's status: green while it is online, a red
@@ -107,19 +111,35 @@ export function UpdatesLine({ text }: { readonly text: string | undefined }): JS
  * ancestor), so pressing anywhere on it opens the page while the name stays
  * the only thing a keyboard or a screen reader meets. The Allow and Clean up
  * buttons sit above that cover.
+ *
+ * A machine with a Runner Problem (`hasProblem`) has the red dot after its
+ * name, inside the button: it is one more thing the button's cover presses,
+ * and the button is the same element with or without it, so a keyboard focus
+ * on it survives the problem appearing or going away. The dot sits above the
+ * cover so its tooltip shows, and a press on it bubbles to the button. The
+ * button's accessible name then ends in the dot's label. A machine without a
+ * problem has the bare name and nothing else in the button, so its name is
+ * laid out as before.
  */
 export function OpenMachine({
   runnerId,
   name,
+  hasProblem,
   onOpen,
 }: {
   readonly runnerId: string;
   readonly name: string;
+  readonly hasProblem: boolean;
   readonly onOpen: (runnerId: string) => void;
 }): JSX.Element {
   return (
-    <button type="button" className="fleet-open" onClick={() => onOpen(runnerId)}>
+    <button
+      type="button"
+      className={hasProblem ? "fleet-open fleet-open--flagged" : "fleet-open"}
+      onClick={() => onOpen(runnerId)}
+    >
       <span>{name}</span>
+      {hasProblem && <AttentionDot label={MACHINE_ATTENTION} />}
     </button>
   );
 }

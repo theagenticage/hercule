@@ -56,6 +56,10 @@ describe("the shipped permission profiles", () => {
         "skill.read",
         "skill.write",
         "mcp.read",
+        // An assistant writes findings on the Threads it reviews, and reads the
+        // comments sent to it.
+        "review.read",
+        "review.write",
         "event.read",
         "event.emit",
         "memory.read",
@@ -108,6 +112,10 @@ describe("the shipped permission profiles", () => {
     expect(profile.grants).not.toContain("memory.read");
     expect(profile.grants).not.toContain("memory.write");
     expect(profile.grants).not.toContain("event.audit");
+    // A worker holds no session.read, which every Review Comment call by a
+    // session also needs, so the review grants would give it nothing.
+    expect(profile.grants).not.toContain("review.read");
+    expect(profile.grants).not.toContain("review.write");
   });
 
   it("seeds unrestricted with every grant but skill.write, skill.apply and mcp.manage", async () => {
@@ -124,6 +132,8 @@ describe("the shipped permission profiles", () => {
     expect(unrestricted.grants).toContain("credential.write");
     expect(unrestricted.grants).toContain("infra.write");
     expect(unrestricted.grants).toContain("permission.write");
+    expect(unrestricted.grants).toContain("review.read");
+    expect(unrestricted.grants).toContain("review.write");
     // Every grant includes access to the security entries of the event log.
     expect(unrestricted.grants).toContain("event.audit");
   });

@@ -27,6 +27,17 @@ export const DeclaredCapabilities = Schema.Struct({
   mcpPassthrough: Support,
   disallowedTools: Support,
   structuredOutput: Schema.Literals(["supported", "unsupported"]),
+  /**
+   * `unsupported` means the harness makes no text generations (spec 06 section 14), so the
+   * controller never offers or picks a model in it for `textGeneration.model`.
+   */
+  textGeneration: Schema.Literals(["supported", "unsupported"]),
+  /**
+   * Whether the harness compacts at the token limit a session's spec sets in
+   * `autoCompaction: { tokenLimit }`. `unsupported` means it compacts at its
+   * own threshold whatever the spec says.
+   */
+  autoCompactTokenLimit: Support,
 });
 
 export type DeclaredCapabilities = Schema.Schema.Type<typeof DeclaredCapabilities>;
@@ -123,6 +134,13 @@ export const HarnessKindSupport = Schema.Struct({
    * Harness Home instead.
    */
   credentialVariable: Schema.optionalKey(CredentialVariable),
+  /**
+   * Which of the harness's own sign-in flows this account kind uses, when one
+   * harness supports more than one flow (for example, Antigravity's `"business"`
+   * sign-in for Google Workspace / Gemini Enterprise accounts). Absent means
+   * the harness's default sign-in flow.
+   */
+  loginVariant: Schema.optionalKey(ContributionWord),
 });
 
 export type HarnessKindSupport = Schema.Schema.Type<typeof HarnessKindSupport>;
@@ -159,15 +177,34 @@ const NpmPackageName = Schema.String.check(
 );
 
 /**
- * Where a harness's releases are published, so the controller can read the
- * newest one. The `kind` is a literal so that another publisher can be added
- * later as another member of a union. `npm` means the public npm registry, and
- * `package` is the package's name there, such as `@openai/codex`.
+ * The name of a GitHub repository, `<owner>/<name>`, such as
+ * `google-antigravity/antigravity-cli`. Each part is made of letters, digits,
+ * `.`, `_` and `-`, because the controller puts the name into a URL. A part
+ * may not be `.` or `..`, which would change the path of that URL. GitHub
+ * allows an owner of at most 39 characters and a name of at most 100, so the
+ * whole is at most 140 characters (39, the `/`, and 100).
  */
-export const HarnessReleaseSource = Schema.Struct({
-  kind: Schema.Literal("npm"),
-  package: NpmPackageName,
-});
+const GithubRepositoryName = Schema.String.check(
+  Schema.isMaxLength(140),
+  Schema.isPattern(/^(?!\.\.?\/)[A-Za-z0-9._-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/, {
+    message:
+      "A GitHub repository must be written <owner>/<name>, such as google-antigravity/antigravity-cli. Each part may hold only letters, digits, . _ and -, and may not be . or .., because it goes into a URL.",
+  }),
+);
+
+/**
+ * Where a harness's releases are published, so the controller can read the
+ * newest one. It is one of:
+ *
+ * - `npm`: the public npm registry. `package` is the package's name there,
+ *   such as `@openai/codex`.
+ * - `github-releases`: the releases of a GitHub repository. `repository` is
+ *   `<owner>/<name>`, such as `google-antigravity/antigravity-cli`.
+ */
+export const HarnessReleaseSource = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("npm"), package: NpmPackageName }),
+  Schema.Struct({ kind: Schema.Literal("github-releases"), repository: GithubRepositoryName }),
+]);
 
 export type HarnessReleaseSource = Schema.Schema.Type<typeof HarnessReleaseSource>;
 

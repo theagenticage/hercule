@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -12,7 +13,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
-import { AfterCommit, afterCommit, announce } from "./after-commit";
+import { AfterCommit, afterCommit, announce, runAfterCommitUninterruptibly } from "./after-commit";
 import {
   createDatabaseError,
   holdWriter,
@@ -555,6 +556,163 @@ describe("withTransaction", () => {
     expect(result.rows).toBe(1);
     expect(settled).toBe(true);
     expect(finished.done).toBe(true);
+  });
+
+  describe("work given to runAfterCommitUninterruptibly", () => {
+    it("runs to the end, and may write, when the caller is interrupted as the transaction commits", async () => {
+      const result = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const started = yield* Deferred.make<void>();
+          const caller = yield* Effect.forkChild(
+            withTransaction(
+              sql,
+              Effect.andThen(
+                insert(sql, 7),
+                runAfterCommitUninterruptibly(
+                  Effect.andThen(
+                    Deferred.succeed(started, undefined),
+                    Effect.andThen(
+                      Effect.sleep("30 millis"),
+                      Effect.orDie(Effect.asVoid(withTransaction(sql, insert(sql, 8)))),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          // The commit is done and the work is running: hang up now.
+          yield* Deferred.await(started);
+          const exit = yield* Fiber.interrupt(caller).pipe(
+            Effect.flatMap(() => Fiber.await(caller)),
+          );
+          return { exit, committed: yield* countRows(sql, 7), written: yield* countRows(sql, 8) };
+        }),
+      );
+
+      expect(Exit.hasInterrupts(result.exit)).toBe(true);
+      expect(result.committed).toBe(1);
+      expect(result.written).toBe(1);
+    });
+
+    it("all run when one of them dies, and the call then fails with that defect", async () => {
+      const order: Array<string> = [];
+      const result = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const exit = yield* Effect.exit(
+            withTransaction(
+              sql,
+              Effect.gen(function* () {
+                yield* insert(sql, 5);
+                yield* runAfterCommitUninterruptibly(Effect.sync(() => void order.push("first")));
+                yield* runAfterCommitUninterruptibly(Effect.die("the second work broke"));
+                yield* runAfterCommitUninterruptibly(Effect.sync(() => void order.push("third")));
+              }),
+            ),
+          );
+          return { exit, committed: yield* countRows(sql, 5) };
+        }),
+      );
+
+      expect(order).toEqual(["first", "third"]);
+      // The change stays committed: only the call reports the failure.
+      expect(result.committed).toBe(1);
+      expect(Exit.isFailure(result.exit) && Cause.hasDies(result.exit.cause)).toBe(true);
+    });
+
+    it("is dropped with the savepoint that registered it when that savepoint rolls back", async () => {
+      const ran: Array<string> = [];
+      const committed = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* withTransaction(
+            sql,
+            Effect.gen(function* () {
+              yield* runAfterCommitUninterruptibly(Effect.sync(() => void ran.push("outer")));
+              yield* Effect.ignore(
+                withTransaction(
+                  sql,
+                  Effect.andThen(
+                    runAfterCommitUninterruptibly(Effect.sync(() => void ran.push("inner"))),
+                    Effect.fail("the inner write failed"),
+                  ),
+                ),
+              );
+            }),
+          );
+          return true;
+        }),
+      );
+
+      expect(committed).toBe(true);
+      expect(ran).toEqual(["outer"]);
+    });
+
+    it("does not run, and writes nothing, when the caller is interrupted while it waits for the writer", async () => {
+      let ran = false;
+      const result = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const release = yield* Deferred.make<void>();
+          const holder = yield* openHolder(sql, 1, release);
+
+          const waiter = yield* Effect.forkChild(
+            withTransaction(
+              sql,
+              Effect.andThen(
+                insert(sql, 2),
+                runAfterCommitUninterruptibly(
+                  Effect.sync(() => {
+                    ran = true;
+                  }),
+                ),
+              ),
+            ),
+          );
+          yield* Effect.sleep("20 millis");
+          yield* Fiber.interrupt(waiter).pipe(Effect.timeout("500 millis"));
+
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(holder);
+          return yield* countRows(sql, 2);
+        }),
+      );
+
+      expect(result).toBe(0);
+      expect(ran).toBe(false);
+    });
+
+    it("does not run, and its transaction rolls back, when the caller is interrupted during the write set", async () => {
+      let ran = false;
+      const result = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const inside = yield* Deferred.make<void>();
+          const caller = yield* Effect.forkChild(
+            withTransaction(
+              sql,
+              Effect.gen(function* () {
+                yield* insert(sql, 3);
+                yield* runAfterCommitUninterruptibly(
+                  Effect.sync(() => {
+                    ran = true;
+                  }),
+                );
+                yield* Deferred.succeed(inside, undefined);
+                yield* Effect.never;
+              }),
+            ),
+          );
+          yield* Deferred.await(inside);
+          yield* Fiber.interrupt(caller);
+          return yield* countRows(sql, 3);
+        }),
+      );
+
+      expect(result).toBe(0);
+      expect(ran).toBe(false);
+    });
   });
 
   it("lets the next writer start while the after-commit work of the last one still runs", async () => {

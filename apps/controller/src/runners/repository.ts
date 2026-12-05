@@ -19,6 +19,13 @@ import type {
   SortDirection,
 } from "@hercule/contract";
 import {
+  buildFolderFix,
+  FOLDER_PROBLEMS_CAPABILITY,
+  FolderProblem,
+  MAX_RUNNER_FAILURE_LENGTH,
+  Timestamp,
+} from "@hercule/protocol";
+import {
   decodeCursor,
   encodeCursor,
   buildKeyset,
@@ -30,6 +37,7 @@ import {
   type CursorScope,
   type Page,
 } from "../db";
+import { isDiskBelowLimit } from "./disk-limit";
 
 export interface RunnerPageRequest {
   readonly limit: number;
@@ -96,12 +104,14 @@ interface RunnerRow {
   readonly harness_home_bytes: number | null;
   readonly disk_usage_measured_at: string | null;
   readonly last_seen_at: string | null;
+  readonly exit_problem: string | null;
+  readonly folder_problems: string;
 }
 
 const COLUMNS =
   "id, name, connectivity, lifecycle, reserved, labels, max_concurrent_sessions, " +
   "disk_watermark_bytes, binary_version, protocol_version, negotiated_capabilities, " +
-  "facts, metrics, repository_cache_bytes, harness_home_bytes, disk_usage_measured_at, last_seen_at";
+  "facts, metrics, repository_cache_bytes, harness_home_bytes, disk_usage_measured_at, last_seen_at, exit_problem, folder_problems";
 
 /**
  * The memory one session is assumed to need. A runner's default session cap
@@ -163,6 +173,42 @@ const decodeFacts = buildDocumentDecoder(RunnerFacts, "facts");
 const decodeMetrics = buildDocumentDecoder(RunnerMetrics, "metrics");
 const decodeCapabilities = buildDocumentDecoder(RunnerCapabilities, "negotiated capabilities");
 
+/** The `exit_problem` column: why the local runner last stopped, and since when. */
+const ExitProblem = Schema.Struct({
+  since: Timestamp,
+  error: Schema.String.check(Schema.isBetweenLength(1, MAX_RUNNER_FAILURE_LENGTH)),
+});
+
+type ExitProblem = Schema.Schema.Type<typeof ExitProblem>;
+
+const decodeExitProblem = buildDocumentDecoder(ExitProblem, "exit problem");
+const decodeFolderProblems = buildDocumentDecoder(Schema.Array(FolderProblem), "folder problems");
+
+/**
+ * Builds the runner's `problems`: the exit problem first, then the folders as
+ * stored (oldest first, the runner's order).
+ */
+const mergeProblems = (
+  exit: ExitProblem | null,
+  folders: ReadonlyArray<FolderProblem> | null,
+): Runner["problems"] => [
+  ...(exit === null ? [] : [{ kind: "exited" as const, ...exit }]),
+  ...(folders ?? []).map(({ path, since, reason, fixable }) => ({
+    kind: "folderNotRemoved" as const,
+    path,
+    since,
+    reason,
+    // The command is built here, from the path, so a runner cannot choose it.
+    fix: fixable ? buildFolderFix(path) : null,
+  })),
+];
+
+/** Returns the folder problems in the one key order the column is stored in, so two equal lists compare equal as text. */
+const serializeFolderProblems = (problems: ReadonlyArray<FolderProblem>): string =>
+  JSON.stringify(
+    problems.map(({ path, since, reason, fixable }) => ({ path, since, reason, fixable })),
+  );
+
 const toRunner = (row: RunnerRow): Effect.Effect<Runner> =>
   Effect.gen(function* () {
     const id = uuidToString(row.id);
@@ -187,6 +233,10 @@ const toRunner = (row: RunnerRow): Effect.Effect<Runner> =>
               harnessHomeBytes: row.harness_home_bytes,
               measuredAt: row.disk_usage_measured_at,
             },
+      problems: mergeProblems(
+        yield* decodeExitProblem(id, row.exit_problem),
+        yield* decodeFolderProblems(id, row.folder_problems),
+      ),
       maxConcurrentSessions: computeEffectiveCap(row.max_concurrent_sessions, facts),
       diskWatermarkBytes: computeEffectiveWatermark(row.disk_watermark_bytes),
       lastSeenAt: row.last_seen_at,
@@ -451,22 +501,77 @@ const make = Effect.gen(function* () {
     /**
      * Stores what a runner's hello reported. Connectivity is left to
      * `setConnectivity`, so one statement decides whether it changed.
+     *
+     * A hello also ends the problems that belong to the connection before it:
+     * the exit problem is cleared, because the runner is back. The folder
+     * problems are cleared only for a runner that did not negotiate
+     * `FOLDER_PROBLEMS_CAPABILITY`, because such a runner never reports them
+     * and an old list would stay forever. A runner that did negotiate it sends
+     * its list again right after the hello.
      */
     recordHello: (
       id: string,
       hello: RunnerHelloRecord,
       at: string,
-    ): Effect.Effect<void, SqlError> =>
-      Effect.asVoid(sql`
+    ): Effect.Effect<void, SqlError> => {
+      const keepsFolderProblems = hello.negotiatedCapabilities.includes(FOLDER_PROBLEMS_CAPABILITY);
+      return Effect.asVoid(sql`
         UPDATE runners SET
           binary_version = ${hello.binaryVersion},
           protocol_version = ${hello.protocolVersion},
           negotiated_capabilities = ${JSON.stringify(hello.negotiatedCapabilities)},
           facts = ${JSON.stringify(hello.facts)},
+          exit_problem = NULL,
+          folder_problems = ${keepsFolderProblems ? sql`folder_problems` : sql`'[]'`},
           last_seen_at = ${at},
           updated_at = ${at}
         WHERE id = ${uuidFromString(id)}
-      `),
+      `);
+    },
+
+    /**
+     * Records that the local runner stopped without being asked. The `since` of
+     * an exit problem already stored is kept, so repeated exits report the
+     * first one since the runner's last hello. Returns whether the stored
+     * problem changed, so the caller announces only a change.
+     */
+    recordExitProblem: (id: string, error: string, at: string): Effect.Effect<boolean, SqlError> =>
+      Effect.gen(function* () {
+        const key = uuidFromString(id);
+        const rows = yield* sql<{
+          readonly exit_problem: string | null;
+        }>`SELECT exit_problem FROM runners WHERE id = ${key}`;
+        if (rows[0] === undefined) return false;
+        const previous = yield* decodeExitProblem(id, rows[0].exit_problem);
+        const next: ExitProblem = {
+          since: previous?.since ?? at,
+          error: error.slice(0, MAX_RUNNER_FAILURE_LENGTH),
+        };
+        if (previous?.error === next.error) return false;
+        yield* sql`UPDATE runners SET exit_problem = ${JSON.stringify(next)}, updated_at = ${at}
+                   WHERE id = ${key}`;
+        return true;
+      }),
+
+    /**
+     * Replaces the folders the runner reported it could not remove. Returns
+     * whether the stored list changed; nothing is written otherwise.
+     */
+    recordFolderProblems: (
+      id: string,
+      problems: ReadonlyArray<FolderProblem>,
+      at: string,
+    ): Effect.Effect<boolean, SqlError> => {
+      const document = serializeFolderProblems(problems);
+      return Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          UPDATE runners SET folder_problems = ${document}, updated_at = ${at}
+          WHERE id = ${uuidFromString(id)} AND folder_problems <> ${document}
+          RETURNING id
+        `,
+        (changed) => changed.length > 0,
+      );
+    },
 
     /**
      * Replaces the runner's facts with the latest report; older reports are not
@@ -512,8 +617,8 @@ const make = Effect.gen(function* () {
         yield* sql`UPDATE runners
                    SET metrics = ${JSON.stringify(metrics)}, updated_at = ${at}
                    WHERE id = ${key}`;
-        const wasAccepting = was === null ? true : was.diskFreeBytes >= effective;
-        const accepting = metrics.diskFreeBytes >= effective;
+        const wasAccepting = !isDiskBelowLimit(was, effective);
+        const accepting = !isDiskBelowLimit(metrics, effective);
         return { crossed: wasAccepting !== accepting, accepting };
       }),
 

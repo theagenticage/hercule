@@ -106,6 +106,13 @@ export const queryKeys = {
   externalEntity: (id?: string): LiveQueryKey =>
     id === undefined ? ["external-entity"] : ["external-entity", id],
   /**
+   * The External Entities one Task links (`externalEntity.listForTask`), which
+   * a thread's card draws. It sits under `externalEntity()`, so every push
+   * that reads that prefix reads it again: an `externalEntity` push (a linked
+   * thing's status), and a plain `task` push (a link made or removed).
+   */
+  taskLinkedEntities: (taskId: string): LiveQueryKey => ["external-entity", "task", taskId],
+  /**
    * The light cards of the things a message carried as context
    * (`externalEntity.readCards`), one read per message, keyed by its ids in the
    * order asked. Its own prefix, not under `externalEntity()`: a `task` or
@@ -157,6 +164,26 @@ export const queryKeys = {
         : ["memory", assistantId, name],
   workspaces: (): LiveQueryKey => ["workspaces"],
   workspace: (id?: string): LiveQueryKey => (id === undefined ? ["workspace"] : ["workspace", id]),
+  /**
+   * A checkout's Changed Files under one Diff Scope (`keyDiffScope`, or
+   * `default` for the checkout's default scope), read from its runner on
+   * demand. It sits outside the `workspace` prefix on purpose: a workspace
+   * push never reads it again. The Changes surface reads it again after the
+   * thread edits a file, and on Refresh (spec 17 §Change views).
+   */
+  workspaceChanges: (workspaceId: string, checkoutId: string, scopeKey: string): LiveQueryKey => [
+    "workspace-changes",
+    workspaceId,
+    checkoutId,
+    scopeKey,
+  ],
+  /** One Changed File's File Diff, kept like `workspaceChanges` and outside its key. */
+  workspaceFileDiff: (
+    workspaceId: string,
+    checkoutId: string,
+    scopeKey: string,
+    path: string,
+  ): LiveQueryKey => ["workspace-file-diff", workspaceId, checkoutId, scopeKey, path],
   connections: (): LiveQueryKey => ["connections"],
   /**
    * The Ignore Rules, with what each caught. Not a live topic: Settings >
@@ -308,14 +335,21 @@ export const queryKeys = {
   /** Every page of one session's subagents, whatever the sort; without it, the prefix of all of them. */
   subagents: (sessionId?: string): LiveQueryKey =>
     sessionId === undefined ? ["subagents"] : ["subagents", sessionId],
-  /** A session's input history, including queued inputs. The composer's queued list reads it. */
   /**
    * Not a live topic: an uploaded image's bytes never change, so the cached
    * `Blob` is kept for as long as the page shows it.
    */
   attachmentContent: (id: string): LiveQueryKey => ["attachment-content", id],
+  /** A session's input history, including queued inputs. The composer's queued list reads it. */
   inputs: (sessionId?: string): LiveQueryKey =>
     sessionId === undefined ? ["inputs"] : ["inputs", sessionId],
+  /**
+   * Every page of one session's Review Comments (`reviewComment.query`),
+   * whatever the state filter; without the id, the prefix of every session's.
+   * Live topic: `reviewComment`, whose push names the sessions.
+   */
+  reviewComments: (sessionId?: string): LiveQueryKey =>
+    sessionId === undefined ? ["review-comments"] : ["review-comments", sessionId],
   joinTokens: (): LiveQueryKey => ["join-tokens"],
   plugins: (): LiveQueryKey => ["plugins"],
   /** Not a live topic: secret references change only through this browser's own writes. */
@@ -733,6 +767,14 @@ export const buildQueryKeys = (
     return ids.length === 0
       ? [queryKeys.subagents()]
       : ids.map((sessionId) => queryKeys.subagents(sessionId));
+  }
+  // A Review Comment is read through its session, so a push lists the ids of
+  // the sessions whose comments changed, and those sessions' lists are
+  // refetched.
+  if (topic === "reviewComment") {
+    return ids.length === 0
+      ? [queryKeys.reviewComments()]
+      : ids.map((sessionId) => queryKeys.reviewComments(sessionId));
   }
   // Notifications are read only as lists: the notification center's pages
   // and the sidebar's count. Any change refetches both, whatever their filter.

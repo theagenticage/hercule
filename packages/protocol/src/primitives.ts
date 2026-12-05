@@ -52,6 +52,20 @@ export const Message = Schema.String.check(Schema.isMaxLength(MAX_MESSAGE_LENGTH
 /** A name, a version or a path a peer reports about itself, and never a document. */
 export const Fact = Schema.String.check(Schema.isBetweenLength(1, MAX_FACT_LENGTH));
 
+/**
+ * What every Hercule id looks like: a canonical lowercase UUIDv7. The public
+ * contract's `Id` uses this pattern, and the folders a runner names after a
+ * session carry such an id.
+ */
+export const HERCULE_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * The name of a folder a harness adapter makes through the runner's recorded
+ * folders: a prefix that starts with `hercule-`, and six hex characters.
+ */
+export const RECORDED_FOLDER_NAME_PATTERN = /^hercule-[a-z-]+-[0-9a-f]{6}$/;
+
 /** A size in bytes: a whole number, never negative. */
 export const Bytes = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -78,8 +92,18 @@ export const UsageWindow = Schema.Struct({
   usedPercent: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   /** When the window resets and its usage starts again; `null` when the provider gave no time. */
   resetsAt: Schema.NullOr(Timestamp),
-  /** Whether the limit has been reached, so the account cannot run until the reset. */
+  /**
+   * Whether the limit has been reached, so the account cannot run until the
+   * reset. For a scoped window it means only that scope is out, not the whole
+   * account.
+   */
   hit: Schema.Boolean,
+  /**
+   * The part of the account the window limits, as a stable id the provider
+   * gives it, such as `gemini` for one model family's quota. Absent when the
+   * window covers the whole account.
+   */
+  scope: Schema.optionalKey(Fact),
   /** When the reporter read this window. */
   takenAt: Timestamp,
 });

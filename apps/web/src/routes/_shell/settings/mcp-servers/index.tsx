@@ -7,13 +7,13 @@ import {
   buildUrlServerSettingsRows,
 } from "@hercule/client-core/mcp-servers";
 import { useLiveInvalidation } from "../../../../app/live-invalidation";
+import { settingsQuery } from "../../../../app/queries";
 import {
   connectionsQuery,
   mcpServersQuery,
   pluginsQuery,
   projectsQuery,
-  settingsQuery,
-} from "../../../../app/queries";
+} from "../../../../app/screen-queries";
 import { DefaultList } from "./-default-list";
 import { buildOfferRowId, ServerRow } from "./-server-row";
 import { UrlGroup } from "./-url-group";

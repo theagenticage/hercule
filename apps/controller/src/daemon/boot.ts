@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { nowIso, withTransaction } from "../db";
-import { endStrandedInputs } from "../sessions";
+import { endStrandedInputs, type SessionInputObserver } from "../sessions";
 import { subscriptionRepository } from "../subscriptions";
 
 /**
@@ -29,7 +29,7 @@ import { subscriptionRepository } from "../subscriptions";
 export const endStrandedInputsAndReportLostWakeUps: Effect.Effect<
   void,
   SqlError,
-  SqlClient.SqlClient
+  SqlClient.SqlClient | SessionInputObserver
 > = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   // One transaction, because cancelling the input is what loses the wake-up.

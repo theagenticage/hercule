@@ -10,7 +10,7 @@ import {
 } from "@hercule/client-core";
 import type { WorkflowSummary } from "@hercule/contract";
 import { Switch, cn } from "@hercule/ui";
-import { startTriggersQuery } from "../../../app/queries";
+import { startTriggersQuery } from "../../../app/screen-queries";
 import { SaveStatus } from "../../../screens/save-status";
 
 /**

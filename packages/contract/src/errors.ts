@@ -183,6 +183,12 @@ export class Conflict extends Schema.Error<Conflict>("hercule/Conflict")(
  * - `source-unreadable`: the system the thing lives in could not be read, or
  *   answered something this contract does not accept. Trying again later may
  *   work. The message is safe to show.
+ * - `rate-limited`: the system the thing lives in asked to wait before it is
+ *   read again, such as GitHub's rate limit. The message says how long.
+ *   Trying again after that works.
+ * - `no-change-review`: the thing is not a change someone reviews (its kind
+ *   does not declare `changeReview`, or its plugin is not active), so it has
+ *   no files or review threads to read.
  * - `sign-in-unsupported`: an MCP server added by address offers no sign-in
  *   through the browser (it publishes no OAuth metadata), or its authorization
  *   server issued an access token that cannot be sent as a bearer token. A
@@ -204,6 +210,8 @@ export const InvalidStateDetails = Schema.Struct({
     "request-closed",
     "blocker-cycle",
     "source-unreadable",
+    "rate-limited",
+    "no-change-review",
     "sign-in-unsupported",
     "sign-in-expired",
     "sign-in-refused",

@@ -9,6 +9,12 @@ import { settingsQuery } from "../../../app/queries";
  * state: whether it is saving, whether it saved, and the error message if it
  * failed.
  *
+ * Saves run one at a time, in the order they were made, across every screen.
+ * A patch that changes a list, such as the entity kinds a thread's card
+ * hides, is given as a function, which runs when its save does, after every
+ * save before it has answered: it reads the saved list then, so two changes
+ * made quickly never undo each other.
+ *
  * The response holds all settings, so it replaces the cached copy directly and
  * no screen has to refetch what it just wrote. Two reads are marked stale,
  * because they report facts worked out from controller settings:
@@ -18,14 +24,16 @@ import { settingsQuery } from "../../../app/queries";
  *   under, which is the default bound unless their source sets one.
  */
 export function useSaveSettings(client: HerculeClient): {
-  readonly save: (patch: SettingsPatch) => void;
+  readonly save: (patch: SettingsPatch | (() => SettingsPatch)) => void;
   readonly saving: boolean;
   readonly saved: boolean;
   readonly failure: string | null;
 } {
   const queryClient = useQueryClient();
   const mutation = useMutation({
-    mutationFn: (patch: SettingsPatch) => client.settings.update({ payload: patch }),
+    mutationFn: (patch: SettingsPatch | (() => SettingsPatch)) =>
+      client.settings.update({ payload: typeof patch === "function" ? patch() : patch }),
+    scope: { id: "settings" },
     onSuccess: (updated) => {
       queryClient.setQueryData(settingsQuery(client).queryKey, updated);
       void queryClient.invalidateQueries({ queryKey: queryKeys.controller() });

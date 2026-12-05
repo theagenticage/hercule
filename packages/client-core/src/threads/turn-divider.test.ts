@@ -25,6 +25,7 @@ const ITEM: ThreadItem = {
   target: "ls -la",
   result: "completed",
   todoSteps: [],
+  reasoningText: "",
 };
 
 /** Builds a turn that completed after five seconds with no tool items. */
@@ -35,6 +36,7 @@ const buildTurn = (over: Partial<ThreadTurn> = {}): ThreadTurn => ({
   ],
   items: [],
   assistantText: "Done.",
+  hasOpenMessage: false,
   startedAt: STARTED_AT,
   duration: 5_000,
   endState: "completed",

@@ -90,6 +90,7 @@ const HIDDEN = [
   "externalEntity.readCards",
   "externalEntity.undoTakeOn",
   "externalEntity.undoTakeOnTogether",
+  "externalEntity.reportAttention",
   "mcpServer.finishSignIn",
 ];
 
@@ -124,6 +125,7 @@ const COMMANDS: Record<string, string> = {
   "task.readDetail": "task details",
   "task.create": "task create",
   "task.update": "task update",
+  "task.reportStage": "task report",
   "task.move": "task move",
   "task.merge": "task merge",
   "task.linkEntity": "task link",
@@ -151,6 +153,9 @@ const COMMANDS: Record<string, string> = {
   "externalEntity.read": "entity read",
   "externalEntity.readInboxGroup": "entity group",
   "externalEntity.readBlocks": "entity blocks",
+  "externalEntity.readChanges": "entity changes",
+  "externalEntity.readReviewThreads": "entity review-threads",
+  "externalEntity.listForTask": "entity linked",
   "externalEntity.takeOn": "entity take-on",
   "externalEntity.matchProject": "entity match-project",
   "externalEntity.takeOnTogether": "entity take-on-together",
@@ -196,6 +201,8 @@ const COMMANDS: Record<string, string> = {
   "workspace.provision": "workspace provision",
   "workspace.attach": "workspace attach",
   "workspace.inspect": "workspace inspect",
+  "workspace.readChanges": "workspace changes",
+  "workspace.readFileDiff": "workspace diff",
   "workspace.dispose": "workspace dispose",
   "workspace.disposeMany": "workspace dispose-many",
   "workspace.detach": "workspace detach",
@@ -354,6 +361,12 @@ const COMMANDS: Record<string, string> = {
   "input.cancel": "input cancel",
   "input.steer": "input steer",
 
+  "reviewComment.create": "review-comment add",
+  "reviewComment.query": "review-comment list",
+  "reviewComment.read": "review-comment read",
+  "reviewComment.update": "review-comment update",
+  "reviewComment.delete": "review-comment delete",
+
   "transcript.read": "transcript read",
   "transcript.query": "transcript list",
 
@@ -393,6 +406,8 @@ const STDIN_FIELDS = [
   "session.continue prompt",
   "session.input text",
   "input.update text",
+  "reviewComment.create body",
+  "reviewComment.update body",
   "mcpServer.create source.token",
   "mcpServer.setToken token",
   "plugin.configure config",
@@ -440,6 +455,7 @@ const RESOLVES: Record<string, string> = {
   "task.checkMerge id": "task.query",
   "task.checkMerge intoTaskId": "task.query",
   "task.delete id": "task.query",
+  "externalEntity.listForTask taskId": "task.query",
 
   "notification.read id": "notification.query",
   "notification.withdraw id": "notification.query",
@@ -483,6 +499,8 @@ const RESOLVES: Record<string, string> = {
   "workspace.query projectId": "project.query",
   "workspace.read id": "workspace.query",
   "workspace.inspect id": "workspace.query",
+  "workspace.readChanges id": "workspace.query",
+  "workspace.readFileDiff id": "workspace.query",
   "workspace.provision resourceId": "resource.query",
   "workspace.provision runnerId": "runner.query",
   "workspace.attach resourceId": "resource.query",
@@ -620,6 +638,10 @@ const RESOLVES: Record<string, string> = {
   "input.update id": "session.query",
   "input.cancel id": "session.query",
   "input.steer id": "session.query",
+  "session.input context": "reviewComment.query",
+
+  "reviewComment.create id": "session.query",
+  "reviewComment.query id": "session.query",
 
   "transcript.read id": "session.query",
   "transcript.query sessionId": "session.query",
@@ -737,10 +759,15 @@ describe("the resolvers", () => {
       "subscription.cancel id",
       "plugin.configure id",
       "input.update inputId",
+      "reviewComment.read id",
+      "reviewComment.update id",
+      "reviewComment.delete id",
       "discussion.query resourceId",
       "discussion.query sessionId",
       "discussion.read fromPostId",
       "discussion.create resourceId",
+      "workspace.readChanges checkoutId",
+      "workspace.readFileDiff checkoutId",
     ]) {
       expect(collectResolvers()[name], `${name} should take a full id`).toBeUndefined();
     }

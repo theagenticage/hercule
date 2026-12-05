@@ -121,6 +121,210 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       { selector: ".dock-choice", kind: "boundary" },
     ],
   },
+  // The thread's split with the side pane open on the Subagents surface, as the tally pill opens it.
+  {
+    name: "thread-pane-subagents",
+    path: "thread-pane.html",
+    contentSelector: ".side-pane .subagent-row",
+    nonTextParts: [
+      { selector: COMPOSER_SELECTOR, kind: "boundary" },
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".tally-pill .mark", kind: "mark" },
+      { selector: ".side-pane-tab svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The side pane opened from the dock pill with no tab: "Open a surface".
+  {
+    name: "thread-pane-chooser",
+    path: "thread-pane.html?state=chooser",
+    contentSelector: ".side-pane-chooser button",
+    nonTextParts: [
+      { selector: COMPOSER_SELECTOR, kind: "boundary" },
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".side-pane-chooser svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The side pane on Subagents, maximized over the whole main area.
+  {
+    name: "thread-pane-maximized",
+    path: "thread-pane.html?state=maximized",
+    contentSelector: ".side-pane.is-maximized .subagent-row",
+    nonTextParts: [
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".side-pane-head .icon-btn svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The side pane on the Changes surface of the thread's workspace: the branch's files, stacked.
+  {
+    name: "thread-changes",
+    path: "thread-changes.html",
+    contentSelector: ".changes-file diffs-container",
+    nonTextParts: [
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+      { selector: ".changes-viewed .choice-box input", kind: "boundary" },
+    ],
+    reducedMotion: true,
+  },
+  // The same files side by side, as the toolbar's Split saves it.
+  {
+    name: "thread-changes-split",
+    path: "thread-changes.html?state=split",
+    contentSelector: ".changes-file diffs-container",
+    nonTextParts: [
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The thread's Review Comments: a finding, an outdated comment, the composer's chips, a
+  // queued message's comment, the sent review unfolded, and the gutter's "+" on a hovered line.
+  {
+    name: "thread-changes-comments",
+    path: "thread-changes.html?state=comments",
+    contentSelector: ".changes-comment",
+    nonTextParts: [
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+      { selector: ".changes-line-comment", kind: "mark" },
+      { selector: ".review-chip-x", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // A comment being written under the line whose "+" was pressed.
+  {
+    name: "thread-changes-draft",
+    path: "thread-changes.html?state=draft",
+    contentSelector: ".changes-comment",
+    nonTextParts: [
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+      { selector: ".changes-form-field", kind: "boundary" },
+    ],
+    reducedMotion: true,
+  },
+  // The Changes surface while the workspace's runner is offline: it says why it reads nothing.
+  {
+    name: "thread-changes-offline",
+    path: "thread-changes.html?state=offline",
+    contentSelector: ".changes-notice",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+    ],
+    reducedMotion: true,
+  },
+  // A branch with no change against its base yet.
+  {
+    name: "thread-changes-empty",
+    path: "thread-changes.html?state=empty",
+    contentSelector: ".changes-notice",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+    ],
+    reducedMotion: true,
+  },
+  // The branch's pull request's open review threads, overlaid on the Changes surface's margin.
+  {
+    name: "thread-changes-pull-request",
+    path: "thread-changes.html?state=pull-request",
+    contentSelector: ".changes-thread",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+      { selector: ".changes-thread-count svg", kind: "mark" },
+      { selector: ".review-chip-x", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // A pull request in the Entity surface's Review mode: compact Checks, the Review Threads, and
+  // its files with the thread in the next message shown in the margin.
+  {
+    name: "thread-entity-review",
+    path: "thread-entity.html",
+    contentSelector: ".entity [data-thread-row]",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".entity-status svg", kind: "mark" },
+      { selector: ".entity-check-dot", kind: "mark" },
+      { selector: ".changes-layout", kind: "boundary" },
+      { selector: ".changes-mark", kind: "mark" },
+      { selector: ".entity-thread-author svg", kind: "mark" },
+      { selector: ".changes-thread-author svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // A Sentry error in Reference mode: its head, then its source's blocks.
+  {
+    name: "thread-entity-reference",
+    path: "thread-entity.html?state=reference",
+    contentSelector: ".entity .bks",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".entity-status svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The same error while its source asks Hercule to wait: the head, and how long.
+  {
+    name: "thread-entity-rate-limited",
+    path: "thread-entity.html?state=rate-limited",
+    contentSelector: ".entity .changes-notice",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".entity-status svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The Thread Card inline beside the transcript, on a Task, with Linked unfolded.
+  {
+    name: "thread-card-inline",
+    path: "thread-card.html",
+    contentSelector: ".thread-card .thread-card-row",
+    nonTextParts: [
+      { selector: COMPOSER_SELECTOR, kind: "boundary" },
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".thread-card svg", kind: "mark" },
+      { selector: ".thread-card-dot", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The Thread Card floating over the chat while the side pane is open.
+  {
+    name: "thread-card-floating",
+    path: "thread-card.html?state=floating",
+    contentSelector: ".thread-card--floating .thread-card-row",
+    nonTextParts: [
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".thread-card svg", kind: "mark" },
+      { selector: ".thread-card-dot", kind: "mark" },
+      { selector: ".side-pane-chooser svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The Thread Card of a Task that links nothing yet: no pull request.
+  {
+    name: "thread-card-no-entities",
+    path: "thread-card.html?state=no-entities",
+    contentSelector: ".thread-card .thread-card-row",
+    nonTextParts: [
+      { selector: COMPOSER_SELECTOR, kind: "boundary" },
+      { selector: ".header-end .icon-btn svg", kind: "mark" },
+      { selector: ".thread-card svg", kind: "mark" },
+      { selector: ".thread-card-dot", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
   {
     name: "draft",
     path: "draft.html",
@@ -185,6 +389,19 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       { selector: ".fleet-sessions i.is-run", kind: "mark" },
       { selector: ".fleet-sessions i.is-wait", kind: "mark" },
       { selector: ".fleet-meter i", kind: "mark" },
+      // The red dot after the name of the machine with a Runner Problem, and the one on the
+      // sidebar's Fleet row.
+      { selector: ".fleet-open > .dot", kind: "mark" },
+      { selector: ".nav-row .dot", kind: "mark" },
+    ],
+  },
+  {
+    name: "fleet-list",
+    path: "fleet.html?view=list",
+    contentSelector: ".fleet-list .fleet-row",
+    nonTextParts: [
+      { selector: ".fleet-open > .dot", kind: "mark" },
+      { selector: ".nav-row .dot", kind: "mark" },
     ],
   },
   {
@@ -203,6 +420,15 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       // across a graph cannot do (three of the four lines and the waiting band
       // fail it).
     ],
+  },
+  // The page of the controller's own machine after its runner stopped: the exit's block, which takes
+  // the offline banner's place, and the two folders it could not remove, one with a command to copy
+  // and one to remove by hand.
+  {
+    name: "machine-problems",
+    path: "fleet.html?machine=beelink&stopped",
+    contentSelector: ".machine-page-problems",
+    nonTextParts: [],
   },
   {
     name: "work",
@@ -306,6 +532,17 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       { selector: ".side-sec .dot", kind: "mark" },
     ],
     fixedSizeSamples: 4,
+  },
+  // Settings > Thread card: a switch per kind each plugin declares, then Hercule's two.
+  {
+    name: "settings-thread-card",
+    path: "settings-thread-card.html",
+    contentSelector: ".set-body .set-sec",
+    nonTextParts: [
+      { selector: ".toggle", kind: "boundary" },
+      { selector: ".set-sec h2 .br", kind: "mark" },
+      { selector: ".side-sec .dot", kind: "mark" },
+    ],
   },
   // Settings > Skills: the list, a new skill's proposal, a proposal that
   // includes third-party content on an existing skill, and a skill after its

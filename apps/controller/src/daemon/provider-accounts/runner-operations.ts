@@ -171,11 +171,19 @@ const make = Effect.gen(function* () {
           decodeSignIn(input),
           createDecodeValidationError,
         );
-        const { harnessId, method, harnessAccount } = yield* accounts.prepareSignIn(id, runnerId);
+        const { harnessId, method, loginVariant, harnessAccount } = yield* accounts.prepareSignIn(
+          id,
+          runnerId,
+        );
         const answer = yield* probing.startLogin(
           runnerId,
           id,
-          { harnessId, harnessAccount, method },
+          {
+            harnessId,
+            harnessAccount,
+            method,
+            ...(loginVariant === undefined ? {} : { loginVariant }),
+          },
           yield* ProviderAccountSignInDeadline,
           // The first sign-in makes the account ready for use. Nobody waits
           // for the runner's report of the login's end, so the log is where a

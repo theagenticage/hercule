@@ -22,6 +22,7 @@ const RUNNER: Runner = {
   facts: null,
   metrics: null,
   diskUsage: null,
+  problems: [],
   maxConcurrentSessions: 4,
   diskWatermarkBytes: 10 * GIB,
   lastSeenAt: null,

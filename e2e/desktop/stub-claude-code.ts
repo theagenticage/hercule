@@ -19,7 +19,7 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 /** The Claude Code release this build of Hercule expects its probe to find. */
-const VERSION = "2.1.263";
+const VERSION = "2.1.334";
 
 /** Writes one frame of the CLI's line protocol on stdout. */
 const send = (frame: unknown): void => {
@@ -61,6 +61,7 @@ createInterface({ input: process.stdin })
             available_output_styles: ["default"],
             models: [{ value: "stub", displayName: "Stub", description: "A stand-in model" }],
             account: { email: "stub@example.test" },
+            mcp_servers_applied: true,
           },
         },
       });

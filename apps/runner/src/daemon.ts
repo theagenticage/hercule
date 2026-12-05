@@ -3,7 +3,7 @@
  * the connection to the controller open. Sessions are hosted through that
  * connection.
  */
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import * as Effect from "effect/Effect";
@@ -20,7 +20,9 @@ import {
 } from "./credentials";
 import { makeAttachmentCache, makeAttachmentUploader } from "./attachments";
 import { makeDiskMeasurements, makeFolderMeasurer } from "./disk-usage";
-import { openFileClock } from "./edit-marks";
+import { buildSessionMarksRoot, openFileClock } from "./edit-marks";
+import { makeFolderProblems, removeFolderChildren } from "./folder-problems";
+import { makeRecordedFolders, sweepRecordedFolders } from "./recorded-folders";
 import { serveIdentity } from "./identity";
 import { buildThisMachine, probeFacts } from "./probe";
 import { harnessLogins, removeStaleSetupTokenFolders } from "./harnesses";
@@ -68,7 +70,9 @@ const validateControllerUrl = (
   return Effect.fail(
     new NotEnrolled({
       message:
-        `controllerUrl in ${locateRunnerFile(home)} ${wrong}: ${controllerUrl}. ` +
+        // The URL is not echoed: a hand-edited one can hold a password or a token,
+        // and this message reaches the log and the local runner's controller.
+        `controllerUrl in ${locateRunnerFile(home)} ${wrong}. ` +
         "Run `hercule runner set-controller <controller-url>` to point this machine at a valid controller URL.",
     }),
   );
@@ -195,7 +199,16 @@ export const runDaemon = (
       // The skills of each session start, one folder per start, removed when
       // the session exits.
       const sessionSkillsDir = joinPath(storageDir, "session-skills");
+      // The record of the private folders harness adapters make for their
+      // processes (`makeRecordedFolders`). It sits beside the storage
+      // directories, not in one, so a runner that joined again still removes
+      // the folders its earlier identity left in the temp directory.
+      const recordedFoldersDir = joinPath(locateRunnerDir(home), "recorded-folders");
       const socketPath = buildSocketPath(storageDir);
+      // The folders this runner could not remove. Every place that removes
+      // folders tells it the outcome, and each connection reports its list.
+      const folderProblems = yield* makeFolderProblems();
+      const recordedFolders = makeRecordedFolders(recordedFoldersDir, socketPath, folderProblems);
       // The runner's own git gets its credentials the same way a session's git
       // does: through this socket, with nothing written to disk.
       // Lives as long as the daemon, like the workspaces it measures. Its
@@ -246,10 +259,26 @@ export const runDaemon = (
       // No session outlives this process, so anything in these directories
       // was left behind by the last run. Delete them here, so they do not
       // grow with every crash.
-      rmSync(scratchDir, { recursive: true, force: true });
-      rmSync(attachmentsDir, { recursive: true, force: true });
-      rmSync(editMarksDir, { recursive: true, force: true });
-      rmSync(sessionSkillsDir, { recursive: true, force: true });
+      //
+      // Each leftover is removed on its own, so every one that cannot be
+      // deleted (for example one that holds files a container created as
+      // root) is found, and each is reported with its path and the reason
+      // (`removeFolderChildren`). None stops the start: leftovers are
+      // cleanup, not a precondition.
+      //
+      // The runner makes folders inside `edit-marks/sessions` while it runs,
+      // so that folder is wiped child by child on its own, inside the wipe of
+      // `edit-marks`, which then leaves it alone. The other three hold one unrelated
+      // folder per session, with nothing the runner makes things in.
+      const sessionMarksRoot = buildSessionMarksRoot(editMarksDir);
+      removeFolderChildren(folderProblems, scratchDir);
+      removeFolderChildren(folderProblems, attachmentsDir);
+      removeFolderChildren(folderProblems, editMarksDir, [sessionMarksRoot]);
+      removeFolderChildren(folderProblems, sessionSkillsDir);
+      // The folders harness processes had when the last run ended. They are in
+      // the machine's temp directory and the Harness Homes, so they are found
+      // through the record the adapters keep, never by name.
+      yield* sweepRecordedFolders(recordedFoldersDir, socketPath, folderProblems);
       // A token login keeps its scratch folder in the machine's temp directory,
       // where a runner killed in the middle of one leaves it.
       removeStaleSetupTokenFolders(tmpdir(), Date.now());
@@ -268,6 +297,9 @@ export const runDaemon = (
             message: `could not open the file clock at ${fileClockPath}: ${error instanceof Error ? error.message : String(error)}`,
           }),
       });
+      // The wipe above may have failed on the clock's file of the last run,
+      // and opening it took the file into use again.
+      folderProblems.reused(fileClockPath);
       // Install, once per start, the link and skill every session on this
       // machine uses to call Hercule. Doing it at every start means an upgraded
       // binary replaces the previous build's symlink and skill text
@@ -317,6 +349,8 @@ export const runDaemon = (
             sessions,
             binDir,
             herculeTool,
+            recordedFolders,
+            folderProblems,
             followForwardingPointer: applyControllerMove,
           });
         }),

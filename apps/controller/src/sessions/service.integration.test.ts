@@ -35,6 +35,7 @@ import {
 import {
   createInvalidStateError,
   createNotFoundError,
+  type AccessMode,
   type InvalidState,
   type Passage,
 } from "@hercule/contract";
@@ -78,10 +79,12 @@ import { providerAccountRepository } from "../provider-accounts";
 import { AccountUsage, AccountUsageLayer } from "../usage";
 import { sessionRepository } from "./repository";
 import { SessionEditObserver } from "./edit-observer";
+import { recordCancelledReviewInputs } from "./testing";
 import { SessionObserver } from "./observer";
 import {
   SessionService,
   SessionServiceLayer,
+  type CreateRequest,
   type PassageQueryInput,
   type StartNeeds,
   type StartRequest,
@@ -131,6 +134,9 @@ const observedEdits: Array<string> = [];
 /** The reasons `SessionObserver.inputsDropped` was told about, in order. */
 const droppedReasons: Array<string> = [];
 
+/** The inputs carrying Review Comments that `SessionInputObserver` was told were cancelled, in order. */
+const cancelledReviewInputs: Array<string> = [];
+
 /**
  * Ignores everything it is told: these tests do not look at what another
  * domain does with it. Only the edit observer notes which sessions it was
@@ -152,6 +158,7 @@ const ignoreSessions = Layer.mergeAll(
       becameUnfinishedAgain: () => Effect.void,
     }),
   ),
+  recordCancelledReviewInputs(cancelledReviewInputs),
 );
 
 /**
@@ -1160,19 +1167,27 @@ const insertQueuedSessionWithServers = (
     return sessionId;
   });
 
-/** Returns the `runtime.warning` events of the session's stream, in order. */
-const readRuntimeWarnings = (sessionId: string) =>
+/** Returns the events of the session's stream that have the given tag, in order, as stored. */
+const readStreamEvents = (sessionId: string, tag: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<{ readonly event: string }>`
       SELECT event FROM session_stream
       WHERE session_id = ${uuidFromString(sessionId)}
-        AND json_extract(event, '$._tag') = 'runtime.warning'
+        AND json_extract(event, '$._tag') = ${tag}
       ORDER BY position`;
     return rows.map(
-      (row) => JSON.parse(row.event) as { readonly message: string; readonly mcpServers?: unknown },
+      (row) =>
+        JSON.parse(row.event) as {
+          readonly message: string;
+          readonly turnId?: string;
+          readonly mcpServers?: unknown;
+        },
     );
   });
+
+/** Returns the `runtime.warning` events of the session's stream, in order. */
+const readRuntimeWarnings = (sessionId: string) => readStreamEvents(sessionId, "runtime.warning");
 
 /** Returns the reason of each entry of the session's list, in list order, by the server's name. */
 const readLeftOut = (sessionId: string) =>
@@ -1727,6 +1742,8 @@ describe("SessionService.inputFrame", () => {
       source: "user",
       actor: "run:0199e0e7-0000-7000-8000-000000000001",
       text: "implement the change",
+      context: null,
+      renderedContext: null,
       attachments: [],
       status: "queued",
       delivery: null,
@@ -1817,6 +1834,58 @@ const runEndOnLostRunners = (connected: ReadonlyArray<string>) =>
     const sessions = yield* SessionService;
     yield* withTransaction(sql, sessions.endOnLostRunners(connected));
   });
+
+describe("SessionService.requeue", () => {
+  it("ends a session instead of queueing it when its workspace failed while the start was in flight", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const sessions = yield* SessionService;
+        const runnerId = mintId();
+        const workspaceId = mintId();
+        const providerAccountId = mintId();
+        yield* withTransaction(
+          sql,
+          Effect.gen(function* () {
+            yield* sql`
+              INSERT INTO runners (id, name, connectivity, lifecycle, reserved, labels,
+                                   credential_hash, created_at, updated_at)
+              VALUES (${uuidFromString(runnerId)}, ${runnerId}, 'online', 'active', 0, '[]',
+                      'a hash', ${at}, ${at})`;
+            yield* sql`
+              INSERT INTO workspaces (id, runner_id, kind, status, created_at)
+              VALUES (${uuidFromString(workspaceId)}, ${uuidFromString(runnerId)}, 'ephemeral',
+                      'ready', ${at})`;
+          }),
+        );
+        const sessionId = yield* insertQueuedSession(runnerId, {
+          providerAccountId,
+          spec: buildSpec(providerAccountId, "clever"),
+        });
+        yield* withTransaction(
+          sql,
+          sql`UPDATE sessions SET workspace_id = ${uuidFromString(workspaceId)}
+              WHERE id = ${uuidFromString(sessionId)}`,
+        );
+        const [start] = yield* claimStarting(runnerId, 1);
+        // The runner's failed report commits after the claim and before the
+        // start frame fails to send. It skips the session, which is `starting`.
+        yield* withTransaction(
+          sql,
+          sql`UPDATE workspaces SET status = 'failed', message = 'The checkout is missing.'
+              WHERE id = ${uuidFromString(workspaceId)}`,
+        );
+        yield* withTransaction(sql, sessions.endQueuedForWorkspace(workspaceId, "unused"));
+        const whileStarting = yield* readStatus(sessionId);
+
+        yield* sessions.requeue(start!);
+        return { whileStarting, afterRequeue: yield* readStatus(sessionId) };
+      }),
+    );
+
+    expect(result).toEqual({ whileStarting: "starting", afterRequeue: "exited" });
+  });
+});
 
 describe("SessionService.endOnLostRunners", () => {
   it("ends every session on a lost runner once it has not been heard from for its absolute timeout", async () => {
@@ -2845,6 +2914,124 @@ describe("a warning the controller writes while a turn runs", () => {
   });
 });
 
+describe("the notice that a session runs in another access mode than it asked for", () => {
+  const fallbackSentence = "Runs in Auto-accept edits, because this harness does not support Auto.";
+
+  const readNotices = (sessionId: string) => readStreamEvents(sessionId, "runtime.notice");
+
+  const buildCreateRequest = (
+    requestedAccessMode: AccessMode,
+    effectiveAccessMode: AccessMode,
+  ): CreateRequest => ({
+    id: mintId(),
+    permissionProfileId: mintId(),
+    agentId: undefined,
+    conversationId: undefined,
+    step: undefined,
+    runnerId: mintId(),
+    harnessId: HARNESS_ID,
+    requestedAccessMode,
+    parentSessionId: undefined,
+    spec: { ...buildSpec(mintId(), "clever"), accessMode: effectiveAccessMode },
+    prompt: "begin",
+    attachments: [],
+    title: undefined,
+    role: undefined,
+    kind: "session.spawned",
+    payload: {},
+    projectId: undefined,
+    taskSource: { _tag: "fixed", taskId: undefined },
+    checkoutBranch: undefined,
+    githubConnectionId: undefined,
+    at,
+  });
+
+  /** Creates a session with the two modes and returns the notices of its stream. */
+  const createWithModes = (requested: AccessMode, effective: AccessMode) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const sessions = yield* SessionService;
+      const request = buildCreateRequest(requested, effective);
+      yield* withTransaction(
+        sql,
+        Effect.provideService(sessions.create(request), CurrentActor, USER),
+      );
+      return yield* readNotices(request.id);
+    });
+
+  it("is written once when a session is created with a fallback mode", async () => {
+    const notices = await run(createWithModes("auto", "auto-accept-edits"));
+
+    expect(notices).toEqual([expect.objectContaining({ message: fallbackSentence })]);
+    expect(notices[0]).not.toHaveProperty("turnId");
+  });
+
+  it("is not written when a session gets the mode it asked for", async () => {
+    expect(await run(createWithModes("auto", "auto"))).toEqual([]);
+  });
+
+  describe("when an assistant's session resumes", () => {
+    /** Stores a session under the stored pair of modes, then resumes it under the new pair. */
+    const resumeWithModes = (
+      stored: readonly [AccessMode, AccessMode],
+      resumed: readonly [AccessMode, AccessMode],
+    ) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sessionRepository;
+        const sessions = yield* SessionService;
+        const providerAccountId = mintId();
+        const sessionId = yield* insertQueuedSession(mintId(), {
+          providerAccountId,
+          spec: buildSpec(providerAccountId, "clever"),
+        });
+        const permissionProfileId = mintId();
+        yield* withTransaction(
+          sql,
+          rows.setAccess(sessionId, {
+            requestedAccessMode: stored[0],
+            accessMode: stored[1],
+            permissionProfileId,
+          }),
+        );
+        const row = (yield* rows.one(sessionId)).pipe(Option.getOrThrow);
+        yield* withTransaction(
+          sql,
+          sessions.setAccess(row, {
+            requestedAccessMode: resumed[0],
+            accessMode: resumed[1],
+            permissionProfileId,
+          }),
+        );
+        return yield* readNotices(sessionId);
+      });
+
+    it("writes nothing when the pair of modes is the one already stored", async () => {
+      const notices = await run(
+        resumeWithModes(["auto", "auto-accept-edits"], ["auto", "auto-accept-edits"]),
+      );
+
+      expect(notices).toEqual([]);
+    });
+
+    it("writes a notice when the pair changes and the new mode is a fallback", async () => {
+      const notices = await run(
+        resumeWithModes(["auto-accept-edits", "auto-accept-edits"], ["auto", "auto-accept-edits"]),
+      );
+
+      expect(notices).toEqual([expect.objectContaining({ message: fallbackSentence })]);
+    });
+
+    it("writes nothing when the pair changes to modes that match", async () => {
+      const notices = await run(
+        resumeWithModes(["auto", "auto-accept-edits"], ["auto-accept-edits", "auto-accept-edits"]),
+      );
+
+      expect(notices).toEqual([]);
+    });
+  });
+});
+
 describe("a report that starts a tool call", () => {
   it("counts the call and announces the session at the slow pace", async () => {
     const published: Array<Change> = [];
@@ -3659,6 +3846,115 @@ describe("the card of a Task", () => {
   });
 });
 
+describe("the subagent counts of a session", () => {
+  /**
+   * Reports each of `events` in a transaction of its own, as ingest does,
+   * after a busy session is arranged, and returns, for each, whether its
+   * commit announced the session at the full pace, and the session's counts
+   * after the last. A tool call's `countsOnly` announcement, at the slow
+   * pace, does not count: it is how the session's own `toolCalls` moves.
+   */
+  const announcedPerEvent = (events: ReadonlyArray<object>) =>
+    run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const sessions = yield* SessionService;
+        const runnerId = mintId();
+        const { sessionId } = yield* insertRunningSession(runnerId, "busy", 0);
+        const published: Array<Change> = [];
+        const announced: Array<boolean> = [];
+        for (const [index, event] of events.entries()) {
+          published.length = 0;
+          const harnessEvent = {
+            eventId: crypto.randomUUID(),
+            sessionId,
+            at,
+            ...event,
+          } as HarnessEvent;
+          const folded = yield* sessions.foldReport(runnerId, index + 1, harnessEvent);
+          yield* withTransaction(sql, sessions.applyReport(runnerId, harnessEvent, folded!)).pipe(
+            Effect.provide(
+              Layer.succeed(AfterCommit, {
+                publish: (changes: ReadonlyArray<Change>) =>
+                  Effect.sync(() => {
+                    published.push(...changes);
+                  }),
+              }),
+            ),
+          );
+          announced.push(
+            published.some(
+              (change) =>
+                change._tag === "record" &&
+                change.topic === "session" &&
+                change.id === sessionId &&
+                change.countsOnly !== true,
+            ),
+          );
+        }
+        const stored = yield* (yield* sessionRepository).read(sessionId);
+        return { announced, counts: Option.getOrThrow(stored).subagentCounts };
+      }),
+    );
+
+  const ownTurn = { _tag: "turn.started", turnId: "t1" };
+  const started = { _tag: "subagent.started", subagentId: "s1", agentType: "Explore" };
+  const subagentTurn = (turnId: string) => ({ _tag: "turn.started", subagentId: "s1", turnId });
+  const activity = (itemId: string) => ({
+    _tag: "item.started",
+    subagentId: "s1",
+    turnId: "s1-t1",
+    itemId,
+    kind: "command_execution",
+    detail: { command: "ls" },
+  });
+  const ended = {
+    _tag: "turn.completed",
+    subagentId: "s1",
+    turnId: "s1-t1",
+    state: "completed",
+  };
+
+  it("announces the session when a subagent starts and when it leaves running, and never for its activity", async () => {
+    const { announced, counts } = await announcedPerEvent([
+      ownTurn,
+      started,
+      subagentTurn("s1-t1"),
+      activity("i1"),
+      activity("i2"),
+      ended,
+    ]);
+
+    expect(announced.slice(1)).toEqual([true, false, false, false, true]);
+    expect(counts).toEqual({ total: 1, running: 0 });
+  });
+
+  it("announces the session when a settled subagent is given more work and runs again", async () => {
+    const { announced, counts } = await announcedPerEvent([
+      ownTurn,
+      started,
+      subagentTurn("s1-t1"),
+      ended,
+      subagentTurn("s1-t2"),
+    ]);
+
+    expect(announced.at(-1)).toBe(true);
+    expect(counts).toEqual({ total: 1, running: 1 });
+  });
+
+  it("stops the running subagents when the session ends, and its counts show none running", async () => {
+    const { announced, counts } = await announcedPerEvent([
+      ownTurn,
+      started,
+      subagentTurn("s1-t1"),
+      { _tag: "session.exited", reason: "stopped" },
+    ]);
+
+    expect(announced.at(-1)).toBe(true);
+    expect(counts).toEqual({ total: 1, running: 0 });
+  });
+});
+
 describe("SessionService.moveToTask", () => {
   /** A Thread on a Task, in an ephemeral workspace whose `task_workspaces` row names that Task. */
   const arrangeThread = Effect.gen(function* () {
@@ -3810,6 +4106,7 @@ describe("SessionService.moveToTask", () => {
         const moved = yield* moveAs(USER, sessionId);
         const tasks = yield* TaskService;
         const next = yield* tasks.joinSession({
+          sessionId: Bun.randomUUIDv7(),
           requestedTaskId: undefined,
           callerTaskId: undefined,
           workspaceId,

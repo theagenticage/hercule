@@ -1,6 +1,6 @@
 /**
- * The virtual list that the Inbox's list, a machine's activity and the model
- * browser draw their lines in: only the lines in view and a few past each edge are
+ * The virtual list that the Inbox's list, a machine's activity, the model
+ * browser and the Changes surface's files draw their lines in: only the lines in view and a few past each edge are
  * drawn, each at its estimated place, with an empty spacer before each run of
  * lines that are not drawn (spec 17 §Rules, rule 1).
  */
@@ -13,7 +13,13 @@ export const VIRTUAL_OVERSCAN = 8;
 
 /** One line to draw: an item, or the empty spacer that stands in for a run of lines not drawn. */
 export type VirtualLine<Item> =
-  | { readonly kind: "item"; readonly item: Item; readonly onScreen: boolean }
+  | {
+      readonly kind: "item";
+      readonly item: Item;
+      /** The item's index in `items`, which a measured line carries as `data-index`. */
+      readonly index: number;
+      readonly onScreen: boolean;
+    }
   | { readonly kind: "gap"; readonly key: string; readonly height: number };
 
 /** What `useVirtualLines` returns. */
@@ -41,6 +47,13 @@ export interface VirtualLines<Item> {
   readonly scrollToSelected: () => void;
   /** Scrolls the item with the key `key` to the top of the view. Does nothing when no item has it. */
   readonly scrollToKey: (key: string) => void;
+  /**
+   * Measures a drawn line, and measures it again each time it resizes, for a
+   * list whose lines do not have fixed heights. Pass it as the `ref` of the
+   * line's element, which carries the line's `index` as `data-index`. Its
+   * measured height, margins left out, replaces `estimateSize`.
+   */
+  readonly measureElement: (element: Element | null) => void;
 }
 
 /** What `useVirtualLines` draws and how. */
@@ -66,8 +79,9 @@ export interface VirtualLinesOptions<Item> {
 
 /**
  * Returns the lines to draw for `items`, which scroll inside `scrollRef`.
- * `estimateSize` gives the height of an item in pixels: the list never
- * measures a line, so the heights must be fixed by the lines' styles. The
+ * `estimateSize` gives the height of an item in pixels: the list measures a
+ * line only when the caller passes it to `measureElement`, so without that
+ * the heights must be fixed by the lines' styles. The
  * heights follow the Text size, so `estimateSize` keeps its identity across
  * renders, and a new one makes the list place every line again.
  *
@@ -81,10 +95,13 @@ export const useVirtualLines = <Item extends { readonly key: string }>({
   items,
   scrollRef,
   estimateSize,
-  selectedKey = null,
-  focusedKey = null,
-  scrollMargin = 0,
+  selectedKey: selectedKeyProp,
+  focusedKey: focusedKeyProp,
+  scrollMargin: scrollMarginProp,
 }: VirtualLinesOptions<Item>): VirtualLines<Item> => {
+  const selectedKey = selectedKeyProp ?? null;
+  const focusedKey = focusedKeyProp ?? null;
+  const scrollMargin = scrollMarginProp ?? 0;
   const selectedIndex = useMemo(
     () => items.findIndex((item) => item.key === selectedKey),
     [items, selectedKey],
@@ -150,7 +167,7 @@ export const useVirtualLines = <Item extends { readonly key: string }>({
   for (const { index, key, start, size } of virtualizer.getVirtualItems()) {
     if (start > end) lines.push({ kind: "gap", key: `gap:${key}`, height: start - end });
     const onScreen = visible !== null && index >= visible.startIndex && index <= visible.endIndex;
-    lines.push({ kind: "item", item: items[index]!, onScreen });
+    lines.push({ kind: "item", item: items[index]!, index, onScreen });
     end = start + size;
     // An item kept only for the selection or the focus can lie far past the view. It must not
     // count as the end of what has scrolled by.
@@ -172,5 +189,6 @@ export const useVirtualLines = <Item extends { readonly key: string }>({
     selectedIndex,
     scrollToSelected,
     scrollToKey,
+    measureElement: virtualizer.measureElement,
   };
 };

@@ -20,7 +20,7 @@ import { TestClock } from "effect/testing";
 import { AnswerNotDelivered, MCP_GATEWAY_ENTRY_NAME } from "@hercule/protocol";
 import type { OutputSchema, SessionSpec } from "@hercule/protocol";
 import type { UserMaterial } from "../index";
-import { NO_USER_MATERIAL_PATHS, PNG_BYTES, writeTestImage } from "../testing";
+import { NO_USER_MATERIAL, PNG_BYTES, writeTestImage } from "../testing";
 import { makePiAdapter, REPROMPT } from "./adapter";
 import { RPC_DEADLINE } from "./rpc";
 import {
@@ -493,7 +493,9 @@ describe("starting pi on exactly the model that was asked for", () => {
 /** The User Material the runner finds on a machine that has all of the user's material. */
 const USER_MATERIAL: UserMaterial = {
   promptTemplateDirs: ["/Users/someone/.pi/agent/prompts"],
+  instructions: undefined,
   instructionsFile: "/Users/someone/.pi/agent/AGENTS.md",
+  warnings: [],
 };
 
 /** The flags that load `USER_MATERIAL` into pi, in the order the adapter adds them. */
@@ -599,8 +601,18 @@ describe("launching pi for a Thread that sees the user's own material", () => {
     ]);
   });
 
+  it("reports what the user's material lost as a warning of the session, after session.started", async () => {
+    const warning = "Cut /Users/someone/.pi/agent/AGENTS.md in the Thread's instructions";
+    const run = await startSessionWithMaterial({ ...USER_MATERIAL, warnings: [warning] });
+    await settle();
+
+    const tags = run.seen.map((event) => event._tag);
+    expect(filterByTag(run.seen, "runtime.warning")).toMatchObject([{ message: warning }]);
+    expect(tags.indexOf("runtime.warning")).toBeGreaterThan(tags.indexOf("session.started"));
+  });
+
   it("adds nothing for a Thread whose user has no material on this machine", async () => {
-    const run = await startSessionWithMaterial(NO_USER_MATERIAL_PATHS);
+    const run = await startSessionWithMaterial(NO_USER_MATERIAL);
 
     expect(run.child.command).toEqual([
       run.ctx.binary,
@@ -1059,6 +1071,38 @@ describe("an input while pi compacts between turns", () => {
   });
 });
 
+describe("a session's token limit", () => {
+  it("caps the context of each model that could outgrow it, in a private settings.json of the agent folder", async () => {
+    const run = await startTestSession({}, { ...SPEC, autoCompaction: { tokenLimit: 250_000 } });
+
+    const path = join(agentFolderOf(run.child), "settings.json");
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    // The fake pi's GLM-4.7 (204,800) and GLM-5-Turbo (200,000) already
+    // compact below the limit with pi's default reserve, so they keep it.
+    const reserved = { reserveTokens: 750_000 };
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+      compaction: {
+        modelOverrides: {
+          "zai/glm-5.2": reserved,
+          "zai/glm-5.2-highspeed": reserved,
+          "zai/glm-5.3": reserved,
+          "zai/glm-5.3-flash": reserved,
+          "zai/glm-5.3-highspeed": reserved,
+        },
+      },
+    });
+    expect(run.child.env).not.toHaveProperty(NO_AUTO_COMPACTION_VARIABLE);
+  });
+
+  it("writes no settings.json for a session whose spec turns compaction off or leaves it alone", async () => {
+    for (const spec of [{ ...SPEC, autoCompaction: false as const }, SPEC]) {
+      const run = await startTestSession({}, spec);
+
+      expect(existsSync(join(agentFolderOf(run.child), "settings.json"))).toBe(false);
+    }
+  });
+});
+
 describe("the automatic compactions Hercule's extension cancels", () => {
   it("shows nothing for them in a session with auto-compaction off, and still shows a manual one", async () => {
     const run = await startBusySession({}, { ...SPEC, autoCompaction: false });
@@ -1184,6 +1228,45 @@ describe("a pi that exits while its turn is running", () => {
     expect(exited?.reason).toBe("process_exit");
     expect(JSON.stringify(exited?.message)).toContain(complaint);
     expect(await Effect.runPromise(run.adapter.listSessions)).toEqual([]);
+  });
+
+  it("stops a pi whose output cannot be read, and puts the cause before pi's own error output on the exit", async () => {
+    const run = await startBusySession();
+
+    run.child.failRead(
+      "A line is longer than 10 characters, the limit for one line.",
+      "pi: the output pipe broke",
+    );
+
+    await waitUntil(
+      "said the session ended",
+      () => filterByTag(run.seen, "session.exited").length === 1,
+    );
+    // Without the stop, pi would keep running with nobody reading its output.
+    expect(run.child.kills()).toBeGreaterThan(0);
+    const expected =
+      "reading pi's output failed: A line is longer than 10 characters, the limit for one line.\npi: the output pipe broke";
+    const completed = filterByTag(run.seen, "turn.completed")[0];
+    expect(completed?.state).toBe("failed");
+    expect(JSON.stringify(completed?.error)).toContain(expected.split("\n")[0]);
+    const exited = filterByTag(run.seen, "session.exited")[0];
+    expect(exited?.reason).toBe("process_exit");
+    expect(exited?.message).toBe(expected);
+  });
+
+  it("keeps the cause on the exit when the stopped pi exits with status 0", async () => {
+    const run = await startBusySession({ exitCodeAfterKill: 0 });
+
+    run.child.failRead("A line is longer than 10 characters, the limit for one line.");
+
+    await waitUntil(
+      "said the session ended",
+      () => filterByTag(run.seen, "session.exited").length === 1,
+    );
+    // A pi that caught SIGTERM and exited cleanly must not hide why it was stopped.
+    expect(filterByTag(run.seen, "session.exited")[0]?.message).toBe(
+      "reading pi's output failed: A line is longer than 10 characters, the limit for one line.",
+    );
   });
 });
 

@@ -106,6 +106,28 @@ describe("hercule entity group", () => {
     ]);
   });
 
+  it("says the title of a member that lost access is the last known one", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          labelRef: "acme:ticket:a",
+          label: "Ticket a",
+          members: [{ ...peer("acme:ticket:a", "Ticket a"), access: "inaccessible" }],
+          links: [],
+          complete: true,
+        },
+      },
+      lookUpCommand("entity", "group"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      "group  Ticket a (1 thing)",
+      "  acme:ticket:a  Ticket a  Last known state - you can no longer open it",
+    ]);
+  });
+
   it("says when the group was cut", () => {
     const lines = renderHuman(
       {
@@ -142,6 +164,49 @@ describe("hercule session spawn", () => {
     expect(lines).toContain(
       `read what it has done so far with \`hercule transcript read ${SESSION.slice(-8)}\``,
     );
+  });
+
+  it("prints the access mode fallback between the session and the hint when the modes differ", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          id: SESSION,
+          status: "starting",
+          openRequests: [],
+          requestedAccessMode: "auto",
+          accessMode: "auto-accept-edits",
+        },
+      },
+      lookUpCommand("session", "spawn"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines.slice(-4)).toEqual([
+      "",
+      "Runs in Auto-accept edits, because this harness does not support Auto.",
+      "",
+      `read what it has done so far with \`hercule transcript read ${SESSION.slice(-8)}\``,
+    ]);
+  });
+
+  it("prints no access mode fallback when the session runs in the mode it asked for", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          id: SESSION,
+          status: "starting",
+          openRequests: [],
+          requestedAccessMode: "auto",
+          accessMode: "auto",
+        },
+      },
+      lookUpCommand("session", "spawn"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines.join("\n")).not.toContain("does not support");
   });
 
   it("prints no hint after an ordinary read", () => {
@@ -253,6 +318,24 @@ describe("hercule session read", () => {
 
     expect(lines).toEqual([`id      ${SESSION.slice(-8)}`, "status  idle"]);
   });
+
+  it("prints the subagents as one line, naming how many run only when some do", () => {
+    const render = (subagentCounts: { readonly total: number; readonly running: number }) =>
+      renderHuman(
+        { kind: "value", value: { id: SESSION, openRequests: [], subagentCounts } },
+        lookUpCommand("session", "read"),
+        CONTROLLER_URL,
+      );
+
+    expect(render({ total: 3, running: 1 })).toEqual([
+      `id         ${SESSION.slice(-8)}`,
+      "subagents  3 (1 running)",
+    ]);
+    expect(render({ total: 2, running: 0 })).toEqual([
+      `id         ${SESSION.slice(-8)}`,
+      "subagents  2",
+    ]);
+  });
 });
 
 describe("hercule session list", () => {
@@ -282,6 +365,53 @@ describe("hercule session list", () => {
       `${SESSION.slice(-8)}  busy      2             14         2900`,
       `${SESSION.slice(-8)}  starting  0             0`,
     ]);
+  });
+});
+
+describe("hercule entity linked", () => {
+  const ENTITY = "0199f0b7-0000-7000-8000-0000000000e1";
+
+  it("prints one row per linked thing, with its status label and whether it is a change to review", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          items: [
+            {
+              id: ENTITY,
+              ref: "github:pr:acme/webshop#87",
+              kind: "github/pull-request",
+              noun: "Pull request",
+              identifier: "#87",
+              title: "Add a refund button",
+              url: "https://github.com/acme/webshop/pull/87",
+              status: { shape: "fork", tone: "plain", label: "Open" },
+              facts: [],
+              pace: "fast",
+              access: "ok",
+              hasChangeReview: true,
+            },
+          ],
+        },
+      },
+      lookUpCommand("entity", "linked"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      "id        noun          identifier  status  access  review  title",
+      `${ENTITY.slice(-8)}  Pull request  #87         Open    ok      true    Add a refund button`,
+    ]);
+  });
+
+  it("says so when the Task links nothing that can be opened", () => {
+    expect(
+      renderHuman(
+        { kind: "value", value: { items: [] } },
+        lookUpCommand("entity", "linked"),
+        CONTROLLER_URL,
+      ),
+    ).toEqual(["no linked things"]);
   });
 });
 
@@ -1816,6 +1946,27 @@ describe("a list returned as an array", () => {
   });
 });
 
+describe("hercule runner list", () => {
+  it("shows how many problems a machine has, not the problems themselves", () => {
+    const lines = renderHuman(
+      {
+        kind: "items",
+        items: [
+          {
+            name: "beelink",
+            problems: [{ kind: "exited", since: "2026-12-01T12:14:00.000Z", error: "boom" }],
+          },
+          { name: "nuc", problems: [] },
+        ],
+      },
+      lookUpCommand("runner", "list"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual(["name     problems", "beelink  1", "nuc      0"]);
+  });
+});
+
 describe("hercule wiki-page", () => {
   const PAGE_ID = "0199e0e7-1111-7000-8000-00000000a9e1";
   const page = {
@@ -2146,6 +2297,7 @@ describe("hercule skill", () => {
     fileCount: 2,
     sizeBytes: 6656,
     description: "Interviews the user.",
+    approvalEffects: { allowedTools: null, hooks: null },
     createdAt: "2026-10-18T09:00:00.000Z",
     createdBy: "user",
     appliedAt,
@@ -2497,5 +2649,292 @@ describe("hercule harness list", () => {
     expect(lines[1]).toMatch(/^a\/a\s+a\/a\s+a\/a\s+2\.1\.0\s+\{\}/);
     expect(lines[2]).toMatch(/^b\/b\s+b\/b\s+b\/b\s+\{\}/);
     expect(lines.join("\n")).not.toContain("npm registry");
+  });
+});
+
+describe("hercule provider-account list", () => {
+  const account = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    providerId: "openrouter/openrouter",
+    kind: "api-key",
+    label: null,
+    identity: null,
+    planLabel: null,
+    defaultHarnessId: "claude/claude-code",
+    expiresAt: null,
+    usage: [{ kind: "credit", remaining: 3, limit: null, takenAt: "2026-11-12T08:00:00.000Z" }],
+    failure: null,
+    snapshots: [],
+    modelCount: 0,
+    catalogReadAt: null,
+    catalogError: null,
+    readiness: [{ harnessId: "claude/claude-code", runnerId: "runner-1", state: "ready" }],
+    ...extra,
+  });
+  const list = (items: ReadonlyArray<unknown>) =>
+    renderHuman(
+      { kind: "value", value: items },
+      lookUpCommand("provider-account", "list"),
+      CONTROLLER_URL,
+    );
+
+  it("stays small when one account holds a huge model catalog, and leaves the wide fields out", () => {
+    const catalog = Array.from({ length: 3000 }, (_, index) => ({
+      slug: `vendor/model-${index}`,
+      name: `A model with a fairly long display name ${index}`,
+    }));
+    const lines = list([
+      account("00000000-0000-0000-0000-00000000000a", { label: "work", modelCount: 3000 }),
+      account("00000000-0000-0000-0000-00000000000b", {
+        snapshots: [{ runnerId: "runner-1", harnessId: "x/x", models: catalog }],
+      }),
+    ]);
+    const text = lines.join("\n");
+
+    expect(text.length).toBeLessThan(2000);
+    expect(Math.max(...lines.map((line) => line.length))).toBeLessThan(200);
+    expect(lines[0]).toMatch(
+      /^id +providerId +kind +label +identity +planLabel +defaultHarnessId +expiresAt +modelCount +failedAt$/,
+    );
+    for (const hidden of ["vendor/model", "remaining", "runner-1"]) {
+      expect(text).not.toContain(hidden);
+    }
+  });
+
+  it("shows when the provider refused the credential, and an empty cell otherwise", () => {
+    const lines = list([
+      account("00000000-0000-0000-0000-00000000000a", {
+        failure: { message: "401 invalid key", failedAt: "2026-11-11T09:30:00.000Z" },
+      }),
+      account("00000000-0000-0000-0000-00000000000b"),
+    ]);
+
+    expect(lines[1]).toMatch(/2026-11-11T09:30:00\.000Z$/);
+    expect(lines.join("\n")).not.toContain("401 invalid key");
+    expect(lines[2]).toMatch(/ 0$/);
+  });
+
+  it("prints no results for an empty list", () => {
+    expect(list([])).toEqual(["no results"]);
+  });
+});
+
+describe("hercule entity changes and entity review-threads", () => {
+  it("prints the page's commits and totals, each file with its patch indented, and the next cursor", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          base: "a".repeat(40),
+          head: "b".repeat(40),
+          additions: 3,
+          deletions: 1,
+          files: [
+            {
+              path: "src/cart.ts",
+              previousPath: "src/basket.ts",
+              change: "renamed",
+              additions: 1,
+              deletions: 1,
+              binary: false,
+              patch: "diff --git a/src/basket.ts b/src/cart.ts\n@@ -1 +1 @@\n-a\n+b",
+            },
+            {
+              path: "logo.png",
+              previousPath: null,
+              change: "added",
+              additions: 0,
+              deletions: 0,
+              binary: true,
+              patch: null,
+              patchOmitted: "binary",
+            },
+          ],
+          nextCursor: "2",
+          truncated: false,
+        },
+      },
+      lookUpCommand("entity", "changes"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      `base ${"a".repeat(40)}, head ${"b".repeat(40)}`,
+      "2 files on this page, +3 -1 over the whole change",
+      "",
+      "renamed: src/basket.ts -> src/cart.ts, +1 -1",
+      "  diff --git a/src/basket.ts b/src/cart.ts",
+      "  @@ -1 +1 @@",
+      "  -a",
+      "  +b",
+      "",
+      "added: logo.png",
+      expect.stringMatching(/^ {2}\S/),
+      "",
+      "more files: read the next page with --cursor 2",
+    ]);
+  });
+
+  it("prints each thread's place, the end of its hunk and its comments, indented, open ones first", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          threads: [
+            {
+              id: "t1",
+              path: "src/cart.ts",
+              side: "new",
+              startLine: 38,
+              line: null,
+              originalLine: 40,
+              resolved: false,
+              outdated: true,
+              diffHunk: "@@ -30,6 +30,6 @@\n a\n b\n c\n-d\n+e",
+              comments: [
+                {
+                  author: { name: "marta-vos" },
+                  body: "Round this.\nPlease.",
+                  createdAt: "2026-11-01T10:00:00Z",
+                  url: "https://github.com/acme/shop/pull/87#discussion_r1",
+                },
+              ],
+            },
+          ],
+          truncated: true,
+        },
+      },
+      lookUpCommand("entity", "review-threads"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      "open: src/cart.ts, new side, outdated, written on lines 38-40",
+      "  |  b",
+      "  |  c",
+      "  | -d",
+      "  | +e",
+      "  marta-vos at 2026-11-01T10:00:00Z:",
+      "    Round this.",
+      "    Please.",
+      "  https://github.com/acme/shop/pull/87#discussion_r1",
+      "",
+      "more threads exist at the source: these are the newest, open ones first",
+    ]);
+  });
+});
+
+describe("hercule workspace changes and workspace diff", () => {
+  const sha = "4a2878026ad8bffbd127b61136665ef3bd97d669";
+
+  it("prints a path holding a tab, a line break or an arrow as a JSON string, so it reads back exactly", () => {
+    const file = (path: string) => ({
+      path,
+      previousPath: null,
+      change: "added",
+      additions: 1,
+      deletions: 0,
+      binary: false,
+    });
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          checkoutId: "0199e0e7-1111-7000-8000-000000000011",
+          scope: { kind: "uncommitted" },
+          base: sha,
+          head: sha,
+          files: [file("a\tb.txt"), file("new\nline.txt"), file("x -> y.txt"), file("plain.txt")],
+          additions: 4,
+          deletions: 0,
+          truncated: false,
+          commits: [],
+        },
+      },
+      lookUpCommand("workspace", "changes"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines.slice(4)).toEqual([
+      'added   "a\\tb.txt"       1      0',
+      'added   "new\\nline.txt"  1      0',
+      'added   "x -> y.txt"     1      0',
+      "added   plain.txt        1      0",
+    ]);
+  });
+
+  it("prints the scope, the totals, a table of the files and the branch's commits", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          checkoutId: "0199e0e7-1111-7000-8000-000000000011",
+          scope: { kind: "branch" },
+          base: sha,
+          head: null,
+          files: [
+            {
+              path: "src/new.ts",
+              previousPath: "src/old.ts",
+              change: "renamed",
+              additions: 3,
+              deletions: 1,
+              binary: false,
+            },
+            {
+              path: "logo.png",
+              previousPath: null,
+              change: "added",
+              additions: 0,
+              deletions: 0,
+              binary: true,
+            },
+          ],
+          additions: 3,
+          deletions: 1,
+          truncated: true,
+          commits: [{ sha, subject: "Add it", authoredAt: "2026-12-03T10:00:00.000Z" }],
+        },
+      },
+      lookUpCommand("workspace", "changes"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      `scope branch, base ${sha}, head none`,
+      "2 files, +3 -1",
+      "",
+      "change   path                      added  removed",
+      "renamed  src/old.ts -> src/new.ts  3      1",
+      "added    logo.png                  -      -",
+      "",
+      "4a2878026ad8  Add it",
+      "",
+      "the list is cut: the runner left some files or commits out",
+    ]);
+  });
+
+  it("prints a patch as it is, and why a patch was left out", () => {
+    const file = {
+      path: "a.txt",
+      previousPath: null,
+      change: "modified",
+      additions: 1,
+      deletions: 0,
+      binary: false,
+    } as const;
+    const command = lookUpCommand("workspace", "diff");
+    const patch = "diff --git a/a.txt b/a.txt\n@@ -1 +1,2 @@\n hello\n+changed\n";
+
+    expect(
+      renderHuman({ kind: "value", value: { ...file, patch } }, command, CONTROLLER_URL),
+    ).toEqual(patch.trimEnd().split("\n"));
+    expect(
+      renderHuman(
+        { kind: "value", value: { ...file, patch: null, patchOmitted: "tooLarge" } },
+        command,
+        CONTROLLER_URL,
+      ),
+    ).toEqual(["a.txt: Too large to show"]);
   });
 });

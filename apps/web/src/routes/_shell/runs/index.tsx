@@ -4,7 +4,7 @@ import { useInfiniteQuery, useSuspenseQuery } from "@tanstack/react-query";
 import type { RunFilter } from "@hercule/contract";
 import { Button, EmptyState, useMinuteClock } from "@hercule/ui";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
-import { runsQuery, workflowsQuery } from "../../../app/queries";
+import { runsQuery, workflowsQuery } from "../../../app/screen-queries";
 import { RunFormDrawer } from "../../../screens/runs/run-form-drawer";
 import { RunListRow } from "../../../screens/runs/run-list-row";
 import { RunFilterBar } from "./-filters";

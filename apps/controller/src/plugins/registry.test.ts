@@ -53,6 +53,8 @@ const SHIPPED = [
         mcpPassthrough: "native",
         disallowedTools: "native",
         structuredOutput: "supported",
+        textGeneration: "supported",
+        autoCompactTokenLimit: "native",
       },
       runs: [
         {
@@ -92,6 +94,8 @@ const SHIPPED = [
         mcpPassthrough: "native",
         disallowedTools: "unsupported",
         structuredOutput: "supported",
+        textGeneration: "supported",
+        autoCompactTokenLimit: "native",
       },
       runs: [
         {
@@ -126,6 +130,8 @@ const SHIPPED = [
         mcpPassthrough: "native",
         disallowedTools: "native",
         structuredOutput: "supported",
+        textGeneration: "supported",
+        autoCompactTokenLimit: "native",
       },
       runs: [
         {
@@ -199,6 +205,45 @@ const SHIPPED = [
             },
           ],
           models: "own-list",
+        },
+      ],
+    },
+  },
+  {
+    id: "antigravity",
+    displayName: "Antigravity",
+    definition: {
+      id: "antigravity/antigravity",
+      displayName: "Antigravity",
+      binaryName: "agy",
+      releaseSource: {
+        kind: "github-releases",
+        repository: "google-antigravity/antigravity-cli",
+      },
+      declared: {
+        steering: "native",
+        fork: "unsupported",
+        modelSwitch: "in-session",
+        accessModes: {
+          "approval-required": "native",
+          "auto-accept-edits": "native",
+          auto: "unsupported",
+          "full-access": "native",
+        },
+        mcpPassthrough: "native",
+        disallowedTools: "unsupported",
+        structuredOutput: "unsupported",
+        textGeneration: "unsupported",
+        autoCompactTokenLimit: "unsupported",
+      },
+      runs: [
+        {
+          providerId: "google/google",
+          kinds: [
+            { kind: "subscription-per-machine", modelArgument: "{model}" },
+            { kind: "business-per-machine", modelArgument: "{model}", loginVariant: "business" },
+          ],
+          models: "all",
         },
       ],
     },
@@ -437,6 +482,38 @@ const SHIPPED_PROVIDERS = [
       suggestedTextGenerationModel: "MiniMax-M2.7",
     },
   },
+  {
+    id: "google",
+    displayName: "Google",
+    definition: {
+      id: "google/google",
+      displayName: "Google",
+      kinds: [
+        {
+          id: "subscription-per-machine",
+          title: "Google subscription, signed in on each machine",
+          description:
+            "Uses your Google plan through Antigravity. You sign in to Antigravity once on each machine that runs it.",
+          setup: [{ kind: "harness-login", method: "sign-in" }],
+          usage: { readBy: "harness", harnessId: "antigravity/antigravity" },
+          harnesses: ["antigravity/antigravity"],
+        },
+        {
+          id: "business-per-machine",
+          title: "Google Workspace or Gemini Enterprise, signed in on each machine",
+          description:
+            "Uses your Google Workspace or Gemini Enterprise plan through Antigravity. You sign in to Antigravity once on each machine that runs it.",
+          setup: [{ kind: "harness-login", method: "sign-in" }],
+          usage: { readBy: "harness", harnessId: "antigravity/antigravity" },
+          harnesses: ["antigravity/antigravity"],
+        },
+      ],
+      defaultHarnessId: "antigravity/antigravity",
+      catalogSource: { kind: "harness-probe", harnessId: "antigravity/antigravity" },
+      defaultSelection: "current-models",
+      defaultSelectionMaker: "Google",
+    },
+  },
 ];
 
 let details: ReadonlyArray<PluginDetail>;
@@ -458,13 +535,15 @@ describe("the shipped registry after a boot", () => {
     );
   });
 
-  it("holds the three harness plugins, the six provider plugins and the github, sentry, linear and slack plugins, in registry order", () => {
+  it("holds the four harness plugins, the seven provider plugins and the github, sentry, linear and slack plugins, in registry order", () => {
     expect(details.map((detail) => detail.id)).toEqual([
       "claude-code",
       "codex",
       "pi",
+      "antigravity",
       "anthropic",
       "openai",
+      "google",
       "zai",
       "openrouter",
       "opencode",

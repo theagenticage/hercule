@@ -13,7 +13,11 @@ export {
 } from "./ingest";
 export type { RegisteredHarness } from "./harnesses";
 export type { RegisteredMcpServer } from "./mcp-servers";
-export { decideProviderAccountHarness, listCredentialVariables } from "./harness-support";
+export {
+  decideProviderAccountHarness,
+  decideTextGenerationHarness,
+  listCredentialVariables,
+} from "./harness-support";
 export { findAccountKind, findCredentialSecretName, type RegisteredProvider } from "./providers";
 export { IngestExecutor } from "./ingest-executor";
 export { deriveCatalogJsonSchema } from "./json-schema";
@@ -23,8 +27,11 @@ export {
   type BlocksOutcome,
   type DecidedResolution,
   type LookupObservation,
+  type ReadOutcome,
   type SearchOutcome,
+  type Unreadable,
 } from "./entity-lookups";
+export { EntityRefresh, EntityRefreshLayer, type RefreshRequest } from "./entity-refresh";
 export { EntityObservations, type EntityReporter } from "./entity-observations";
 export {
   buildRecognizedTarget,

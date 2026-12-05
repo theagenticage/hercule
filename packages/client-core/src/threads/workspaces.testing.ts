@@ -40,6 +40,7 @@ export const buildRunner = (id: string, name: string): Runner => ({
   },
   metrics: null,
   diskUsage: null,
+  problems: [],
   maxConcurrentSessions: 4,
   diskWatermarkBytes: 1024,
   lastSeenAt: AT,
@@ -99,6 +100,7 @@ export const buildCheckout = (
   // Started from the repo's default branch, as a checkout is when the caller
   // names no base. A main workspace's clone has no base either.
   baseBranch: null,
+  changeTotals: null,
 });
 
 export const buildWorkspace = (over: Partial<Workspace> & { id: string }): Workspace => ({
@@ -162,6 +164,7 @@ export const buildSession = (over: Partial<Session> & { id: string }): Session =
   exitedAt: null,
   lastActivityAt: AT,
   unenforced: [],
+  subagentCounts: { total: 0, running: 0 },
   mcpServers: [],
   ...over,
 });

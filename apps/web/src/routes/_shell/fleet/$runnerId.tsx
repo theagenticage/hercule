@@ -9,14 +9,15 @@ import {
   listQueuedSessions,
 } from "@hercule/client-core";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
+import { settingsQuery } from "../../../app/queries";
 import {
   controllerQuery,
   ensureProviderAccountReads,
   runnerQuery,
   runnerSessionsQuery,
-  settingsQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { Connectivity } from "../../../screens/connectivity";
+import { CopyLinkButton } from "../../../screens/copy-link-button";
 import { EditForm } from "./-edit-form";
 import { RunnerFacts } from "./-facts";
 import { Moves } from "./-moves";
@@ -73,7 +74,8 @@ function RunnerPage(): JSX.Element {
           <div className="flex items-baseline gap-2.5 text-row">
             <b className="min-w-0 truncate font-emph text-ink">{runner.name}</b>
             <span className="text-fine text-muted">{runner.lifecycle}</span>
-            <span className="ml-auto">
+            <span className="ml-auto flex items-center gap-2">
+              <CopyLinkButton kind="machine" target={runner.id} label={runner.name} />
               <Connectivity runner={runner} timezone={timezone} />
             </span>
           </div>

@@ -502,20 +502,20 @@ describe("the hello exchange", () => {
     });
   });
 
-  // Version 19 added the catalog models a session start carries, which a version 18 runner would
-  // drop. So versions 18 and 19 refuse each other at hello; this is the version 19 controller
-  // refusing a version 18 runner.
-  it("refuses a runner on protocol version 18 and says to upgrade it", async () => {
+  // Version 22 added LoginStart.loginVariant, which a version 21 runner would drop and silently
+  // run personal OAuth for a business account. So versions 21 and 22 refuse each other at hello;
+  // this is the version 22 controller refusing a version 21 runner.
+  it("refuses a runner on protocol version 21 and says to upgrade it", async () => {
     await withServer(async (harness) => {
       const joined = await enlist(harness);
       const wire = await dialRunnerSocket(harness.base, joined.credential);
-      wire.send(buildHello({ protocolVersion: 18 }));
+      wire.send(buildHello({ protocolVersion: 21 }));
 
       const ending = await wire.closed();
-      expect(PROTOCOL_VERSION).toBe(19);
+      expect(PROTOCOL_VERSION).toBe(22);
       expect(ending.reason).toBe(
-        "this controller uses runner protocol version 19 and the runner does not; " +
-          "upgrade the runner to a build that uses version 19",
+        "this controller uses runner protocol version 22 and the runner does not; " +
+          "upgrade the runner to a build that uses version 22",
       );
       expect(wire.frames).toEqual([]);
     });
@@ -667,6 +667,38 @@ describe("what a connection leaves behind", () => {
         // controller has handled the close.
 
         newer.wire.close();
+      },
+      { pings: FAST },
+    );
+  });
+
+  it("marks a runner unreachable, not offline, when the controller closes its sockets to stop", async () => {
+    await withServer(
+      async (harness) => {
+        const token = await completeSetupWithNoProviderAccount(harness);
+        const joined = await enlist(harness);
+        const { wire } = await greet(harness.base, joined.credential);
+        await waitForRunner(
+          harness.base,
+          token,
+          joined.runnerId,
+          (one) => one.connectivity === "online",
+        );
+
+        await Effect.runPromise(harness.drain.closeSockets);
+
+        // A close the controller sends is not a goodbye, so the runner does
+        // not read as having announced its departure.
+        expect((await wire.closed()).code).toBe(GOING_AWAY);
+        // Read without waiting: `closeSockets` returns after the departure is written.
+        expect(await readStateTransitions(harness)).toEqual(["online", "unreachable"]);
+        const row = await waitForRunner(
+          harness.base,
+          token,
+          joined.runnerId,
+          (one) => one.connectivity === "unreachable",
+        );
+        expect(row.connectivity).toBe("unreachable");
       },
       { pings: FAST },
     );
@@ -1019,7 +1051,7 @@ describe("what a runner reports about its machine", () => {
 
         // Above the default ten-gibibyte watermark, so the runner is still
         // accepting work.
-        wire.send({ _tag: "watermarkReport", watermark: buildResourceReport(200 * GIB) });
+        wire.send({ _tag: "metricsReport", metrics: buildResourceReport(200 * GIB) });
         const stored = await waitForRunner(
           harness.base,
           token,
@@ -1036,8 +1068,8 @@ describe("what a runner reports about its machine", () => {
         // The same report again, then a different amount of disk that means
         // the same for placement. Waiting for the second one to be stored
         // proves the first was handled and deliberately wrote no audit entry.
-        wire.send({ _tag: "watermarkReport", watermark: buildResourceReport(200 * GIB) });
-        wire.send({ _tag: "watermarkReport", watermark: buildResourceReport(150 * GIB) });
+        wire.send({ _tag: "metricsReport", metrics: buildResourceReport(200 * GIB) });
+        wire.send({ _tag: "metricsReport", metrics: buildResourceReport(150 * GIB) });
         const again = await waitForRunner(
           harness.base,
           token,
@@ -1052,7 +1084,7 @@ describe("what a runner reports about its machine", () => {
 
         // The disk filled up, below the default watermark. This changes what
         // placement may do with the runner, so it is recorded.
-        wire.send({ _tag: "watermarkReport", watermark: buildResourceReport(4 * GIB) });
+        wire.send({ _tag: "metricsReport", metrics: buildResourceReport(4 * GIB) });
         const short = await waitForRunner(
           harness.base,
           token,
@@ -1118,7 +1150,7 @@ describe("what a runner reports about its machine", () => {
             yield* Effect.promise(() => expectHeld(harness.live, 1, "runnerMetrics"));
             yield* Effect.promise(() => expectHeld(harness.live, 1, "runner"));
 
-            wire.send({ _tag: "watermarkReport", watermark: buildResourceReport(200 * GIB) });
+            wire.send({ _tag: "metricsReport", metrics: buildResourceReport(200 * GIB) });
             const arrived = yield* Effect.promise(() =>
               waitWithin(2000, () => metrics.received.length > 0),
             );
@@ -1176,8 +1208,8 @@ describe("what a runner reports about its machine", () => {
         // `null` is not the same as an absent `cpu`: it says the runner reads
         // CPU and has no minute yet, so it must survive the store.
         wire.send({
-          _tag: "watermarkReport",
-          watermark: { ...buildResourceReport(200 * GIB), cpu: null },
+          _tag: "metricsReport",
+          metrics: { ...buildResourceReport(200 * GIB), cpu: null },
         });
         const first = await waitForRunner(
           harness.base,
@@ -1189,8 +1221,8 @@ describe("what a runner reports about its machine", () => {
 
         const cpu = { averagePercent: 21, peakPercent: 80 };
         wire.send({
-          _tag: "watermarkReport",
-          watermark: { ...buildResourceReport(150 * GIB), cpu },
+          _tag: "metricsReport",
+          metrics: { ...buildResourceReport(150 * GIB), cpu },
         });
         const minute = await waitForRunner(
           harness.base,
@@ -1232,7 +1264,7 @@ describe("what a runner reports about its machine", () => {
         // Its first report, and the disk is full. There was no earlier report,
         // but a runner that cannot take work is a change worth recording
         // either way.
-        wire.send({ _tag: "watermarkReport", watermark: buildResourceReport(4 * GIB) });
+        wire.send({ _tag: "metricsReport", metrics: buildResourceReport(4 * GIB) });
         await waitForRunner(harness.base, token, joined.runnerId, (one) => one.metrics !== null);
 
         const entries = await harness.audit("runner.placementsChanged");
@@ -1365,7 +1397,7 @@ describe("what a runner reports about its machine", () => {
           ),
         );
 
-        wire.send({ _tag: "watermarkReport", watermark: buildResourceReport(200 * GIB) });
+        wire.send({ _tag: "metricsReport", metrics: buildResourceReport(200 * GIB) });
         const stored = await waitForRunner(
           harness.base,
           token,
@@ -1391,7 +1423,7 @@ describe("what a runner reports about its machine", () => {
         // is ignored.
         const wire = await dialRunnerSocket(harness.base, joined.credential);
 
-        wire.send({ _tag: "watermarkReport", watermark: buildResourceReport(4 * GIB) });
+        wire.send({ _tag: "metricsReport", metrics: buildResourceReport(4 * GIB) });
         wire.send({ _tag: "factsReport", facts: { ...FACTS, docker: true } });
         // The controller handles one frame at a time, in the order they
         // arrive, and closes the connection on a hello of another protocol
@@ -1454,7 +1486,7 @@ describe("what a runner reports about its machine", () => {
         // without changing it. Once the clock has moved past it, any update
         // shows. The controller runs in this process and reads the same clock.
         while (Date.now() <= Date.parse(online.lastSeenAt!)) await delay(1);
-        wire.send({ _tag: "watermarkReport", watermark: buildResourceReport(200 * GIB) });
+        wire.send({ _tag: "metricsReport", metrics: buildResourceReport(200 * GIB) });
         wire.send({ _tag: "factsReport", facts: { ...FACTS, docker: true } });
 
         const reported = await waitForRunner(
@@ -1938,7 +1970,7 @@ const markCatalogsRead = (harness: ServerHarness): Promise<void> =>
 
 /**
  * Runs `body` against a server with the real plugin registry, so "one request
- * per account" covers the three harnesses the binary really includes, each
+ * per account" covers the three harnesses that have a runner adapter, each
  * with an account. The probe deadline and interval are passed in like the ping
  * interval, because a real Bun server cannot run on a `TestClock`.
  */
@@ -2058,8 +2090,8 @@ describe("probing a runner's provider accounts", () => {
     );
 
   /**
-   * The facts of a runner that could run all three harnesses: an adapter for
-   * each, and each binary on the machine. A runner that lacks either is not
+   * The facts of a runner that could run the three harnesses that have a
+   * runner adapter: an adapter for each, and each binary on the machine. A runner that lacks either is not
    * probed for that harness.
    */
   const EVERY_HARNESS: RunnerFacts = {
@@ -2617,7 +2649,19 @@ describe("installing a harness on a runner", () => {
 
         const response = await installHarness(harness.base, token, joined.runnerId, "codex/codex");
         expect(response.status, await response.clone().text()).toBe(400);
-        expect(await response.json()).toMatchObject({ error: { code: "validation" } });
+        expect(await response.json()).toMatchObject({
+          error: {
+            code: "validation",
+            details: {
+              issues: [
+                {
+                  path: ["harnessId"],
+                  message: "Hercule on atlas cannot run Codex; update Hercule on that machine",
+                },
+              ],
+            },
+          },
+        });
         // The runner's hello already listed the adapters its build has.
         expect(wire.frames.filter((frame) => frame._tag === "installRequest")).toEqual([]);
       } finally {
@@ -3412,7 +3456,19 @@ describe("signing a runner in to a provider account", () => {
       try {
         const response = await startLogin(harness.base, token, codex.id, joined.runnerId);
         expect(response.status, await response.clone().text()).toBe(400);
-        expect(await response.json()).toMatchObject({ error: { code: "validation" } });
+        expect(await response.json()).toMatchObject({
+          error: {
+            code: "validation",
+            details: {
+              issues: [
+                {
+                  path: ["runnerId"],
+                  message: "Hercule on atlas cannot run Codex; update Hercule on that machine",
+                },
+              ],
+            },
+          },
+        });
         expect(wire.frames.filter((frame) => frame._tag === "loginStart")).toEqual([]);
       } finally {
         wire.close();

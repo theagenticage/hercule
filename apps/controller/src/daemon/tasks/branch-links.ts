@@ -24,60 +24,86 @@ import type * as Statement from "effect/sql/Statement";
 import type { NotFound, Validation } from "@hercule/contract";
 import type { TrackedBranch } from "@hercule/plugin-host";
 import { nowIso, uuidFromString, uuidToString, withTransaction } from "../../db";
-import { JOINABLE_TASK_SQL, TaskService, type EntityLinkPair } from "../../tasks";
+import {
+  buildFreshnessDueAt,
+  buildTaskFreshnessTier,
+  JOINABLE_TASK_SQL,
+  TaskService,
+  type EntityLinkPair,
+} from "../../tasks";
 
 /**
- * Builds a `SELECT` that lists the Tasks that work on each branch, one row for
- * each distinct `(remote, branch, Task)`: `remote`, `branch`, `task_id` and
- * `since`, when the oldest workspace of the Task on the branch was created, as
- * seconds since the epoch.
- * `alsoRequire` is a condition on the checkout `c` and its Resource `r` that a
- * row must meet too.
+ * Builds a `SELECT` of the branches the sessions in `sessions` (a `FROM`
+ * source that names the session `s`) work on, one row per distinct
+ * `(remote, branch, Task)`: `remote`, `branch`, `connection_id` (the
+ * Connection the Resource is bound to; one Resource has each remote),
+ * `task_id` (null for a session with no Task) and `since`, when the oldest
+ * workspace on the branch was created, in seconds since the epoch. Every row
+ * meets `alsoRequire` too.
  *
- * A Task works on a branch when a session of the Task runs in an ephemeral
- * workspace with a checkout on it. The checkout's remote is the canonical
- * remote of its Resource. Left out:
- *
- * - workspaces of kind `primary`, because the branch of a main workspace says
- *   nothing about one Task;
- * - a checkout on its default branch, or on no branch;
- * - a Task that is not joinable (`JOINABLE_TASK_SQL`: not deleted, not merged,
- *   not done or dropped).
- *
- * Several sessions of one Task in one workspace are one row. The workspace's
- * status is not read, on purpose. A workspace that was swept away while its
- * Task is still joinable still says which branch the Task worked on, and the
- * pull request may be opened or merged after that. The cost does not grow with
- * history either, because the statement starts from joinable Tasks and reaches
- * only their sessions.
- *
- * The plan is fixed by two hints, because SQLite has no statistics here.
- * `INDEXED BY tasks_board_rank` makes it read only the joinable Tasks: that
- * partial index has exactly the condition of `JOINABLE_TASK_SQL`, so the hint
- * fails loudly if the two ever differ. Without it SQLite picks an index that
- * also visits every done, dropped and merged Task. The `CROSS JOIN`s then make
- * it reach their sessions by `sessions_task_id` and the workspace and its
- * checkouts by key, instead of reading every session that has a workspace,
- * which grows with all the work ever done.
+ * A session works on a branch when its ephemeral workspace has a checkout on
+ * it that is not the checkout's default branch. A main workspace is left out,
+ * because its branch says nothing about one Task. The workspace's status is
+ * not read, on purpose: a workspace swept away still says which branch its
+ * Task worked on, and the pull request may be opened or merged after that.
+ * The `CROSS JOIN`s make SQLite reach the workspace and its checkouts by key
+ * from each session, never every session that has a workspace.
  */
-const buildTasksOnBranches = (
+const buildSessionBranches = (
   sql: SqlClient.SqlClient,
+  sessions: Statement.Fragment,
   alsoRequire: Statement.Fragment,
 ): Statement.Fragment => sql`
-  SELECT r.canonical_remote AS remote, c.branch AS branch, s.task_id AS task_id,
-         MIN(unixepoch(w.created_at, 'subsec')) AS since
-  FROM tasks INDEXED BY tasks_board_rank
-  CROSS JOIN sessions s ON s.task_id = tasks.id
+  SELECT r.canonical_remote AS remote, c.branch AS branch, r.connection_id AS connection_id,
+         s.task_id AS task_id, MIN(unixepoch(w.created_at, 'subsec')) AS since
+  FROM ${sessions}
   CROSS JOIN workspaces w ON w.id = s.workspace_id
   CROSS JOIN checkouts c ON c.workspace_id = w.id
   CROSS JOIN resources r ON r.id = c.resource_id
-  WHERE ${sql.literal(JOINABLE_TASK_SQL)}
-    AND w.kind = 'ephemeral'
+  WHERE w.kind = 'ephemeral'
     AND r.canonical_remote IS NOT NULL
     AND c.branch IS NOT NULL
     AND c.branch IS NOT c.default_branch
     AND ${alsoRequire}
   GROUP BY r.canonical_remote, c.branch, s.task_id`;
+
+/**
+ * Builds the `FROM` source of `buildSessionBranches` for the sessions of
+ * joinable Tasks; the caller adds `JOINABLE_TASK_SQL` to the condition. The
+ * cost then does not grow with history. `INDEXED BY tasks_board_rank` makes
+ * SQLite, which has no statistics here, read only the joinable Tasks: that
+ * partial index has exactly the condition of `JOINABLE_TASK_SQL`, so the hint
+ * fails loudly if the two ever differ.
+ */
+const buildJoinableTaskSessions = (sql: SqlClient.SqlClient): Statement.Fragment =>
+  sql`tasks INDEXED BY tasks_board_rank CROSS JOIN sessions s ON s.task_id = tasks.id`;
+
+/**
+ * Builds a `SELECT` with the columns of `buildSessionBranches` that keeps only
+ * the branches a plugin should look up pull requests for: the branch is among
+ * the checkout's remote branches, and the session's Task does not link an
+ * entity whose head is exactly this `(remote, branch)`. A Task that links
+ * something else, or whose pull request the user unlinked, still lists its
+ * branch, and so does a session with no Task. `sessions` and `alsoRequire`
+ * are those of `buildSessionBranches`.
+ */
+const buildUnlinkedBranches = (
+  sql: SqlClient.SqlClient,
+  sessions: Statement.Fragment,
+  alsoRequire: Statement.Fragment,
+): Statement.Fragment => sql`
+  SELECT t.* FROM (${buildSessionBranches(
+    sql,
+    sessions,
+    sql`EXISTS (SELECT 1 FROM json_each(c.remote_branches) WHERE value = c.branch)
+      AND ${alsoRequire}`,
+  )}) t
+  WHERE NOT EXISTS (
+    SELECT 1 FROM task_entity_links l
+    JOIN external_entities e ON e.ref = l.ref
+    WHERE l.task_id = t.task_id
+      AND json_extract(e.repository, '$.head.remote') = t.remote
+      AND json_extract(e.repository, '$.head.branch') = t.branch)`;
 
 /** One row of the match: a Task and an entity on its branch, and how many Tasks share the branch. */
 interface BranchMatchRow {
@@ -126,7 +152,11 @@ export const buildBranchMatch = (sql: SqlClient.SqlClient) => sql<BranchMatchRow
   WITH tasks_on_branches AS MATERIALIZED (
     SELECT remote, branch, task_id, since,
            COUNT(*) OVER (PARTITION BY remote, branch) AS task_count
-    FROM (${buildTasksOnBranches(sql, sql`1`)})
+    FROM (${buildSessionBranches(
+      sql,
+      buildJoinableTaskSessions(sql),
+      sql.literal(JOINABLE_TASK_SQL),
+    )})
   )
   SELECT t.task_id, e.ref, t.remote, t.branch, t.task_count
   FROM tasks_on_branches t
@@ -206,7 +236,7 @@ const make = Effect.gen(function* () {
      * it costs one statement.
      *
      * The match is the entities whose head is `(remote, branch)` of a branch
-     * that exactly one joinable Task works on (see `buildTasksOnBranches`).
+     * that exactly one joinable Task works on (`buildJoinableTaskSessions`).
      * The Tasks on each branch are counted before the rest is filtered, so a
      * Task that unlinked the entity still counts: otherwise the other Task
      * would look alone on the branch and be given the link. A pair the user
@@ -248,22 +278,60 @@ const make = Effect.gen(function* () {
       }),
 
     /**
+     * Returns the unlinked branches (`buildUnlinkedBranches`) of every session
+     * of the Task `taskId` and of the session `sessionId`, each once, with the
+     * Connection its Resource is bound to, or null for none. Either id may be
+     * null. Every such session counts, a Thread's or a run step's, archived or
+     * not, of a Task in any stage, because a screen in view shows them all.
+     * The caller resolves a merged Task to the Task it was merged into.
+     */
+    listUnlinkedBranches: (input: {
+      readonly taskId: Uint8Array | null;
+      readonly sessionId: Uint8Array | null;
+    }): Effect.Effect<
+      ReadonlyArray<TrackedBranch & { readonly connectionId: string | null }>,
+      SqlError
+    > =>
+      Effect.map(
+        sql<TrackedBranch & { readonly connection_id: Uint8Array | null }>`
+          SELECT DISTINCT b.remote, b.branch, b.connection_id
+          FROM (${buildUnlinkedBranches(
+            sql,
+            sql`sessions s`,
+            sql`(s.task_id = ${input.taskId} OR s.id = ${input.sessionId})`,
+          )}) b
+          ORDER BY b.remote, b.branch`,
+        (rows) =>
+          rows.map(({ remote, branch, connection_id }) => ({
+            remote,
+            branch,
+            connectionId: connection_id === null ? null : uuidToString(connection_id),
+          })),
+      ),
+
+    /**
      * Returns the branches the Connection should look up pull requests for,
      * at most `limit`, on remotes that start with `remotePrefix`, and marks
      * them as tried.
      *
-     * A branch is listed when a joinable Task has a checkout of an ephemeral
-     * workspace on it, the branch is not the checkout's default branch, it is
-     * among the checkout's remote branches, and that Task does not link an
-     * entity whose head is exactly this `(remote, branch)`. A Task that links
-     * something else, or whose pull request the user unlinked, still lists its
-     * branch. A branch that several Tasks track is returned once.
+     * A branch is listed when it is an unlinked branch (`buildUnlinkedBranches`)
+     * of a joinable Task. Only a session that is not archived counts, and only
+     * a checkout of a Resource bound to this Connection or to none: a Resource
+     * bound to another Connection is that Connection's to look up. A branch
+     * that several Tasks track is returned once.
      *
-     * The order is the branches never tried first, then the one tried longest
-     * ago, so every branch gets its turn however many there are. The turn is
-     * kept in `tracked_branch_attempts`, written before the caller reads
-     * anything, so a read that fails still moves the rotation on. Rows for
-     * branches that are not listed any more are deleted.
+     * A branch never tried is due at once. A branch tried before is due
+     * again once its freshness tier's wait has passed: the tier of the
+     * liveliest Task on it (`buildTaskFreshnessTier`), so a branch a session
+     * works on now is read at every poll and one whose Task has been quiet for
+     * a week every half hour. Only the due branches are returned: the
+     * branches never tried first, then the one due longest ago
+     * (`buildFreshnessDueAt`), so every branch gets its turn however many
+     * hot branches there are. The turn is kept in
+     * `tracked_branch_attempts`, written before the caller reads anything, so
+     * a read that fails still moves the rotation on. Rows for branches that
+     * are not tracked any more are deleted; a branch that is tracked but not
+     * due yet keeps its row, so it does not count as never tried.
      */
     listTrackedBranches: (input: {
       readonly connectionId: string;
@@ -278,27 +346,27 @@ const make = Effect.gen(function* () {
           const limit = Math.max(Math.floor(input.limit), 0);
           const prefixLength = input.remotePrefix.length;
           // The whole set is read once, in turn order. It is small: one row for
-          // each branch of a joinable Task. The rows to forget and the rows to
-          // return both come from it.
-          const tracked = yield* sql<TrackedBranch>`
-            SELECT b.remote, b.branch FROM (
-              SELECT t.remote AS remote, t.branch AS branch
-              FROM (${buildTasksOnBranches(
+          // each branch of a joinable Task. The rows to forget come from all of
+          // it, and the rows to return from its due part.
+          const tracked = yield* sql<TrackedBranch & { readonly due_at: string | null }>`
+            SELECT b.remote, b.branch,
+                   ${buildFreshnessDueAt(sql, "b.tier", "a.last_attempted_at")} AS due_at
+            FROM (
+              SELECT t.remote AS remote, t.branch AS branch,
+                     MIN(${buildTaskFreshnessTier(sql, "t.task_id", now)}) AS tier
+              FROM (${buildUnlinkedBranches(
                 sql,
-                sql`substr(r.canonical_remote, 1, ${prefixLength}) = ${input.remotePrefix}
-                  AND EXISTS (SELECT 1 FROM json_each(c.remote_branches) WHERE value = c.branch)`,
+                buildJoinableTaskSessions(sql),
+                sql`${sql.literal(JOINABLE_TASK_SQL)}
+                  AND substr(r.canonical_remote, 1, ${prefixLength}) = ${input.remotePrefix}
+                  AND s.archived_at IS NULL
+                  AND (r.connection_id IS NULL OR r.connection_id = ${connection})`,
               )}) t
-              WHERE NOT EXISTS (
-                SELECT 1 FROM task_entity_links l
-                JOIN external_entities e ON e.ref = l.ref
-                WHERE l.task_id = t.task_id
-                  AND json_extract(e.repository, '$.head.remote') = t.remote
-                  AND json_extract(e.repository, '$.head.branch') = t.branch)
               GROUP BY t.remote, t.branch
             ) b
             LEFT JOIN tracked_branch_attempts a
               ON a.connection_id = ${connection} AND a.remote = b.remote AND a.branch = b.branch
-            ORDER BY a.last_attempted_at IS NOT NULL, a.last_attempted_at, b.remote, b.branch`;
+            ORDER BY due_at IS NOT NULL, due_at, b.remote, b.branch`;
           const trackedJson = JSON.stringify(
             tracked.map(({ remote, branch }) => ({ remote, branch })),
           );
@@ -310,7 +378,10 @@ const make = Effect.gen(function* () {
                 SELECT 1 FROM json_each(${trackedJson}) j
                 WHERE json_extract(j.value, '$.remote') = tracked_branch_attempts.remote
                   AND json_extract(j.value, '$.branch') = tracked_branch_attempts.branch)`;
-          const branches = tracked.slice(0, limit);
+          const branches = tracked
+            .filter(({ due_at }) => due_at === null || due_at <= now)
+            .slice(0, limit)
+            .map(({ remote, branch }) => ({ remote, branch }));
           if (branches.length > 0) {
             yield* sql`
               INSERT INTO tracked_branch_attempts (connection_id, remote, branch, last_attempted_at)
@@ -319,7 +390,7 @@ const make = Effect.gen(function* () {
               ON CONFLICT (connection_id, remote, branch) DO UPDATE SET
                 last_attempted_at = excluded.last_attempted_at`;
           }
-          return branches.map(({ remote, branch }) => ({ remote, branch }));
+          return branches;
         }),
       ),
   };

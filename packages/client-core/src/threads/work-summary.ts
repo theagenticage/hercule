@@ -92,16 +92,23 @@ export const summarizeWork = (items: readonly WorkItem[]): readonly string[] => 
 };
 
 /**
- * Returns the words on a stretch's divider: "Working for 12s" while the
- * stretch runs, counted from its start to `now` (milliseconds since the
- * epoch), else "Worked for 2m 14s". A stretch that waits on an open Request
- * has stopped at the Request's opening, so it reads "Worked for".
+ * Returns the words on a stretch's divider:
+ *
+ * - "Working for 12s" while the stretch runs, counted from its start to `now`
+ *   (milliseconds since the epoch). A stretch of reasoning alone reads the
+ *   same, so the status line it replaces hands over with the same words;
+ * - "Thought for 4s" once a stretch of reasoning alone
+ *   (`WorkBlock.reasoningOnly`) has ended;
+ * - "Worked for 2m 14s" once any other stretch has ended.
+ *
+ * A stretch that waits on an open Request has stopped at the Request's
+ * opening, so it reads as ended.
  */
 export const describeWorkStretch = (block: WorkBlock, now: number): string => {
   const startedAt = Date.parse(block.startedAt);
-  return block.endedAt === null
-    ? `Working for ${formatDuration(now - startedAt)}`
-    : `Worked for ${formatDuration(Date.parse(block.endedAt) - startedAt)}`;
+  if (block.endedAt === null) return `Working for ${formatDuration(now - startedAt)}`;
+  const verb = block.reasoningOnly ? "Thought" : "Worked";
+  return `${verb} for ${formatDuration(Date.parse(block.endedAt) - startedAt)}`;
 };
 
 /**

@@ -63,6 +63,7 @@ import {
   buildPageInputFields,
   refuseCursor,
   resolveSortDirection,
+  runAfterCommitUninterruptibly,
   withTransaction,
 } from "../db";
 import { AuditLog } from "../events";
@@ -259,6 +260,12 @@ const make = Effect.gen(function* () {
      * - `InvalidState` if the agent belongs to an assistant;
      * - `Forbidden` when a session names a profile that holds a grant only the
      *   user gives.
+     *
+     * When the harness the agent runs in really changes, whether by naming a
+     * harness or by moving to an account with another default, it tells
+     * `AgentObserver` once the update commits, so the stored workflows are
+     * validated again: the new harness may not give a structured result that
+     * a workflow's step asks for, or may give one that the old harness did not.
      */
     update: (input: UpdateInput): Effect.Effect<Agent, WriteError | NotFound | InvalidState> =>
       Effect.gen(function* () {
@@ -319,7 +326,11 @@ const make = Effect.gen(function* () {
               payload: { agentId: id, changed: Object.keys(edit).sort() },
               at,
             });
-            return yield* readAgentOrFail(id);
+            const updated = yield* readAgentOrFail(id);
+            if (updated.effectiveHarnessId !== current.effectiveHarnessId) {
+              yield* runAfterCommitUninterruptibly(observer.agentHarnessChanged());
+            }
+            return updated;
           }),
         );
         return composeRecord(stored);
@@ -380,9 +391,9 @@ const make = Effect.gen(function* () {
               payload: { agentId: id, name: agent.name },
               at,
             });
+            yield* runAfterCommitUninterruptibly(observer.agentDeleted());
           }),
         );
-        yield* observer.agentDeleted();
         return {};
       }),
   };

@@ -10,6 +10,7 @@ import { useMatch, useNavigate, useRouteContext } from "@tanstack/react-router";
 import {
   decideThreadPose,
   isSessionSeated,
+  type AppLink,
   type HerculeClient,
   type Waiting,
 } from "@hercule/client-core";
@@ -122,5 +123,64 @@ export function useOpenDestination(): (destination: Destination) => void {
       }
     },
     [controller, navigate, officeOpen, queryClient, readPresentation],
+  );
+}
+
+/**
+ * Returns a function that opens an internal `hercule://` link inside the
+ * desktop app. Reuses `useOpenDestination` for threads, assistants and Inbox
+ * items, and routes the remaining kinds directly. A `project` link has no
+ * detail screen yet and does nothing.
+ */
+export function useOpenAppLinkDestination(): (link: AppLink) => void {
+  const { controller, queryClient } = useRouteContext({ from: "/_connected/_shell" });
+  const navigate = useNavigate();
+  const openDestination = useOpenDestination();
+  return useCallback(
+    (link: AppLink) => {
+      switch (link.kind) {
+        case "session": {
+          const cached = queryClient.getQueryData(
+            sessionQuery(controller.client, link.target).queryKey,
+          );
+          if (cached?.kind === "assistant" && cached.agentId !== null) {
+            openDestination({ kind: "assistant", assistantId: cached.agentId });
+          } else {
+            openDestination({ kind: "thread", sessionId: link.target });
+          }
+          return;
+        }
+        case "assistant":
+          openDestination({ kind: "assistant", assistantId: link.target });
+          return;
+        case "inbox":
+          openDestination({ kind: "entity", ref: link.target });
+          return;
+        case "workflow":
+          void navigate({ to: "/workflows/$workflowId", params: { workflowId: link.target } });
+          return;
+        case "run":
+          void navigate({ to: "/runs/$runId", params: { runId: link.target } });
+          return;
+        case "task":
+          void navigate({ to: "/work", search: { task: link.target } });
+          return;
+        case "discussion":
+          void navigate({
+            to: "/discussions/$discussionId",
+            params: { discussionId: link.target },
+          });
+          return;
+        case "wiki":
+          void navigate({ to: "/wiki/$pageId", params: { pageId: link.target } });
+          return;
+        case "machine":
+          void navigate({ to: "/fleet/$runnerId", params: { runnerId: link.target } });
+          return;
+        case "project":
+          return;
+      }
+    },
+    [controller, navigate, openDestination, queryClient],
   );
 }

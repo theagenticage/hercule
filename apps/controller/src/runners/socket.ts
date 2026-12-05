@@ -24,7 +24,6 @@ import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as HttpRouter from "effect/http/HttpRouter";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -36,6 +35,7 @@ import {
   ATTACHMENTS_CAPABILITY,
   DISK_USAGE_CAPABILITY,
   FILES_EDITED_CAPABILITY,
+  FOLDER_PROBLEMS_CAPABILITY,
   GITHUB_TOKEN_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
   REPOSITORY_SKILLS_CAPABILITY,
@@ -56,6 +56,7 @@ import {
   type RunnerHello,
 } from "@hercule/protocol";
 import { readBearerToken } from "../http/bearer";
+import { ListenerDrain } from "../http/drain";
 import { buildErrorResponse } from "../http/envelope";
 import { ControllerIdentity } from "../identity";
 import { PluginHost, WORKSPACE_ACTION_IDS } from "../plugins";
@@ -132,6 +133,8 @@ const RETIRED = "this runner was retired; run `hercule runner join` to join the 
  *   removal without the list, and the workspace gets a warning saying so.
  * - `DISK_USAGE_CAPABILITY`: this controller reads the `diskUsageReport` frame.
  *   A runner sends it only to a controller that lists this.
+ * - `FOLDER_PROBLEMS_CAPABILITY`: this controller reads the `folderProblemsReport`
+ *   frame. A runner sends it only to a controller that lists this.
  * - one MCP Servers capability for each harness a plugin registered
  *   (`buildMcpServersCapability`): this controller adds the MCP Gateway entry
  *   to the start frame's `SessionSpec.mcpServers` of a session of that
@@ -155,6 +158,7 @@ const FIXED_CAPABILITIES: ReadonlyArray<string> = [
   REPOSITORY_SKILLS_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FOLDER_PROBLEMS_CAPABILITY,
 ];
 
 const UNREADABLE = "that is not a message this controller can read";
@@ -363,14 +367,19 @@ const holdConnection = (runnerId: string, socket: Socket.Socket) =>
             // somebody holds a credential.
             if (!greeted) return;
             return yield* connections.reportedFacts(runnerId, mine, message.facts);
-          case "watermarkReport":
+          case "metricsReport":
             if (!greeted) return;
             return yield* connections.reportedMetrics(runnerId, mine, message.metrics);
           case "diskUsageReport":
             if (!greeted) return;
             return yield* connections.reportedDiskUsage(runnerId, mine, message.diskUsage);
+          case "folderProblemsReport":
+            if (!greeted) return;
+            return yield* connections.reportedFolderProblems(runnerId, mine, message.problems);
           case "workspaceInspection":
           case "repositorySkillsInspection":
+          case "workspaceChangesReport":
+          case "workspaceFileDiffReport":
           case "probeReport":
           case "installResult":
           case "loginUrl":
@@ -539,6 +548,7 @@ const holdConnection = (runnerId: string, socket: Socket.Socket) =>
 export const RunnerSocketRouteLayer = HttpRouter.add("GET", RUNNER_SOCKET_PATH, (request) =>
   Effect.gen(function* () {
     const connections = yield* RunnerConnections;
+    const drain = yield* ListenerDrain;
     const credential = readBearerToken(request);
     if (credential === undefined)
       return buildErrorResponse(createUnauthenticatedError(NO_CREDENTIAL));
@@ -556,9 +566,8 @@ export const RunnerSocketRouteLayer = HttpRouter.add("GET", RUNNER_SOCKET_PATH, 
       return buildErrorResponse(createUnauthenticatedError(retired ? RETIRED : UNKNOWN_CREDENTIAL));
     }
 
-    const socket = yield* request.upgrade;
-    // After the upgrade there is no HTTP response left to send a status on.
-    yield* holdConnection(admitted.value, socket);
-    return HttpServerResponse.empty();
+    // A controller that is stopping refuses the upgrade with a 503, and the
+    // runner connects again when the controller is back.
+    return yield* drain.serveSocket(request, (socket) => holdConnection(admitted.value, socket));
   }).pipe(Effect.withSpan("runner.socket")),
 );

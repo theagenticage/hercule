@@ -8,7 +8,8 @@ import {
   type McpServerView,
 } from "@hercule/client-core/mcp-servers";
 import { Button, FormCard } from "@hercule/ui";
-import { projectsQuery, settingsQuery } from "../../../../app/queries";
+import { settingsQuery } from "../../../../app/queries";
+import { projectsQuery } from "../../../../app/screen-queries";
 import { InPlaceQuestion } from "../../../../screens/in-place-question";
 import { SaveStatus } from "../../../../screens/save-status";
 import { CardHeading } from "./-card-heading";

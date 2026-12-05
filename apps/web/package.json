@@ -20,6 +20,7 @@
     "@hercule/contract": "workspace:*",
     "@hercule/ui": "workspace:*",
     "@lezer/highlight": "1.2.3",
+    "@pierre/diffs": "1.7.2",
     "@tanstack/react-query": "5.102.8",
     "@tanstack/react-router": "1.170.32",
     "@xyflow/react": "12.11.6",

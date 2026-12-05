@@ -6,6 +6,7 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  ANTIGRAVITY_VERSION,
   CLAUDE_CODE_VERSION,
   CODEX_VERSION,
   PI_TESTED_VERSION,
@@ -64,6 +65,7 @@ describe("readHarnessFloor", () => {
     expect(readHarnessFloor("claude-code/claude-code")).toBe(CLAUDE_CODE_VERSION);
     expect(readHarnessFloor("codex/codex")).toBe(CODEX_VERSION);
     expect(readHarnessFloor("pi/pi")).toBe(PI_VERSION);
+    expect(readHarnessFloor("antigravity/antigravity")).toBe(ANTIGRAVITY_VERSION);
     expect(readHarnessFloor("nobody-pinned-this")).toBeUndefined();
   });
 });
@@ -78,21 +80,28 @@ describe("computeHarnessVersionVerdict", () => {
   });
 
   // pi has changed its RPC mode between releases, so a release newer than the
-  // one anyone tested is flagged, but a release the tests ran on is ok.
-  it("holds pi to the oldest release this build supports, with a newer one it was tested on", () => {
-    expect(PI_VERSION).toBe("1.3.0");
-    expect(PI_TESTED_VERSION).toBe("1.6.0");
-    // pi 0.87 and older exit at start on the flags that load pi's MCP.
-    expect(computeHarnessVersionVerdict("pi/pi", "0.87.1")).toBe("below-floor");
-    expect(computeHarnessVersionVerdict("pi/pi", "1.3.0")).toBe("ok");
-    expect(computeHarnessVersionVerdict("pi/pi", "1.6.0")).toBe("ok");
-    expect(computeHarnessVersionVerdict("pi/pi", "1.6.1")).toBe("above-tested-max");
+  // one anyone tested is flagged.
+  it("holds pi to the oldest release this build supports, and flags one newer than it was tested on", () => {
+    expect(PI_VERSION).toBe("1.7.0");
+    expect(PI_TESTED_VERSION).toBe("1.7.0");
+    // pi 1.6 and older compact with the wrong token limit (pi issue #9512).
+    expect(computeHarnessVersionVerdict("pi/pi", "1.6.0")).toBe("below-floor");
+    expect(computeHarnessVersionVerdict("pi/pi", "1.7.0")).toBe("ok");
+    expect(computeHarnessVersionVerdict("pi/pi", "1.7.1")).toBe("above-tested-max");
   });
 
   it("holds Codex to the release this build's types were generated from, floor and tested maximum alike", () => {
     expect(computeHarnessVersionVerdict("codex/codex", CODEX_VERSION)).toBe("ok");
     expect(computeHarnessVersionVerdict("codex/codex", "0.1.0")).toBe("below-floor");
     expect(computeHarnessVersionVerdict("codex/codex", "99.0.0")).toBe("above-tested-max");
+  });
+
+  it("holds Antigravity to the one release it is tested with, floor and tested maximum alike", () => {
+    expect(computeHarnessVersionVerdict("antigravity/antigravity", ANTIGRAVITY_VERSION)).toBe("ok");
+    expect(computeHarnessVersionVerdict("antigravity/antigravity", "0.1.0")).toBe("below-floor");
+    expect(computeHarnessVersionVerdict("antigravity/antigravity", "99.0.0")).toBe(
+      "above-tested-max",
+    );
   });
 
   it("returns unknown for a harness with no pinned version", () => {

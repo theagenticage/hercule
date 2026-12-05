@@ -26,7 +26,14 @@ export const CONVERT_ALL_REFERENCES = "convertAllReferences";
  */
 export const RESCAN_REFERENCES = "rescanReferences";
 
-/** Returns the text of a chip node: `$` and the skill's name. */
+/** Returns the text of any inline leaf atom node in the message field. */
+export const readLeafText = (leaf: ProseMirrorNode): string => {
+  if (leaf.type.name === "skill") return `$${String(leaf.attrs.name)}`;
+  if (leaf.type.name === "appLink") return String(leaf.attrs.raw ?? "");
+  return "";
+};
+
+/** Returns the text of a skill chip node: `$` and the skill's name. */
 const readChipText = (chip: ProseMirrorNode): string => `$${String(chip.attrs.name)}`;
 
 /** The chip: an inline node that holds the name of a skill, drawn as `buildSkillChipSpec` draws it. */
@@ -50,7 +57,7 @@ export const SkillChipNode = Node.create({
  * newlines, with each chip written as `$name`.
  */
 export const readDocumentText = (doc: ProseMirrorNode, end = doc.content.size): string =>
-  doc.textBetween(0, end, "\n", readChipText);
+  doc.textBetween(0, end, "\n", readLeafText);
 
 /** A reference in the text of the document, placed in the document: `from` and `to` are positions in it. */
 interface PlacedReference {
@@ -78,7 +85,7 @@ const placeReferences = (
     if (index > 0) offset += 1;
     paragraph.forEach((child, childPosition) => {
       if (!child.isText) {
-        offset += readChipText(child).length;
+        offset += readLeafText(child).length;
         return;
       }
       const runStart = offset;
@@ -111,14 +118,14 @@ const findChips = (doc: ProseMirrorNode): ChipPlace[] => {
   doc.forEach((paragraph, paragraphPosition, index) => {
     if (index > 0) offset += 1;
     paragraph.forEach((child, childPosition) => {
-      if (!child.isText) {
+      if (child.type.name === "skill") {
         chips.push({
           position: paragraphPosition + 1 + childPosition,
           offset,
           name: String(child.attrs.name),
         });
       }
-      offset += child.isText ? (child.text ?? "").length : readChipText(child).length;
+      offset += child.isText ? (child.text ?? "").length : readLeafText(child).length;
     });
   });
   return chips;

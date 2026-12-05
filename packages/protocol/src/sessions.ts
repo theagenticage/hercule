@@ -132,6 +132,16 @@ export const DisallowedTool = Schema.String.check(
 ).pipe(Schema.refine(isDisallowedTool));
 
 /**
+ * The context size, in tokens, at which a harness compacts a session's
+ * context, which makes it a cap on the context. The bounds are Claude Code's:
+ * it accepts no limit below 100,000 or above 1,000,000 tokens. The controller
+ * setting `session.autoCompactTokenLimit` holds the same schema.
+ */
+export const AutoCompactTokenLimit = Schema.Int.check(
+  Schema.isBetween({ minimum: 100_000, maximum: 1_000_000 }),
+);
+
+/**
  * The name of the MCP Gateway's entry in `SessionSpec.mcpServers`. A harness
  * puts it in front of every tool name, so the model sees
  * `mcp__tools__<server>__<tool>`, and the controller and the runner's adapters
@@ -202,13 +212,16 @@ export const SessionSpec = Schema.Struct({
    */
   memory: Schema.optionalKey(Schema.String),
   /**
-   * The paragraph that tells the agent how to work beside other agent
-   * sessions on the same repositories: Discussions, the Wiki, and the
-   * repositories checked out in its workspace (spec 19 section 7.1). The
+   * The text that tells the agent how to work beside other agent sessions
+   * on the same repositories: Discussions, the Wiki, and the repositories
+   * checked out in its workspace (spec 19 section 7.1). The thread that
+   * leads an open Task also gets a paragraph first, on how to report the
+   * Task's stage, with or without a checkout. The
    * controller builds it again at every start, a resume or a fork included,
    * so it is never stored and is absent from the session's stored spec. The
-   * adapter puts it right before `memory`. Absent when the session has no
-   * repository checked out, or holds no grant the paragraph is about. A
+   * adapter puts it right before `memory`. Absent when the session leads no
+   * open Task and has no repository checked out or no grant the checkout
+   * paragraph is about. A
    * runner that does not know this field ignores it.
    */
   coordination: Schema.optionalKey(Schema.String),
@@ -225,9 +238,13 @@ export const SessionSpec = Schema.Struct({
    * `false` turns off the harness's own automatic compaction. An assistant's
    * session sets it, because the controller rotates that session to a fresh
    * one instead, so the context is never summarized behind the assistant's
-   * back (spec 06 section 9.2). Absent leaves the harness's default.
+   * back (spec 06 section 9.2). `{ tokenLimit }` makes the harness compact
+   * once the context reaches that many tokens, which caps the context. Absent
+   * leaves the harness's default.
    */
-  autoCompaction: Schema.optionalKey(Schema.Literal(false)),
+  autoCompaction: Schema.optionalKey(
+    Schema.Union([Schema.Literal(false), Schema.Struct({ tokenLimit: AutoCompactTokenLimit })]),
+  ),
   /**
    * The tool families to take away. A harness that declares it enforces none
    * of them still receives the list, and the record the caller reads reports
@@ -1004,7 +1021,8 @@ const RuntimeWarning = defineEvent("runtime.warning", {
 
 /**
  * Neutral information about the session, such as "Conversation was cleared".
- * Unlike a warning, nothing went wrong: a client draws it as a plain note, not
+ * A harness adapter reports it, or the controller writes it, for example when
+ * the access mode fallback applies. Unlike a warning, nothing went wrong: a client draws it as a plain note, not
  * as a problem. Like a warning, it may fire inside a turn or between turns, so
  * the turn id is optional, and it never opens a turn of its own.
  */

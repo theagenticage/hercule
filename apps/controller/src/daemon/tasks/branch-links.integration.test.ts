@@ -12,7 +12,7 @@
  * - the plan of the match, which must use the index on the head.
  */
 import { describe, expect, it } from "vitest";
-import { Context, Effect, Layer, Logger } from "effect";
+import { Clock, Context, Effect, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { EntityObservation, QualifiedEntityKindDeclaration } from "@hercule/plugin-host";
@@ -146,6 +146,10 @@ interface ArrangedBranch {
   readonly createdAt?: string;
   /** The Tasks that have a session in the workspace: one session for each. */
   readonly taskIds: ReadonlyArray<string>;
+  /** Whether those sessions' Threads are archived. */
+  readonly archived?: boolean;
+  /** The Connection the remote's Resource is bound to, when it is created here; none by default. */
+  readonly connectionId?: string;
 }
 
 /** Writes a workspace with one checkout and a session for each Task, and returns the checkout's id. */
@@ -161,8 +165,10 @@ const arrangeBranch = (arranged: ArrangedBranch) =>
         const resource = existing[0]?.id ?? mintUuid();
         if (existing.length === 0) {
           yield* sql`INSERT INTO resources (id, kind, remote, canonical_remote, workspace_include,
-                                            created_at, updated_at)
-                     VALUES (${resource}, 'repo', ${`https://${remote}`}, ${remote}, 1, ${AT}, ${AT})`;
+                                            connection_id, created_at, updated_at)
+                     VALUES (${resource}, 'repo', ${`https://${remote}`}, ${remote}, 1,
+                             ${arranged.connectionId === undefined ? null : uuidFromString(arranged.connectionId)},
+                             ${AT}, ${AT})`;
         }
         const runner = mintUuid();
         const workspace = mintUuid();
@@ -181,10 +187,12 @@ const arrangeBranch = (arranged: ArrangedBranch) =>
         for (const taskId of arranged.taskIds) {
           yield* sql`INSERT INTO sessions (id, permission_profile_id, provider_account_id, runner_id,
                                            requested_access_mode, access_mode, spec, title, status,
-                                           created_at, last_activity_at, task_id, workspace_id)
+                                           created_at, last_activity_at, task_id, workspace_id,
+                                           archived_at, archived_by)
                      VALUES (${mintUuid()}, ${mintUuid()}, ${mintUuid()}, ${runner}, 'default', 'default',
                              '{}', 'thread', 'idle', ${AT}, ${AT}, ${uuidFromString(taskId)},
-                             ${workspace})`;
+                             ${workspace}, ${arranged.archived === true ? AT : null},
+                             ${arranged.archived === true ? "user" : null})`;
         }
         return uuidToString(checkout);
       }),
@@ -375,7 +383,7 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
         yield* arrangeBranch({ branch: "shared", taskIds: [first.id] });
         yield* arrangeBranch({ branch: "shared", taskIds: [second.id] });
         yield* scan(pullRequest(1, { branch: "shared" }));
-        yield* tasks.update({ id: second.id, stage: "dropped" });
+        yield* tasks.update({ taskId: second.id, stage: "dropped" });
         yield* scan(pullRequest(1, { branch: "shared" }));
         return [yield* readLinkedRefs(first.id), yield* readLinkedRefs(second.id)];
       }),
@@ -572,7 +580,7 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
         const deleted = yield* createTask("Deleted");
         yield* arrangeBranch({ branch: "one", taskIds: [finished.id] });
         yield* arrangeBranch({ branch: "two", taskIds: [deleted.id] });
-        yield* tasks.update({ id: finished.id, stage: "done" });
+        yield* tasks.update({ taskId: finished.id, stage: "done" });
         yield* tasks.delete(deleted.id);
         yield* scan(pullRequest(1, { branch: "one" }), pullRequest(2, { branch: "two" }));
         const sql = yield* SqlClient.SqlClient;
@@ -683,11 +691,27 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
   });
 });
 
-/** Asks for the branches of the Connection, as a plugin does. */
-const askTracked = (limit = 50, remotePrefix = "github.com/") =>
+/** Asks for the branches of the Connection, as a plugin does; `asker` asks as another Connection. */
+const askTracked = (limit = 50, remotePrefix = "github.com/", asker = reporter) =>
   Effect.flatMap(EntityObservations, (observed) =>
-    observed.listTrackedBranches(reporter, remotePrefix, limit),
+    observed.listTrackedBranches(asker, remotePrefix, limit),
   );
+
+/** A second Connection of the plugin, such as the user's personal account beside a work one. */
+const OTHER_CONNECTION = "0190c000-0000-7000-8000-0000000000a2";
+
+/** Writes `OTHER_CONNECTION`, and returns a reporter that asks as it. */
+const arrangeOtherConnection = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* withTransaction(
+    sql,
+    sql`INSERT INTO connections (id, plugin_id, type, label, display_name, account_id,
+          status, labels, config, created_at, updated_at)
+        VALUES (${uuidFromString(OTHER_CONNECTION)}, ${PLUGIN}, ${`${PLUGIN}/account`}, 'b', 'b', 'b',
+          'connected', '[]', '{}', ${AT}, ${AT})`,
+  );
+  return { ...reporter, connectionId: OTHER_CONNECTION } satisfies EntityReporter;
+});
 
 describe("the branches a plugin is asked to look up", () => {
   it("lists a branch that is on the remote and not the default branch, once for any number of Tasks", async () => {
@@ -733,7 +757,7 @@ describe("the branches a plugin is asked to look up", () => {
           taskIds: [task.id],
         });
         yield* arrangeBranch({ branch: "done", remoteBranches: ["done"], taskIds: [finished.id] });
-        yield* tasks.update({ id: finished.id, stage: "done" });
+        yield* tasks.update({ taskId: finished.id, stage: "done" });
         return yield* askTracked();
       }),
     );
@@ -783,6 +807,62 @@ describe("the branches a plugin is asked to look up", () => {
       }),
     );
     expect(asked).toEqual([{ remote: REMOTE, branch: "b" }]);
+  });
+
+  it("leaves out a branch whose only Thread on the Task is archived", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        const archived = yield* createTask("Archived");
+        const live = yield* createTask("Live");
+        yield* arrangeBranch({
+          branch: "archived-only",
+          remoteBranches: ["archived-only"],
+          taskIds: [archived.id],
+          archived: true,
+        });
+        yield* arrangeBranch({
+          branch: "shared",
+          remoteBranches: ["shared"],
+          taskIds: [archived.id],
+          archived: true,
+        });
+        yield* arrangeBranch({ branch: "shared", remoteBranches: ["shared"], taskIds: [live.id] });
+        return yield* askTracked();
+      }),
+    );
+    expect(asked).toEqual([{ remote: REMOTE, branch: "shared" }]);
+  });
+
+  it("lists a branch of a Resource bound to a Connection to that Connection alone, and an unbound one to every Connection", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        const other = yield* arrangeOtherConnection;
+        const task = yield* createTask("Fix login");
+        yield* arrangeBranch({
+          branch: "bound",
+          remoteBranches: ["bound"],
+          taskIds: [task.id],
+          connectionId: CONNECTION,
+        });
+        yield* arrangeBranch({
+          branch: "unbound",
+          remote: "github.com/northwind/api",
+          remoteBranches: ["unbound"],
+          taskIds: [task.id],
+        });
+        return {
+          bound: yield* askTracked(),
+          other: yield* askTracked(50, "github.com/", other),
+        };
+      }),
+    );
+    expect(asked).toEqual({
+      bound: [
+        { remote: "github.com/northwind/api", branch: "unbound" },
+        { remote: REMOTE, branch: "bound" },
+      ],
+      other: [{ remote: "github.com/northwind/api", branch: "unbound" }],
+    });
   });
 
   it("rotates through more branches than the limit, never-tried first and then the oldest", async () => {
@@ -838,6 +918,161 @@ describe("the branches a plugin is asked to look up", () => {
       }),
     );
     expect(remaining).toEqual([{ branch: "b" }]);
+  });
+});
+
+/** One second, one hour and one day, in milliseconds. */
+const A_SECOND = 1000;
+const AN_HOUR = 60 * A_MINUTE;
+const A_DAY = 24 * AN_HOUR;
+
+/**
+ * Creates a Task with one idle session on branch `branch`, then lets `idleFor`
+ * milliseconds pass, so the Task last moved that long ago. Returns the Task.
+ */
+const arrangeIdleBranch = (branch: string, idleFor: number) =>
+  Effect.gen(function* () {
+    const task = yield* createTask(`Work on ${branch}`);
+    yield* arrangeBranch({ branch, remoteBranches: [branch], taskIds: [task.id] });
+    yield* TestClock.adjust(idleFor);
+    return task;
+  });
+
+/** Returns the branch names `askTracked` lists now. */
+const askBranchNames = (limit = 50) =>
+  Effect.map(askTracked(limit), (branches) => branches.map(({ branch }) => branch));
+
+describe("how often a tracked branch is looked up again", () => {
+  it("lists a hot branch at once, and again at every poll", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        yield* arrangeIdleBranch("a", 0);
+        return { first: yield* askBranchNames(), again: yield* askBranchNames() };
+      }),
+    );
+    expect(asked).toEqual({ first: ["a"], again: ["a"] });
+  });
+
+  it.each([
+    { tier: "warm", idleFor: AN_HOUR, waits: 5 * A_MINUTE },
+    { tier: "cool", idleFor: 2 * A_DAY, waits: 15 * A_MINUTE },
+    { tier: "cold", idleFor: 8 * A_DAY, waits: 30 * A_MINUTE },
+  ])("lists a $tier branch at once, and again only after its wait", async ({ idleFor, waits }) => {
+    const asked = await run(
+      Effect.gen(function* () {
+        yield* arrangeIdleBranch("a", idleFor);
+        const first = yield* askBranchNames();
+        yield* TestClock.adjust(waits - A_SECOND);
+        const early = yield* askBranchNames();
+        yield* TestClock.adjust(A_SECOND);
+        const due = yield* askBranchNames();
+        return { first, early, due };
+      }),
+    );
+    expect(asked).toEqual({ first: ["a"], early: [], due: ["a"] });
+  });
+
+  it("keeps the turn of a cold branch that waits, so it does not count as never tried", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* arrangeIdleBranch("a", 8 * A_DAY);
+        yield* askBranchNames();
+        yield* TestClock.adjust(15 * A_MINUTE);
+        const waiting = yield* askBranchNames();
+        const kept = yield* sql<{ readonly branch: string }>`
+          SELECT branch FROM tracked_branch_attempts`;
+        return { waiting, kept };
+      }),
+    );
+    expect(result).toEqual({ waiting: [], kept: [{ branch: "a" }] });
+  });
+
+  it("looks a quiet branch up every minute while a session of its Task works", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* arrangeIdleBranch("a", 8 * A_DAY);
+        yield* askBranchNames();
+        yield* withTransaction(sql, sql`UPDATE sessions SET status = 'busy'`);
+        yield* TestClock.adjust(A_MINUTE);
+        return yield* askBranchNames();
+      }),
+    );
+    expect(asked).toEqual(["a"]);
+  });
+
+  it("does not let an archived Thread's activity make a quiet branch hot", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const task = yield* arrangeIdleBranch("a", 8 * A_DAY);
+        yield* askBranchNames();
+        // A second, archived Thread of the same Task that worked a moment ago.
+        yield* arrangeBranch({
+          branch: "a",
+          remoteBranches: ["a"],
+          taskIds: [task.id],
+          archived: true,
+        });
+        const now = new Date(yield* Clock.currentTimeMillis).toISOString();
+        yield* withTransaction(
+          sql,
+          sql`UPDATE sessions SET status = 'busy', last_activity_at = ${now}
+              WHERE archived_at IS NOT NULL`,
+        );
+        yield* TestClock.adjust(A_MINUTE);
+        return yield* askBranchNames();
+      }),
+    );
+    expect(asked).toEqual([]);
+  });
+
+  it("looks up a hot branch before a cold one when the limit is tight", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        yield* arrangeIdleBranch("cold", 8 * A_DAY);
+        yield* arrangeIdleBranch("hot", 0);
+        // Both are tried now, so neither is new on the next ask.
+        yield* askBranchNames();
+        yield* TestClock.adjust(30 * A_MINUTE);
+        // The hot Task is still being worked on.
+        const sql = yield* SqlClient.SqlClient;
+        yield* withTransaction(
+          sql,
+          sql`UPDATE sessions SET status = 'busy'
+              WHERE task_id = (SELECT id FROM tasks WHERE title = 'Work on hot')`,
+        );
+        return yield* askBranchNames(1);
+      }),
+    );
+    expect(asked).toEqual(["hot"]);
+  });
+
+  it("never starves a cold branch behind more hot branches than the limit", async () => {
+    const asked = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* arrangeIdleBranch("z-cold", 8 * A_DAY);
+        yield* arrangeIdleBranch("hot-1", 0);
+        yield* arrangeIdleBranch("hot-2", 0);
+        yield* withTransaction(
+          sql,
+          sql`UPDATE sessions SET status = 'busy'
+              WHERE task_id IN (SELECT id FROM tasks WHERE title LIKE 'Work on hot-%')`,
+        );
+        yield* askBranchNames();
+        yield* TestClock.adjust(30 * A_MINUTE + 10 * A_SECOND);
+        const whenColdBecameDue = yield* askBranchNames(2);
+        yield* TestClock.adjust(50 * A_SECOND);
+        const aMinuteLater = yield* askBranchNames(2);
+        return { whenColdBecameDue, aMinuteLater };
+      }),
+    );
+    expect(asked).toEqual({
+      whenColdBecameDue: ["hot-1", "hot-2"],
+      aMinuteLater: ["z-cold", "hot-1"],
+    });
   });
 });
 

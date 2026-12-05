@@ -27,7 +27,7 @@ import * as Struct from "effect/Struct";
 import type { Session, SessionRequest } from "@hercule/contract";
 import { PluginHost } from "../plugins";
 import { listUnenforcedFields } from "../harnesses";
-import type { StoredSession } from "./repository";
+import type { ReadSession, StoredSession } from "./repository";
 import { buildUsageFields } from "./usage";
 import { isResumeHeld } from "./resume-hold";
 
@@ -55,13 +55,13 @@ export const buildOpenRequests = (
   stored.openRequests.map((request) => addSubagentName(request, stored.subagentNames));
 
 export const sessionRecordComposer: Effect.Effect<
-  Effect.Effect<(stored: StoredSession) => Session>,
+  Effect.Effect<(stored: ReadSession) => Session>,
   never,
   PluginHost
 > = Effect.gen(function* () {
   const host = yield* PluginHost;
 
-  return Effect.map(host.harnesses(), (definitions) => (stored: StoredSession): Session => ({
+  return Effect.map(host.harnesses(), (definitions) => (stored: ReadSession): Session => ({
     ...Struct.omit(stored, [
       "disallowedTools",
       "crashGuardArmed",

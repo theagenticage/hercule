@@ -296,6 +296,14 @@ export const WORKFLOW_TOPICS: readonly MutableLiveTopic[] = ["workflow"];
  */
 export const RUN_TOPICS: readonly MutableLiveTopic[] = ["run"];
 
+/**
+ * The topic a thread's pages hold, and the Office's drawer while it shows a
+ * thread: the thread's Review Comments, which its composer's chips, its
+ * queued inputs, its card and its Changes surface read. Only a thread shows
+ * them, so the shell does not hold the topic.
+ */
+export const REVIEW_COMMENT_TOPICS: readonly MutableLiveTopic[] = ["reviewComment"];
+
 /** The topic the Discussions pages hold. */
 export const DISCUSSION_TOPICS: readonly MutableLiveTopic[] = ["discussion"];
 

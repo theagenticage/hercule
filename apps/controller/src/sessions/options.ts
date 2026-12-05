@@ -3,6 +3,7 @@
  *
  * - validating the model options a caller picked,
  * - the timeouts a session runs under,
+ * - the token limit a session compacts at,
  * - the spec for a session that continues another session's transcript.
  *
  * The caller reads the model catalog, the settings and the row and passes
@@ -120,6 +121,24 @@ export const buildStepSessionTimeouts = (
 });
 
 /**
+ * Returns the `autoCompaction` a new session starts with: the controller's
+ * `session.autoCompactTokenLimit` as `{ tokenLimit }`, or nothing when the
+ * setting is unset or the harness compacts at its own threshold whatever the
+ * spec says. Leaving it out for such a harness keeps the stored spec true to
+ * what the session runs with. An assistant's session never calls this: it
+ * turns compaction off, because the controller rotates it instead.
+ */
+export const buildAutoCompaction = (
+  controller: ScopeSettings<"controller">,
+  harnessSupport: "native" | "unsupported",
+): Pick<SessionSpec, "autoCompaction"> => {
+  const tokenLimit = controller["session.autoCompactTokenLimit"];
+  return tokenLimit === undefined || tokenLimit === null || harnessSupport === "unsupported"
+    ? {}
+    : { autoCompaction: { tokenLimit } };
+};
+
+/**
  * Builds the spec sent to a runner for a session that continues a
  * harness-native session, either resumed in place or forked. Returns the
  * parent's spec with three changes: the model selection the parent ended on,
@@ -139,7 +158,8 @@ export const buildStepSessionTimeouts = (
  * again, because it may have been edited since the parent was spawned: a
  * session's own spec is the record of what shaped it (ADR 0030). A fork that
  * ran under a different prompt than its parent would be a different piece of
- * work.
+ * work. The same holds for `autoCompaction`: a continuation compacts at the
+ * limit its parent was placed with, not at the current setting.
  */
 export const buildContinuingSpec = (
   parent: SessionSpec,

@@ -8,6 +8,11 @@
  * Nothing here is specific to one operation: the rules are applied to the
  * `Command` the tree built.
  *
+ * A command line is refused with every problem it has, not the first: one
+ * wrong flag does not hide the next, so one run shows all there is to fix.
+ * What cannot be checked once something before it failed stays first-only:
+ * the stdin read, which only starts when the arguments are right.
+ *
  * A field that holds content is read from stdin rather than from `argv`,
  * where a password would be visible in process lists and a document would
  * have to fit on one line. Such a field has no flag that takes a value. A
@@ -220,9 +225,11 @@ const assignFieldValue = (
 /**
  * Picks the entry of each `oneOf` field by the selector flag the command line
  * gave, adds the entry's fixed values to the field in `payload`, and returns
- * the fields of the entries not picked. Throws a `UsageError` when two
- * selectors are given, when no selector is given for a field the request
- * needs, or when a flag is given that the picked entry has no key for.
+ * the fields of the entries not picked. Adds a problem when two selectors are
+ * given, when no selector is given for a field the request needs, or when a
+ * flag is given that the picked entry has no key for. A choice with a problem
+ * has all its flags count as not picked, so none of them is also reported as
+ * missing.
  *
  * A field the request may leave out (`optional`) picks no entry when none of
  * its flags is given, and all its flags count as not picked.
@@ -231,12 +238,16 @@ const pickEntries = (
   command: Command,
   payload: Record<string, unknown>,
   marked: ReadonlySet<Field>,
-  help: string,
+  problems: Array<string>,
 ): ReadonlySet<Field> => {
   const unpicked = new Set<Field>();
   const wasGiven = (field: Field): boolean =>
     readGivenValue(payload, field) !== undefined || marked.has(field);
   for (const choice of command.choices) {
+    const refuse = (problem: string): void => {
+      problems.push(problem);
+      for (const entry of choice.entries) for (const flag of entry.flags) unpicked.add(flag.field);
+    };
     const toGive = choice.entries
       .map((entry) =>
         [
@@ -259,13 +270,14 @@ const pickEntries = (
           for (const flag of entry.flags) unpicked.add(flag.field);
         continue;
       }
-      throw new UsageError(`no flag says which form to use: give ${toGive}`, help);
+      refuse(`no flag says which form to use: give ${toGive}`);
+      continue;
     }
     if (picked.length > 1) {
-      throw new UsageError(
+      refuse(
         `${formatFlagToGive(picked[1]!.selector)} cannot be given with ${formatFlagToGive(picked[0]!.selector)}: give ${toGive}`,
-        help,
       );
+      continue;
     }
     const entry = picked[0]!;
     const keys = entry.flags.map((flag) => flag.field);
@@ -278,10 +290,10 @@ const pickEntries = (
         .filter((one) => one.flags.some((flag) => flag.field === stray))
         .map((one) => formatFlagToGive(one.selector))
         .join(" or ");
-      throw new UsageError(
+      refuse(
         `${formatFlagToGive(stray)} is for ${owners}; it cannot be given with ${formatFlagToGive(entry.selector)}`,
-        help,
       );
+      continue;
     }
     for (const field of others) unpicked.add(field);
     payload[choice.field] = { ...entry.fixed, ...(payload[choice.field] as object) };
@@ -316,9 +328,10 @@ const parseSort = (text: string, command: Command, help: string): SortKey => {
 };
 
 /**
- * Checks the paging flags against the contract's schema for them. Throws a
- * `UsageError` naming each flag the schema refuses, such as a `--sort` that
- * names a field twice or a `--limit` out of range.
+ * Checks the paging flags against the contract's schema for them. Returns one
+ * problem for each flag the schema refuses, such as a `--sort` that names a
+ * field twice or a `--limit` out of range, in the order the flags are in
+ * `tokens`.
  *
  * The client would refuse the same values when it encodes the request, but
  * only after `execute` has looked up every id tail. A lookup is a call to the
@@ -333,19 +346,32 @@ const checkPaging = (
     readonly cursor: string | undefined;
     readonly sort: ReadonlyArray<SortKey> | undefined;
   },
-  help: string,
-): void => {
-  if (command.pageQuery === undefined) return;
+  tokens: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  if (command.pageQuery === undefined) return [];
   const given = Object.fromEntries(
     Object.entries(paging).filter(([, value]) => value !== undefined),
   );
-  const encoded = Schema.encodeUnknownResult(command.pageQuery)(given);
-  if (Result.isFailure(encoded)) {
-    const refused = listDecodeIssues(encoded.failure).map((issue) =>
-      issue.path[0] === undefined ? issue.message : `--${String(issue.path[0])}: ${issue.message}`,
+  const encoded = Schema.encodeUnknownResult(command.pageQuery)(given, { errors: "all" });
+  if (Result.isSuccess(encoded)) return [];
+  // The schema lists its issues in its own field order. They are put in the
+  // order the flags were typed, an issue of no flag last.
+  const typedAt = (flag: PropertyKey | undefined): number => {
+    const at = tokens.findIndex(
+      (token) => token === `--${String(flag)}` || token.startsWith(`--${String(flag)}=`),
     );
-    throw new UsageError(refused.join("; "), help);
-  }
+    return flag === undefined || at === -1 ? Infinity : at;
+  };
+  return listDecodeIssues(encoded.failure)
+    .map((issue) => ({
+      at: typedAt(issue.path[0]),
+      text:
+        issue.path[0] === undefined
+          ? issue.message
+          : `--${String(issue.path[0])}: ${issue.message}`,
+    }))
+    .sort((a, b) => a.at - b.at)
+    .map((issue) => issue.text);
 };
 
 /**
@@ -357,6 +383,8 @@ const checkPaging = (
  */
 export type Token =
   | { readonly kind: "positional"; readonly text: string }
+  /** A token that starts with a single dash, which is no flag of this CLI. */
+  | { readonly kind: "stray"; readonly text: string }
   | {
       readonly kind: "flag";
       readonly name: string;
@@ -382,7 +410,8 @@ export function* tokenize(tokens: ReadonlyArray<string>, help: string): Generato
       // rather than an argument. Treated as a positional, it would be taken
       // as an id and reported as one. A lone `-` is still a positional.
       if (token.startsWith("-") && token !== "-") {
-        throw new UsageError(`unknown flag ${token}`, help);
+        yield { kind: "stray", text: token };
+        continue;
       }
       yield { kind: "positional", text: token };
       continue;
@@ -433,6 +462,20 @@ export const parseArguments = async (
   const payload: Record<string, unknown> = {};
   const query: Record<string, unknown> = {};
   const marked = new Set<Field>();
+  // The fields a flag was given for whose value was refused. The flag was
+  // given, so it is never also reported as missing or as a form not picked.
+  const refused = new Set<Field>();
+  // Every problem of the command line, in the order found: the flags as typed,
+  // then what the line as a whole lacks.
+  const problems: Array<string> = [];
+  // Set when a flag was refused without its value being read. Whether the word
+  // after it was that flag's value or a positional is then unknown, so the
+  // count of positionals is not checked.
+  let positionalsDoubtful = false;
+  const refuseFlag: (message: string) => never = (message) => {
+    positionalsDoubtful = true;
+    throw new UsageError(message, help);
+  };
   let limit: number | undefined;
   let cursor: string | undefined;
   let sort: Array<SortKey> | undefined;
@@ -441,70 +484,87 @@ export const parseArguments = async (
   let setupToken: string | undefined;
 
   for (const token of tokenize(tokens, help)) {
-    if (token.kind === "positional") {
-      positionals.push(token.text);
-      continue;
-    }
-    const { name, inline, value } = token;
+    try {
+      if (token.kind === "positional") {
+        positionals.push(token.text);
+        continue;
+      }
+      if (token.kind === "stray") refuseFlag(`unknown flag ${token.text}`);
+      const { name, inline } = token;
+      // A value that starts with `--` is most likely the next flag, taken as
+      // this flag's value. Whether the words after it are positionals is then
+      // unknown, as after an unknown flag.
+      const value = (): string => {
+        const text = token.value();
+        if (text.startsWith("--")) positionalsDoubtful = true;
+        return text;
+      };
 
-    if (name === "json") {
-      json = true;
-      continue;
-    }
-    if (command.paged && name === "all") {
-      all = true;
-      continue;
-    }
-    if (command.paged && name === "limit") {
-      const text = value();
-      const parsed = Number(text);
-      if (!Number.isInteger(parsed))
-        throw new UsageError(`--limit: ${text} is not a whole number`, help);
-      limit = parsed;
-      continue;
-    }
-    if (command.paged && name === "cursor") {
-      cursor = value();
-      continue;
-    }
-    // A list with one fixed order has no sort fields, so `--sort` is an
-    // unknown flag there.
-    if (command.paged && command.sortFields.length > 0 && name === "sort") {
-      // Each `--sort` adds a key after the ones before it, so the first one
-      // written orders the list and each later one breaks its ties.
-      (sort ??= []).push(parseSort(value(), command, help));
-      continue;
-    }
-    if (command.requires === "setup-token" && name === "setup-token") {
-      setupToken = value();
-      continue;
-    }
+      if (name === "json") {
+        json = true;
+        continue;
+      }
+      if (command.paged && name === "all") {
+        all = true;
+        continue;
+      }
+      if (command.paged && name === "limit") {
+        const text = value();
+        const parsed = Number(text);
+        if (!Number.isInteger(parsed))
+          throw new UsageError(`--limit: ${text} is not a whole number`, help);
+        limit = parsed;
+        continue;
+      }
+      if (command.paged && name === "cursor") {
+        cursor = value();
+        continue;
+      }
+      // A list with one fixed order has no sort fields, so `--sort` is an
+      // unknown flag there.
+      if (command.paged && command.sortFields.length > 0 && name === "sort") {
+        // Each `--sort` adds a key after the ones before it, so the first one
+        // written orders the list and each later one breaks its ties.
+        (sort ??= []).push(parseSort(value(), command, help));
+        continue;
+      }
+      if (command.requires === "setup-token" && name === "setup-token") {
+        setupToken = value();
+        continue;
+      }
 
-    if (name.endsWith("-stdin")) {
-      const field = payloadFields.get(name.slice(0, -"-stdin".length));
-      if (field === undefined || !field.stdin) throw new UsageError(`unknown flag --${name}`, help);
-      // The marker only asks for the read. It never takes the value, or the
-      // value would be back in `argv`, which reading stdin exists to avoid.
-      if (inline !== undefined) throw new UsageError(`--${name} takes no value`, help);
-      marked.add(field);
-      continue;
-    }
+      if (name.endsWith("-stdin")) {
+        const field = payloadFields.get(name.slice(0, -"-stdin".length));
+        if (field === undefined || !field.stdin) refuseFlag(`unknown flag --${name}`);
+        // The marker only asks for the read. It never takes the value, or the
+        // value would be back in `argv`, which reading stdin exists to avoid.
+        if (inline !== undefined) throw new UsageError(`--${name} takes no value`, help);
+        marked.add(field);
+        continue;
+      }
 
-    const payloadField = payloadFields.get(name);
-    const field = payloadField ?? queryFields.get(name);
-    if (field === undefined) throw new UsageError(`unknown flag --${name}`, help);
-    if (field.stdin) {
-      throw new UsageError(
-        `--${name} does not exist: ${command.id} reads ${field.name} from stdin, never from argv, where it would show in process lists and in shell history. Pipe it in; --${name}-stdin ${field.optional ? "tells the CLI to read it" : "is accepted but not needed"}.`,
+      const payloadField = payloadFields.get(name);
+      const field = payloadField ?? queryFields.get(name);
+      if (field === undefined) refuseFlag(`unknown flag --${name}`);
+      if (field.stdin) {
+        refuseFlag(
+          `--${name} does not exist: ${command.id} reads ${field.name} from stdin, never from argv, where it would show in process lists and in shell history. Pipe it in; --${name}-stdin ${field.optional ? "tells the CLI to read it" : "is accepted but not needed"}.`,
+        );
+      }
+      refused.add(field);
+      assignFieldValue(
+        payloadField === undefined ? query : payload,
+        field,
+        parseWrittenValue(field, value(), help),
         help,
       );
+      refused.delete(field);
+    } catch (error) {
+      // A wrong flag does not stop the others from being read: each problem is
+      // kept, in the order it was typed, and all are reported together.
+      if (!(error instanceof UsageError)) throw error;
+      problems.push(...error.problems);
     }
-    assignFieldValue(
-      payloadField === undefined ? query : payload,
-      field,
-      parseWrittenValue(field, value(), help),
-      help,
-    );
   }
 
   // A flag with a default takes it when the command line left the flag out.
@@ -517,7 +577,7 @@ export const parseArguments = async (
 
   // The flags of an entry that was not picked are ignored from here on: they
   // are neither required nor read from stdin.
-  const unpicked = pickEntries(command, payload, marked, help);
+  const unpicked = pickEntries(command, payload, new Set([...marked, ...refused]), problems);
   const given = command.payload.filter((field) => !unpicked.has(field));
 
   // A required content field is always read; an optional one only when its
@@ -531,32 +591,45 @@ export const parseArguments = async (
   const takesList = command.positionals.at(-1)?.repeated === true;
   const required = command.positionals.filter((field) => !field.optional).length;
   if (
-    takesList
+    !positionalsDoubtful &&
+    (takesList
       ? positionals.length < required
-      : positionals.length < required || positionals.length > command.positionals.length
+      : positionals.length < required || positionals.length > command.positionals.length)
   ) {
     const expected = command.positionals.map(formatPositionalShape).join(" ");
     const count =
       required === command.positionals.length
         ? String(required)
         : `${required} to ${command.positionals.length}`;
-    throw new UsageError(
+    problems.push(
       `${help} takes ${count}${takesList ? " or more" : ""} argument(s): ${expected || "none"}`,
-      help,
     );
   }
 
-  checkPaging(command, { limit, cursor, sort }, help);
+  problems.push(...checkPaging(command, { limit, cursor, sort }, tokens));
+
+  if (command.requires === "setup-token" && setupToken === undefined) {
+    problems.push(
+      `${command.id} needs --setup-token <token>; \`hercule setup-url\` prints the URL that carries it`,
+    );
+  }
 
   const missing = given
     .filter(
       (field) =>
-        !field.optional && readGivenValue(payload, field) === undefined && !reading.includes(field),
+        !field.optional &&
+        readGivenValue(payload, field) === undefined &&
+        !reading.includes(field) &&
+        !refused.has(field),
     )
     .map(formatFlagToGive);
-  if (missing.length > 0) {
-    throw new UsageError(`missing required ${missing.join(", ")}`, help);
-  }
+  if (missing.length > 0) problems.push(`missing required ${missing.join(", ")}`);
+
+  // Stdin is read only for a command line that is otherwise right, so a
+  // command that cannot work does not consume the pipe first. What stdin
+  // holds is therefore checked after the arguments, and stops at its first
+  // problem.
+  if (problems.length > 0) throw UsageError.ofProblems(problems, help);
 
   // An image or a context given on the command line can be the whole input, so
   // a terminal is not waited on for text.

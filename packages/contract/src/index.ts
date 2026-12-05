@@ -15,6 +15,7 @@ export {
   canonicalizeRemote,
   ContextCompactionDetail,
   DISK_USAGE_CAPABILITY,
+  findMarkdownCodeRanges,
   findSkillReferences,
   ImageGenerationDetail,
   isSkillNameCharacter,
@@ -26,6 +27,7 @@ export {
   TodoStep,
   UnknownItemDetail,
   WaitDetail,
+  type MarkdownCodeRange,
   type SkillReference,
 } from "@hercule/protocol";
 
@@ -140,9 +142,16 @@ export {
   type SortKey,
 } from "./pagination";
 
-export { ACCESS_MODE_CHAIN, findNearestSupportedAccessMode } from "./access-modes";
+export {
+  ACCESS_MODE_CHAIN,
+  describeAccessModeFallback,
+  findNearestSupportedAccessMode,
+  formatAccessMode,
+} from "./access-modes";
 
 export { findSnapshotModel, isModelMissingFromHarness } from "./harness-models";
+
+export { decideAccountKindHarnessSupport } from "./harness-account-kinds";
 
 export {
   MAX_PASSWORD_LENGTH,
@@ -158,6 +167,7 @@ export {
   bounded,
   countCharacters,
   cutKeepingEnd,
+  lowerFirst,
 } from "./strings";
 
 export {
@@ -167,7 +177,16 @@ export {
   removeTerminalControls,
 } from "./agent-text";
 
-export { appendPromptContext, splitPromptContext } from "./prompt-context";
+export {
+  appendPromptContext,
+  composePrompt,
+  drawBoundaryToken,
+  formatReviewContext,
+  replacePromptContextBoundary,
+  splitPromptContext,
+} from "./prompt-context";
+
+export { describeLostAccess, describeRestrictedThing } from "./restricted-things";
 
 export {
   isRedirectAddress,
@@ -183,6 +202,8 @@ export type {
   PromptContextInput,
   PromptContextOrigin,
   PromptContextThing,
+  ReviewContextBlock,
+  ReviewContextComment,
 } from "./prompt-context";
 
 export { LoginForm, SetupForm, TaskCreateForm } from "./forms";
@@ -224,6 +245,7 @@ export {
   ProviderAccountHarnessModel,
   ProviderAccountModel,
   ThreadRows,
+  DiffLayout,
   TextGenerationModel,
   ThreadWorkspace,
   TimeOfDay,
@@ -351,6 +373,7 @@ export {
   LIVE_SESSION_STATUSES,
   MAX_PROMPT_LENGTH,
   MAX_SESSION_IDS,
+  MAX_SESSION_RUN_IDS,
   MAX_SESSION_WORKSPACE_IDS,
   MAX_SPAWN_CHECKOUTS,
   OpenRequest,
@@ -402,8 +425,34 @@ export {
   MAX_INPUT_ANSWER_WAIT,
   MAX_THREAD_THINGS,
   ContextReference,
+  EntityContextReference,
+  MAX_REVIEW_COMMENTS_PER_INPUT,
+  ReviewCommentContextReference,
+  refuseEmptyInputPayload,
   refuseEmptyPrompt,
 } from "./groups/session";
+export {
+  EntityDiffAnchor,
+  MAX_EXTERNAL_THREAD_ID_LENGTH,
+  MAX_REVIEW_COMMENT_BODY_LENGTH,
+  MAX_REVIEW_COMMENT_EXCERPT_LENGTH,
+  MAX_REVIEW_THREAD_URL_LENGTH,
+  ONLY_AN_INPUT_SENDS_A_COMMENT,
+  REVIEW_COMMENT_CREATE_FIELDS,
+  REVIEW_COMMENT_STATES,
+  REVIEW_COMMENT_UPDATE_FIELDS,
+  ReviewComment,
+  ReviewCommentAnchor,
+  ReviewCommentCreateInput,
+  ReviewCommentOrigin,
+  ReviewCommentQuery,
+  ReviewCommentSide,
+  ReviewCommentState,
+  ReviewCommentStateFilter,
+  ReviewCommentUpdateInput,
+  WorkspaceDiffAnchor,
+  isReviewThreadUrl,
+} from "./groups/review-comment";
 export {
   Attachment,
   AttachmentId,
@@ -423,7 +472,6 @@ export {
   InputSource,
   InputStatus,
   InputUpdatePayload,
-  refuseEmptyInputUpdate,
 } from "./groups/input";
 export {
   PASSAGE_SORT_FIELDS,
@@ -563,6 +611,7 @@ export {
   IDENTITY_PORT,
   IDENTITY_PORT_COUNT,
   JoinTokenRef,
+  MAX_FOLDER_PROBLEMS,
   MAX_RUNNER_LABELS,
   MAX_RUNNER_LABEL_LENGTH,
   MAX_RUNNER_NAME_LENGTH,
@@ -580,6 +629,7 @@ export {
   RunnerFilter,
   RunnerLifecycle,
   RunnerMetrics,
+  RunnerProblem,
   HarnessBinary,
   RunnerRetireInput,
   RunnerToolchain,
@@ -634,6 +684,9 @@ export {
   TaskMoveInput,
   TaskPriority,
   TaskStage,
+  TaskStageReport,
+  TaskStageReportInput,
+  StageReportOutcome,
   TaskStatus,
   TaskSummary,
   TaskUndoTryAgainInput,
@@ -827,8 +880,16 @@ export {
   ProjectMatch,
   type CoreSavedQueryId,
   EntityBlocks,
+  EntityChanges,
+  EntityChangesQuery,
+  EntityReviewThreads,
+  MAX_REVIEW_THREAD_TEXT_BYTES,
+  ReviewThread,
+  ReviewThreadComment,
   EntityCard,
   EntityCards,
+  TaskLinkedEntities,
+  TaskLinkedEntity,
   EntityCardsQuery,
   ExternalEntityDetail,
   MAX_ENTITY_BLOCKS,
@@ -843,6 +904,9 @@ export {
   InboxFacetValue,
   InboxList,
   InboxMove,
+  ATTENTION_RENEW_INTERVAL_MS,
+  AttentionTarget,
+  EntityAttentionInput,
   InboxOrder,
   InboxOutline,
   InboxFirstPage,
@@ -922,6 +986,7 @@ export {
 export {
   INITIATIVE_HUES,
   Initiative,
+  InitiativeClosedFilter,
   InitiativeCreateInput,
   InitiativeHue,
   InitiativeQuery,
@@ -955,8 +1020,19 @@ export {
 } from "./groups/resource";
 export {
   Branch,
+  ChangeTotals,
+  ChangedFile,
   Checkout,
   CheckoutForm,
+  CommitSha,
+  CommitSummary,
+  DiffPath,
+  DiffScope,
+  DiffScopeKind,
+  FileDiff,
+  WorkspaceChanges,
+  WorkspaceChangesQuery,
+  WorkspaceFileDiffQuery,
   GitRemoteName,
   MAX_BRANCH_LENGTH,
   MAX_DISPOSE_MANY_ITEMS,

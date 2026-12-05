@@ -17,6 +17,7 @@ const buildItem = (itemId: string, kind: ThreadItem["kind"]): ThreadItem => ({
   target: "",
   result: "completed",
   todoSteps: [],
+  reasoningText: "",
 });
 
 const TURN: ThreadTurn = {
@@ -31,6 +32,7 @@ const TURN: ThreadTurn = {
     buildItem("spawn-unread", "subagent"),
   ],
   assistantText: "",
+  hasOpenMessage: false,
   startedAt: "2026-10-05T09:00:00.000Z",
   duration: null,
   endState: null,

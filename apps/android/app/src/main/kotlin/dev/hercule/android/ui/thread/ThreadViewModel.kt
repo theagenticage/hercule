@@ -23,11 +23,15 @@ import dev.hercule.android.ui.readFromClient
 import dev.hercule.android.ui.throttleToFrames
 import dev.hercule.android.ui.tickEveryMinute
 import dev.hercule.android.wire.ApprovalDecision
+import dev.hercule.android.wire.AttentionTarget
 import dev.hercule.android.wire.QuestionAnswers
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionInputPayload
 import java.time.ZoneId
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +39,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 /** Holds the state of the thread whose session is [sessionId], and sends its answers and messages. */
 class ThreadViewModel(private val graph: AppGraph, private val sessionId: String) : ViewModel() {
@@ -65,9 +70,40 @@ class ThreadViewModel(private val graph: AppGraph, private val sessionId: String
         }
     }
 
+    /**
+     * Reports attention to the thread now and every 45 seconds, until the returned job is
+     * cancelled, so the things its Task links and the pull requests of its branches are read
+     * again at their source, even when the thread is archived. Start it while the screen is
+     * in front, and cancel it when it is not.
+     */
+    fun startAttentionReports(): Job = viewModelScope.launch {
+        repeatAttentionReports { graph.client.value?.api?.reportAttention(AttentionTarget("thread", sessionId)) }
+    }
+
     /** Sends [text] to the thread's session, and calls [onFailure] when it was not sent. */
     fun send(text: String, onFailure: () -> Unit) {
         calls.launchCall(viewModelScope, graph.client.value, onFailure) { it.sendSessionInput(sessionId, SessionInputPayload(text)) }
+    }
+}
+
+/** How often a screen in front reports attention again, as the desktop and web apps do. */
+internal const val ATTENTION_RENEW_INTERVAL_MILLIS = 45_000L
+
+/**
+ * Calls [report] now and every [ATTENTION_RENEW_INTERVAL_MILLIS] until the coroutine is
+ * cancelled. A report that fails in any way, a reply that does not decode included, is
+ * dropped without a word: it only asks for fresher data, the screen already shows what is
+ * stored, and the next report asks again. Cancellation still ends the loop.
+ */
+internal suspend fun repeatAttentionReports(report: suspend () -> Unit): Nothing {
+    while (true) {
+        try {
+            report()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
+        delay(ATTENTION_RENEW_INTERVAL_MILLIS)
     }
 }
 

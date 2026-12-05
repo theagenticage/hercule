@@ -2,7 +2,7 @@ import type { JSX } from "react";
 import { Link } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import type { HerculeClient } from "@hercule/client-core";
-import { answeredAssistantQuery } from "../../app/queries";
+import { answeredAssistantQuery } from "../../app/screen-queries";
 
 /**
  * Renders the crumb of an assistant's session: "Assistants / <name>", where

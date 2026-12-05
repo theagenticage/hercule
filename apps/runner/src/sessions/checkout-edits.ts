@@ -8,8 +8,12 @@
  * configures. Git commands that read file contents run clean filters, and
  * `core.fsmonitor` runs a program, both from the repository's own config. A
  * hostile checkout could use either to run commands outside the session's
- * sandbox. So the listing uses only commands that never read file contents
- * (`diff-index`, `ls-files`, `reflog`, `diff-tree`), and every call turns
+ * sandbox. `diff-index` does read a file whose index entry is racily clean
+ * (written in the same second as the index), and runs its clean filter then
+ * (#1392). So the two commands that look at the working tree, `diff-index`
+ * and `ls-files`, run against a throwaway shadow repository that never reads
+ * the repository's config (`workspaces/changes/read-only-git.ts`). `reflog`
+ * and `diff-tree` read only commits and trees, and run in the checkout with
  * `core.fsmonitor` off.
  *
  * The listing never compares against an old HEAD. A `git pull`, `rebase` or
@@ -35,7 +39,16 @@ import { EditedFile } from "@hercule/protocol";
 import { Schema } from "effect";
 import * as Effect from "effect/Effect";
 import type { FileClock } from "../edit-marks";
-import { runGit, type GitEnv } from "../workspaces/git";
+import { runBoundedGit, runGit, type GitEnv } from "../workspaces/git";
+import { MAX_LISTING_BYTES } from "../workspaces/changes/limits";
+import {
+  READ_ONLY_GIT_OPTIONS,
+  buildExcludesOptions,
+  buildListingEnv,
+  describeReadFailure,
+  extractFirstLine,
+  openRepository,
+} from "../workspaces/changes/read-only-git";
 import type { SessionCheckout } from "./edited-files";
 
 const isEditedFile = Schema.is(EditedFile);
@@ -106,9 +119,6 @@ const readFileCtime = (path: string): Effect.Effect<FileCtime> =>
     ),
   );
 
-/** Returns the first line of git's error output, which names the problem. */
-const extractFirstLine = (stderr: string): string => stderr.split("\n")[0] ?? "";
-
 /**
  * Runs git in a checkout and returns its output. Fails with a message that
  * names the checkout and git's first line of error output.
@@ -143,32 +153,62 @@ const splitPaths = (output: string): ReadonlyArray<string> =>
  * Lists the files of a checkout that differ from the current HEAD: tracked
  * files that changed or were deleted, and untracked files that are not
  * ignored. Paths are relative to the checkout directory. Fails with git's
- * error output.
+ * error output, also on a checkout with no commit.
  *
- * `diff-index` does not refresh the index and never reads file contents. A
- * file that was only touched, with the same contents, can be listed because
- * its modification time no longer matches the index. Comparing file states
- * with the previous listing filters those out when the touch happened earlier.
- * `--no-renames` lists a rename as a deletion and an addition, so the old path
- * is not lost.
+ * The checkout's storage is checked against its registered record first,
+ * and both commands run against a shadow repository under `storageDir` (see
+ * the top of this file), so the repository's config, filters, fsmonitor and
+ * promisor are never used.
+ * `diff-index` does not refresh the index. A file that was only touched, with
+ * the same contents, can be listed because its modification time no longer
+ * matches the index. Comparing file states with the previous listing filters
+ * those out when the touch happened earlier. `--no-renames` lists a rename as
+ * a deletion and an addition, so the old path is not lost.
  */
 const listDifferingFiles = (
   checkout: SessionCheckout,
-  env: GitEnv,
+  storageDir: string,
 ): Effect.Effect<ReadonlyArray<string>, string> =>
-  Effect.gen(function* () {
-    const tracked = yield* readGit(
-      checkout,
-      ["diff-index", "--name-only", "-z", "--no-renames", "--relative", "HEAD", "--"],
-      env,
-    );
-    const untracked = yield* readGit(
-      checkout,
-      ["ls-files", "--others", "--exclude-standard", "-z"],
-      env,
-    );
-    return [...new Set([...splitPaths(tracked), ...splitPaths(untracked)])];
-  });
+  Effect.scoped(
+    Effect.gen(function* () {
+      const repository = yield* openRepository(checkout.registered, storageDir);
+      if (repository.head === null)
+        return yield* Effect.fail(new Error("the checkout has no commit yet"));
+      const list = (args: ReadonlyArray<string>) =>
+        runBoundedGit([...READ_ONLY_GIT_OPTIONS, ...args], {
+          cwd: checkout.path,
+          env: buildListingEnv(repository.shadow, repository),
+          maxOutputBytes: MAX_LISTING_BYTES,
+        }).pipe(
+          Effect.flatMap((outcome) =>
+            outcome.overflowed
+              ? Effect.fail(new Error("it lists more changed files than the runner reads"))
+              : outcome.exitCode === 0
+                ? Effect.succeed(splitPaths(new TextDecoder().decode(outcome.stdout)))
+                : Effect.fail(new Error(extractFirstLine(outcome.stderr))),
+          ),
+        );
+      const tracked = yield* list([
+        "diff-index",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--relative",
+        repository.head,
+        "--",
+      ]);
+      const untracked = yield* list([
+        ...buildExcludesOptions(repository),
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+      ]);
+      return [...new Set([...tracked, ...untracked])];
+    }),
+  ).pipe(
+    Effect.mapError((error) => `git failed in ${checkout.path}: ${describeReadFailure(error)}`),
+  );
 
 /** Returns the subjects of HEAD's reflog entries, newest first, each with its commit. */
 const readReflog = (
@@ -328,6 +368,7 @@ export const takeInitialState = (
   checkouts: ReadonlyArray<SessionCheckout>,
   env: GitEnv,
   clock: FileClock,
+  storageDir: string,
 ): Effect.Effect<InitialState> =>
   failAfterGitTimeout(
     Effect.gen(function* () {
@@ -336,7 +377,7 @@ export const takeInitialState = (
       const taken = yield* Effect.forEach(checkouts, (checkout) =>
         Effect.gen(function* () {
           yield* probeFileClock(checkout, clock);
-          const files = yield* listDifferingFiles(checkout, env);
+          const files = yield* listDifferingFiles(checkout, storageDir);
           if (files.length > MAX_INITIAL_FILES) {
             return yield* Effect.fail(
               `${checkout.path} had more than ${String(MAX_INITIAL_FILES)} changed files when observation started, too many to tell later edits from them`,
@@ -374,6 +415,7 @@ export const takeInitialState = (
 const listCheckoutChanges = (
   previous: CheckoutState,
   env: GitEnv,
+  storageDir: string,
 ): Effect.Effect<
   {
     readonly files: ReadonlyArray<{ readonly path: string; readonly ctimeNs: FileCtime }>;
@@ -383,7 +425,7 @@ const listCheckoutChanges = (
 > =>
   Effect.gen(function* () {
     const { checkout } = previous;
-    const differing = yield* listDifferingFiles(checkout, env);
+    const differing = yield* listDifferingFiles(checkout, storageDir);
     const reflog = yield* readReflog(checkout, env);
     // A reflog that got shorter was trimmed by git, so nothing is new.
     const newEntries = reflog.slice(0, Math.max(0, reflog.length - previous.reflogLength));
@@ -425,6 +467,7 @@ const listCheckoutChanges = (
 export const listChangesSince = (
   previous: ReadonlyArray<CheckoutState>,
   env: GitEnv,
+  storageDir: string,
 ): Effect.Effect<
   {
     readonly files: ReadonlyArray<ChangedFile>;
@@ -432,7 +475,9 @@ export const listChangesSince = (
   },
   string
 > =>
-  failAfterGitTimeout(Effect.forEach(previous, (state) => listCheckoutChanges(state, env))).pipe(
+  failAfterGitTimeout(
+    Effect.forEach(previous, (state) => listCheckoutChanges(state, env, storageDir)),
+  ).pipe(
     Effect.flatMap((listed) =>
       Effect.gen(function* () {
         const files: Array<ChangedFile> = [];

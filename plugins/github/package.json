@@ -11,6 +11,7 @@
     "effect": "4.0.7"
   },
   "devDependencies": {
+    "@hercule/client-core": "workspace:*",
     "@hercule/contract": "workspace:*"
   }
 }

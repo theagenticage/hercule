@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 import { Effect, Schema, Struct } from "effect";
 import {
   AdapterFailed,
+  buildFolderFix,
   ControllerToRunner,
   JoinAnswer,
   LocalAnnouncement,
   LocalEnrolment,
   MAX_CHECKOUTS,
   MAX_DISK_USAGE_ERROR_LENGTH,
+  MAX_FOLDER_PROBLEMS,
   MAX_FRAME_BYTES,
+  MAX_MESSAGE_LENGTH,
   MAX_MEASURED_WORKSPACES,
   MAX_LOGIN_CODE_SECONDS,
   MAX_PROBE_MODELS,
@@ -51,11 +54,7 @@ const listTags = (union: typeof RunnerToController | typeof ControllerToRunner):
       ? (member.members as ReadonlyArray<{ fields: { _tag: { literal: string } } }>).map(
           (nested) => nested.fields._tag.literal,
         )
-      : // A frame with a key renamed on the wire is a transformation, and its
-        // struct is the decoded side.
-        "fields" in member
-        ? [member.fields._tag.literal]
-        : [member.to.fields._tag.literal],
+      : [member.fields._tag.literal],
   );
 
 const facts = {
@@ -177,6 +176,8 @@ const WORKSPACE_ID = "0199e0e7-0000-7000-8000-000000000010";
 
 const CHECKOUT_ID = "0199e0e7-0000-7000-8000-000000000011";
 
+const COMMIT_SHA = "0123456789abcdef0123456789abcdef01234567";
+
 const RESOURCE_ID = "0199e0e7-0000-7000-8000-000000000012";
 
 const STEP_KEY = {
@@ -189,7 +190,7 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
   runnerHello,
   { _tag: "pong" },
   { _tag: "factsReport", facts },
-  { _tag: "watermarkReport", metrics },
+  { _tag: "metricsReport", metrics },
   {
     _tag: "diskUsageReport",
     diskUsage: {
@@ -216,6 +217,23 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
         measuredAt: "2026-11-03T10:00:00.000Z",
       },
     },
+  },
+  {
+    _tag: "folderProblemsReport",
+    problems: [
+      {
+        path: "/home/rogier/.hercule/runner/scratch/0199e0e7-2222-7000-8000-000000000000",
+        since: "2026-12-01T12:14:00.000Z",
+        reason: "It holds folders owned by root, such as bin/Debug.",
+        fixable: true,
+      },
+      {
+        path: "/data/attachments/0199e0e7-3333-7000-8000-000000000000",
+        since: "2026-12-01T12:15:00.000Z",
+        reason: "EBUSY: resource busy or locked",
+        fixable: false,
+      },
+    ],
   },
   {
     _tag: "probeReport",
@@ -322,6 +340,50 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
       ],
       skipped: [{ path: ".claude/skills/Bad Name", reason: "Not a valid skill name." }],
       truncated: false,
+    },
+  },
+  {
+    _tag: "workspaceChangesReport",
+    requestId: REQUEST_ID,
+    result: {
+      _tag: "read",
+      changes: {
+        checkoutId: CHECKOUT_ID,
+        scope: { kind: "branch" },
+        base: COMMIT_SHA,
+        head: "f".repeat(64),
+        files: [
+          {
+            path: "src/new name.ts",
+            previousPath: "src/old.ts",
+            change: "renamed",
+            additions: 3,
+            deletions: 1,
+            binary: false,
+          },
+        ],
+        additions: 3,
+        deletions: 1,
+        truncated: false,
+        commits: [{ sha: COMMIT_SHA, subject: "Add it", authoredAt: "2026-12-03T10:00:00.000Z" }],
+      },
+    },
+  },
+  {
+    _tag: "workspaceFileDiffReport",
+    requestId: REQUEST_ID,
+    result: {
+      _tag: "read",
+      file: {
+        path: "logo.png",
+        previousPath: null,
+        change: "added",
+        additions: 0,
+        deletions: 0,
+        binary: true,
+        patch: null,
+        patchOmitted: "binary",
+      },
     },
   },
   {
@@ -450,6 +512,21 @@ const controllerMessages: ReadonlyArray<ControllerMessage> = [
       { remote: "github.com/acme/web", subdirectory: "web", workspaceId: null },
     ],
   },
+  {
+    _tag: "workspaceChangesRequest",
+    requestId: REQUEST_ID,
+    workspaceId: WORKSPACE_ID,
+    checkoutId: CHECKOUT_ID,
+    scope: { kind: "commit", sha: COMMIT_SHA },
+  },
+  {
+    _tag: "workspaceFileDiffRequest",
+    requestId: REQUEST_ID,
+    workspaceId: WORKSPACE_ID,
+    checkoutId: CHECKOUT_ID,
+    scope: null,
+    path: "src/app.ts",
+  },
   // The git identity is sent once on `sessionStart`, not with every credential.
   { _tag: "credentialAnswer", requestId: REQUEST_ID, token: "ghp_a-token", username: "octocat" },
   { _tag: "credentialAnswer", requestId: REQUEST_ID, error: "no_connection" },
@@ -507,8 +584,93 @@ const controllerMessages: ReadonlyArray<ControllerMessage> = [
 ];
 
 describe("the protocol version", () => {
-  it("is 19, the version that added the catalog models of a session start", () => {
-    expect(PROTOCOL_VERSION).toBe(19);
+  it("is 21, the version that added the change frames and renamed the metrics report", () => {
+    expect(PROTOCOL_VERSION).toBe(22);
+  });
+});
+
+describe("a checkout's changes on the wire", () => {
+  const report = (checkout: Record<string, unknown>) =>
+    decodeFromRunner({
+      _tag: "workspaceReport",
+      workspaceId: WORKSPACE_ID,
+      status: "ready",
+      checkouts: [
+        { checkoutId: CHECKOUT_ID, branch: null, branches: [], defaultBranch: null, ...checkout },
+      ],
+    });
+
+  it("carries Change Totals on a checkout report, as a value or null", () => {
+    const totals = { files: 4, additions: 40, deletions: 2, unpushed: null };
+    expect(report({ changeTotals: totals })._tag).toBe("Success");
+    expect(report({ changeTotals: null })._tag).toBe("Success");
+    expect(report({ changeTotals: { ...totals, files: -1 } })._tag).toBe("Failure");
+  });
+
+  const fileDiff = {
+    path: "a.ts",
+    previousPath: null,
+    change: "modified",
+    additions: 1,
+    deletions: 0,
+    binary: false,
+  };
+  const answer = (file: Record<string, unknown>) =>
+    decodeFromRunner({
+      _tag: "workspaceFileDiffReport",
+      requestId: REQUEST_ID,
+      result: { _tag: "read", file: { ...fileDiff, ...file } },
+    });
+
+  it("has a patch exactly when no reason to leave it out is given", () => {
+    expect(answer({ patch: "@@ -1 +1 @@" })._tag).toBe("Success");
+    expect(answer({ patch: null, patchOmitted: "tooLarge" })._tag).toBe("Success");
+    expect(answer({ patch: null })._tag).toBe("Failure");
+    expect(answer({ patch: "x", patchOmitted: "binary" })._tag).toBe("Failure");
+  });
+
+  it.each([
+    "/etc/passwd",
+    "../outside",
+    "a/../../b",
+    "a/..",
+    "",
+    "a\u0000b",
+    "dir/",
+    "a//b",
+    "./a",
+    "a/./b",
+    "new\nline/../../outside",
+  ])("refuses the path %j in a request", (path) => {
+    expect(
+      decodeFromController({
+        _tag: "workspaceFileDiffRequest",
+        requestId: REQUEST_ID,
+        workspaceId: WORKSPACE_ID,
+        checkoutId: CHECKOUT_ID,
+        scope: null,
+        path,
+      })._tag,
+    ).toBe("Failure");
+  });
+
+  it.each(["a..b", "..hidden", "dir/..x/file", "with space/ünïcode", "new\nline", '"quoted'])(
+    "accepts the path %j, which stays inside the checkout",
+    (path) => {
+      expect(answer({ path, patch: "x" })._tag).toBe("Success");
+    },
+  );
+
+  it("refuses a commit scope whose sha is not a full commit hash", () => {
+    expect(
+      decodeFromController({
+        _tag: "workspaceChangesRequest",
+        requestId: REQUEST_ID,
+        workspaceId: WORKSPACE_ID,
+        checkoutId: CHECKOUT_ID,
+        scope: { kind: "commit", sha: "HEAD~1" },
+      })._tag,
+    ).toBe("Failure");
   });
 });
 
@@ -645,6 +807,7 @@ describe("the runner-to-controller catalogue", () => {
     ["a percentage that is not finite", { ...usageWindow, usedPercent: Number.NaN }],
     ["a window with another name", { ...usageWindow, window: "daily" }],
     ["a reset time that is not a timestamp", { ...usageWindow, resetsAt: "tomorrow" }],
+    ["an empty scope", { ...usageWindow, scope: "" }],
     ["a negative credit", { ...usageCredit, remaining: -1 }],
     ["a credit limit of zero", { ...usageCredit, limit: 0 }],
   ])("refuses a usage report with %s", (_name, reading) => {
@@ -652,6 +815,15 @@ describe("the runner-to-controller catalogue", () => {
       decodeFromRunner({ _tag: "accountUsageReported", sessionId: SESSION_ID, readings: [reading] })
         ._tag,
     ).toBe("Failure");
+  });
+
+  it("carries a window that limits only one scope of the account", () => {
+    const report = {
+      _tag: "accountUsageReported",
+      sessionId: SESSION_ID,
+      readings: [usageWindow, { ...usageWindow, scope: "gemini", hit: true }],
+    };
+    expect(Schema.decodeUnknownSync(RunnerToController)(report)).toEqual(report);
   });
 
   it("refuses a usage report with no readings", () => {
@@ -733,6 +905,92 @@ describe("the runner-to-controller catalogue", () => {
       expect(decodeFromRunner(reportWith([entryWith("Cannot read \u6F22 \u{1F600}")]))._tag).toBe(
         "Success",
       );
+    });
+  });
+
+  describe("folder problems report", () => {
+    const problem = (path: string, reason = "x") => ({
+      path,
+      since: "2026-12-01T12:14:00.000Z",
+      reason,
+      fixable: false,
+    });
+    const reportOf = (problems: ReadonlyArray<ReturnType<typeof problem>>) => ({
+      _tag: "folderProblemsReport",
+      problems,
+    });
+
+    it("fits the largest report in a frame", () => {
+      const report = reportOf(
+        Array.from({ length: MAX_FOLDER_PROBLEMS }, () =>
+          problem(`/${"\u6F22".repeat(4095)}`, "\u6F22".repeat(MAX_MESSAGE_LENGTH)),
+        ),
+      );
+      const encoded = JSON.stringify(Schema.encodeUnknownSync(RunnerToController)(report));
+      expect(Buffer.byteLength(encoded, "utf8")).toBeLessThan(MAX_FRAME_BYTES);
+    });
+
+    it("refuses more than 20 folders, a relative path and a command in place of the flag", () => {
+      expect(
+        decodeFromRunner(
+          reportOf(Array.from({ length: MAX_FOLDER_PROBLEMS + 1 }, () => problem("/a"))),
+        )._tag,
+      ).toBe("Failure");
+      expect(decodeFromRunner(reportOf([problem("scratch/a")]))._tag).toBe("Failure");
+      expect(
+        decodeFromRunner(reportOf([{ ...problem("/a"), fixable: "sudo rm -rf /" as never }]))._tag,
+      ).toBe("Failure");
+      expect(decodeFromRunner(reportOf([]))._tag).toBe("Success");
+    });
+  });
+
+  describe("the command that removes a folder", () => {
+    const SESSION = "0199e0e7-2222-7000-8000-000000000000";
+    const SKILLS_START = "5b2e4c1a-9d3f-4a6b-8c7d-0e1f2a3b4c5d";
+
+    it.each([
+      ["a session's scratch folder", `/home/me/.hercule/runner/abc/scratch/${SESSION}`],
+      ["a session's attachments folder", `/data/attachments/${SESSION}`],
+      ["a recorded folder under a Harness Home", "/home/me/.hercule/homes/hercule-log-1a2b3c"],
+      ["a recorded folder directly under /tmp", "/tmp/hercule-pi-agent-0f9e8d"],
+      ["a start's marks folder", `/data/edit-marks/sessions/${SESSION}-aB3dE9`],
+      ["a start's session skills folder", `/data/session-skills/${SESSION}-${SKILLS_START}`],
+    ])("builds it for %s, quoting the path", (_name, path) => {
+      expect(buildFolderFix(path)).toBe(`sudo rm -rf -- '${path}'`);
+    });
+
+    it("escapes a single quote in the path", () => {
+      expect(buildFolderFix(`/data/it's here/scratch/${SESSION}`)).toBe(
+        `sudo rm -rf -- '/data/it'\\''s here/scratch/${SESSION}'`,
+      );
+    });
+
+    it.each([
+      ["a relative path", `data/scratch/${SESSION}`],
+      ["the root", "/"],
+      ["a top folder", "/home"],
+      ["a folder below a top folder", "/home/rogier"],
+      ["a folder of an unrelated name", "/data/projects/webshop"],
+      ["a start folder itself", "/data/runner/scratch"],
+      [
+        "a session id with a suffix that is neither six characters nor a uuid",
+        `/data/x/${SESSION}-abc`,
+      ],
+      ["a session id with a seven-character suffix", `/data/x/${SESSION}-aB3dE9f`],
+      ["an id that is not a UUIDv7", "/data/scratch/0199e0e7-2222-4000-8000-000000000000"],
+      ["a name that only ends like a recorded folder", "/data/x/not-hercule-pi-1a2b3c"],
+      ["an empty segment", `/data//scratch/${SESSION}`],
+      ["a trailing slash", `/data/scratch/${SESSION}/`],
+      ["a dot segment", `/data/./scratch/${SESSION}`],
+      ["a dot-dot segment", `/data/../scratch/${SESSION}`],
+      ["a newline", `/data/a\nrm -rf ~/scratch/${SESSION}`],
+      ["a C0 control", `/data/a\u0001/scratch/${SESSION}`],
+      ["DEL", `/data/a\u007f/scratch/${SESSION}`],
+      ["a C1 control", `/data/a\u009b/scratch/${SESSION}`],
+      ["a right-to-left override", `/data/a\u202e/scratch/${SESSION}`],
+      ["a bidirectional isolate", `/data/a\u2066/scratch/${SESSION}`],
+    ])("offers none for %s", (_name, path) => {
+      expect(buildFolderFix(path)).toBeNull();
     });
   });
 
@@ -858,8 +1116,9 @@ describe("the login frames", () => {
     method: "create-token",
   };
 
-  it("needs the method, and refuses a method that is not a login method", () => {
+  it("needs the method, accepts an optional loginVariant, and refuses a method that is not a login method", () => {
     expect(decodeFromController(loginStart)._tag).toBe("Success");
+    expect(decodeFromController({ ...loginStart, loginVariant: "business" })._tag).toBe("Success");
     expect(decodeFromController(omitKey(loginStart, "method"))._tag).toBe("Failure");
     expect(decodeFromController({ ...loginStart, method: "oauth" })._tag).toBe("Failure");
   });
@@ -901,16 +1160,16 @@ describe("the runner hello", () => {
 
 describe("the Runner Metrics a runner reports", () => {
   it.each(["diskFreeBytes", "availableMemoryBytes"])("rejects a report without %s", (key) => {
-    expect(
-      decodeFromRunner({ _tag: "watermarkReport", watermark: omitKey(metrics, key) })._tag,
-    ).toBe("Failure");
+    expect(decodeFromRunner({ _tag: "metricsReport", metrics: omitKey(metrics, key) })._tag).toBe(
+      "Failure",
+    );
   });
 
   it("drops a placement field: the controller, not the machine, decides whether it gets work", () => {
     const decoded = Effect.runSync(
       Schema.decodeUnknownEffect(RunnerToController)({
-        _tag: "watermarkReport",
-        watermark: { ...metrics, acceptingPlacements: false },
+        _tag: "metricsReport",
+        metrics: { ...metrics, acceptingPlacements: false },
       }),
     ) as { readonly metrics: Record<string, unknown> };
 
@@ -918,64 +1177,34 @@ describe("the Runner Metrics a runner reports", () => {
     expect(decoded.metrics).toEqual(metrics);
   });
 
-  // Runners and controllers of the age before the rename must still read each
-  // other, so the frame keeps its old tag and key on the wire.
-  it("encodes under the old tag and the old key", () => {
-    expect(Schema.encodeSync(RunnerToController)({ _tag: "watermarkReport", metrics })).toEqual({
-      _tag: "watermarkReport",
-      watermark: metrics,
+  // Version 21 renamed the frame on the wire; both sides of a connection are on 21.
+  it("encodes under the tag metricsReport and the key metrics", () => {
+    expect(Schema.encodeSync(RunnerToController)({ _tag: "metricsReport", metrics })).toEqual({
+      _tag: "metricsReport",
+      metrics,
     });
   });
 
-  it("decodes a report in the old wire shape to `metrics`", () => {
-    expect(
-      Effect.runSync(
-        Schema.decodeUnknownEffect(RunnerToController)({
-          _tag: "watermarkReport",
-          watermark: metrics,
-        }),
-      ),
-    ).toEqual({ _tag: "watermarkReport", metrics });
-  });
-
-  it("rejects a report under the new key, which no runner sends yet", () => {
-    expect(decodeFromRunner({ _tag: "watermarkReport", metrics })._tag).toBe("Failure");
+  it("rejects a report in the wire shape before version 21", () => {
+    expect(decodeFromRunner({ _tag: "watermarkReport", watermark: metrics })._tag).toBe("Failure");
   });
 });
 
 describe("the CPU in the Runner Metrics", () => {
   const cpu = { averagePercent: 12.5, peakPercent: 80 };
 
-  // What a runner built before CPU was reported sends and reads.
-  const OldMetricsReport = Schema.Struct({
-    _tag: Schema.Literal("watermarkReport"),
-    watermark: Schema.Struct({ diskFreeBytes: Schema.Int, availableMemoryBytes: Schema.Int }),
-  });
-
   it("decodes a report from a runner that does not report CPU, with no `cpu` key", () => {
     const decoded = Effect.runSync(
-      Schema.decodeUnknownEffect(RunnerToController)({
-        _tag: "watermarkReport",
-        watermark: metrics,
-      }),
+      Schema.decodeUnknownEffect(RunnerToController)({ _tag: "metricsReport", metrics }),
     ) as { readonly metrics: Record<string, unknown> };
     expect(decoded.metrics).not.toHaveProperty("cpu");
   });
 
   it.each([cpu, null])("round-trips a report with cpu %j", (value) => {
-    const message = { _tag: "watermarkReport", metrics: { ...metrics, cpu: value } } as const;
+    const message = { _tag: "metricsReport", metrics: { ...metrics, cpu: value } } as const;
     const wire = Schema.encodeSync(RunnerToController)(message);
-    expect(wire).toEqual({ _tag: "watermarkReport", watermark: { ...metrics, cpu: value } });
+    expect(wire).toEqual(message);
     expect(Effect.runSync(Schema.decodeUnknownEffect(RunnerToController)(wire))).toEqual(message);
-  });
-
-  it("is read by a runner or controller of the age before it, which drops the extra key", () => {
-    const wire = Schema.encodeSync(RunnerToController)({
-      _tag: "watermarkReport",
-      metrics: { ...metrics, cpu },
-    });
-    const decoded = Effect.runSync(Schema.decodeUnknownEffect(OldMetricsReport)(wire));
-    expect(decoded).toEqual({ _tag: "watermarkReport", watermark: metrics });
   });
 
   it.each([
@@ -985,7 +1214,7 @@ describe("the CPU in the Runner Metrics", () => {
     ["no peak", { averagePercent: 12.5 }],
   ])("rejects %s", (_name, badCpu) => {
     expect(
-      decodeFromRunner({ _tag: "watermarkReport", watermark: { ...metrics, cpu: badCpu } })._tag,
+      decodeFromRunner({ _tag: "metricsReport", metrics: { ...metrics, cpu: badCpu } })._tag,
     ).toBe("Failure");
   });
 });
@@ -1256,11 +1485,15 @@ describe("the messages a controller and the runner it started exchange over thei
   const decodeEnrolment = (input: unknown) =>
     Effect.runSyncExit(Schema.decodeUnknownEffect(LocalEnrolment)(input));
 
-  it("accepts the two things a child can announce, and nothing else", () => {
+  it("accepts the three things a child can announce, and nothing else", () => {
     const enrolled = { runnerId: "0199e0e7-1111-7000-8000-000000000000" };
     expect(decodeAnnouncement(enrolled)._tag).toBe("Success");
     expect(Effect.runSync(Schema.encodeEffect(LocalAnnouncement)(enrolled))).toEqual(enrolled);
     expect(decodeAnnouncement({ join: true })._tag).toBe("Success");
+    // The last line of a child that failed, with the failure's message.
+    expect(decodeAnnouncement({ failed: "this runner was retired" })._tag).toBe("Success");
+    expect(decodeAnnouncement({ failed: "" })._tag).toBe("Failure");
+    expect(decodeAnnouncement({ failed: "x".repeat(1001) })._tag).toBe("Failure");
     // An empty announcement, `join: false` or an empty runner id leaves the
     // controller unable to place the child, so none of them decodes.
     expect(decodeAnnouncement({})._tag).toBe("Failure");

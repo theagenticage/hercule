@@ -882,11 +882,11 @@ const buildSkillCommandName = (skill: ResolvedSkillReference): string =>
 /** The text of an input as Claude gets it, in the two parts `buildClaudePromptParts` builds. */
 interface ClaudePromptParts {
   /**
-   * Everything before the command: the sender header, the text before the
-   * command, and the line naming each image's file. Empty when there is none.
+   * Everything before the command: the sender header, the user's text, and the
+   * line naming each image's file. Empty when there is none.
    */
   readonly leading: string;
-  /** The slash command that runs the last skill, with the text after it. Absent without skills. */
+  /** The slash command that runs the last skill, with its arguments. Absent without skills. */
   readonly command: string | undefined;
 }
 
@@ -894,14 +894,18 @@ interface ClaudePromptParts {
  * Returns the text of an input split the way Claude needs it for the Skill
  * References of the text (spec 06 section 9.4, "Composer rules"). Claude runs
  * a slash command only when it is the start of the last text part of the
- * message, so an input with skills has two parts:
+ * message, so an input with skills has two parts. Every reference in the text
+ * is replaced by its Claude name. Claude runs only the command, and the model
+ * runs any other skill only if it chooses to call it.
  *
- * - `command` is the Claude name of the last skill, then a space and the text
- *   after the reference without its leading whitespace. There is no space
- *   when that text is empty.
- * - `leading` is what `buildHarnessPrompt` builds around the text before that
- *   reference. Every earlier reference in it is replaced by its Claude name,
- *   which Claude runs only if the model chooses to call that skill.
+ * - When only whitespace comes before the last reference, `command` is its Claude name, then
+ *   a space and the text after it without its leading whitespace (no space
+ *   when that text is empty), and `leading` holds only the sender header and
+ *   image lines.
+ * - Otherwise `leading` holds the whole text in the order the user wrote it,
+ *   and `command` is the Claude name of the last skill alone. Claude shows a
+ *   command's arguments before the message's other text parts, so text after
+ *   a reference given as arguments would come before the text in front of it.
  *
  * An input without skills has only `leading`, which is `buildHarnessPrompt`
  * unchanged.
@@ -917,16 +921,22 @@ export const buildClaudePromptParts = (turn: AdapterTurnInput): ClaudePromptPart
     at = reference.end;
   }
   before += turn.text.slice(at, last.start);
-  const rest = turn.text.slice(last.end).trimStart();
   const name = buildSkillCommandName(last);
+  const rest = turn.text.slice(last.end);
+  if (before.trim() !== "") {
+    return {
+      leading: buildHarnessPrompt(turn, `${before}${name}${rest}`),
+      command: name,
+    };
+  }
+  const textAfter = rest.trimStart();
   return {
-    // The space before the command is not part of the leading text.
-    leading: buildHarnessPrompt(turn, before.trimEnd()),
+    leading: buildHarnessPrompt(turn, ""),
     // Claude ends the command name at the first whitespace, so the space is
     // needed even when the text after the reference starts with punctuation:
     // `$review: now` must become `/skills:review : now`, because
     // `/skills:review: now` would name the unknown command `skills:review:`.
-    command: rest === "" ? name : `${name} ${rest}`,
+    command: textAfter === "" ? name : `${name} ${textAfter}`,
   };
 };
 
@@ -1168,6 +1178,18 @@ const buildSessionOptions = (
     // and none of its text, so a subagent's transcript would have no words in
     // it (spec 06 section 13.6).
     forwardSubagentText: true,
+    // Without this, the API sends a thinking block with no text in it, so a
+    // transcript could show that the agent thought but never what it thought.
+    // The flag asks for the API's summary of the thinking instead, which the
+    // agent's own text and its subagents' both carry (spec 06 section 10.1).
+    //
+    // The typed `thinking: { type: "adaptive", display: "summarized" }` would
+    // also turn thinking on, over a user's own `alwaysThinkingEnabled: false`
+    // or `MAX_THINKING_TOKENS=0`. The flag only changes what a thinking block
+    // shows, so thinking stays as the user set it. The `showThinkingSummaries`
+    // setting is not used: the CLI reads it only in its interactive screen,
+    // never in the stream a session reads.
+    extraArgs: { "thinking-display": "summarized" },
     // `perTaskStopAffordance` stays unset, so `interrupt()` also stops
     // background subagents (spec 06 section 13.4).
     model: formatModelArgument(ctx.modelArgument, spec.modelSelection.model),
@@ -1193,6 +1215,11 @@ const buildSessionOptions = (
       // turns off only the automatic compaction. `DISABLE_COMPACT` would also
       // turn off `/compact`, which the user can still send as a message.
       ...(spec.autoCompaction === false ? { DISABLE_AUTO_COMPACT: "1" } : {}),
+      // A token limit becomes the window the CLI compacts against, written
+      // in full: the CLI reads the variable as a plain token count.
+      ...(typeof spec.autoCompaction === "object"
+        ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(spec.autoCompaction.tokenLimit) }
+        : {}),
     },
     plugins: buildPlugins(ctx),
   };
@@ -2054,13 +2081,16 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
      * browser opened, the CLI would switch to a `localhost` callback, which a
      * browser on another machine cannot reach.
      */
-    login: (ctx: HarnessRunnerContext, binary: string, method: LoginMethod): LoginCommand =>
-      method === "sign-in"
-        ? {
-            command: [binary, "auth", "login"],
-            env: { ...buildEnv(ctx), BROWSER: "false" },
-          }
-        : buildTokenLoginCommand(ctx, binary),
+    login: {
+      methods: ["sign-in", "create-token"],
+      build: (ctx: HarnessRunnerContext, binary: string, method: LoginMethod): LoginCommand =>
+        method === "sign-in"
+          ? {
+              command: [binary, "auth", "login"],
+              env: { ...buildEnv(ctx), BROWSER: "false" },
+            }
+          : buildTokenLoginCommand(ctx, binary),
+    },
 
     /**
      * Installs the CLI version this build's SDK expects. The install script

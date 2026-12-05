@@ -32,11 +32,7 @@ import { join } from "node:path";
 import { Schema } from "effect";
 import { truncateFact } from "../harnesses/text";
 
-/**
- * The environment variable that holds a session's marks directory in the
- * process of a harness whose gate runs outside the runner (pi, Codex).
- */
-export const SESSION_MARKS_DIR_VARIABLE = "HERCULE_SESSION_MARKS_DIR";
+export { SESSION_MARKS_DIR_VARIABLE, formatStartMark } from "./mark-format";
 
 /** The fields of a mark file that the runner reads. */
 const MarkContent = Schema.Struct({
@@ -58,6 +54,14 @@ export interface StartMark {
 }
 
 /**
+ * Returns the folder inside `editMarksDir` that holds the marks directory of
+ * every session start. The runner makes it while it runs, so it is a folder in
+ * use, never one to hold as a leftover.
+ */
+export const buildSessionMarksRoot = (editMarksDir: string): string =>
+  join(editMarksDir, "sessions");
+
+/**
  * Creates a new, empty marks directory for one start of a session under
  * `editMarksDir`, and returns its path. Each start gets its own directory, so
  * a mark left by an earlier start never counts as a tool of this one, and the
@@ -65,23 +69,10 @@ export interface StartMark {
  * cannot be made.
  */
 export const createSessionMarksDir = (editMarksDir: string, sessionId: string): string => {
-  const sessionsDir = join(editMarksDir, "sessions");
+  const sessionsDir = buildSessionMarksRoot(editMarksDir);
   mkdirSync(sessionsDir, { recursive: true, mode: 0o700 });
   return mkdtempSync(join(sessionsDir, `${sessionId}-`));
 };
-
-/**
- * Returns the content of the mark file of one tool call. Pass `shellCommand`
- * for a shell command, and leave it out for any other tool. The function uses
- * nothing outside its body, because the pi extension embeds its source as it
- * is.
- */
-export const formatStartMark = (toolUseId: string, shellCommand?: string): string =>
-  JSON.stringify(
-    shellCommand === undefined
-      ? { tool_use_id: toolUseId }
-      : { tool_use_id: toolUseId, tool_name: "Bash", tool_input: { command: shellCommand } },
-  );
 
 /**
  * Returns the mark files in `dir` that name a tool call, and deletes each one

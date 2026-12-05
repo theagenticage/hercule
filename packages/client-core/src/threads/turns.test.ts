@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 import { appendPromptContext, type SessionRequest, type TranscriptRow } from "@hercule/contract";
 import type { AgentState } from "./agent-state";
 import { buildTurns } from "./turns";
+import { showsTurnDivider } from "./turn-divider";
 
 const SESSION_ID = "session-1";
 
@@ -295,6 +296,40 @@ describe("buildTurns", () => {
     const turns = buildTurns(rows, AGENT_ASKING_NOTHING).turns;
 
     expect(turns[0]!.assistantText).toBe("Sleep 1 of 4 finished.\n\nSleep 2 of 4 finished.");
+  });
+
+  it("has an open message from its first text until its item.completed", () => {
+    const delta = (itemId: string, text: string): TranscriptRow =>
+      buildRow({
+        _tag: "content.delta",
+        eventId: nextId(),
+        sessionId: SESSION_ID,
+        at: "2026-09-08T10:00:01.000Z",
+        turnId: "t1",
+        itemId,
+        streamKind: "assistant_text",
+        delta: text,
+      });
+    const completed = (itemId: string): TranscriptRow =>
+      buildRow({
+        _tag: "item.completed",
+        eventId: nextId(),
+        sessionId: SESSION_ID,
+        at: "2026-09-08T10:00:02.000Z",
+        turnId: "t1",
+        itemId,
+        kind: "assistant_message",
+        status: "completed",
+      });
+    const hasOpenMessage = (rows: TranscriptRow[]) =>
+      buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.hasOpenMessage;
+
+    expect(hasOpenMessage([delta("a1", "First.")])).toBe(true);
+    expect(hasOpenMessage([delta("a1", "First."), delta("a1", " More.")])).toBe(true);
+    expect(hasOpenMessage([delta("a1", "First."), completed("a1")])).toBe(false);
+    expect(hasOpenMessage([delta("a1", "First."), completed("a1"), delta("a2", "Second")])).toBe(
+      true,
+    );
   });
 
   it("summarizes a command item's target as the command it ran, not the raw JSON", () => {
@@ -1146,6 +1181,71 @@ describe("buildTurns runtime notes", () => {
     expect(turns[0]?.runtimeNotes.map((note) => note.message)).toEqual(["Rate limited."]);
   });
 
+  it("keeps an error with no turn id in the newer turn after the late end of an earlier turn", () => {
+    // Codex can report the end of t1 after t2 started (spec 06 §6.2).
+    const { turns, outsideRuntimeNotes } = buildTurns(
+      [
+        turnStarted(1, "t1", "2026-09-08T10:00:00.000Z"),
+        turnStarted(2, "t2", "2026-09-08T10:00:01.000Z"),
+        turnCompleted(3, "t1", "2026-09-08T10:00:02.000Z"),
+        errorRow(4, "2026-09-08T10:00:03.000Z", { message: "Rate limited." }),
+      ],
+      AGENT_ASKING_NOTHING,
+    );
+
+    expect(outsideRuntimeNotes).toEqual([]);
+    expect(turns.find((turn) => turn.turnId === "t2")?.runtimeNotes.map((n) => n.message)).toEqual([
+      "Rate limited.",
+    ]);
+    expect(turns.find((turn) => turn.turnId === "t1")?.endState).toBe("failed");
+    expect(turns.find((turn) => turn.turnId === "t2")?.endState).toBeNull();
+  });
+
+  it("keeps the newer turn open when the earlier turn ends a second time", () => {
+    const { turns, outsideRuntimeNotes } = buildTurns(
+      [
+        turnStarted(1, "t1", "2026-09-08T10:00:00.000Z"),
+        turnCompleted(2, "t1", "2026-09-08T10:00:01.000Z"),
+        turnStarted(3, "t2", "2026-09-08T10:00:02.000Z"),
+        turnCompleted(4, "t1", "2026-09-08T10:00:03.000Z"),
+        errorRow(5, "2026-09-08T10:00:04.000Z", { message: "Rate limited." }),
+      ],
+      AGENT_ASKING_NOTHING,
+    );
+
+    expect(outsideRuntimeNotes).toEqual([]);
+    expect(turns.find((turn) => turn.turnId === "t2")?.runtimeNotes).toHaveLength(1);
+  });
+
+  it("ends the open turn at the completion of a turn from before the harness restarted", () => {
+    const { turns, outsideRuntimeNotes } = buildTurns(
+      [
+        turnStarted(1, "t1", "2026-09-08T10:00:00.000Z"),
+        row(2, { _tag: "session.started", ...base(2, "2026-09-08T10:00:01.000Z") }),
+        turnStarted(3, "t2", "2026-09-08T10:00:02.000Z"),
+        turnCompleted(4, "t1", "2026-09-08T10:00:03.000Z"),
+        errorRow(5, "2026-09-08T10:00:04.000Z", { message: "Rate limited." }),
+      ],
+      AGENT_ASKING_NOTHING,
+    );
+
+    expect(outsideRuntimeNotes).toHaveLength(1);
+    expect(turns.find((turn) => turn.turnId === "t2")?.runtimeNotes).toEqual([]);
+  });
+
+  it("ends the open turn at the completion of a turn that never started, so a lost start row leaves nothing open", () => {
+    const { outsideRuntimeNotes } = buildTurns(
+      [
+        turnStarted(1, "t1", "2026-09-08T10:00:00.000Z"),
+        turnCompleted(2, "t2", "2026-09-08T10:00:01.000Z"),
+        errorRow(3, "2026-09-08T10:00:02.000Z", { message: "Rate limited." }),
+      ],
+      AGENT_ASKING_NOTHING,
+    );
+
+    expect(outsideRuntimeNotes.map((note) => note.message)).toEqual(["Rate limited."]);
+  });
+
   it("keeps an error outside every turn when no turn ever began, as when a session fails to start", () => {
     const { turns, outsideRuntimeNotes } = buildTurns(
       [
@@ -1357,8 +1457,66 @@ describe("buildTurns: compaction and unknown items", () => {
         target: "182k → 31k tokens (auto)",
         result: "completed",
         todoSteps: [],
+        reasoningText: "",
+        compactionSummary: "The user asked for a login fix.",
       },
     ]);
+  });
+
+  it.each([
+    ["a running compaction", () => buildItemRows("context_compaction", { summary: "At start." })],
+    [
+      "a compaction completed without a summary",
+      () =>
+        buildItemRows("context_compaction", undefined, {
+          status: "completed",
+          detail: { trigger: "auto", tokensBefore: 182_000, tokensAfter: 31_000 },
+        }),
+    ],
+    [
+      "a compaction completed with an empty summary",
+      () =>
+        buildItemRows("context_compaction", undefined, {
+          status: "completed",
+          detail: { summary: "" },
+        }),
+    ],
+    [
+      "a compaction completed with a blank summary",
+      () =>
+        buildItemRows("context_compaction", undefined, {
+          status: "completed",
+          detail: { summary: " \n\t " },
+        }),
+    ],
+  ])("has no summary on %s", (_name, buildRows) => {
+    expect(buildTurns(buildRows(), AGENT_ASKING_NOTHING).turns[0]!.items[0]).not.toHaveProperty(
+      "compactionSummary",
+    );
+  });
+
+  it("keeps the summary a failed compaction started with", () => {
+    const rows = buildItemRows(
+      "context_compaction",
+      { summary: "Written at the start." },
+      { status: "failed" },
+    );
+
+    expect(buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.items[0]).toMatchObject({
+      result: "failed",
+      compactionSummary: "Written at the start.",
+    });
+  });
+
+  it("has no summary on another kind of item, whatever its detail holds", () => {
+    const rows = buildItemRows("unknown", undefined, {
+      status: "completed",
+      detail: { summary: "Not a compaction." },
+    });
+
+    expect(buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.items[0]).not.toHaveProperty(
+      "compactionSummary",
+    );
   });
 
   it("shows a running compaction with no words after its verb", () => {
@@ -1510,6 +1668,7 @@ describe("buildTurns: todo lists, page fetches and MCP calls", () => {
         target: "2/2",
         result: "completed",
         todoSteps: todo("completed", "completed").steps,
+        reasoningText: "",
       },
     ]);
     expect(readItems(rows.slice(0, 3))[0]!.target).toBe("1/2 · step 2");
@@ -1612,6 +1771,17 @@ describe("buildTurns: todo lists, page fetches and MCP calls", () => {
     );
 
     expect(readItems(rows)[0]!.target).toBe("182k → 31k tokens (auto)");
+  });
+
+  it("keeps the summary of a compaction's latest update when its completion has none", () => {
+    const rows = buildRowsOfItem(
+      "context_compaction",
+      { trigger: "auto" },
+      { _tag: "item.updated", detail: { summary: "Given while it ran." } },
+      { _tag: "item.completed", status: "completed", detail: { tokensAfter: 31_000 } },
+    );
+
+    expect(readItems(rows)[0]!.compactionSummary).toBe("Given while it ran.");
   });
 
   it("ignores an update for an item that never started", () => {
@@ -1783,5 +1953,115 @@ describe("buildTurns: the context block in a user message", () => {
     expect(readSentMessage("Fix the login bug")).not.toHaveProperty("context");
     expect(readSentMessage(nearMiss)).toMatchObject({ text: nearMiss });
     expect(readSentMessage(nearMiss)).not.toHaveProperty("context");
+  });
+});
+
+describe("buildTurns: reasoning", () => {
+  const AT = "2026-12-04T09:00:00.000Z";
+
+  /** Returns a row of turn `t1`, with the fields every event carries. */
+  const buildTurnRow = (event: Record<string, unknown>): TranscriptRow =>
+    buildRow({
+      eventId: nextId(),
+      sessionId: SESSION_ID,
+      at: AT,
+      turnId: "t1",
+      ...event,
+    } as TranscriptRow["event"]);
+
+  const buildReasoning = (itemId: string, delta?: string): TranscriptRow[] => [
+    buildTurnRow({ _tag: "item.started", itemId, kind: "reasoning" }),
+    ...(delta === undefined
+      ? []
+      : [buildTurnRow({ _tag: "content.delta", itemId, streamKind: "reasoning_text", delta })]),
+    buildTurnRow({ _tag: "item.completed", itemId, kind: "reasoning", status: "completed" }),
+  ];
+
+  const TURN_START = buildTurnRow({ _tag: "turn.started" });
+  const TURN_END = buildTurnRow({ _tag: "turn.completed", state: "completed" });
+
+  it("gives a reasoning item the text of its reasoning deltas, joined in order", () => {
+    const rows = [
+      TURN_START,
+      buildTurnRow({ _tag: "item.started", itemId: "r1", kind: "reasoning" }),
+      buildTurnRow({
+        _tag: "content.delta",
+        itemId: "r1",
+        streamKind: "reasoning_text",
+        delta: "**Plan**\n\n",
+      }),
+      buildTurnRow({
+        _tag: "content.delta",
+        itemId: "r1",
+        streamKind: "reasoning_text",
+        delta: "Read the tests.",
+      }),
+      TURN_END,
+    ];
+
+    const [turn] = buildTurns(rows, AGENT_ASKING_NOTHING).turns;
+
+    expect(turn!.items).toMatchObject([
+      { itemId: "r1", kind: "reasoning", reasoningText: "**Plan**\n\nRead the tests." },
+    ]);
+    // Reasoning is not the answer, so it never joins the assistant's text.
+    expect(turn!.assistantText).toBe("");
+  });
+
+  it("attaches a reasoning delta that lands after its item completed", () => {
+    const rows = [
+      TURN_START,
+      ...buildReasoning("r1"),
+      buildTurnRow({
+        _tag: "content.delta",
+        itemId: "r1",
+        streamKind: "reasoning_text",
+        delta: "Late.",
+      }),
+      TURN_END,
+    ];
+
+    expect(buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.items).toMatchObject([
+      { itemId: "r1", result: "completed", reasoningText: "Late." },
+    ]);
+  });
+
+  it("drops a reasoning delta for an item that never started", () => {
+    const rows = [
+      TURN_START,
+      buildTurnRow({
+        _tag: "content.delta",
+        itemId: "r9",
+        streamKind: "reasoning_text",
+        delta: "Lost.",
+      }),
+      TURN_END,
+    ];
+
+    expect(buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.items).toEqual([]);
+  });
+
+  it("leaves out reasoning with no text or only white space, and keeps reasoning with text beside the tools", () => {
+    const rows = [
+      TURN_START,
+      ...buildReasoning("r1"),
+      ...buildReasoning("r3", " \n\t "),
+      buildTurnRow({ _tag: "item.started", itemId: "c1", kind: "command_execution" }),
+      ...buildReasoning("r2", "Check the output."),
+      TURN_END,
+    ];
+
+    expect(
+      buildTurns(rows, AGENT_ASKING_NOTHING).turns[0]!.items.map((item) => item.itemId),
+    ).toEqual(["c1", "r2"]);
+  });
+
+  it("shows no divider for a completed turn whose only items were reasoning with no text", () => {
+    const rows = [TURN_START, ...buildReasoning("r1"), TURN_END];
+
+    const [turn] = buildTurns(rows, AGENT_ASKING_NOTHING).turns;
+
+    expect(turn!.items).toEqual([]);
+    expect(showsTurnDivider(turn!, false)).toBe(false);
   });
 });

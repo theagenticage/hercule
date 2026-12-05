@@ -2,8 +2,9 @@ import { Fragment, type JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import {
+  buildAutoCompactionField,
   buildTextGenerationField,
-  describeTextGenerationFailure,
+  describeTextGenerationProblem,
   formatAccessMode,
   formatRunnerLabel,
 } from "@hercule/client-core";
@@ -24,9 +25,9 @@ import { useSavedSetting } from "./-saved-setting";
 
 /**
  * Settings > System: the controller's record, the model that makes text
- * generations, and the access-mode fallback policy, which is read-only
- * (spec 17 §Settings, System). The text generation model saves as soon as it
- * is picked.
+ * generations, the context cap of new sessions, and the access-mode fallback
+ * policy, which is read-only (spec 17 §Settings, System). The text generation
+ * model and the context cap save as soon as they are picked.
  *
  * The loader reads the controller's record and the settings each time the
  * section opens, because no live topic keeps them current: its default
@@ -74,6 +75,10 @@ function System(): JSX.Element {
         <TextGenerationRow />
       </section>
       <section className="set-sec">
+        <h2>Sessions</h2>
+        <AutoCompactionRow />
+      </section>
+      <section className="set-sec">
         <h2>Access-mode fallback</h2>
         <p>It is fixed: nothing on this screen or anywhere else changes it.</p>
         <p>The four access modes run from least to most permissive:</p>
@@ -97,8 +102,9 @@ function System(): JSX.Element {
 
 /**
  * Renders the row that picks the model that makes text generations, such as
- * a thread's title. Under it, a quiet line gives the last failure, unless
- * text generation is off or has not failed.
+ * a thread's title. Under it, a quiet line says why text generation does not
+ * work (it cannot run now, or its last call failed), and is left out when
+ * text generation is off or works.
  */
 function TextGenerationRow(): JSX.Element {
   const { client } = Route.useRouteContext().controller;
@@ -121,7 +127,7 @@ function TextGenerationRow(): JSX.Element {
     modelProfiles,
     textGeneration,
   );
-  const failure = describeTextGenerationFailure(model.value, textGeneration, new Date());
+  const problem = describeTextGenerationProblem(model.value, textGeneration, new Date());
   return (
     <>
       <SettingRow
@@ -147,7 +153,55 @@ function TextGenerationRow(): JSX.Element {
           </span>
         )}
       />
-      {failure === null ? null : <p className="set-note">{failure}</p>}
+      {problem === null ? null : <p className="set-note">{problem}</p>}
+    </>
+  );
+}
+
+/**
+ * Renders the row that picks the context size at which a new session
+ * compacts, which caps its context. Under it, a quiet line names the
+ * harnesses that ignore the cap, and is left out when every harness takes it.
+ */
+function AutoCompactionRow(): JSX.Element {
+  const { client } = Route.useRouteContext().controller;
+  const settings = useSuspenseQuery(settingsQuery(client)).data;
+  const harnesses = useSuspenseQuery(harnessesQuery(client)).data;
+  const limit = useSavedSetting(
+    client,
+    settings.controller["session.autoCompactTokenLimit"] ?? null,
+    (value: number | null) => ({ controller: { "session.autoCompactTokenLimit": value } }),
+  );
+  const { choices, selectedKey, unsupportedNote } = buildAutoCompactionField(
+    limit.value,
+    harnesses,
+  );
+  return (
+    <>
+      <SettingRow
+        label="Auto-compact token cap"
+        hint="The context size at which a new session compacts its context. Running sessions keep the cap they started with."
+        error={limit.error}
+        control={(labels) => (
+          <span className="field field--select">
+            <select
+              {...labels}
+              value={selectedKey}
+              onChange={(event) => {
+                const choice = choices.find(({ key }) => key === event.target.value);
+                if (choice !== undefined) limit.save(choice.limit);
+              }}
+            >
+              {choices.map(({ key, label }) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </span>
+        )}
+      />
+      {unsupportedNote === null ? null : <p className="set-note">{unsupportedNote}</p>}
     </>
   );
 }
@@ -163,7 +217,7 @@ function TextGenerationRow(): JSX.Element {
 function ValueRow({
   label,
   hint,
-  mono = false,
+  mono: monoProp,
   children,
 }: {
   readonly label: string;
@@ -171,6 +225,7 @@ function ValueRow({
   readonly mono?: boolean;
   readonly children: string;
 }): JSX.Element {
+  const mono = monoProp ?? false;
   return (
     <SettingRow
       label={label}

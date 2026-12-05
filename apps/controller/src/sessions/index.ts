@@ -19,10 +19,13 @@ export {
   type SessionExit,
 } from "./observer";
 export { SessionEditObserver } from "./edit-observer";
+export { SessionInputObserver } from "./input-observer";
+export { requireReviewContextGrants } from "./review-context";
 export { dedupKeyRepository, type DedupOperation } from "./dedup-keys";
 export { findAttachmentRefusal } from "./attachment-refusal";
 export { inputRepository, type LostWakeUp, type StoredInput } from "./inputs";
 export {
+  buildAutoCompaction,
   buildContinuingSpec,
   buildConversationTimeouts,
   buildStepSessionTimeouts,
@@ -39,6 +42,7 @@ export {
   type BoardSessionTotals,
   type SessionAccess,
   type SessionRows,
+  type ReadSession,
   type StoredSession,
 } from "./repository";
 export {

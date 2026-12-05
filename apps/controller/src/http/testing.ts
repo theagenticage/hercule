@@ -15,7 +15,7 @@ import type * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
-import type * as Fiber from "effect/Fiber";
+import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -44,9 +44,10 @@ import {
 } from "@hercule/contract";
 import type { Plugin } from "@hercule/plugin-host";
 import { buildHomePaths, BootstrapConfig } from "@hercule/home";
+import { AgentService } from "../agents";
 import type { AssistantService } from "../assistants";
 import { HerculeHome } from "../config";
-import { ConnectionTypesLayer } from "../connections";
+import { ConnectionService, ConnectionTypesLayer } from "../connections";
 import { CredentialsLayer, hashToken } from "../credentials";
 import type { DiscussionService } from "../discussions";
 import {
@@ -86,7 +87,7 @@ import {
 } from "../daemon";
 import { CurrentActor, type Actor } from "../actor";
 import { ExpressionBudget } from "../expressions";
-import { nowIso, withTransaction } from "../db";
+import { AfterCommit, nowIso, withTransaction } from "../db";
 import { TestDatabase } from "../db/testing";
 import {
   AuditLogLayer,
@@ -116,6 +117,7 @@ import {
   PluginConfigsLayer,
   PluginHost,
   PluginHostLayer,
+  Plugins,
   PluginsLayer,
 } from "../plugins";
 import { buildHarnessDefinition, buildPluginWithProviderPerHarness } from "../plugins/testing";
@@ -125,6 +127,7 @@ import {
   ModelCatalogsLayer,
   ProviderAccountProbesLayer,
   ProviderAccountRunnersLayer,
+  ProviderAccountService,
   ProviderAccountServiceLayer,
   ProviderKeyRequestsLayer,
 } from "../provider-accounts";
@@ -154,7 +157,9 @@ import { McpServerCalls, McpServerCheckDeadline } from "../mcp-servers";
 import { PromotionState, PromotionStateLayer, PromotionTokensLayer } from "../promotion";
 import { resumeUnfinishedRuns } from "../runs";
 import { PasswordCost, TEST_PASSWORD_PARAMS, UsersLayer } from "../users";
+import { SessionInputObserverLayer } from "../review-comments";
 import { seed } from "../seed";
+import { ListenerDrain } from "./drain";
 import { operationLayers } from "./routes";
 import { listenerOptions, serve } from "./server";
 import type { WebBundle } from "./static";
@@ -214,16 +219,13 @@ const buildServices = (
         Layer.provideMerge(
           ConnectionObserverLayer.pipe(Layer.provideMerge(McpServerServiceReferenceLayer)),
         ),
-        // As in the real boot: a plugin's lifecycle change and an agent's
-        // delete validate the stored workflows again.
-        Layer.provideMerge(WorkflowValidityObserversLayer),
         // As in the real boot: the step that installs the shipped workflows
         // uses the workflow service and the task service.
         Layer.provideMerge(WorkflowServiceWithPortsLayer),
         Layer.provideMerge(TaskServiceWithPortsLayer),
         Layer.provideMerge(
           HarnessReleasesLayer.pipe(
-            Layer.provide(Layer.succeed(HttpClient.HttpClient, unreachableRegistryClient)),
+            Layer.provide(Layer.succeed(HttpClient.HttpClient, unreachableReleaseClient)),
           ),
         ),
       ),
@@ -237,6 +239,11 @@ const buildServices = (
         // Probing reads the catalogs that the provider's own API lists, which
         // the provider account service does.
         Layer.provideMerge(ProviderAccountServiceLayer),
+        // As in the real boot: provides the observer ports that validate the
+        // stored workflows again, and `WorkflowValidity` itself. It sits here
+        // because the provider account service above needs its port, and the
+        // services built on this stack need the others.
+        Layer.provideMerge(WorkflowValidityObserversLayer),
         Layer.provideMerge(ProviderAccountProbesLayer),
         Layer.provideMerge(ModelCatalogsLayer),
         Layer.provideMerge(ProviderAccountRunnersLayer),
@@ -276,6 +283,8 @@ const buildServices = (
         ProviderKeyRequestsLayer.pipe(
           Layer.provide(Layer.succeed(HttpClient.HttpClient, providerKeyHttpClient)),
         ),
+        // As in the real boot: every cancel of an input reaches this port.
+        SessionInputObserverLayer,
       ),
     ),
     Layer.provideMerge(
@@ -370,13 +379,16 @@ const acceptingProviderKeyClient = HttpClient.make((request) =>
 );
 
 /**
- * The npm registry a test controller reads: no
- * request gets an answer, so no test reaches the real registry by accident.
+ * The release publishers a test controller reads: no request gets an answer,
+ * so no test reaches npm or GitHub by accident.
  */
-const unreachableRegistryClient = HttpClient.make((request) =>
+const unreachableReleaseClient = HttpClient.make((request) =>
   Effect.fail(
     new HttpClientError.HttpClientError({
-      reason: new HttpClientError.TransportError({ request, cause: "no registry in this test" }),
+      reason: new HttpClientError.TransportError({
+        request,
+        cause: "no release publisher in this test",
+      }),
     }),
   ),
 );
@@ -466,6 +478,7 @@ export type LiveSessionsServices =
   | DiscussionInputs
   | DiscussionService
   | SessionService
+  | TaskService
   | PluginHost
   | PromotionState
   | TextGeneration
@@ -487,6 +500,23 @@ export type ShippedWorkflowServices =
   | Notifier
   | TaskService
   | SqlClient.SqlClient;
+
+/**
+ * Runs an effect as the user against the services whose changes make the
+ * controller validate its stored workflows again, and interrupts the effect
+ * as soon as the first transaction it commits is done, as a client that hangs
+ * up at the commit does. Returns the effect's `Exit`.
+ */
+export type InterruptedAtCommitRunner = <A, E>(
+  effect: Effect.Effect<A, E, WorkflowChangingServices>,
+) => Promise<Exit.Exit<A, E>>;
+
+/** What `InterruptedAtCommitRunner` provides. */
+export type WorkflowChangingServices =
+  | AgentService
+  | ConnectionService
+  | ProviderAccountService
+  | Plugins;
 
 /** The user that `LiveSessionsRunner` runs an effect as. */
 const TEST_USER: Actor = {
@@ -515,6 +545,9 @@ export interface ServerHarness {
   readonly reboot: RebootArranger;
   readonly runWithLiveSessions: LiveSessionsRunner;
   readonly runWithShippedWorkflowServices: ShippedWorkflowServicesRunner;
+  readonly runInterruptedAtCommit: InterruptedAtCommitRunner;
+  /** The listener's drain, which a test uses to start the controller's shutdown. */
+  readonly drain: ListenerDrain["Service"];
   /**
    * The controller's secrets repository. A test uses it to arrange a secret
    * the public API refuses to write, such as a connection's credentials.
@@ -746,6 +779,38 @@ export const withServer = (
         const shippedWorkflowServices = yield* Effect.context<ShippedWorkflowServices>();
         const runWithShippedWorkflowServices: ShippedWorkflowServicesRunner = (effect) =>
           Effect.runPromiseExit(Effect.provideContext(effect, shippedWorkflowServices));
+        const workflowChangingServices = yield* Effect.context<WorkflowChangingServices>();
+        // Replaces the controller's listener for the one effect, so that
+        // nothing is announced: the test reads the database, not a live
+        // screen. The listener runs while the transaction's after-commit work
+        // is still uninterruptible, so the interrupt lands on the caller's
+        // next step, which is the moment a hung-up client reaches it.
+        const runInterruptedAtCommit: InterruptedAtCommitRunner = (effect) => {
+          // Only the first publication: the operation's own commit, not the
+          // commit of the re-validation that follows it.
+          let interrupted = false;
+          const interruptingListener = {
+            publish: () =>
+              Effect.withFiber<void>((fiber) =>
+                Effect.sync(() => {
+                  if (interrupted) return;
+                  interrupted = true;
+                  fiber.interruptUnsafe();
+                }),
+              ),
+          };
+          return Effect.runPromiseExit(
+            Effect.provideContext(
+              Effect.provideService(
+                Effect.provideService(effect, AfterCommit, interruptingListener),
+                CurrentActor,
+                TEST_USER,
+              ),
+              workflowChangingServices,
+            ),
+          );
+        };
+        const drain = yield* ListenerDrain;
         const secrets = yield* Secrets;
         const promotion = yield* PromotionState;
         const mcpServerCalls = yield* McpServerCalls;
@@ -773,6 +838,8 @@ export const withServer = (
             reboot,
             runWithLiveSessions,
             runWithShippedWorkflowServices,
+            runInterruptedAtCommit,
+            drain,
             secrets,
             promotion,
             mcpServerCalls,
@@ -1052,6 +1119,37 @@ export const collectPushes = (
   topic: MutableLiveTopic,
 ): Effect.Effect<Collected, never, Scope.Scope> =>
   collectStream(Stream.drop(client.subscribe({ topic }), 1));
+
+/**
+ * Runs `act` while a client holds a subscription to the `task` topic, and
+ * returns the pushes the subscription received after its first one, in order.
+ * It returns once the window in which record changes are collected has passed
+ * after `act` finished, so a push that `act` caused is in the result. A test
+ * about how often a Task was announced reads the result: a Task's `created`
+ * and `updated` announcements are separate messages.
+ */
+export const collectTaskPushesDuring = async (
+  harness: Pick<ServerHarness, "base" | "live">,
+  token: string,
+  act: () => Promise<void>,
+): Promise<ReadonlyArray<LiveMessage>> => {
+  const ticket = await fetchTicket(harness.base, token);
+  const received: Array<LiveMessage> = [];
+  await onSocket(harness.base, (client) =>
+    Effect.gen(function* () {
+      yield* client.hello({ v: 1, ticket });
+      const pushes = yield* collectPushes(client, "task");
+      yield* Effect.promise(() => expectHeld(harness.live, 1, "task"));
+      yield* Effect.promise(async () => {
+        await act();
+        await waitForLiveToSettle();
+      });
+      yield* Fiber.interrupt(pushes.fiber);
+      received.push(...pushes.received);
+    }),
+  );
+  return received;
+};
 
 /** Runs a subscription's stream in the background and keeps every message it receives, in order. */
 const collectStream = <E>(

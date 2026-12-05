@@ -18,4 +18,4 @@ export {
 } from "./helper";
 export { makeGithubTokenCopies, type GithubTokenCopies } from "./github-tokens";
 export { makeCredentialRelay, type CredentialRelay } from "./relay";
-export { serveCredentialSocket, type CredentialAsk } from "./socket";
+export { isDaemonGone, serveCredentialSocket, type CredentialAsk } from "./socket";

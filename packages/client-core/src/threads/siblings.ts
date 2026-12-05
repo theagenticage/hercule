@@ -269,7 +269,7 @@ export const listWorkspaceSessionTabs = (
  * A list that lacks one of those sessions can number differently.
  */
 export const labelWorkspaceSessions = (
-  sessions: readonly Session[],
+  sessions: readonly Pick<Session, "id" | "kind" | "role" | "title" | "stepId" | "createdAt">[],
 ): ReadonlyMap<string, string> => {
   const labels = new Map<string, string>();
   const rolesSeen = new Map<string, number>();

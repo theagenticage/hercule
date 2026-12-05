@@ -24,7 +24,8 @@ import { connectionRepository, GITHUB_CONNECTION_TYPE } from "../connections";
 import { CursorError, mintUuid, uuidFromString, uuidToString } from "../db";
 import { inTransaction, TestDatabase } from "../db/testing";
 import { mcpServerRepository } from "../mcp-servers";
-import { inputRepository } from "./inputs";
+import { inputCancels, inputRepository } from "./inputs";
+import { recordCancelledReviewInputs } from "./testing";
 import { sessionRepository, type TranscriptPageRequest } from "./repository";
 import { fold, startTracking } from "./stream";
 
@@ -1188,12 +1189,17 @@ describe("whether an input waits on a session", () => {
         const queued = yield* sessions.one(sessionId);
         yield* inputs.claim(sent.id, at);
         const onTheWire = yield* sessions.one(sessionId);
-        yield* inputs.cancelWithReason(sent.id, at, "the session exited");
+        yield* (yield* inputCancels).cancelWithReason(sent.id, at, "the session exited");
         const cancelled = yield* sessions.one(sessionId);
         return [empty, queued, onTheWire, cancelled].map((row) =>
           Option.map(row, (one) => one.inputWaiting),
         );
-      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+      }).pipe(
+        inTransaction,
+        Effect.provide(recordCancelledReviewInputs([])),
+        Effect.provide(TestDatabase),
+        Effect.orDie,
+      ),
     );
 
     expect(waiting).toEqual([
@@ -1215,7 +1221,12 @@ describe("an event the controller writes itself", () => {
     Effect.gen(function* () {
       const sessions = yield* sessionRepository;
       const event: HarnessEvent = { _tag: "session.started", eventId: mintId(), sessionId, at };
-      const folded = fold(startTracking(yield* sessions.ingestState(sessionId)), 1, event);
+      const folded = fold(
+        startTracking(yield* sessions.ingestState(sessionId)),
+        1,
+        event,
+        undefined,
+      );
       if (folded === undefined) return false;
       for (const row of folded.rows) yield* sessions.append(sessionId, row);
       return true;
@@ -1434,5 +1445,109 @@ describe("a session's list of MCP Servers", () => {
       ["charlie", "error"],
       ["delta", null],
     ]);
+  });
+});
+
+describe("the subagent counts of a session", () => {
+  /** Inserts one subagent row of `sessionId` with `status`. */
+  const insertSubagent = (sessionId: string, subagentId: string, status: string) =>
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql`
+        INSERT INTO session_subagents (session_id, subagent_id, status, started_at)
+        VALUES (${uuidFromString(sessionId)}, ${subagentId}, ${status}, ${at})`,
+    );
+
+  /** Lists every session on `permissionProfileId`, oldest first, recording each statement sent. */
+  const listRecorded = (
+    permissionProfileId: string,
+    statements: Array<readonly [string, ReadonlyArray<unknown>]>,
+  ) =>
+    Effect.flatMap(sessionRepository, (sessions) =>
+      sessions
+        .list({
+          limit: 10,
+          cursor: undefined,
+          direction: "asc",
+          status: undefined,
+          runnerId: undefined,
+          agentId: undefined,
+          permissionProfileId,
+          kind: undefined,
+          done: undefined,
+          archived: undefined,
+          runId: undefined,
+          taskId: undefined,
+          conversationId: undefined,
+          activeSince: undefined,
+          workspaceId: undefined,
+          doneSince: undefined,
+        })
+        .pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile());
+            return Effect.succeed(statement);
+          }),
+        ),
+    );
+
+  it("counts each session's subagents and its running ones, in the one statement that reads the page", async () => {
+    const { counts, statements, plan } = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const profileId = mintId();
+        const busy = yield* insertSession(profileId);
+        yield* insertSession(profileId);
+        yield* insertSubagent(busy, "a", "running");
+        yield* insertSubagent(busy, "b", "running");
+        yield* insertSubagent(busy, "c", "completed");
+        yield* insertSubagent(busy, "d", "stopped");
+        const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+        const page = yield* listRecorded(profileId, statements);
+        const [text, params] = statements.find(([text]) => text.includes("subagent_counts"))!;
+        const plan = yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${text}`,
+          params,
+        );
+        return {
+          counts: page.items.map((session) => session.subagentCounts),
+          statements: statements.filter(([text]) => text.includes("session_subagents")),
+          plan: plan.map((step) => step.detail),
+        };
+      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+    );
+
+    expect(counts).toEqual([
+      { total: 4, running: 2 },
+      { total: 0, running: 0 },
+    ]);
+    expect(statements).toHaveLength(1);
+    // Each session reads only its own subagent rows, through an index on the session id.
+    expect(
+      plan.some((step) => /^SEARCH session_subagents USING .*\(session_id=\?\)$/.test(step)),
+    ).toBe(true);
+    expect(plan.some((step) => step.startsWith("SCAN session_subagents"))).toBe(false);
+  });
+
+  it("reads them for a record with `read`, and leaves them out of `one`, which ingest calls on every event", async () => {
+    const { read, statements } = await run(
+      Effect.gen(function* () {
+        const sessions = yield* sessionRepository;
+        const id = yield* insertSession(mintId());
+        yield* insertSubagent(id, "a", "running");
+        const statements: Array<string> = [];
+        yield* sessions.one(id).pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile()[0]);
+            return Effect.succeed(statement);
+          }),
+        );
+        return { read: Option.getOrThrow(yield* sessions.read(id)), statements };
+      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+    );
+
+    expect(read.subagentCounts).toEqual({ total: 1, running: 1 });
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).not.toContain("subagent_counts");
   });
 });

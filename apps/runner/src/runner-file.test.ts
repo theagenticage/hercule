@@ -40,4 +40,19 @@ describe("readRunnerFile", () => {
     expect(outcome._tag).toBe("Success");
     expect(outcome._tag === "Success" ? outcome.success : undefined).toEqual(ENROLLED);
   });
+
+  it("names the fields that failed and never a value from the file", async () => {
+    const home = createHomeWithRunnerFile({
+      ...ENROLLED,
+      controllerUrl: undefined,
+      credential: { token: "s3cret-credential-value" },
+    });
+
+    const outcome = await tryReadRunnerFile(home);
+
+    const message = outcome._tag === "Failure" ? outcome.failure.message : "";
+    expect(message).toContain("is not a valid runner configuration: credential, controllerUrl.");
+    expect(message).not.toContain("s3cret-credential-value");
+    expect(message).toContain("hercule runner join");
+  });
 });

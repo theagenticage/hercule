@@ -46,6 +46,7 @@ import {
   REPOSITORY_SKILLS_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FOLDER_PROBLEMS_CAPABILITY,
   LOGIN_ENDED_CAPABILITY,
   GITHUB_TOKEN_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
@@ -70,7 +71,11 @@ import type { AttachmentCache, AttachmentUploader } from "./attachments";
 import type { CredentialRelay, GithubTokenCopies } from "./credentials";
 import type { DiskMeasurements } from "./disk-usage";
 import type { FileClock } from "./edit-marks";
-import { fitRepositorySkillsInspection } from "./frame-size";
+import {
+  fitRepositorySkillsInspection,
+  fitWorkspaceChangesReport,
+  fitWorkspaceFileDiffReport,
+} from "./frame-size";
 import { refreshFacts } from "./probe";
 import type { ControllerMove } from "./repoint";
 import { describeCause } from "./report";
@@ -94,9 +99,18 @@ import {
   type SessionSkillsFolders,
 } from "./skills";
 import { reportMetrics, type DiskAndMemory } from "./metrics";
+import type { FolderProblems } from "./folder-problems";
+import type { RecordedFolders } from "./recorded-folders";
 import { WORKSPACE_ACTION_IDS } from "./workspace-actions";
 import type { WorkspaceSteps } from "./workspace-steps";
-import type { Workspaces } from "./workspaces";
+import {
+  DIFF_READ_DEADLINE,
+  MAX_DIFF_READS,
+  MAX_FAILURE_BYTES,
+  cutToBytes,
+  describeReadFailure,
+  type Workspaces,
+} from "./workspaces";
 
 const SOCKET_PATH = "/api/v1/runners/socket";
 
@@ -124,6 +138,9 @@ const NONCE_BYTES = 16;
  * - `DISK_USAGE_CAPABILITY`: this runner measures the disk usage of its
  *   workspaces, repository caches and Harness Homes, and sends it in a
  *   `DiskUsageReport`.
+ * - `FOLDER_PROBLEMS_CAPABILITY`: this runner reports the folders it could
+ *   not remove, in a `FolderProblemsReport`. The controller keeps the list it
+ *   reports only from a runner that lists it.
  * - one for each harness whose adapter hands the MCP Gateway entry of a start
  *   frame (`SessionSpec.mcpServers`) to its harness.
  * - `MCP_SERVERS_CAPABILITY`, the retired plain form, so a controller of the
@@ -141,6 +158,7 @@ const CAPABILITIES: ReadonlyArray<string> = [
   REPOSITORY_SKILLS_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FOLDER_PROBLEMS_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
   ...adapters
     .filter((adapter) => adapter.mapsMcpServers === true)
@@ -235,6 +253,10 @@ export interface ConnectOptions {
   readonly binDir: string;
   /** How sessions call Hercule as a tool, resolved once at runner start (spec 06 section 9.3). */
   readonly herculeTool: HarnessRunnerContext["herculeTool"];
+  /** The record of the folders harness adapters make for their processes. */
+  readonly recordedFolders: RecordedFolders;
+  /** The folders this runner could not remove. It outlives this connection, and each connection reports its list. */
+  readonly folderProblems: FolderProblems;
   /**
    * Follows a forwarding pointer from a controller that moved. Returns
    * `accepted` when the runner rewrote its controller URL, and this
@@ -422,6 +444,7 @@ export const connect = (
     const proven = Deferred.makeUnsafe<{
       readonly controllerReadsFilesEdited: boolean;
       readonly controllerReadsDiskUsage: boolean;
+      readonly controllerReadsFolderProblems: boolean;
     }>();
     // The proof deadline starts when the socket opens. It limits how long the
     // peer takes to respond, not how long the network takes to connect.
@@ -478,6 +501,7 @@ export const connect = (
         // Required by the shared context type, although a probe, an install and
         // a login never load the skill.
         herculeTool: options.herculeTool,
+        recordedFolders: options.recordedFolders,
         attachmentsDir: null,
         editMarks: null,
         attachmentUploader: options.attachmentUploader,
@@ -503,6 +527,8 @@ export const connect = (
         sessionSkillsFolders: options.sessionSkillsFolders,
         binDir: options.binDir,
         herculeTool: options.herculeTool,
+        recordedFolders: options.recordedFolders,
+        folderProblems: options.folderProblems,
         controllerUrl: pin.controllerUrl,
         baseEnv: process.env,
         findBinary: findBinaryPath,
@@ -574,6 +600,73 @@ export const connect = (
         Effect.catchCause(() => Effect.void),
       );
     };
+
+    // Diff reads run at most `MAX_DIFF_READS` at a time. Change Totals inside a
+    // workspace report never take a turn, so open diff tabs cannot hold up a
+    // turn's end.
+    const diffReads = Semaphore.makeUnsafe(MAX_DIFF_READS);
+
+    /**
+     * Runs one diff read in a turn of `diffReads`, under `DIFF_READ_DEADLINE`,
+     * which counts the wait for a turn. Returns the value read, or the reason
+     * it failed in a message for the user, cut to `MAX_FAILURE_BYTES`. Past
+     * the deadline the read is interrupted, which kills its git processes.
+     */
+    const runDiffRead = <A>(
+      read: Effect.Effect<A, Error>,
+    ): Effect.Effect<
+      | { readonly _tag: "read"; readonly value: A }
+      | { readonly _tag: "failed"; readonly message: string }
+    > =>
+      diffReads
+        .withPermits(1)(read)
+        .pipe(
+          Effect.timeoutOrElse({
+            duration: DIFF_READ_DEADLINE,
+            orElse: () =>
+              Effect.fail(
+                new Error(
+                  `Reading the changes took longer than ${String(Duration.toSeconds(DIFF_READ_DEADLINE))} seconds and was stopped.`,
+                ),
+              ),
+          }),
+          Effect.map((value) => ({ _tag: "read" as const, value })),
+          Effect.catch((error) =>
+            Effect.as(Effect.logWarning(`A diff read failed: ${describeReadFailure(error)}`), {
+              _tag: "failed" as const,
+              message: cutToBytes(error.message, MAX_FAILURE_BYTES),
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.succeed({
+              _tag: "failed" as const,
+              message: cutToBytes(describeCause(cause, MAX_FAILURE_BYTES), MAX_FAILURE_BYTES),
+            }),
+          ),
+        );
+
+    /**
+     * Writes a diff answer. An answer that cannot be encoded, which only a
+     * bug causes, is replaced by a `failed` one: a runner that stays silent
+     * makes the controller wait out its deadline.
+     */
+    const writeDiffAnswer = (
+      frame: typeof RunnerToController.Type,
+      failed: (message: string) => typeof RunnerToController.Type,
+    ): Effect.Effect<void> =>
+      Effect.suspend(() => write(encodeFrameText(frame))).pipe(
+        Effect.catchCause((cause) =>
+          Effect.suspend(() =>
+            write(
+              encodeFrameText(
+                failed(cutToBytes(describeCause(cause, MAX_FAILURE_BYTES), MAX_FAILURE_BYTES)),
+              ),
+            ),
+          ),
+        ),
+        // The socket closed: nothing is left to send.
+        Effect.catchCause(() => Effect.void),
+      );
 
     const answerProbe = (request: ProbeRequest) => {
       const sendProbeReport = (result: ProbeResult) =>
@@ -717,6 +810,7 @@ export const connect = (
               // machine. The login command never reads the account's key.
               buildContext(adapter, request.harnessAccount),
               request.method,
+              request.loginVariant,
             );
       });
 
@@ -835,6 +929,9 @@ export const connect = (
             Effect.succeed({
               controllerReadsFilesEdited: message.capabilities.includes(FILES_EDITED_CAPABILITY),
               controllerReadsDiskUsage: message.capabilities.includes(DISK_USAGE_CAPABILITY),
+              controllerReadsFolderProblems: message.capabilities.includes(
+                FOLDER_PROBLEMS_CAPABILITY,
+              ),
             }),
           );
           return;
@@ -951,6 +1048,48 @@ export const connect = (
                         },
                       }),
                     ).pipe(Effect.ignore),
+                  ),
+                ),
+                connection,
+              ),
+            );
+          case "workspaceChangesRequest":
+            return yield* Effect.asVoid(
+              Effect.forkIn(
+                Effect.flatMap(runDiffRead(options.workspaces.readChanges(message)), (result) =>
+                  writeDiffAnswer(
+                    fitWorkspaceChangesReport({
+                      _tag: "workspaceChangesReport",
+                      requestId: message.requestId,
+                      result:
+                        result._tag === "read" ? { _tag: "read", changes: result.value } : result,
+                    }),
+                    (failure) => ({
+                      _tag: "workspaceChangesReport",
+                      requestId: message.requestId,
+                      result: { _tag: "failed", message: failure },
+                    }),
+                  ),
+                ),
+                connection,
+              ),
+            );
+          case "workspaceFileDiffRequest":
+            return yield* Effect.asVoid(
+              Effect.forkIn(
+                Effect.flatMap(runDiffRead(options.workspaces.readFileDiff(message)), (result) =>
+                  writeDiffAnswer(
+                    fitWorkspaceFileDiffReport({
+                      _tag: "workspaceFileDiffReport",
+                      requestId: message.requestId,
+                      result:
+                        result._tag === "read" ? { _tag: "read", file: result.value } : result,
+                    }),
+                    (failure) => ({
+                      _tag: "workspaceFileDiffReport",
+                      requestId: message.requestId,
+                      result: { _tag: "failed", message: failure },
+                    }),
                   ),
                 ),
                 connection,
@@ -1125,7 +1264,7 @@ export const connect = (
         [
           reportMetrics({
             readDiskAndMemory: options.readDiskAndMemory,
-            send: (metrics) => write(encodeFrameText({ _tag: "watermarkReport", metrics })),
+            send: (metrics) => write(encodeFrameText({ _tag: "metricsReport", metrics })),
             ...(options.workspaceRemovals === undefined
               ? {}
               : { workspaceRemovals: options.workspaceRemovals }),
@@ -1134,6 +1273,14 @@ export const connect = (
           // read, so the disk usage is reported only when the hello lists it.
           proved.controllerReadsDiskUsage
             ? options.diskMeasurements.reportTo((diskUsage) => write(encodeFrameText(diskUsage)))
+            : Effect.never,
+          // An older controller closes the connection on a frame it cannot
+          // read, so the folder problems are reported only when the hello
+          // lists the capability.
+          proved.controllerReadsFolderProblems
+            ? options.folderProblems.reportTo((problems) =>
+                write(encodeFrameText({ _tag: "folderProblemsReport", problems })),
+              )
             : Effect.never,
           refreshFacts({
             probe: reportFacts,

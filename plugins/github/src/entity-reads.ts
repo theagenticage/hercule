@@ -2,8 +2,19 @@
  * Reads pull requests, issues and repositories from GitHub's GraphQL API and
  * builds their External Entity observations. The `entities` feed
  * (`ingest/entities.ts`) and the Add button's lookup (`entity-lookup.ts`)
- * share it, so a thing reads the same whichever way it was found. It has two
- * reads: `readTargets` for named things and `readSearchPage` for a search.
+ * share it, so a thing reads the same whichever way it was found.
+ *
+ * - The lookup searches with every field (`readSearchPage`).
+ * - The feed lists what concerns the user with a light search
+ *   (`readInventoryPage`).
+ * - Both read the details of named things and of branches in small batches
+ *   (`readTargetsInBatches`, `readEntitiesByRef`,
+ *   `readPullRequestsByBranch`). GitHub gives up on a GraphQL query that
+ *   runs longer than about ten seconds and answers 502 or 504, and a query
+ *   of many pull requests with their check results can run that long. So
+ *   the batches are small, and a batch that fails that way is read once more
+ *   without the check results (`readWithChecksFallback`).
+ *
  * The callers decide how many pages to read and what a missing answer means.
  *
  * The plugin reports raw `fields` and a status key. The tables in
@@ -14,12 +25,18 @@ import type * as HttpClient from "effect/http/HttpClient";
 import {
   MAX_ENTITY_TEXT_LENGTH,
   MAX_EVENT_TITLE_LENGTH,
+  PluginError,
   type EntityObservation,
-  type PluginError,
+  type RetainedEntity,
   type TrackedBranch,
 } from "@hercule/plugin-host";
 import { ISSUE_KIND, PULL_REQUEST_KIND, REPOSITORY_KIND } from "./entity-kinds";
-import { decodeGithubValue, fetchGraphql, type FeedError } from "./ingest/requests";
+import {
+  decodeGithubValue,
+  fetchGraphql,
+  fallBackOnGatewayFailure,
+  type FeedError,
+} from "./github-client";
 import {
   buildItemRef,
   buildRepoRef,
@@ -43,14 +60,28 @@ export type EntityConcern = "opened" | "review-requested" | "assigned";
 /** The GraphQL fields of a repository, as a named fragment. The two item fragments spread it. */
 const REPOSITORY_FRAGMENT = `fragment RepositoryFields on Repository { nameWithOwner createdAt }`;
 
-const PULL_REQUEST_FRAGMENT = `fragment PullRequestFields on PullRequest {
-  __typename number title url bodyText isDraft state createdAt updatedAt
+/** The GraphQL fields of a pull request that every read asks for. */
+const PULL_REQUEST_FIELDS = `__typename number title url bodyText isDraft state createdAt updatedAt
   author { login }
   repository { ...RepositoryFields }
   headRefName
   headRepository { nameWithOwner }
-  reviewDecision additions deletions changedFiles
+  reviewDecision additions deletions changedFiles`;
+
+const PULL_REQUEST_FRAGMENT = `fragment PullRequestFields on PullRequest {
+  ${PULL_REQUEST_FIELDS}
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+}`;
+
+/**
+ * The fields of a pull request without the check result of its latest
+ * commit. GitHub computes that result from every check of the commit, and on
+ * a commit with hundreds of checks it is what makes a query run past
+ * GitHub's time limit. A pull request that failed to read with it is read
+ * again with this fragment.
+ */
+const PULL_REQUEST_WITHOUT_CHECKS_FRAGMENT = `fragment PullRequestFieldsWithoutChecks on PullRequest {
+  ${PULL_REQUEST_FIELDS}
 }`;
 
 const ISSUE_FRAGMENT = `fragment IssueFields on Issue {
@@ -69,11 +100,13 @@ const ISSUE_FRAGMENT = `fragment IssueFields on Issue {
  */
 const buildFragments = (spreads: {
   readonly pullRequest: boolean;
+  readonly pullRequestWithoutChecks?: boolean;
   readonly issue: boolean;
 }): string =>
   [
     REPOSITORY_FRAGMENT,
     ...(spreads.pullRequest ? [PULL_REQUEST_FRAGMENT] : []),
+    ...(spreads.pullRequestWithoutChecks === true ? [PULL_REQUEST_WITHOUT_CHECKS_FRAGMENT] : []),
     ...(spreads.issue ? [ISSUE_FRAGMENT] : []),
   ].join("\n");
 
@@ -90,7 +123,8 @@ export type RepositoryNode = Schema.Schema.Type<typeof RepositoryNode>;
 /** An account, or null for one GitHub deleted. */
 const AccountNode = Schema.NullOr(Schema.Struct({ login: Schema.String }));
 
-const PullRequestNode = Schema.Struct({
+/** The fields of a pull request that every read decodes. */
+const PULL_REQUEST_NODE_FIELDS = {
   __typename: Schema.Literal("PullRequest"),
   number: Schema.Int,
   title: Schema.String,
@@ -112,6 +146,10 @@ const PullRequestNode = Schema.Struct({
   additions: Schema.Int,
   deletions: Schema.Int,
   changedFiles: Schema.Int,
+};
+
+const PullRequestNode = Schema.Struct({
+  ...PULL_REQUEST_NODE_FIELDS,
   commits: Schema.Struct({
     nodes: Schema.NullOr(
       Schema.Array(
@@ -128,7 +166,17 @@ const PullRequestNode = Schema.Struct({
   }),
 });
 
-type PullRequestNode = Schema.Schema.Type<typeof PullRequestNode>;
+/** A pull request read with `PullRequestFieldsWithoutChecks`. */
+const PullRequestNodeWithoutChecks = Schema.Struct(PULL_REQUEST_NODE_FIELDS);
+
+/**
+ * A pull request as the plugin keeps it. `commits` is absent when it was read
+ * without its check result, so its `checks` field is null: unknown, never
+ * passing.
+ */
+type PullRequestNode = Schema.Schema.Type<typeof PullRequestNodeWithoutChecks> & {
+  readonly commits?: Schema.Schema.Type<typeof PullRequestNode>["commits"];
+};
 
 const IssueNode = Schema.Struct({
   __typename: Schema.Literal("Issue"),
@@ -156,9 +204,13 @@ const IssueNode = Schema.Struct({
 type IssueNode = Schema.Schema.Type<typeof IssueNode>;
 
 /** A pull request or an issue, as a search or `issueOrPullRequest` returns it. */
-export const ItemNode = Schema.Union([PullRequestNode, IssueNode]);
+const ItemNode = Schema.Union([PullRequestNode, IssueNode]);
 
-export type ItemNode = Schema.Schema.Type<typeof ItemNode>;
+/** A pull request or an issue read without the pull request's check result. */
+const ItemNodeWithoutChecks = Schema.Union([PullRequestNodeWithoutChecks, IssueNode]);
+
+/** A pull request or an issue as the plugin keeps it, read with or without the check result. */
+export type ItemNode = PullRequestNode | IssueNode;
 
 /** The account the token belongs to: what `@me` means in a search. */
 const ViewerNode = Schema.Struct({ login: Schema.String });
@@ -179,16 +231,19 @@ const decidePullRequestStatus = (node: PullRequestNode): string => {
   if (node.state === "MERGED") return "merged";
   if (node.state === "CLOSED") return "closed";
   if (node.isDraft) return "draft";
-  const checks = node.commits.nodes?.[0]?.commit.statusCheckRollup?.state;
+  const checks = node.commits?.nodes?.[0]?.commit.statusCheckRollup?.state;
   if (checks === "FAILURE" || checks === "ERROR") return "failing";
   if (node.reviewDecision === "CHANGES_REQUESTED") return "changes";
   if (node.reviewDecision === "APPROVED") return "approved";
   return "open";
 };
 
-/** Returns the `checks` field value of a pull request: its latest commit's rollup, or null when it has none. */
+/**
+ * Returns the `checks` field value of a pull request: its latest commit's
+ * rollup, or null when it has none or it was read without it.
+ */
 const decideChecksField = (node: PullRequestNode): string | null => {
-  switch (node.commits.nodes?.[0]?.commit.statusCheckRollup?.state) {
+  switch (node.commits?.nodes?.[0]?.commit.statusCheckRollup?.state) {
     case "SUCCESS":
       return "passing";
     case "FAILURE":
@@ -355,14 +410,14 @@ const summarizeLabels = (names: ReadonlyArray<string>): string | null => {
  *   The user missing from a cut list may be the sixth, so nothing is claimed.
  */
 const decideIssueOwnership = (
-  node: IssueNode,
   assignees: ReadonlyArray<string>,
+  assigneeCount: number,
   viewerLogin: string,
   concerns: ReadonlyArray<EntityConcern>,
 ): boolean | undefined => {
   if (concerns.includes("assigned")) return true;
   if (assignees.some((login) => isViewer(login, viewerLogin))) return true;
-  return node.assignees.totalCount > assignees.length ? undefined : false;
+  return assigneeCount > assignees.length ? undefined : false;
 };
 
 /** Builds the observation of an issue, as `buildPullRequestObservation` builds a pull request's. */
@@ -377,7 +432,12 @@ const buildIssueObservation = (
     account === null ? [] : [account.login],
   );
   const labels = (node.labels.nodes ?? []).flatMap((label) => (label === null ? [] : [label.name]));
-  const ownedByYou = decideIssueOwnership(node, assignees, viewerLogin, concerns);
+  const ownedByYou = decideIssueOwnership(
+    assignees,
+    node.assignees.totalCount,
+    viewerLogin,
+    concerns,
+  );
   return {
     kind: ISSUE_KIND,
     ref: buildItemRef({ repo, kind: "issue", number: node.number }),
@@ -398,6 +458,55 @@ const buildIssueObservation = (
     ...(ownedByYou === undefined ? {} : { ownedByYou }),
     sourceUpdatedAt: node.updatedAt,
   };
+};
+
+/**
+ * Who owns a pull request or an issue, as a read found it: all a retained
+ * item needs of its details (`buildRetainedItem`).
+ */
+export type ItemOwners =
+  | { readonly kind: "pr"; readonly author: string | undefined }
+  | {
+      readonly kind: "issue";
+      /** The first few assignees, as the read lists them. */
+      readonly assignees: ReadonlyArray<string>;
+      readonly assigneeCount: number;
+    };
+
+/** Returns who owns a pull request or an issue a read found. */
+export const readItemOwners = (node: ItemNode): ItemOwners =>
+  node.__typename === "PullRequest"
+    ? { kind: "pr", author: node.author?.login }
+    : {
+        kind: "issue",
+        assignees: (node.assignees.nodes ?? []).flatMap((account) =>
+          account === null ? [] : [account.login],
+        ),
+        assigneeCount: node.assignees.totalCount,
+      };
+
+/**
+ * Builds what an inventory sends for the item `ref` when it lists it again
+ * without reading it (`RetainedEntity`): its ref, the concerns, and whether
+ * it is the user's own, decided from who owned it when it was read last, as
+ * `buildItemObservation` decides it.
+ */
+export const buildRetainedItem = (
+  ref: string,
+  owners: ItemOwners,
+  viewerLogin: string,
+  concerns: ReadonlyArray<EntityConcern>,
+): RetainedEntity => {
+  if (owners.kind === "pr") {
+    return { ref, concerns, ownedByYou: isViewer(owners.author, viewerLogin) };
+  }
+  const ownedByYou = decideIssueOwnership(
+    owners.assignees,
+    owners.assigneeCount,
+    viewerLogin,
+    concerns,
+  );
+  return { ref, concerns, ...(ownedByYou === undefined ? {} : { ownedByYou }) };
 };
 
 /** Builds the observation of a pull request or an issue, as its kind does. */
@@ -427,17 +536,85 @@ export const buildRepositoryObservation = (repository: RepositoryNode): EntityOb
   sourceUpdatedAt: repository.createdAt,
 });
 
-/** One thing to read. An `item` is a pull request or an issue, whichever the number names. */
+// ---------------------------------------------------------------------------
+// Reading in small batches
+// ---------------------------------------------------------------------------
+
+/** Splits `items` into batches of at most `size`, in order. */
+const chunk = <T>(items: ReadonlyArray<T>, size: number): Array<ReadonlyArray<T>> =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, index) =>
+    items.slice(index * size, index * size + size),
+  );
+
+/**
+ * Reads one batch with `read`. When GitHub's gateway gives up on it (502,
+ * 503 or 504) and the batch holds pull requests, reads it once more without
+ * their check result, which is what makes a query run past GitHub's time
+ * limit on a commit with hundreds of checks, and logs a warning. Those pull
+ * requests then report `checks: null`, never a passing check. Fails as
+ * `read` fails, and with the second failure when the lighter read fails too.
+ * `what` names the batch in the warning.
+ */
+const readWithChecksFallback = <A>(
+  read: (withoutChecks: boolean) => Effect.Effect<A, FeedError, HttpClient.HttpClient>,
+  hasChecks: boolean,
+  what: string,
+): Effect.Effect<A, FeedError, HttpClient.HttpClient> =>
+  hasChecks
+    ? fallBackOnGatewayFailure(read(false), (detail) =>
+        Effect.andThen(
+          Effect.logWarning(
+            `GitHub's gateway failed to read ${what} (${detail}), so it is read again without the check results of its pull requests.`,
+          ),
+          read(true),
+        ),
+      )
+    : read(false);
+
+// ---------------------------------------------------------------------------
+// Named things
+// ---------------------------------------------------------------------------
+
+/**
+ * One thing to read. An `item` is a pull request or an issue, whichever the
+ * number names. `withoutChecks` reads a pull request without its check
+ * result (`PullRequestFieldsWithoutChecks`).
+ */
 export type ReadTarget =
-  | { readonly kind: "pr" | "issue" | "item"; readonly repo: string; readonly number: number }
+  | {
+      readonly kind: "pr" | "issue" | "item";
+      readonly repo: string;
+      readonly number: number;
+      readonly withoutChecks?: boolean;
+    }
   | { readonly kind: "repo"; readonly repo: string };
 
-/** The GraphQL field of a repository that returns each kind of item, and the fragments that field spreads. */
-const ITEM_SELECTIONS = {
-  pr: { field: "pullRequest", spreads: "...PullRequestFields" },
-  issue: { field: "issue", spreads: "...IssueFields" },
-  item: { field: "issueOrPullRequest", spreads: "...PullRequestFields ...IssueFields" },
-} as const;
+/** A thing GitHub answered for: a repository, or a pull request or an issue. */
+export type FoundTarget =
+  | { readonly kind: "repo"; readonly repository: RepositoryNode }
+  | { readonly kind: "item"; readonly item: ItemNode };
+
+/** What one read of one target found, with the account the token belongs to. */
+export interface TargetAnswer {
+  /** The thing, or null when GitHub answered `null`: deleted, or not visible to the token. */
+  readonly found: FoundTarget | null;
+  readonly viewerLogin: string;
+}
+
+/** The GraphQL field of a repository that returns each kind of item. */
+const ITEM_FIELDS = { pr: "pullRequest", issue: "issue", item: "issueOrPullRequest" } as const;
+
+/** Returns the fragment spreads that read a target of this kind. */
+const buildItemSpreads = (kind: "pr" | "issue" | "item", withoutChecks: boolean): string => {
+  const pullRequest = withoutChecks ? "...PullRequestFieldsWithoutChecks" : "...PullRequestFields";
+  if (kind === "pr") return pullRequest;
+  if (kind === "issue") return "...IssueFields";
+  return `${pullRequest} ...IssueFields`;
+};
+
+/** Checks whether a target is read with `PullRequestFieldsWithoutChecks`. */
+const isReadWithoutChecks = (target: ReadTarget): boolean =>
+  target.kind !== "repo" && target.kind !== "issue" && target.withoutChecks === true;
 
 /**
  * Returns the GraphQL selection that reads `target` under the alias
@@ -447,47 +624,55 @@ const ITEM_SELECTIONS = {
 const buildSelection = (target: ReadTarget, index: number): string => {
   const repository = `t${String(index)}: repository(owner: $o${String(index)}, name: $n${String(index)})`;
   if (target.kind === "repo") return `${repository} { ...RepositoryFields }`;
-  const { field, spreads } = ITEM_SELECTIONS[target.kind];
-  return `${repository} { ${field}(number: $i${String(index)}) { ${spreads} } }`;
+  const spreads = buildItemSpreads(target.kind, target.withoutChecks === true);
+  return `${repository} { ${ITEM_FIELDS[target.kind]}(number: $i${String(index)}) { ${spreads} } }`;
 };
 
-/** Turns the answer to one alias into an observation, or undefined when GitHub answered `null`. */
+/**
+ * Decodes the answer to one alias. Returns null when GitHub answered `null`
+ * for the thing or its repository. Fails with a `PluginError` when the alias
+ * is missing or lacks fields: a missing answer is never read as `null`.
+ */
 const decodeTargetAnswer = (
   target: ReadTarget,
   value: unknown,
-  viewerLogin: string,
-): Effect.Effect<EntityObservation | undefined, PluginError> => {
+): Effect.Effect<FoundTarget | null, FeedError> => {
   if (target.kind === "repo") {
     return Effect.map(
       decodeGithubValue(Schema.NullOr(RepositoryNode), value, "a repository"),
-      (repository) => (repository === null ? undefined : buildRepositoryObservation(repository)),
+      (repository) => (repository === null ? null : { kind: "repo", repository }),
     );
   }
-  const { field } = ITEM_SELECTIONS[target.kind];
-  return Effect.map(
+  const field = ITEM_FIELDS[target.kind];
+  const item = isReadWithoutChecks(target) ? ItemNodeWithoutChecks : ItemNode;
+  return Effect.flatMap(
     decodeGithubValue(
-      Schema.NullOr(Schema.Record(Schema.String, Schema.NullOr(ItemNode))),
+      Schema.NullOr(Schema.Record(Schema.String, Schema.NullOr(item))),
       value,
       "an item",
     ),
-    (answer) => {
-      const node = answer?.[field];
-      return node == null ? undefined : buildItemObservation(node, viewerLogin, []);
+    (answer): Effect.Effect<FoundTarget | null, FeedError> => {
+      if (answer === null) return Effect.succeed(null);
+      const node = answer[field];
+      if (node === undefined) {
+        return Effect.fail(
+          new PluginError({ message: `GitHub returned an item without the field ${field}.` }),
+        );
+      }
+      return Effect.succeed(node === null ? null : { kind: "item", item: node });
     },
   );
 };
 
 /**
  * Reads `targets` in one GraphQL request with one alias per target, and
- * returns one entry per target, in order: its observation, or undefined when
- * GitHub answers `null` (deleted, or not visible to the token). GitHub says
- * the same for both, so the callers decide what undefined means. Sends no
- * request for no targets. Fails as `fetchGraphql` fails.
+ * returns one answer per target, in order. Sends no request for no targets.
+ * Fails as `fetchGraphql` fails.
  */
-export const readTargets = (
+const readTargetBatch = (
   token: string,
   targets: ReadonlyArray<ReadTarget>,
-): Effect.Effect<ReadonlyArray<EntityObservation | undefined>, FeedError, HttpClient.HttpClient> =>
+): Effect.Effect<ReadonlyArray<TargetAnswer>, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     if (targets.length === 0) return [];
 
@@ -503,14 +688,17 @@ export const readTargets = (
         variables[`i${String(index)}`] = target.number;
       }
     }
-    const selections = targets.map(buildSelection);
+    const readsPullRequest = (target: ReadTarget) => target.kind === "pr" || target.kind === "item";
     const fragments = buildFragments({
-      pullRequest: targets.some(({ kind }) => kind === "pr" || kind === "item"),
+      pullRequest: targets.some(
+        (target) => readsPullRequest(target) && !isReadWithoutChecks(target),
+      ),
+      pullRequestWithoutChecks: targets.some(isReadWithoutChecks),
       issue: targets.some(({ kind }) => kind === "issue" || kind === "item"),
     });
     const query = `query (${declarations.join(", ")}) {
   viewer { login }
-  ${selections.join("\n  ")}
+  ${targets.map(buildSelection).join("\n  ")}
 }
 ${fragments}`;
 
@@ -521,25 +709,128 @@ ${fragments}`;
       "the things asked for",
     );
     const viewer = yield* decodeGithubValue(ViewerNode, answer["viewer"], "the viewer");
-    const observations: Array<EntityObservation | undefined> = [];
+    const answers: Array<TargetAnswer> = [];
     for (const [index, target] of targets.entries()) {
-      observations.push(
-        yield* decodeTargetAnswer(target, answer[`t${String(index)}`], viewer.login),
+      answers.push({
+        found: yield* decodeTargetAnswer(target, answer[`t${String(index)}`]),
+        viewerLogin: viewer.login,
+      });
+    }
+    return answers;
+  });
+
+/** Builds the observation of a thing a read found, with these concerns. */
+export const buildFoundObservation = (
+  found: FoundTarget,
+  viewerLogin: string,
+  concerns: ReadonlyArray<EntityConcern>,
+): EntityObservation =>
+  found.kind === "repo"
+    ? buildRepositoryObservation(found.repository)
+    : buildItemObservation(found.item, viewerLogin, concerns);
+
+/** The most targets one request of `readTargetsInBatches` reads. */
+export const MAX_TARGET_BATCH = 10;
+
+/** Checks whether a target may be a pull request, whose check result a read can leave out. */
+const mayBePullRequest = (target: ReadTarget): boolean =>
+  target.kind === "pr" || target.kind === "item";
+
+/**
+ * Reads `targets` at most `MAX_TARGET_BATCH` per request, one request after
+ * the other, and returns one answer per target, in order. A batch GitHub's
+ * gateway gives up on is read once more without the check results of its
+ * pull requests (`readWithChecksFallback`). Fails as `fetchGraphql` fails.
+ */
+export const readTargetsInBatches = (
+  token: string,
+  targets: ReadonlyArray<ReadTarget>,
+): Effect.Effect<ReadonlyArray<TargetAnswer>, FeedError, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const answers: Array<TargetAnswer> = [];
+    for (const batch of chunk(targets, MAX_TARGET_BATCH)) {
+      answers.push(
+        ...(yield* readWithChecksFallback(
+          (withoutChecks) =>
+            readTargetBatch(
+              token,
+              withoutChecks
+                ? batch.map((target) =>
+                    mayBePullRequest(target) ? { ...target, withoutChecks } : target,
+                  )
+                : batch,
+            ),
+          batch.some(mayBePullRequest),
+          `a batch of ${String(batch.length)} things`,
+        )),
       );
     }
-    return observations;
+    return answers;
   });
+
+/** Parses a ref this plugin built, or returns undefined for one it cannot read. */
+export const parseRefTarget = (ref: string): ReadTarget | undefined => {
+  const item = parseItemRef(ref);
+  if (item !== undefined) return item;
+  const repo = parseRepoRef(ref);
+  return repo === undefined ? undefined : { kind: "repo", repo };
+};
+
+/** What `readEntitiesByRef` read. */
+export interface EntitiesByRef {
+  readonly observations: ReadonlyArray<EntityObservation>;
+  /** The pull requests and issues read, by the ref asked for, for a caller that keeps details. */
+  readonly items: ReadonlyMap<string, ItemNode>;
+  /** The refs this plugin cannot read, and those GitHub answered with `null`, in order. */
+  readonly missing: ReadonlyArray<string>;
+}
+
+/**
+ * Reads the pull requests, issues and repositories that `refs` name, in
+ * batches (`readTargetsInBatches`, so a batch GitHub's gateway gives up on is
+ * read again without check results). A ref that names nothing this plugin can
+ * read, or that GitHub answers with `null`, is `missing`. Fails as
+ * `fetchGraphql` fails.
+ */
+export const readEntitiesByRef = (
+  token: string,
+  refs: ReadonlyArray<string>,
+): Effect.Effect<EntitiesByRef, FeedError, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const readable = refs.flatMap((ref) => {
+      const target = parseRefTarget(ref);
+      return target === undefined ? [] : [{ ref, target }];
+    });
+    const answers = yield* readTargetsInBatches(
+      token,
+      readable.map(({ target }) => target),
+    );
+    const observations: Array<EntityObservation> = [];
+    const items = new Map<string, ItemNode>();
+    const answered = new Set<string>();
+    for (const [index, { found, viewerLogin }] of answers.entries()) {
+      if (found === null) continue;
+      const { ref } = readable[index]!;
+      answered.add(ref);
+      if (found.kind === "item") items.set(ref, found.item);
+      observations.push(buildFoundObservation(found, viewerLogin, []));
+    }
+    return { observations, items, missing: refs.filter((ref) => !answered.has(ref)) };
+  });
+
+// ---------------------------------------------------------------------------
+// Branches
+// ---------------------------------------------------------------------------
 
 /** How many pull requests of one branch a read lists, newest first. A branch rarely has more. */
 const PULL_REQUESTS_PER_BRANCH = 5;
 
-const BranchPullRequestsAnswer = Schema.NullOr(
-  Schema.Struct({
-    pullRequests: Schema.Struct({
-      nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestNode))),
-    }),
-  }),
-);
+/**
+ * The most branches one request of `readPullRequestsByBranch` reads. Each
+ * lists up to `PULL_REQUESTS_PER_BRANCH` pull requests, so a request reads
+ * at most 10, as many as `MAX_TARGET_BATCH`.
+ */
+export const MAX_BRANCH_BATCH = 2;
 
 /**
  * Returns the owner and name of the repository a remote such as
@@ -552,44 +843,50 @@ const parseGithubRemote = (remote: string): { owner: string; name: string } | un
   return repo === undefined ? undefined : splitRepoName(repo);
 };
 
+/** A tracked branch on a GitHub repository, with the repository's owner and name. */
+interface ReadableBranch extends TrackedBranch {
+  readonly owner: string;
+  readonly name: string;
+}
+
+/** A pull request a branch read found, with the account the token belongs to. */
+export interface BranchPullRequest {
+  readonly pullRequest: ItemNode;
+  readonly viewerLogin: string;
+}
+
 /**
  * Reads, in one request with one alias per branch, the pull requests whose
- * head is each of `branches`, open, merged or closed, and returns their
- * observations with no concerns. A pull request is kept only when its head
- * lives on the branch's own remote, so a fork's pull request that happens to
- * use the same branch name is left out. A branch on an address that is not a
- * GitHub repository is skipped. Sends no request when no branch is left.
- * Fails as `fetchGraphql` fails.
+ * head is each of `branches`, and returns them. A pull request is kept only
+ * when its head lives on the branch's own remote, so a fork's pull request
+ * that happens to use the same branch name is left out. Fails as
+ * `fetchGraphql` fails.
  */
-export const readPullRequestsByBranch = (
+const readBranchBatch = (
   token: string,
-  branches: ReadonlyArray<TrackedBranch>,
-): Effect.Effect<ReadonlyArray<EntityObservation>, FeedError, HttpClient.HttpClient> =>
+  branches: ReadonlyArray<ReadableBranch>,
+  withoutChecks: boolean,
+): Effect.Effect<ReadonlyArray<BranchPullRequest>, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    const readable = branches.flatMap((branch) => {
-      const repository = parseGithubRemote(branch.remote);
-      return repository === undefined ? [] : [{ ...branch, ...repository }];
-    });
-    if (readable.length === 0) return [];
-
     const declarations: Array<string> = [];
     const variables: Record<string, string> = {};
     const selections: Array<string> = [];
-    for (const [index, { owner, name, branch }] of readable.entries()) {
+    const spread = withoutChecks ? "...PullRequestFieldsWithoutChecks" : "...PullRequestFields";
+    for (const [index, { owner, name, branch }] of branches.entries()) {
       const i = String(index);
       declarations.push(`$o${i}: String!`, `$n${i}: String!`, `$b${i}: String!`);
       variables[`o${i}`] = owner;
       variables[`n${i}`] = name;
       variables[`b${i}`] = branch;
       selections.push(
-        `b${i}: repository(owner: $o${i}, name: $n${i}) { pullRequests(headRefName: $b${i}, first: ${String(PULL_REQUESTS_PER_BRANCH)}, states: [OPEN, MERGED, CLOSED], orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ...PullRequestFields } } }`,
+        `b${i}: repository(owner: $o${i}, name: $n${i}) { pullRequests(headRefName: $b${i}, first: ${String(PULL_REQUESTS_PER_BRANCH)}, states: [OPEN, MERGED, CLOSED], orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${spread} } } }`,
       );
     }
     const query = `query (${declarations.join(", ")}) {
   viewer { login }
   ${selections.join("\n  ")}
 }
-${buildFragments({ pullRequest: true, issue: false })}`;
+${buildFragments({ pullRequest: !withoutChecks, pullRequestWithoutChecks: withoutChecks, issue: false })}`;
 
     const data = yield* fetchGraphql(token, query, variables, { tolerateMissing: true });
     const answer = yield* decodeGithubValue(
@@ -598,61 +895,74 @@ ${buildFragments({ pullRequest: true, issue: false })}`;
       "the branches asked for",
     );
     const viewer = yield* decodeGithubValue(ViewerNode, answer["viewer"], "the viewer");
-    const observations: Array<EntityObservation> = [];
-    for (const [index, { remote }] of readable.entries()) {
+    const node = withoutChecks ? PullRequestNodeWithoutChecks : PullRequestNode;
+    const found: Array<BranchPullRequest> = [];
+    for (const [index, { remote }] of branches.entries()) {
       const nodes = (yield* decodeGithubValue(
-        BranchPullRequestsAnswer,
+        Schema.NullOr(
+          Schema.Struct({
+            pullRequests: Schema.Struct({
+              nodes: Schema.NullOr(Schema.Array(Schema.NullOr(node))),
+            }),
+          }),
+        ),
         answer[`b${String(index)}`],
         "the pull requests of a branch",
       ))?.pullRequests.nodes;
-      for (const node of nodes ?? []) {
-        if (node === null || node.headRepository === null) continue;
-        if (buildRemote(node.headRepository.nameWithOwner) !== remote) continue;
-        observations.push(buildPullRequestObservation(node, viewer.login, []));
+      for (const pullRequest of nodes ?? []) {
+        if (pullRequest === null || pullRequest.headRepository === null) continue;
+        if (buildRemote(pullRequest.headRepository.nameWithOwner) !== remote) continue;
+        found.push({ pullRequest, viewerLogin: viewer.login });
       }
     }
-    return observations;
+    return found;
   });
-
-/** Parses a ref this plugin built, or returns undefined for one it cannot read. */
-const parseRefTarget = (ref: string): ReadTarget | undefined => {
-  const item = parseItemRef(ref);
-  if (item !== undefined) return item;
-  const repo = parseRepoRef(ref);
-  return repo === undefined ? undefined : { kind: "repo", repo };
-};
 
 /**
- * Reads the pull requests, issues and repositories that `refs` name, in one
- * request (`readTargets`). A ref that names nothing this plugin can read, or
- * that GitHub answers with `null`, is `missing`. Fails as `fetchGraphql` fails.
+ * Reads the pull requests whose head is each of `branches`, open, merged or
+ * closed, at most `MAX_BRANCH_BATCH` branches per request, and returns each
+ * pull request once, as the later read of it. A batch GitHub's gateway gives
+ * up on is read once more without the check results
+ * (`readWithChecksFallback`). A branch on an address that is not a GitHub
+ * repository is skipped. Fails as `fetchGraphql` fails.
  */
-export const readEntitiesByRef = (
+export const readPullRequestsByBranch = (
   token: string,
-  refs: ReadonlyArray<string>,
-): Effect.Effect<
-  {
-    readonly observations: ReadonlyArray<EntityObservation>;
-    readonly missing: ReadonlyArray<string>;
-  },
-  FeedError,
-  HttpClient.HttpClient
-> =>
+  branches: ReadonlyArray<TrackedBranch>,
+): Effect.Effect<ReadonlyArray<BranchPullRequest>, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    const readable = refs.flatMap((ref) => {
-      const target = parseRefTarget(ref);
-      return target === undefined ? [] : [{ ref, target }];
+    const readable = branches.flatMap((branch) => {
+      const repository = parseGithubRemote(branch.remote);
+      return repository === undefined ? [] : [{ ...branch, ...repository }];
     });
-    const answers = yield* readTargets(
-      token,
-      readable.map(({ target }) => target),
-    );
-    const observations = answers.flatMap((answer) => (answer === undefined ? [] : [answer]));
-    const answered = new Set(
-      readable.filter((_, index) => answers[index] !== undefined).map(({ ref }) => ref),
-    );
-    return { observations, missing: refs.filter((ref) => !answered.has(ref)) };
+    const found = new Map<string, BranchPullRequest>();
+    for (const batch of chunk(readable, MAX_BRANCH_BATCH)) {
+      const read = yield* readWithChecksFallback(
+        (withoutChecks) => readBranchBatch(token, batch, withoutChecks),
+        true,
+        `the pull requests of ${String(batch.length)} branches`,
+      );
+      for (const entry of read) {
+        const ref = buildItemRef({
+          repo: entry.pullRequest.repository.nameWithOwner,
+          kind: "pr",
+          number: entry.pullRequest.number,
+        });
+        const earlier = found.get(ref);
+        if (
+          earlier === undefined ||
+          Date.parse(earlier.pullRequest.updatedAt) < Date.parse(entry.pullRequest.updatedAt)
+        ) {
+          found.set(ref, entry);
+        }
+      }
+    }
+    return [...found.values()];
   });
+
+// ---------------------------------------------------------------------------
+// Searches
+// ---------------------------------------------------------------------------
 
 const SEARCH_QUERY = `
 query ($query: String!, $first: Int!, $after: String) {
@@ -680,11 +990,10 @@ const SearchPage = Schema.Struct({
 export type SearchPage = Schema.Schema.Type<typeof SearchPage>;
 
 /**
- * Reads one page of a search for pull requests and issues: the `first`
- * results after the cursor `after`, or the best ones when `after` is null.
- * The nodes are not turned into observations, because the feed adds the
- * concerns of the search that found them (`buildItemObservation`). Fails as
- * `fetchGraphql` fails.
+ * Reads one page of a search for pull requests and issues with every field:
+ * the `first` results after the cursor `after`, or the best ones when `after`
+ * is null. The nodes are not turned into observations, so the caller can add
+ * concerns (`buildItemObservation`). Fails as `fetchGraphql` fails.
  */
 export const readSearchPage = (
   token: string,
@@ -692,4 +1001,60 @@ export const readSearchPage = (
 ): Effect.Effect<SearchPage, FeedError, HttpClient.HttpClient> =>
   Effect.flatMap(fetchGraphql(token, SEARCH_QUERY, search), (data) =>
     decodeGithubValue(SearchPage, data, "a page of search results"),
+  );
+
+/**
+ * The light search of the inventory: only what tells which items concern the
+ * user and whether they changed. GitHub answers it quickly however heavy the
+ * items are; their details are read apart, in small batches.
+ */
+const INVENTORY_SEARCH_QUERY = `
+query ($query: String!, $first: Int!, $after: String) {
+  viewer { login }
+  search(query: $query, type: ISSUE, first: $first, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest { __typename number updatedAt repository { ...RepositoryFields } }
+      ... on Issue { __typename number updatedAt repository { ...RepositoryFields } }
+    }
+  }
+}
+${REPOSITORY_FRAGMENT}`;
+
+/** A pull request or an issue as the inventory search lists it. */
+const IndexedItemNode = Schema.Struct({
+  __typename: Schema.Literals(["PullRequest", "Issue"]),
+  number: Schema.Int,
+  updatedAt: Schema.String,
+  repository: RepositoryNode,
+});
+
+export type IndexedItemNode = Schema.Schema.Type<typeof IndexedItemNode>;
+
+const InventoryPage = Schema.Struct({
+  viewer: ViewerNode,
+  search: Schema.Struct({
+    issueCount: Schema.Int,
+    pageInfo: Schema.Struct({
+      hasNextPage: Schema.Boolean,
+      endCursor: Schema.NullOr(Schema.String),
+    }),
+    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(IndexedItemNode))),
+  }),
+});
+
+export type InventoryPage = Schema.Schema.Type<typeof InventoryPage>;
+
+/**
+ * Reads one page of the inventory search: the `first` results after the
+ * cursor `after`, with only their kind, number, repository and last update.
+ * Fails as `fetchGraphql` fails.
+ */
+export const readInventoryPage = (
+  token: string,
+  search: { readonly query: string; readonly first: number; readonly after: string | null },
+): Effect.Effect<InventoryPage, FeedError, HttpClient.HttpClient> =>
+  Effect.flatMap(fetchGraphql(token, INVENTORY_SEARCH_QUERY, search), (data) =>
+    decodeGithubValue(InventoryPage, data, "a page of search results"),
   );

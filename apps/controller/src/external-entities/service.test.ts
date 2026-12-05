@@ -17,6 +17,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import {
   appendPromptContext,
+  EntityChanges,
+  EntityReviewThreads,
   MAX_ACTING_CONNECTIONS,
   MAX_LIVE_WORKFLOWS,
   type ExternalRef,
@@ -48,6 +50,7 @@ import {
   PluginHost,
   type BlocksOutcome,
   type DecidedResolution,
+  type ReadOutcome,
   type SearchOutcome,
 } from "../plugins";
 import { buildPluginStack, IDLE_FEEDS, IDLE_INGEST_OPEN, USER } from "../plugins/testing";
@@ -85,6 +88,9 @@ const TICKET_KIND: EntityKindDeclaration = {
   face: { place: "team", fact: "size" },
   facts: [],
   reasons: {},
+  // Read by `listForTask`, which reports both for a kind whose plugin is active.
+  lasting: 1,
+  changeReview: true,
 };
 
 const PROJECT_KIND: EntityKindDeclaration = {
@@ -124,6 +130,17 @@ const trackerPlugin: Plugin = {
         connectionType: "acme/acme",
         feeds: IDLE_FEEDS,
         entityKinds: [TICKET_KIND, PROJECT_KIND],
+        // The ticket kind declares `changeReview`, which the host refuses
+        // without this facet. The scripted `EntityLookups` stands in for it.
+        entityLookup: {
+          recognize: () => [],
+          search: () => Effect.die("scripted by EntityLookups"),
+          resolve: () => Effect.die("scripted by EntityLookups"),
+          changeReview: {
+            readFiles: () => Effect.die("scripted by EntityLookups"),
+            readReviewThreads: () => Effect.die("scripted by EntityLookups"),
+          },
+        },
         kinds: {
           "acme.thing.done": {
             description: "Something was done.",
@@ -147,6 +164,8 @@ interface Script {
   search: () => SearchOutcome;
   recognize: (text: string) => ReadonlyArray<EntityRecognition>;
   readBlocks: () => BlocksOutcome;
+  readFiles: (cursor: string | null) => ReadOutcome<unknown>;
+  readReviewThreads: () => ReadOutcome<unknown>;
   readonly resolved: Array<EntityRecognition>;
 }
 
@@ -155,6 +174,8 @@ const buildScript = (): Script => ({
   search: () => ({ observations: [], incomplete: false, outcome: "results" }),
   recognize: () => [],
   readBlocks: () => ({ blocks: [] }),
+  readFiles: () => ({ unreadable: true }),
+  readReviewThreads: () => ({ unreadable: true }),
   resolved: [],
 });
 
@@ -165,6 +186,9 @@ const buildLookups = (script: Script): EntityLookups["Service"] => ({
     ),
   listLinkSources: () => Effect.succeed(["acme"]),
   readBlocks: () => Effect.sync(() => script.readBlocks()),
+  readFiles: (_pluginId, _ref, cursor) =>
+    Effect.sync(() => script.readFiles(cursor) as ReadOutcome<never>),
+  readReviewThreads: () => Effect.sync(() => script.readReviewThreads() as ReadOutcome<never>),
   search: () => Effect.sync(() => script.search()),
   resolve: (_pluginId, target) =>
     Effect.sync(() => {
@@ -446,7 +470,7 @@ describe("takeOn", () => {
         yield* report(connectionId, [buildObservation("1")]);
         const id = yield* entityId(ticketRef("1"));
         const first = yield* service.takeOn(id);
-        yield* tasks.update({ id: first.taskId, stage: "done" });
+        yield* tasks.update({ taskId: first.taskId, stage: "done" });
         const second = yield* service.takeOn(id);
         return { first, second };
       }),
@@ -823,7 +847,11 @@ describe("taking several things on as one Task", () => {
       const prepared = yield* service.prepareThingsForTask(ids);
       return yield* withTransaction(
         sql,
-        service.takeOnAsOneTask(prepared, { title, projectId: undefined }),
+        service.takeOnAsOneTask(prepared, {
+          title,
+          projectId: undefined,
+          leadSessionId: "01a22093-0000-7000-8000-000000000001",
+        }),
       );
     });
 
@@ -920,7 +948,11 @@ describe("taking several things on as one Task", () => {
         const error = yield* Effect.flip(
           withTransaction(
             sql,
-            service.takeOnAsOneTask(prepared, { title: "Never made", projectId: undefined }),
+            service.takeOnAsOneTask(prepared, {
+              title: "Never made",
+              projectId: undefined,
+              leadSessionId: "01a22093-0000-7000-8000-000000000001",
+            }),
           ),
         );
         return { error, taskCount: yield* countTasks };
@@ -993,6 +1025,18 @@ describe("readBlocks", () => {
     expect(errors[2]).toEqual(errors[0]);
   });
 
+  it("fails rate-limited when the source asked to wait", async () => {
+    const error = await run((arranged) =>
+      Effect.gen(function* () {
+        arranged.script.readBlocks = () => ({ unreadable: true, retryAfterSeconds: 30 });
+        return yield* Effect.flip(arranged.service.readBlocks(yield* ARRANGE_ONE(arranged)));
+      }),
+    );
+    expect(error).toMatchObject({
+      error: { code: "invalid_state", details: { reason: "rate-limited" } },
+    });
+  });
+
   it("refuses an unknown id, a place, and a session without the grants", async () => {
     const { unknown, place, forbidden } = await run((arranged) =>
       Effect.gen(function* () {
@@ -1026,6 +1070,241 @@ describe("readBlocks", () => {
     expect(forbidden).toMatchObject({
       error: { code: "forbidden", details: { grant: "signal.read" } },
     });
+  });
+});
+
+describe("readChanges and readReviewThreads", () => {
+  const ARRANGE_ONE = ({ report, connectionId, entityId }: Arranged) =>
+    Effect.gen(function* () {
+      yield* report(connectionId, [buildObservation("1")]);
+      return yield* entityId(ticketRef("1"));
+    });
+  const BASE = "a".repeat(40);
+  const HEAD = "b".repeat(40);
+  const buildFile = (path: string, patch: string | null) => ({
+    path,
+    previousPath: null,
+    change: "modified" as const,
+    additions: 1,
+    deletions: 1,
+    binary: false,
+    patch,
+    ...(patch === null ? { patchOmitted: "tooLarge" as const } : {}),
+  });
+  const buildThread = (id: string, body = "Round this.") => ({
+    id,
+    path: "src/cart.ts",
+    side: "new" as const,
+    startLine: null,
+    line: 3,
+    originalLine: 3,
+    resolved: false,
+    outdated: false,
+    diffHunk: "@@ -1,3 +1,3 @@\n a\n-b\n+c",
+    comments: [
+      {
+        author: { name: "octocat" },
+        body,
+        createdAt: "2026-03-01T00:00:00Z",
+        url: "https://github.com/acme/shop/pull/1#discussion_r1",
+      },
+    ],
+  });
+
+  it("returns the page of files the lookup read for the cursor asked", async () => {
+    const { first, second, cursors } = await run((arranged) =>
+      Effect.gen(function* () {
+        const cursors: Array<string | null> = [];
+        arranged.script.readFiles = (cursor) => {
+          cursors.push(cursor);
+          return {
+            read: {
+              base: BASE,
+              head: HEAD,
+              additions: 2,
+              deletions: 2,
+              files: [buildFile(cursor === null ? "a.ts" : "b.ts", "@@ -1 +1 @@\n-a\n+b")],
+              ...(cursor === null ? { nextCursor: "2" } : {}),
+              truncated: false,
+            },
+          };
+        };
+        const id = yield* ARRANGE_ONE(arranged);
+        return {
+          first: yield* arranged.service.readChanges(id, null),
+          second: yield* arranged.service.readChanges(id, "2"),
+          cursors,
+        };
+      }),
+    );
+    expect(cursors).toEqual([null, "2"]);
+    // The reply is what the HTTP layer encodes with the contract's schema.
+    expect(() => Schema.encodeSync(EntityChanges)(first)).not.toThrow();
+    expect(first).toMatchObject({ base: BASE, head: HEAD, nextCursor: "2", truncated: false });
+    expect(first.files.map((file) => file.path)).toEqual(["a.ts"]);
+    expect(second.files.map((file) => file.path)).toEqual(["b.ts"]);
+    expect(second).not.toHaveProperty("nextCursor");
+  });
+
+  it("leaves out a patch over 1 MiB as tooLarge, and patches from the last file back past 4 MiB", async () => {
+    const reply = await run((arranged) =>
+      Effect.gen(function* () {
+        const big = "+".repeat(1024 * 1024 + 1);
+        const almost = "+".repeat(1000 * 1024);
+        arranged.script.readFiles = () => ({
+          read: {
+            base: BASE,
+            head: HEAD,
+            additions: 0,
+            deletions: 0,
+            files: [
+              buildFile("huge.ts", big),
+              ...["1.ts", "2.ts", "3.ts", "4.ts", "5.ts"].map((path) => buildFile(path, almost)),
+            ],
+            truncated: false,
+          },
+        });
+        return yield* arranged.service.readChanges(yield* ARRANGE_ONE(arranged), null);
+      }),
+    );
+    expect(reply.files.map((file) => file.patchOmitted ?? "kept")).toEqual([
+      "tooLarge",
+      "kept",
+      "kept",
+      "kept",
+      "kept",
+      "tooLarge",
+    ]);
+  });
+
+  it("returns the review threads the lookup read, with a long body cut", async () => {
+    const reply = await run((arranged) =>
+      Effect.gen(function* () {
+        arranged.script.readReviewThreads = () => ({
+          read: { threads: [buildThread("t1", "x".repeat(70 * 1024))], truncated: true },
+        });
+        return yield* arranged.service.readReviewThreads(yield* ARRANGE_ONE(arranged));
+      }),
+    );
+    expect(reply.truncated).toBe(true);
+    expect(reply.threads).toHaveLength(1);
+    // GitHub's time has no milliseconds; the contract sends one form of a time.
+    expect(reply.threads[0]!.comments[0]!.createdAt).toBe("2026-03-01T00:00:00.000Z");
+    expect(() => Schema.encodeSync(EntityReviewThreads)(reply)).not.toThrow();
+    const body = reply.threads[0]!.comments[0]!.body;
+    expect(body.endsWith("…")).toBe(true);
+    expect(new TextEncoder().encode(body).byteLength).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it("fails rate-limited, with the shortest wait, when the source asked to wait", async () => {
+    const error = await run((arranged) =>
+      Effect.gen(function* () {
+        arranged.script.readFiles = () => ({ unreadable: true, retryAfterSeconds: 41.2 });
+        return yield* Effect.flip(arranged.service.readChanges(yield* ARRANGE_ONE(arranged), null));
+      }),
+    );
+    expect(error).toMatchObject({
+      error: {
+        code: "invalid_state",
+        message: "The source asked to wait before it is read again. Try again in 42 seconds.",
+        details: { reason: "rate-limited" },
+      },
+    });
+  });
+
+  it("fails with one safe error when no Connection could read or a draft breaks the bounds", async () => {
+    const errors = await run((arranged) =>
+      Effect.gen(function* () {
+        const id = yield* ARRANGE_ONE(arranged);
+        const unreadable = yield* Effect.flip(arranged.service.readReviewThreads(id));
+        arranged.script.readReviewThreads = () => ({
+          read: {
+            threads: Array.from({ length: 101 }, (_, index) => buildThread(`t${index}`)),
+            truncated: false,
+          },
+        });
+        const tooMany = yield* Effect.flip(arranged.service.readReviewThreads(id));
+        arranged.script.readFiles = () => ({
+          read: {
+            base: BASE,
+            head: HEAD,
+            additions: 0,
+            deletions: 0,
+            // A patch with patchOmitted breaks the rule that only a left-out patch says why.
+            files: [{ ...buildFile("a.ts", "@@"), patchOmitted: "binary" }],
+            truncated: false,
+          },
+        });
+        const omittedWithPatch = yield* Effect.flip(arranged.service.readChanges(id, null));
+        return [unreadable, tooMany, omittedWithPatch];
+      }),
+    );
+    for (const error of errors) {
+      expect(error).toMatchObject({
+        error: { code: "invalid_state", details: { reason: "source-unreadable" } },
+      });
+    }
+  });
+
+  it("fails no-change-review for a thing whose kind is not active, before asking the source", async () => {
+    const { changes, threads, asked } = await run((arranged) =>
+      Effect.gen(function* () {
+        let asked = 0;
+        arranged.script.readFiles = () => {
+          asked++;
+          return { unreadable: true };
+        };
+        const id = yield* ARRANGE_ONE(arranged);
+        yield* withTransaction(
+          arranged.sql,
+          arranged.sql`UPDATE external_entities SET kind = 'gone/ticket'`,
+        );
+        return {
+          changes: yield* Effect.flip(arranged.service.readChanges(id, null)),
+          threads: yield* Effect.flip(arranged.service.readReviewThreads(id)),
+          asked,
+        };
+      }),
+    );
+    for (const error of [changes, threads]) {
+      expect(error).toMatchObject({
+        error: { code: "invalid_state", details: { reason: "no-change-review" } },
+      });
+    }
+    expect(asked).toBe(0);
+  });
+
+  it("refuses an unknown id, a place, and a session without the grants", async () => {
+    const { unknown, place, forbidden } = await run((arranged) =>
+      Effect.gen(function* () {
+        const id = yield* ARRANGE_ONE(arranged);
+        yield* arranged.report(arranged.connectionId, [
+          {
+            kind: "project",
+            ref: projectRef("harbour"),
+            title: "Harbour",
+            fields: { key: "HARBOUR" },
+            concerns: [],
+            sourceUpdatedAt: "2026-03-01T00:00:00.000Z",
+          },
+        ]);
+        const noGrants = { ...A_SESSION, grants: ["task.read"] } as unknown as Actor;
+        return {
+          unknown: yield* Effect.flip(
+            arranged.service.readChanges("0199e0e7-0000-7000-8000-000000000000", null),
+          ),
+          place: yield* Effect.flip(
+            arranged.service.readReviewThreads(yield* arranged.entityId(projectRef("harbour"))),
+          ),
+          forbidden: yield* Effect.flip(
+            Effect.provideService(arranged.service.readReviewThreads(id), CurrentActor, noGrants),
+          ),
+        };
+      }),
+    );
+    expect(unknown).toMatchObject({ error: { code: "not_found" } });
+    expect(place).toMatchObject({ error: { code: "not_found" } });
+    expect(forbidden).toMatchObject({ error: { code: "forbidden" } });
   });
 });
 
@@ -1234,8 +1513,8 @@ describe("undoTakeOn", () => {
         const two = yield* entityId(ticketRef("2"));
         const madeOne = yield* service.takeOn(one);
         const madeTwo = yield* service.takeOn(two);
-        yield* tasks.update({ id: madeOne.taskId, title: "Renamed" });
-        yield* tasks.update({ id: madeTwo.taskId, provenance: [{ ref: ticketRef("1") }] });
+        yield* tasks.update({ taskId: madeOne.taskId, title: "Renamed" });
+        yield* tasks.update({ taskId: madeTwo.taskId, provenance: [{ ref: ticketRef("1") }] });
         return {
           edited: yield* service.undoTakeOn(one, madeOne.taskId),
           linked: yield* service.undoTakeOn(two, madeTwo.taskId),
@@ -1422,7 +1701,7 @@ describe("takeOnTogether and undoTakeOnTogether", () => {
         const first = yield* service.takeOnTogether({ ids, title: "First" });
         const undone = yield* service.undoTakeOnTogether(first);
         const second = yield* service.takeOnTogether({ ids, title: "Second" });
-        yield* tasks.update({ id: second.taskId, title: "Renamed" });
+        yield* tasks.update({ taskId: second.taskId, title: "Renamed" });
         return {
           undone,
           kept: yield* service.undoTakeOnTogether(second),
@@ -3017,5 +3296,233 @@ describe("readCards", () => {
         }),
       );
     expect(await count(24)).toBe(await count(4));
+  });
+});
+
+describe("listForTask", () => {
+  const MISSING_TASK = "0199f0b7-0000-7000-8000-00000000dead";
+
+  /** Creates a Task and links `refs` to it, each at its own `linked_at`, as `[ref, at]` pairs. */
+  const linkTask = (arranged: Arranged, links: ReadonlyArray<readonly [string, string]>) =>
+    Effect.gen(function* () {
+      const { sql, tasks } = arranged;
+      const task = yield* tasks.create({ title: "Ship the refund button", description: "" });
+      for (const [ref, linkedAt] of links) {
+        yield* withTransaction(
+          sql,
+          sql`INSERT INTO task_entity_links (task_id, ref, linked_at, linked_by)
+              VALUES (${uuidFromString(task.id)}, ${ref}, ${linkedAt}, 'user')`,
+        );
+      }
+      return task.id;
+    });
+
+  it("lists the full work records in link order, then by ref, and leaves out places, partial records and refs with no record", async () => {
+    const items = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, report, connectionId, reportPartial } = arranged;
+        yield* report(connectionId, [
+          buildObservation("1"),
+          buildObservation("2"),
+          buildObservation("3"),
+          {
+            kind: "project",
+            ref: projectRef("harbour"),
+            title: "Harbour",
+            fields: { key: "HARBOUR" },
+            concerns: [],
+            sourceUpdatedAt: "2026-03-01T00:00:00.000Z",
+          },
+        ]);
+        yield* reportPartial("4");
+        const taskId = yield* linkTask(arranged, [
+          [projectRef("harbour"), "2026-03-01T00:00:00.000Z"],
+          [ticketRef("3"), "2026-03-02T00:00:00.000Z"],
+          [ticketRef("4"), "2026-03-02T00:00:00.000Z"],
+          [ticketRef("2"), "2026-03-03T00:00:00.000Z"],
+          [ticketRef("1"), "2026-03-03T00:00:00.000Z"],
+          [ticketRef("unknown"), "2026-03-04T00:00:00.000Z"],
+        ]);
+        return (yield* service.listForTask(taskId)).items;
+      }),
+    );
+
+    expect(items.map((item) => item.ref)).toEqual([ticketRef("3"), ticketRef("1"), ticketRef("2")]);
+    expect(items[1]).toEqual({
+      id: expect.any(String) as string,
+      ref: ticketRef("1"),
+      kind: KIND,
+      noun: "Ticket",
+      identifier: "1",
+      title: "Ticket 1",
+      url: "https://tracker.example/1",
+      status: expect.objectContaining({ label: "Todo" }) as unknown,
+      facts: [],
+      pace: "fast",
+      access: "ok",
+      lasting: 1,
+      hasChangeReview: true,
+    });
+  });
+
+  it("keeps a record that lost access, and says so in its access", async () => {
+    const items = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, sql, report, connectionId } = arranged;
+        yield* report(connectionId, [buildObservation("1")]);
+        yield* withTransaction(
+          sql,
+          sql`UPDATE external_entity_observations SET access = 'inaccessible'`,
+        );
+        return (yield* service.listForTask(
+          yield* linkTask(arranged, [[ticketRef("1"), "2026-03-01T00:00:00.000Z"]]),
+        )).items;
+      }),
+    );
+
+    expect(items).toMatchObject([{ ref: ticketRef("1"), access: "inaccessible" }]);
+  });
+
+  it("lists at most 64, the first ones linked, and places never take a slot", async () => {
+    const items = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, report, connectionId } = arranged;
+        const keys = Array.from({ length: 70 }, (_, index) => String(index).padStart(2, "0"));
+        yield* report(
+          connectionId,
+          keys.map((key) => buildObservation(key)),
+        );
+        yield* report(connectionId, [
+          {
+            kind: "project",
+            ref: projectRef("harbour"),
+            title: "Harbour",
+            fields: { key: "HARBOUR" },
+            concerns: [],
+            sourceUpdatedAt: "2026-03-01T00:00:00.000Z",
+          },
+        ]);
+        const taskId = yield* linkTask(arranged, [
+          [projectRef("harbour"), "2026-02-01T00:00:00.000Z"],
+          ...keys.map((key) => [ticketRef(key), `2026-03-01T00:00:${key}.000Z`] as const),
+        ]);
+        return (yield* service.listForTask(taskId)).items;
+      }),
+    );
+
+    expect(items.map((item) => item.ref)).toEqual(
+      Array.from({ length: 64 }, (_, index) => ticketRef(String(index).padStart(2, "0"))),
+    );
+  });
+
+  it("says nothing of a kind whose plugin is not active: no lasting, and no change review", async () => {
+    const items = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, sql, report, connectionId } = arranged;
+        yield* report(connectionId, [buildObservation("1")]);
+        // A record whose kind no active plugin declares, as one of a plugin
+        // that was turned off keeps.
+        yield* withTransaction(sql, sql`UPDATE external_entities SET kind = 'gone/ticket'`);
+        return (yield* service.listForTask(
+          yield* linkTask(arranged, [[ticketRef("1"), "2026-03-01T00:00:00.000Z"]]),
+        )).items;
+      }),
+    );
+
+    expect(items).toHaveLength(1);
+    expect(items[0]!.kind).toBe("gone/ticket");
+    expect(items[0]!.hasChangeReview).toBe(false);
+    expect(items[0]).not.toHaveProperty("lasting");
+  });
+
+  it("reads the Task a merged id was merged into, and fails not_found for an unknown Task", async () => {
+    const result = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, sql, tasks, report, connectionId } = arranged;
+        yield* report(connectionId, [buildObservation("1")]);
+        const survivor = yield* linkTask(arranged, [[ticketRef("1"), "2026-03-01T00:00:00.000Z"]]);
+        const merged = (yield* tasks.create({ title: "A duplicate", description: "" })).id;
+        yield* withTransaction(
+          sql,
+          sql`UPDATE tasks SET merged_into_id = ${uuidFromString(survivor)}
+              WHERE id = ${uuidFromString(merged)}`,
+        );
+        return {
+          viaMerged: (yield* service.listForTask(merged)).items.map((item) => item.ref),
+          missing: yield* Effect.flip(service.listForTask(MISSING_TASK)),
+        };
+      }),
+    );
+
+    expect(result.viaMerged).toEqual([ticketRef("1")]);
+    expect(result.missing).toMatchObject({ error: { code: "not_found" } });
+  });
+
+  it("needs only task.read, so a session may call it, and refuses without it naming the grant", async () => {
+    const result = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, report, connectionId } = arranged;
+        yield* report(connectionId, [buildObservation("1")]);
+        const taskId = yield* linkTask(arranged, [[ticketRef("1"), "2026-03-01T00:00:00.000Z"]]);
+        const only = (grants: ReadonlyArray<string>) =>
+          Effect.provideService(service.listForTask(taskId), CurrentActor, {
+            ...A_SESSION,
+            grants,
+          } as unknown as Actor);
+        return { allowed: yield* only(["task.read"]), refused: yield* Effect.flip(only([])) };
+      }),
+    );
+
+    expect(result.allowed.items).toHaveLength(1);
+    expect(result.refused).toMatchObject({
+      error: { code: "forbidden", details: { grant: "task.read" } },
+    });
+  });
+
+  it("reads the Task, its links and their observations in one read snapshot, the links through their primary key and each record by its ref", async () => {
+    const { plan, order } = await run((arranged) =>
+      Effect.gen(function* () {
+        const { service, sql, report, connectionId } = arranged;
+        yield* report(connectionId, [buildObservation("1")]);
+        const taskId = yield* linkTask(arranged, [[ticketRef("1"), "2026-03-01T00:00:00.000Z"]]);
+        const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+        yield* service.listForTask(taskId).pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) =>
+            Effect.sync(() => {
+              statements.push(statement.compile());
+              return statement;
+            }),
+          ),
+        );
+        const [text, params] = statements.find(([text]) => text.includes("task_entity_links l"))!;
+        const steps = yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${text}`,
+          params,
+        );
+        return {
+          plan: steps.map((step) => step.detail),
+          order: statements.map(([text]) =>
+            text === "BEGIN" || text === "COMMIT"
+              ? text
+              : text.includes("merged_into_id")
+                ? "task"
+                : text.includes("task_entity_links l")
+                  ? "links"
+                  : text.includes("external_entity_observations")
+                    ? "observations"
+                    : "other",
+          ),
+        };
+      }),
+    );
+
+    expect(plan.some((step) => /^SEARCH l USING .*\(task_id=\?\)$/.test(step))).toBe(true);
+    expect(plan.some((step) => /^SEARCH e USING .*\(ref=\?\)$/.test(step))).toBe(true);
+    expect(plan.some((step) => step.startsWith("SCAN"))).toBe(false);
+    // A merge committing between the Task and its links cannot be seen.
+    const begin = order.indexOf("BEGIN");
+    expect(begin).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("task")).toBeGreaterThan(begin);
+    expect(order.indexOf("observations")).toBeLessThan(order.indexOf("COMMIT"));
   });
 });

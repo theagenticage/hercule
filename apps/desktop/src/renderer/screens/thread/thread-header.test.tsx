@@ -1,15 +1,15 @@
 /**
  * Tests the thread header against the stubbed controller: the work's name and
  * the tabs, which are the lines of the work's sidebar row, how each tab is
- * named and ends, the link to a new thread in the workspace, Done and
- * Reopen, More, which is drawn but does nothing yet, the crumbs of a run's
- * step session, and the side pane's toggle, on the thread's page and on a
- * subagent's page. The fit of the tabs in the room needs a layout, which
+ * named and ends, the link to a new thread in the workspace, the right end
+ * (Copy link, the dock pill and More) in the thread's split and outside it,
+ * Mark done and Reopen in More, the crumbs of a run's step session, and the
+ * side pane's toggle, on the thread's page and on a subagent's page. The fit of the tabs in the room needs a layout, which
  * jsdom has none of, so it is not tested here.
  */
 import type { JSX } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import userEvent from "@testing-library/user-event";
@@ -34,8 +34,8 @@ import {
   type Call,
   type Handler,
 } from "../../app/testing";
-import { sessionQuery } from "../../app/queries";
-import { forgetSidePaneLayouts } from "../subagents/use-side-pane";
+import { sessionQuery, threadAndAgentSessionsQuery } from "../../app/queries";
+import { forgetSidePaneLayouts } from "../side-pane/use-side-pane";
 import { renderThreadPart } from "./testing";
 import { ThreadHeader } from "./thread-header";
 
@@ -61,6 +61,12 @@ const readLinkNames = (): readonly (string | null)[] =>
   within(readTabStrip())
     .getAllByRole("link")
     .map((link) => link.getAttribute("aria-label") ?? link.getAttribute("title"));
+
+/** Returns the name of each button of the header's right end, in order. */
+const readEndButtons = (): readonly (string | null)[] =>
+  within(screen.getByRole("group", { name: "Thread actions" }))
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label") ?? button.title);
 
 const MARK_DONE_PATH = "/api/v1/sessions/mark-done";
 const REOPEN_PATH = "/api/v1/sessions/reopen";
@@ -405,19 +411,42 @@ describe("the thread header", () => {
     expect(readLinkNames()).toEqual(["Bump the Bun pin, idle", "New thread in this workspace"]);
   });
 
-  it("orders the buttons on the right as the side pane, Done and More", async () => {
+  it("ends in Copy link, the dock pill and More, drawn by the thread's split", async () => {
+    await renderThreadPart(HeaderOfThread, {
+      thread: THREAD_FIXTURES.finished,
+      inThreadSplit: true,
+    });
+
+    expect(readEndButtons()).toEqual(["Copy link", "Thread card", "Side pane", "More"]);
+    // The split draws the end over the header, outside it, so it never moves when the pane opens.
+    expect(within(screen.getByRole("banner")).queryByRole("button", { name: "More" })).toBeNull();
+  });
+
+  it("ends in Copy link and More, with no dock pill, outside a thread's split, as in the Office's drawer", async () => {
     await renderThreadPart(HeaderOfThread, { thread: THREAD_FIXTURES.finished });
 
-    const header = screen.getByRole("banner");
-    expect(
-      within(header)
-        .getAllByRole("button")
-        .map((button) => button.getAttribute("aria-label") ?? button.title),
-    ).toEqual(["Side pane", "Mark done", "More"]);
+    expect(readEndButtons()).toEqual(["Copy link", "More"]);
+    expect(within(screen.getByRole("banner")).getByRole("button", { name: "More" })).toBeTruthy();
   });
 });
 
-describe("Done in the thread header", () => {
+describe("Done in the thread header's More", () => {
+  /** Opens More and chooses its first entry, `name`: "Mark done" or "Reopen". */
+  const chooseDoneEntry = async (name: string): Promise<void> => {
+    await userEvent.click(screen.getByRole("button", { name: "More" }));
+    await userEvent.click(screen.getByRole("menuitem", { name, hidden: true }));
+  };
+
+  it("lists Mark done above Archive…", async () => {
+    await renderThreadPart(HeaderOfThread, { thread: THREAD_FIXTURES.waiting });
+
+    await userEvent.click(screen.getByRole("button", { name: "More" }));
+
+    expect(
+      screen.getAllByRole("menuitem", { hidden: true }).map((item) => item.textContent),
+    ).toEqual(["Mark done", "Archive…"]);
+  });
+
   it("marks every thread of the row that is not done, and only those, with one request", async () => {
     const { flaky, runbook } = FIXTURE_THREAD_IDS;
     const { calls } = await renderThreadPart(HeaderOfThread, {
@@ -428,7 +457,7 @@ describe("Done in the thread header", () => {
       ),
     });
 
-    await userEvent.click(screen.getByRole("button", { name: "Mark done" }));
+    await chooseDoneEntry("Mark done");
 
     expect(readDoneMoves(calls)).toEqual([`${MARK_DONE_PATH} ${runbook}`]);
   });
@@ -440,32 +469,9 @@ describe("Done in the thread header", () => {
       handlers: buildWorktreeHandlers((session) => session),
     });
 
-    await userEvent.click(screen.getByRole("button", { name: "Mark done" }));
+    await chooseDoneEntry("Mark done");
 
     expect(readDoneMoves(calls)).toEqual([`${MARK_DONE_PATH} ${flaky},${runbook}`]);
-  });
-
-  it("ignores the second click of a double click, which would otherwise reopen the row", async () => {
-    const { flaky, runbook } = FIXTURE_THREAD_IDS;
-    const { calls } = await renderThreadPart(HeaderOfThread, {
-      thread: THREAD_FIXTURES.waiting,
-      handlers: buildWorktreeHandlers((session) => session),
-    });
-
-    await userEvent.dblClick(screen.getByRole("button", { name: "Mark done" }));
-
-    expect(readDoneMoves(calls)).toEqual([`${MARK_DONE_PATH} ${flaky},${runbook}`]);
-  });
-
-  it("does nothing for a click that is the second of a double click", async () => {
-    const { calls } = await renderThreadPart(HeaderOfThread, {
-      thread: THREAD_FIXTURES.waiting,
-      handlers: buildWorktreeHandlers((session) => session),
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Mark done" }), { detail: 2 });
-
-    expect(readDoneMoves(calls)).toEqual([]);
   });
 
   it("becomes Reopen once every thread is done, and reopens every thread of the row", async () => {
@@ -475,13 +481,13 @@ describe("Done in the thread header", () => {
       handlers: buildWorktreeHandlers((session) => ({ ...session, done: DONE_AT })),
     });
 
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    expect(screen.queryByRole("menuitem", { name: "Mark done", hidden: true })).toBeNull();
+    await chooseDoneEntry("Reopen");
 
     expect(readDoneMoves(calls)).toEqual([`${REOPEN_PATH} ${flaky},${runbook}`]);
   });
 
-  it("is not drawn for a session that has no row, such as an Agent session in a workspace with no thread", async () => {
+  it("is not offered for a session that has no row, such as an Agent session in a workspace with no thread", async () => {
     const base = THREAD_FIXTURES.finished.session;
     const orphan = buildSession({
       ...base,
@@ -500,8 +506,10 @@ describe("Done in the thread header", () => {
       }),
     });
 
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+    // Its More is drawn inert, with no menu.
+    expect(screen.getByTitle("More").getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByRole("menuitem", { name: "Mark done", hidden: true })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Reopen", hidden: true })).toBeNull();
   });
 });
 
@@ -723,8 +731,8 @@ describe("a step session's header", () => {
     expect(
       within(readStepStrip()).queryByRole("link", { name: "New thread in this workspace" }),
     ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Mark done", hidden: true })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Reopen", hidden: true })).toBeNull();
     expect(readStepStrip().querySelector("[data-work-name]")).toBeNull();
   });
 
@@ -924,6 +932,33 @@ describe("Archiving from the thread header", () => {
     expect(readArchiveRequests(calls)).toEqual([{ sessionIds: [flaky, runbook] }]);
   });
 
+  it("archives the row as it was when the confirmation opened, even when the row changes meanwhile", async () => {
+    const { flaky, runbook } = FIXTURE_THREAD_IDS;
+    const { calls, queryClient, client } = await renderThreadPart(HeaderOfThread, {
+      thread: THREAD_FIXTURES.waiting,
+      handlers: {
+        ...buildWorktreeHandlers((session) => ({ ...session, status: "idle" })),
+        [`POST ${ARCHIVE_PATH}`]: { body: [] },
+      },
+    });
+    await userEvent.click(await findArchiveEntry());
+    const dialog = await screen.findByRole("dialog");
+
+    // A live update moves the lead to another workspace, so the open thread's row loses it.
+    act(() => {
+      queryClient.setQueryData(threadAndAgentSessionsQuery(client).queryKey, (sessions) =>
+        sessions?.map((session) =>
+          session.id === flaky
+            ? { ...session, workspaceId: "01a06d02-7200-7000-8000-0000000000c1" }
+            : session,
+        ),
+      );
+    });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
+
+    expect(readArchiveRequests(calls)).toEqual([{ sessionIds: [flaky, runbook] }]);
+  });
+
   it("disables the entry while a session of the row works, with the reason as its tooltip", async () => {
     await renderThreadPart(HeaderOfThread, { thread: THREAD_FIXTURES.waiting });
 
@@ -947,6 +982,7 @@ describe("Archiving from the thread header", () => {
       };
       return renderThreadPart(HeaderOfThread, {
         thread: { ...finished, session: archived },
+        inThreadSplit: true,
         handlers: {
           ...buildSidebarHandlers({
             ...SIDEBAR_FIXTURE,
@@ -956,18 +992,12 @@ describe("Archiving from the thread header", () => {
       });
     };
 
-    it("shows the day it was archived in place of Done and More, and keeps the side pane toggle", async () => {
+    it("shows the day it was archived in place of More, and keeps the side pane toggle", async () => {
       await renderArchivedHeader();
 
       expect(await screen.findByText("Archived 2 Nov")).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
       expect(screen.queryByRole("button", { name: "More" })).toBeNull();
-      expect(
-        within(screen.getByRole("banner"))
-          .getAllByRole("button")
-          .map((button) => button.getAttribute("aria-label")),
-      ).toEqual(["Side pane"]);
+      expect(readEndButtons()).toEqual(["Copy link", "Thread card", "Side pane"]);
       expect(readLinkNames()).toEqual(["Bump the Bun pin, done", "New thread in this project"]);
     });
 

@@ -32,7 +32,11 @@
  *   list `setSkills` gave, which is empty until it is called. A user message
  *   lists in `detail.skills` the Skill References it names from that list;
  * - a text generation, when it was enlisted with `answersTextGeneration`, at
- *   once with the texts of a Task summary (`SCRIPTED_TEXT_GENERATION`).
+ *   once with the texts of a Task summary (`SCRIPTED_TEXT_GENERATION`);
+ * - a read of a checkout's changes with the same two files whatever the
+ *   checkout and scope (`SCRIPTED_CHANGED_FILES`), and a read of one file's
+ *   diff with that file's patch, so the Changes surface draws a coloured
+ *   diff. A path it does not hold is answered `failed`.
  *
  * Any agent can ask: the session's own agent, or a subagent at any depth. A
  * Request a subagent opens carries its `subagentId`.
@@ -56,6 +60,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Schema } from "effect";
 import {
+  ANTIGRAVITY_VERSION,
   CLAUDE_CODE_VERSION,
   CODEX_VERSION,
   PI_VERSION,
@@ -93,6 +98,8 @@ import type {
   Usage,
   UsageReading,
   WORKSPACE_LIFECYCLE_CAPABILITY,
+  FileDiff,
+  WorkspaceChangesRequest,
   WorkspaceReport,
 } from "../../../packages/protocol/src/index";
 
@@ -174,6 +181,7 @@ const HARNESS_VERSIONS: ReadonlyMap<string, string> = new Map([
   ["claude-code/claude-code", CLAUDE_CODE_VERSION],
   ["codex/codex", CODEX_VERSION],
   ["pi/pi", PI_VERSION],
+  ["antigravity/antigravity", ANTIGRAVITY_VERSION],
 ]);
 
 /** The sign-in page a login start reports. Nothing serves it, and no test opens it. */
@@ -207,6 +215,81 @@ const STREAM_BLOCKS: ReadonlyArray<string> = [
   "```ts\nconst rows = await readTranscript(sessionId);\nfor (const row of rows) {\n" +
     "  renderRow(row);\n}\n```\n\n",
 ];
+
+/**
+ * The files every checkout of a scripted runner has changed, with their
+ * patches: a TypeScript module, so a diff shows syntax colours, and a
+ * stylesheet. Their counts match their patches.
+ */
+export const SCRIPTED_CHANGED_FILES: ReadonlyArray<FileDiff> = [
+  {
+    path: "src/greeting.ts",
+    previousPath: null,
+    change: "modified",
+    additions: 2,
+    deletions: 1,
+    binary: false,
+    revision: "100644:100644:1111111:2222222",
+    patch: [
+      "diff --git a/src/greeting.ts b/src/greeting.ts",
+      "--- a/src/greeting.ts",
+      "+++ b/src/greeting.ts",
+      "@@ -1,3 +1,4 @@",
+      ' const greeting: string = "hi";',
+      "-console.log(greeting);",
+      "+// Says hello, once.",
+      "+console.log(`${greeting}, world`);",
+      " export { greeting };",
+      "",
+    ].join("\n"),
+  },
+  {
+    path: "src/styles/greeting.css",
+    previousPath: null,
+    change: "added",
+    additions: 3,
+    deletions: 0,
+    binary: false,
+    revision: "000000:100644:0000000:3333333",
+    patch: [
+      "diff --git a/src/styles/greeting.css b/src/styles/greeting.css",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/src/styles/greeting.css",
+      "@@ -0,0 +1,3 @@",
+      "+.greeting {",
+      "+  color: var(--ink);",
+      "+}",
+      "",
+    ].join("\n"),
+  },
+];
+
+/** Returns the read of a checkout's changes a scripted runner answers `request` with. */
+const buildScriptedChanges = (request: WorkspaceChangesRequest) => {
+  const files = SCRIPTED_CHANGED_FILES.map(
+    ({ path, previousPath, change, additions, deletions, binary, revision }) => ({
+      path,
+      previousPath,
+      change,
+      additions,
+      deletions,
+      binary,
+      ...(revision === undefined ? {} : { revision }),
+    }),
+  );
+  return {
+    checkoutId: request.checkoutId,
+    scope: request.scope ?? { kind: "uncommitted" as const },
+    base: null,
+    head: null,
+    files,
+    additions: files.reduce((sum, file) => sum + file.additions, 0),
+    deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+    truncated: false,
+    commits: [],
+  };
+};
 
 /** The kinds of Request a harness can open. */
 export type RequestKind = OpenRequest["kind"];
@@ -470,6 +553,14 @@ export interface ScriptedRunner {
    * Fails if the runner is not connected.
    */
   readonly reportDiskUsage: (report: RunnerDiskUsageReport) => void;
+  /**
+   * Reports each checkout of the workspace `workspaceId` on a branch that is
+   * pushed, its branch among its remote branches, as after `git push`: the
+   * controller then looks the branch up at its source, such as for a pull
+   * request. A scripted runner reports no branch pushed on its own. Fails if
+   * the runner never provisioned the workspace or is not connected.
+   */
+  readonly pushBranches: (workspaceId: string) => void;
 }
 
 /** What a scripted runner reports about the machine it stands in for. */
@@ -1257,6 +1348,23 @@ export async function enlistScriptedRunner(
         workspaces.set(frame.workspaceId, report);
         return send(report);
       }
+      case "workspaceChangesRequest":
+        return send({
+          _tag: "workspaceChangesReport",
+          requestId: frame.requestId,
+          result: { _tag: "read", changes: buildScriptedChanges(frame) },
+        });
+      case "workspaceFileDiffRequest": {
+        const file = SCRIPTED_CHANGED_FILES.find((each) => each.path === frame.path);
+        return send({
+          _tag: "workspaceFileDiffReport",
+          requestId: frame.requestId,
+          result:
+            file === undefined
+              ? { _tag: "failed", message: `${frame.path} is not changed in this checkout.` }
+              : { _tag: "read", file },
+        });
+      }
       case "workspaceInspect":
         return send({
           _tag: "workspaceInspection",
@@ -1402,7 +1510,7 @@ export async function enlistScriptedRunner(
             _tag: "runnerHello",
             // Plain Node cannot load the protocol package, so the version is
             // written out; `satisfies` fails the typecheck when it changes.
-            protocolVersion: 19 satisfies typeof PROTOCOL_VERSION,
+            protocolVersion: 22 satisfies typeof PROTOCOL_VERSION,
             capabilities: [
               "workspaceLifecycle" satisfies typeof WORKSPACE_LIFECYCLE_CAPABILITY,
               "attachments" satisfies typeof ATTACHMENTS_CAPABILITY,
@@ -1489,10 +1597,24 @@ export async function enlistScriptedRunner(
     setSignedIn: (next) => {
       signedIn = next;
     },
-    // The wire keeps the report's old name: the frame is `watermarkReport`
-    // and its key `watermark`.
-    reportMetrics: (metrics) => send({ _tag: "watermarkReport", watermark: metrics }),
+    reportMetrics: (metrics) => send({ _tag: "metricsReport", metrics }),
     reportDiskUsage: (diskUsage) => send({ _tag: "diskUsageReport", diskUsage }),
+    pushBranches: (workspaceId) => {
+      const held = workspaces.get(workspaceId);
+      if (held === undefined)
+        throw new Error(`runner ${runnerId} holds no workspace ${workspaceId}`);
+      // A report counts as an observation only with the time it was taken.
+      const pushed: WorkspaceReport = {
+        ...held,
+        observedAt: new Date().toISOString(),
+        checkouts: (held.checkouts ?? []).map((checkout) => ({
+          ...checkout,
+          remoteBranches: [checkout.branch ?? "main"],
+        })),
+      };
+      workspaces.set(workspaceId, pushed);
+      send(pushed);
+    },
     goOffline: async () => {
       if (socket.readyState === WebSocket.OPEN) send({ _tag: "goodbye" });
       await closeSocket();

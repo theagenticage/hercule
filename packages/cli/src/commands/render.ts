@@ -41,14 +41,19 @@ import {
   readValidationIssues,
 } from "@hercule/client-core";
 import {
+  describeLostAccess,
   escapeMarkerLines,
   removeTerminalControls,
   truncateText,
   chooseMemoryCap,
+  describeAccessModeFallback,
   formatIssue,
   isSchedule,
   toIdTail,
+  type ChangedFile,
   type DiscussionCreated,
+  type FileDiff,
+  type WorkspaceChanges,
   type DiscussionSummary,
   type DiscussionWithPosts,
   type Harness,
@@ -56,11 +61,17 @@ import {
   type MemoryDocument,
   type MemoryEntry,
   type MemoryMatch,
+  type ProviderAccount,
+  type Runner,
   type WikiPage,
   type WikiPageSummary,
   type WikiPageWithRevisions,
   type Notification,
   type EntityBlocks,
+  type EntityChanges,
+  type EntityReviewThreads,
+  type ReviewThread,
+  type TaskLinkedEntities,
   type NotificationAction,
   type OpenRequest,
   type OperationId,
@@ -609,18 +620,36 @@ const summarizeOpenRequest = (request: SessionRequest): Record<string, unknown> 
  * by JSON objects. `session read` prints all three in full. The tool calls
  * sit beside the tokens, as they do in a row of `session subagent list`.
  */
+/**
+ * Describes a session's subagents in one cell, such as `3 (1 running)`, or
+ * `0`. A value that holds no counts prints no cell.
+ */
+const describeSubagentCounts = (
+  counts: Session["subagentCounts"] | undefined,
+): { readonly subagents?: string } =>
+  counts === undefined
+    ? {}
+    : {
+        subagents:
+          counts.running === 0
+            ? String(counts.total)
+            : `${String(counts.total)} (${String(counts.running)} running)`,
+      };
+
 const summarizeSession = ({
   openRequests,
   usage,
   usageReport,
   toolCalls,
   done,
+  subagentCounts,
   ...fields
 }: Session): Record<string, unknown> => ({
   ...fields,
   ...(done === undefined ? {} : { done: done.at }),
   openRequests: openRequests.length,
   toolCalls,
+  ...describeSubagentCounts(subagentCounts),
   tokens:
     usageReport !== undefined
       ? describeTokenUsage(usageReport)
@@ -639,9 +668,9 @@ const summarizeSession = ({
  * would otherwise be shortened to a tail.
  */
 const renderSession = (session: Session): ReadonlyArray<string> => {
-  const { openRequests, ...fields } = session;
+  const { openRequests, subagentCounts, ...fields } = session;
   return [
-    ...renderKeyValues(fields),
+    ...renderKeyValues({ ...fields, ...describeSubagentCounts(subagentCounts) }),
     ...(openRequests.length === 0
       ? []
       : [
@@ -955,8 +984,46 @@ const renderHarnessList = (harnesses: ReadonlyArray<Harness>): ReadonlyArray<str
     })),
   );
 
+/**
+ * Returns the lines of `provider-account list`: a table of the short fields of
+ * each Provider Account. `failedAt` is when the provider refused the account's
+ * credential, empty when it did not; the refusal's message is left out because
+ * it can be long. Usage, Capability Snapshots, readiness and the catalog's
+ * state are left out on purpose: the generic table pads every column to its
+ * widest cell, and one snapshot holds a whole model catalog (over 100 KB), so
+ * every row would be that wide. They are in `provider-account read` and
+ * `--json`.
+ */
+const renderProviderAccountList = (
+  accounts: ReadonlyArray<ProviderAccount>,
+): ReadonlyArray<string> =>
+  renderTable(
+    accounts.map((account) => ({
+      id: account.id,
+      providerId: account.providerId,
+      kind: account.kind,
+      label: account.label,
+      identity: account.identity,
+      planLabel: account.planLabel,
+      defaultHarnessId: account.defaultHarnessId,
+      expiresAt: account.expiresAt,
+      modelCount: account.modelCount,
+      failedAt: account.failure?.failedAt ?? "",
+    })),
+  );
+
 /** Returns the lines for the items of a page, or for every item of an `--all` read. */
 type ItemsRenderer = (items: ReadonlyArray<Record<string, unknown>>) => ReadonlyArray<string>;
+
+/**
+ * Returns a runner with its `problems` replaced by how many there are, so a
+ * list shows that a machine needs a look without a line of JSON per problem.
+ * `runner read` shows the problems themselves.
+ */
+const countProblems = (runner: Runner): Record<string, unknown> => ({
+  ...runner,
+  problems: runner.problems.length,
+});
 
 /**
  * The commands whose items are not printed as the generic table, by command
@@ -987,23 +1054,32 @@ const ITEMS_RENDERERS: Partial<Record<OperationId, ItemsRenderer>> = {
     renderTableColumns(items, ["id", "repository", "slug", "revision", "updatedAt", "title"]),
   "skill.query": (items) => renderSkillList(items as unknown as ReadonlyArray<Skill>),
   "harness.query": (items) => renderHarnessList(items as unknown as ReadonlyArray<Harness>),
+  "providerAccount.query": (items) =>
+    renderProviderAccountList(items as unknown as ReadonlyArray<ProviderAccount>),
+  "runner.query": (items) =>
+    renderTable((items as unknown as ReadonlyArray<Runner>).map(countProblems)),
 };
 
 /**
- * Returns the lines printed after `session spawn`: the session, and a hint
- * with the command that reads its transcript. This is the only hint this
- * build prints after a command. A caller who has just spawned a session wants
- * to watch it. The hint does not suggest a subscription on the session: no
- * platform event about a session is emitted yet, so the controller would
+ * Returns the lines printed after `session spawn`: the session, the access
+ * mode fallback when the session runs in another mode than it asked for, and
+ * a hint with the command that reads its transcript. The hint is the only one
+ * this build prints after a command. A caller who has just spawned a session
+ * wants to watch it. The hint does not suggest a subscription on the session:
+ * no platform event about a session is emitted yet, so the controller would
  * reject it. It points at the transcript, which the caller can already read.
  * `transcript read` returns the rows so far and does not follow the session,
  * so the hint uses "read", not "watch".
  */
-const renderSpawnedSession = (session: Session): ReadonlyArray<string> => [
-  ...renderSession(session),
-  "",
-  `read what it has done so far with \`hercule transcript read ${formatCell(session.id)}\``,
-];
+const renderSpawnedSession = (session: Session): ReadonlyArray<string> => {
+  const fallback = describeAccessModeFallback(session.requestedAccessMode, session.accessMode);
+  return [
+    ...renderSession(session),
+    ...(fallback === undefined ? [] : ["", fallback]),
+    "",
+    `read what it has done so far with \`hercule transcript read ${formatCell(session.id)}\``,
+  ];
+};
 
 /**
  * Returns a workflow's source unchanged, so the output can be edited and
@@ -1139,13 +1215,20 @@ const renderTaskEntityLinked = (
 
 /**
  * Returns the lines of `entity group`: the label, one line per member (the
- * ref, then its title or "restricted"), then one line per link with who
- * claims it. A cut group says so on the last line.
+ * ref, then its title or "restricted", then the words "Last known state - ..."
+ * for a member that lost access), then one line per link with who claims it. A cut group says so on the last line.
  */
 const renderInboxGroup = (group: InboxGroupDetail): ReadonlyArray<string> => [
   `group  ${group.label} (${String(group.members.length)} ${group.members.length === 1 ? "thing" : "things"})`,
   ...group.members.map((member) =>
-    `  ${member.ref}  ${member.restricted ? "restricted" : (member.title ?? "")}`.trimEnd(),
+    [
+      `  ${member.ref}`,
+      member.restricted ? "restricted" : (member.title ?? ""),
+      describeLostAccess(member.access),
+    ]
+      .filter((part) => part !== undefined)
+      .join("  ")
+      .trimEnd(),
   ),
   ...(group.links.length === 0 ? [] : ["links"]),
   ...group.links.map((link) => {
@@ -1475,6 +1558,145 @@ const renderSkillRevisionDiff = ({
   return parts.flatMap((part, index) => (index === 0 ? part : ["", ...part]));
 };
 
+/**
+ * Returns a path as the CLI prints it: as it is, or as a JSON string when it
+ * holds a control character, a quote, a backslash or ` -> `. Git allows a tab
+ * or a line break in a file name, and printed raw it would break the table
+ * or read as two files; the JSON form can be read back exactly, as git's own
+ * quoted paths can.
+ */
+const formatPathForTerminal = (path: string): string =>
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u001f\u007f"\\]| -> /.test(path) ? JSON.stringify(path) : path;
+
+/**
+ * Returns the text of a Changed File's path: `old -> new` for a rename, else
+ * the path, each written by `formatPathForTerminal`.
+ */
+const formatChangedPath = (file: ChangedFile): string =>
+  file.previousPath === null
+    ? formatPathForTerminal(file.path)
+    : `${formatPathForTerminal(file.previousPath)} -> ${formatPathForTerminal(file.path)}`;
+
+/**
+ * Returns a checkout's changes as `workspace changes` prints them: a line
+ * with the scope, the base and head commits and the totals, then a table of
+ * the files, then the commits of a `branch` scope, newest first. A list the
+ * runner cut ends with a line that says so.
+ */
+const renderWorkspaceChanges = (changes: WorkspaceChanges): ReadonlyArray<string> => {
+  const scope =
+    changes.scope.kind === "commit" ? `commit ${changes.scope.sha}` : changes.scope.kind;
+  const files = changes.files.map((file) => ({
+    change: file.change,
+    path: formatChangedPath(file),
+    added: file.binary ? "-" : String(file.additions),
+    removed: file.binary ? "-" : String(file.deletions),
+  }));
+  return [
+    `scope ${scope}, base ${changes.base ?? "none"}, head ${changes.head ?? "none"}`,
+    `${String(changes.files.length)} ${changes.files.length === 1 ? "file" : "files"}, +${String(changes.additions)} -${String(changes.deletions)}`,
+    "",
+    ...(files.length === 0 ? ["no changed files"] : renderTable(files, String)),
+    ...(changes.commits.length === 0
+      ? []
+      : [
+          "",
+          ...changes.commits.map(
+            (commit) => `${commit.sha.slice(0, 12)}  ${keepOnOneLine(commit.subject)}`,
+          ),
+        ]),
+    ...(changes.truncated
+      ? ["", "the list is cut: the runner left some files or commits out"]
+      : []),
+  ];
+};
+
+/**
+ * Returns a File Diff as `workspace diff` prints it: the patch as it is, so
+ * the output can be applied with `git apply`, or one line saying why the
+ * patch was left out.
+ */
+const renderFileDiff = (file: FileDiff): ReadonlyArray<string> =>
+  file.patch === null
+    ? [`${formatChangedPath(file)}: ${describeOmittedPatch(file.patchOmitted ?? "tooLarge")}`]
+    : file.patch.replace(/\n$/, "").split("\n");
+
+/**
+ * Returns a page of a change's files as `entity changes` prints it: the base
+ * and head commits and the totals of the whole change, then each file with
+ * its patch indented by two spaces, or one indented line saying why its
+ * patch is left out. The patch was written outside Hercule, and the indent
+ * keeps any of its lines from passing for a heading. A page with a next page
+ * ends with the cursor to read it; a cut list ends with a line that says so.
+ */
+const renderEntityChanges = (changes: EntityChanges): ReadonlyArray<string> => [
+  `base ${changes.base}, head ${changes.head}`,
+  `${String(changes.files.length)} ${changes.files.length === 1 ? "file" : "files"} on this page, +${String(changes.additions)} -${String(changes.deletions)} over the whole change`,
+  ...changes.files.flatMap((file) => [
+    "",
+    `${file.change}: ${formatChangedPath(file)}${file.binary ? "" : `, +${String(file.additions)} -${String(file.deletions)}`}`,
+    ...(file.patch === null
+      ? [`  ${describeOmittedPatch(file.patchOmitted ?? "tooLarge")}`]
+      : file.patch
+          .replace(/\n$/, "")
+          .split("\n")
+          .map((line) => `  ${line}`)),
+  ]),
+  ...(changes.nextCursor === undefined
+    ? []
+    : ["", `more files: read the next page with --cursor ${changes.nextCursor}`]),
+  ...(changes.truncated
+    ? ["", "the list is cut: the source stopped listing files before the change's end"]
+    : []),
+];
+
+/** The most lines of a thread's hunk `entity review-threads` prints: its end, which holds the commented line. */
+const PRINTED_HUNK_LINES = 4;
+
+/**
+ * Returns the words for the lines a review thread is about: `line 12` or
+ * `lines 10-12`, numbered as written for an outdated thread, or `the whole
+ * file` for a thread on no line.
+ */
+const describeThreadLines = (thread: ReviewThread): string => {
+  const end = thread.line ?? thread.originalLine;
+  if (end === null) return "the whole file";
+  const lines =
+    thread.startLine === null || thread.startLine === end
+      ? `line ${String(end)}`
+      : `lines ${String(thread.startLine)}-${String(end)}`;
+  return thread.line === null ? `outdated, written on ${lines}` : lines;
+};
+
+/**
+ * Returns a change's review threads as `entity review-threads` prints them:
+ * for each, a heading with whether it is open, its file, side and lines,
+ * then the end of the hunk it was written on, then its comments with their
+ * authors and times, then the first comment's address. Everything under a
+ * heading is indented: it was written outside Hercule, and the indent keeps
+ * any of its lines from passing for a heading.
+ */
+const renderEntityReviewThreads = (reply: EntityReviewThreads): ReadonlyArray<string> => [
+  ...(reply.threads.length === 0 ? ["no review threads"] : []),
+  ...reply.threads.flatMap((thread, index) => [
+    ...(index === 0 ? [] : [""]),
+    `${thread.resolved ? "resolved" : "open"}: ${formatPathForTerminal(thread.path)}, ${thread.side} side, ${describeThreadLines(thread)}`,
+    ...thread.diffHunk
+      .split("\n")
+      .slice(-PRINTED_HUNK_LINES)
+      .map((line) => `  | ${line}`),
+    ...thread.comments.flatMap((comment) => [
+      `  ${comment.author.name} at ${comment.createdAt}:`,
+      ...comment.body.split("\n").map((line) => `    ${line}`),
+    ]),
+    `  ${thread.comments[0]?.url ?? ""}`,
+  ]),
+  ...(reply.truncated
+    ? ["", "more threads exist at the source: these are the newest, open ones first"]
+    : []),
+];
+
 /** Returns the issues of a `validation` error, one indented line each, or none for another error. */
 const indentIssues = (error: ApiError): ReadonlyArray<string> =>
   (readValidationIssues(error) ?? []).map((issue) => `  ${formatIssue(issue)}`);
@@ -1525,6 +1747,8 @@ const VALUE_RENDERERS: Partial<
     "update check started; run `hercule skill list` later to see what it found",
   ],
   "skill.diff": (value) => renderSkillRevisionDiff(value as SkillRevisionDiff),
+  "workspace.readChanges": (value) => renderWorkspaceChanges(value as WorkspaceChanges),
+  "workspace.readFileDiff": (value) => renderFileDiff(value as FileDiff),
   "skill.apply": (value) => renderSkillApplied(value as Skill),
   "skill.applyUpdates": (value) => {
     const { items } = value as { readonly items: ReadonlyArray<Skill> };
@@ -1547,6 +1771,27 @@ const VALUE_RENDERERS: Partial<
   "notification.act": (value) =>
     renderNotificationDecided(value as Notification & { readonly resolution: Resolution }),
   "signal.read": (value) => renderSignal(value as Signal),
+  // The record's status by its label, and whether it is a change to review;
+  // the facts, repository and URL are left to `entity read` and `--json`.
+  "externalEntity.listForTask": (value) => {
+    const { items } = value as TaskLinkedEntities;
+    return items.length === 0
+      ? ["no linked things"]
+      : renderTable(
+          items.map((item) => ({
+            id: item.id,
+            noun: item.noun,
+            identifier: item.identifier,
+            status: item.status?.label,
+            access: item.access,
+            review: item.hasChangeReview,
+            title: item.title,
+          })),
+        );
+  },
+  "externalEntity.readChanges": (value) => renderEntityChanges(value as EntityChanges),
+  "externalEntity.readReviewThreads": (value) =>
+    renderEntityReviewThreads(value as EntityReviewThreads),
   "externalEntity.readBlocks": (value) => {
     const { blocks } = value as EntityBlocks;
     return blocks.length === 0 ? ["no blocks"] : formatBlocksAsText(blocks).split("\n");

@@ -30,6 +30,7 @@ import type {
   PermissionRequest,
   Profile,
   Session,
+  Subagent,
   TranscriptRow,
   Workspace,
 } from "@hercule/contract";
@@ -59,14 +60,19 @@ const PUSH_REQUEST: OpenRequest = {
   detail: { command: "git push -u origin fix/3ds-eu-cards" },
 };
 
-/** The workspace Fix and Read work in: its own branch of webshop, on studio-mac. */
-const FIX_WORKSPACE: Workspace = buildWorkspace({
-  id: "w-fix",
+/**
+ * The workspace Fix and Read work in: its own branch of webshop, on
+ * studio-mac. Its ids are UUIDs, as the client sends them: its Changes tab
+ * reads the workspace's changes through the fake controller.
+ */
+export const FIX_WORKSPACE: Workspace = buildWorkspace({
+  id: "01a0ec64-7a00-7000-8000-000000000001",
   runnerId: STUDIO_MAC.id,
   kind: "ephemeral",
   checkouts: [
     {
       ...buildCheckout("r-webshop", "fix/3ds-eu-cards", ["main", "fix/3ds-eu-cards"]),
+      checkoutId: "01a0ec64-7a00-7000-8000-000000000002",
       form: "worktree",
       startingRevision: { kind: "remote", branch: "main" },
     },
@@ -527,8 +533,75 @@ const FIX_STEPS_WITH_RESULTS: ReadonlyArray<TranscriptStep> = [
   }),
 ];
 
+/**
+ * Returns the steps of a reasoning item that runs from `from` to `to`
+ * seconds, with `text` as what it thought: its start, its text, and its
+ * completion.
+ */
+const runReasoning = (
+  [from, to]: readonly [number, number],
+  itemId: string,
+  text: string,
+): TranscriptStep[] => [
+  [from, { _tag: "item.started", turnId: TURN_ID, itemId, kind: "reasoning" }],
+  [
+    to,
+    { _tag: "content.delta", turnId: TURN_ID, itemId, streamKind: "reasoning_text", delta: text },
+  ],
+  [to, { _tag: "item.completed", turnId: TURN_ID, itemId, kind: "reasoning", status: "completed" }],
+];
+
+/**
+ * The Fix thread's first turn with what the agent thought: a stretch of
+ * reasoning alone, a short message, then a stretch that starts with
+ * reasoning in Markdown (a heading, bold, a link, inline code, a list, a
+ * fence and paragraphs, more than ten lines in all) before the reads.
+ * It ends with the cause, and the turn completes.
+ */
+const FIX_STEPS_THINKING: ReadonlyArray<TranscriptStep> = [
+  ...FIX_STEPS.slice(0, 3),
+  ...runReasoning(
+    [1, 3],
+    "it-think-1",
+    "The failures started with deploy #1289, which bumped the Stripe SDK to v14. " +
+      "The cause is most likely in how the checkout reads the result of a payment.",
+  ),
+  ...runItem(
+    [3, 4],
+    "it-plan-note",
+    "assistant_message",
+    undefined,
+    "I'll read the checkout code first.",
+  ),
+  ...runReasoning(
+    [4, 5],
+    "it-think-2",
+    [
+      "### Where to look",
+      "",
+      "**The SDK changed.** Its [changelog](https://docs.stripe.com/changelog) says `confirmPayment` now returns early for cards that need 3\u2011D Secure. Three places read its result:",
+      "",
+      "- `handlePaymentResult` in `payment.ts`",
+      "- the modal in `3ds-modal.tsx`",
+      "- the retry in `checkout.tsx`",
+      "",
+      "If `handlePaymentResult` only knows `succeeded`, every card that needs the extra step reads as declined. The branch it needs:",
+      "",
+      "```ts",
+      'if (result.status === "requires_action") {',
+      "  return openThreeDSModal(result.clientSecret);",
+      "}",
+      "```",
+      "",
+      "The retry in `checkout.tsx` may hide the same mistake: it calls `confirmPayment` again after a decline, so a card that needs the extra step would be charged twice once the modal works. I'll read it after the payment code, and check whether the tests cover a card that needs 3\u2011D Secure at all.",
+    ].join("\n"),
+  ),
+  ...FIX_STEPS.slice(3).filter(([seconds]) => seconds <= 140),
+  [141, { _tag: "turn.completed", turnId: TURN_ID, state: "completed" }],
+];
+
 /** The message the user queued behind the turn, four minutes ago. */
-const QUEUED_INPUT: Input = {
+export const QUEUED_INPUT: Input = {
   id: "in-apple-pay",
   sessionId: FIX_THREAD_ID,
   source: "user",
@@ -567,6 +640,14 @@ export const FIX_THREAD_COMPACTING: ThreadScreenRecords = {
   ...FIX_THREAD,
   session: { ...FIX_SESSION, openRequests: [] },
   transcript: buildTranscript(FIX_STEPS_COMPACTING),
+};
+
+/** The Fix thread with what its agent thought, for the thread specimen's `?state=thinking`. */
+export const FIX_THREAD_THINKING: ThreadScreenRecords = {
+  ...FIX_THREAD,
+  session: { ...FIX_SESSION, status: "idle", openRequests: [] },
+  transcript: buildTranscript(FIX_STEPS_THINKING),
+  queuedInputs: [],
 };
 
 /** The Fix thread with results in its first stretch, for the thread specimen's `?state=steps`. */
@@ -850,4 +931,64 @@ export const FIX_THREAD_WITH_SENDERS: ThreadScreenRecords = {
 export const SENDERS_PAGE_RECORDS: SidebarRecords = {
   ...THREAD_PAGE_RECORDS,
   assistants: [{ assistant: ADA, currentSession: ADA_SESSION }],
+};
+
+/** Returns the moment `minutes` after the Fix thread's turn started, as the contract writes it. */
+const afterTurnStart = (minutes: number): string =>
+  new Date(TURN_START + minutes * 60_000).toISOString();
+
+/**
+ * The Fix thread's subagents, for the side pane specimen: one that finished,
+ * two that still run, and one the second started, so the Subagents surface
+ * draws an ended row, running rows and a nested row.
+ */
+const FIX_SUBAGENTS: readonly Subagent[] = [
+  {
+    id: "fix-agent-1",
+    sessionId: FIX_THREAD_ID,
+    description: "Read the 3-D Secure guide",
+    agentType: "Explore",
+    status: "completed",
+    toolCalls: 6,
+    result: "Stripe asks for SCA on every EU card over 30 EUR.",
+    startedAt: afterTurnStart(1),
+    endedAt: afterTurnStart(3),
+  },
+  {
+    id: "fix-agent-2",
+    sessionId: FIX_THREAD_ID,
+    description: "Find where checkout confirms the payment",
+    agentType: "Explore",
+    status: "running",
+    toolCalls: 4,
+    activity: "Reading src/checkout/confirm.ts",
+    startedAt: afterTurnStart(4),
+  },
+  {
+    id: "fix-agent-3",
+    sessionId: FIX_THREAD_ID,
+    parentSubagentId: "fix-agent-2",
+    description: "Read the retry helper",
+    agentType: "Explore",
+    status: "running",
+    toolCalls: 1,
+    activity: "Reading src/lib/retry.ts",
+    startedAt: afterTurnStart(6),
+  },
+  {
+    id: "fix-agent-4",
+    sessionId: FIX_THREAD_ID,
+    description: "Write the EU card tests",
+    agentType: "general-purpose",
+    status: "running",
+    toolCalls: 9,
+    activity: "Editing test/checkout/sca.test.ts",
+    startedAt: afterTurnStart(5),
+  },
+];
+
+/** The Fix thread with its subagents, for the side pane specimen (thread-pane.tsx). */
+export const FIX_THREAD_WITH_SUBAGENTS: ThreadScreenRecords = {
+  ...FIX_THREAD,
+  subagents: FIX_SUBAGENTS,
 };

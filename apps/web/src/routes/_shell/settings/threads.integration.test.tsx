@@ -35,6 +35,7 @@ const RUNNER_LOCAL: Runner = {
   facts: null,
   metrics: null,
   diskUsage: null,
+  problems: [],
   maxConcurrentSessions: 4,
   diskWatermarkBytes: 10 * 1024 * 1024 * 1024,
   lastSeenAt: "2026-09-05T09:14:00.000Z",

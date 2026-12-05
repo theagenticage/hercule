@@ -22,6 +22,8 @@ const definition: HarnessDefinition = {
     mcpPassthrough: "native",
     disallowedTools: "native",
     structuredOutput: "supported",
+    textGeneration: "supported",
+    autoCompactTokenLimit: "native",
   },
   runs: [],
 };

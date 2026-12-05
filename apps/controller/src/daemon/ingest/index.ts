@@ -11,10 +11,12 @@
  *   External Entity a signal is about and reports a signal's arrival on it;
  * - the Entity Observations port, through which an event source reports what a
  *   poll read of External Entities;
+ * - Entity Attention, which reads again what a screen the user looks at shows;
  * - the loop that gives pending claims a ref;
  * - the daily prune of External Entities nothing needs.
  */
 export { ClaimResolverInterval, runClaimResolverLoop } from "./claim-resolver";
+export { EntityAttention, EntityAttentionLayer } from "./entity-attention";
 export { EntityObservationsLayer } from "./entity-observations";
 export { EntityPruneInterval, runEntityPruneLoop } from "./entity-prune";
 export { IngestExecutorLayer } from "./executor";

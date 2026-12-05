@@ -33,6 +33,7 @@ import {
   renderApp,
   SIDEBAR_FIXTURE,
   stubApi,
+  stubCopyCommand,
   stubElementSize,
   stubIntersectionObserver,
   type Call,
@@ -722,6 +723,100 @@ describe("the Running here section", () => {
       expect(document.activeElement).toBe(first);
       expect(list.contains(first)).toBe(true);
     });
+  });
+});
+
+describe("a machine with Runner Problems", () => {
+  const FOLDER = "/home/mara/.hercule/runner/scratch/01a1c4f9-7b2e-7c31-9d0a-5e8b2f61a3d4";
+  const EXITED: Runner["problems"][number] = {
+    kind: "exited",
+    since: "2026-11-02T09:12:00.000Z",
+    error: "Could not listen on 127.0.0.1:4939 (EADDRINUSE).",
+  };
+  const FOLDERS: Runner["problems"] = [
+    {
+      kind: "folderNotRemoved",
+      since: "2026-11-02T08:00:00.000Z",
+      path: FOLDER,
+      reason: "It holds folders owned by root, such as bin/Debug.",
+      fix: `sudo rm -rf -- '${FOLDER}'`,
+    },
+    {
+      kind: "folderNotRemoved",
+      since: "2026-11-02T08:30:00.000Z",
+      path: "/home/mara/.hercule/runner/attachments/01a1c5e0",
+      reason: "EPERM: operation not permitted, unlink 'invoice.pdf'",
+      fix: null,
+    },
+  ];
+
+  it("shows the runner's last error under the head, and that Hercule starts it again when this controller does", async () => {
+    await openMachine({
+      runner: { ...ATLAS, problems: [EXITED] },
+      overrides: {
+        "GET /api/v1/controller": {
+          body: { ...buildControllerInfo("0.9.4"), localRunnerId: ATLAS.id },
+        },
+      },
+    });
+
+    const block = screen.getByRole("region", { name: "The runner stopped" });
+    expect(block.textContent).toBe(
+      "The runner stoppedIt stopped at 09:12 and has not connected since. Hercule keeps starting it again. Its last error:Could not listen on 127.0.0.1:4939 (EADDRINUSE).Its log has more: logs/runner.log in this machine's Hercule folder.",
+    );
+    expect(within(block).getByText(/^Could not listen/).tagName).toBe("CODE");
+  });
+
+  it("does not say Hercule starts a runner it does not supervise", async () => {
+    await openMachine({ runner: { ...ATLAS, problems: [EXITED] } });
+
+    expect(
+      within(screen.getByRole("region", { name: "The runner stopped" })).queryByText(
+        /keeps starting/,
+      ),
+    ).toBeNull();
+  });
+
+  it("lists the folders, copies the command that removes one, and says to remove the other by hand", async () => {
+    const clipboard = stubCopyCommand(true);
+    await openMachine({ runner: { ...ATLAS, problems: FOLDERS } });
+
+    const block = screen.getByRole("region", { name: "Hercule could not remove 2 folders" });
+    expect(within(block).getByText(FOLDER)).toBeTruthy();
+    expect(within(block).getByText("Run this on atlas:")).toBeTruthy();
+    expect(within(block).getByText("Remove it by hand.")).toBeTruthy();
+    expect(within(block).getByText(/^Since 08:00\. This goes away by itself/)).toBeTruthy();
+
+    await userEvent.click(within(block).getByRole("button", { name: "Copy" }));
+
+    expect(clipboard.get("text/plain")).toBe(`sudo rm -rf -- '${FOLDER}'`);
+    expect(within(block).getByRole("button", { name: "Copied" })).toBeTruthy();
+  });
+
+  it("draws the stopped runner's block in the place of the offline banner", async () => {
+    await openMachine({
+      runner: { ...ATLAS, connectivity: "offline", problems: [EXITED, ...FOLDERS] },
+    });
+
+    const stopped = screen.getByRole("region", { name: "The runner stopped" });
+    expect(within(stopped).getByText("logs/runner.log").tagName).toBe("CODE");
+    expect(screen.getByRole("region", { name: "Hercule could not remove 2 folders" })).toBeTruthy();
+    expect(screen.queryByText(/has not been heard from/)).toBeNull();
+    expect(screen.queryByText("hercule service start")).toBeNull();
+  });
+
+  it("draws the folders above the banner of a machine that is away, which they do not replace", async () => {
+    await openMachine({ runner: { ...ATLAS, connectivity: "offline", problems: FOLDERS } });
+
+    const folders = screen.getByRole("region", { name: "Hercule could not remove 2 folders" });
+    const banner = screen.getByText(/^atlas has not been heard from since/).closest("div")!;
+    expect(folders.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("draws no block for a machine with none", async () => {
+    await openMachine();
+
+    expect(screen.queryByRole("region", { name: /runner stopped|could not remove/ })).toBeNull();
   });
 });
 

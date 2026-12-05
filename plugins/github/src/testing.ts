@@ -8,7 +8,7 @@
  *   emitted, after checking it as the host would;
  * - the GitHub account the test Connection belongs to.
  */
-import { Effect, Layer, Option, type Result, Schema } from "effect";
+import { Clock, Effect, Layer, Option, type Result, Schema } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -23,6 +23,7 @@ import {
   type OpenSignal,
 } from "@hercule/plugin-host";
 import { readJsonBody, TEST_TOKEN } from "./actions/testing";
+import { governGithubRequests, sendGithub } from "./github-client";
 import type { GithubIdentity } from "./identity";
 import { GITHUB_EVENT_KINDS } from "./kinds";
 
@@ -41,7 +42,10 @@ export interface GithubStub {
 /** One response the stub returns. A missing body is an empty body, as on a 304. */
 export interface StubResponse {
   readonly status: number;
+  /** Sent as JSON. */
   readonly body?: unknown;
+  /** Sent as it is, in place of `body`, such as the HTML page of a gateway error. */
+  readonly text?: string;
   readonly headers?: Readonly<Record<string, string>>;
 }
 
@@ -69,10 +73,16 @@ const buildStubResponse = (
 ): HttpClientResponse.HttpClientResponse =>
   HttpClientResponse.fromWeb(
     request,
-    new Response(response.body === undefined ? null : JSON.stringify(response.body), {
-      status: response.status,
-      headers: { "content-type": "application/json", ...response.headers },
-    }),
+    new Response(
+      response.text ?? (response.body === undefined ? null : JSON.stringify(response.body)),
+      {
+        status: response.status,
+        headers: {
+          "content-type": response.text === undefined ? "application/json" : "text/html",
+          ...response.headers,
+        },
+      },
+    ),
   );
 
 /**
@@ -140,6 +150,38 @@ export const runAgainstStub = <A, E>(
   stub: GithubStub,
 ): Promise<Result.Result<A, E>> =>
   Effect.runPromise(Effect.result(effect).pipe(Effect.provide(stub.layer)));
+
+/** Returns a clock that always reads `millis`, so a test decides how much time passes. */
+export const buildFixedClock = (millis: number): Clock.Clock => ({
+  currentTimeMillisUnsafe: () => millis,
+  currentTimeMillis: Effect.succeed(millis),
+  currentTimeNanosUnsafe: () => BigInt(millis) * 1_000_000n,
+  currentTimeNanos: Effect.succeed(BigInt(millis) * 1_000_000n),
+  monotonicTimeNanosUnsafe: () => BigInt(millis) * 1_000_000n,
+  monotonicTimeNanos: Effect.succeed(BigInt(millis) * 1_000_000n),
+  // Time never passes, so a request never times out.
+  sleep: () => Effect.never,
+});
+
+/**
+ * Records `response` in the rate-limit governor of the Connection
+ * `connectionId` with the test token, at `nowMs`, as the answer to an
+ * interactive request to `path`, through the same calls the plugin makes.
+ */
+export const recordGithubAnswer = async (
+  connectionId: string,
+  path: string,
+  response: StubResponse,
+  nowMs: number = Date.now(),
+): Promise<void> => {
+  await runAgainstStub(
+    sendGithub({ method: "GET", path, token: TEST_TOKEN }).pipe(
+      governGithubRequests(connectionId, TEST_TOKEN, "interactive"),
+      Effect.provideService(Clock.Clock, buildFixedClock(nowMs)),
+    ),
+    stubGithub(() => response),
+  );
+};
 
 /**
  * The paths of the requests a feed sends about the user rather than about a

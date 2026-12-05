@@ -10,7 +10,11 @@ import { makeTestWorkspaces } from "../workspaces/testing";
  * - a credential that reaches the environment before the adapter puts it
  *   there.
  */
+import { makeFolderProblems } from "../folder-problems";
+import { readReportedProblems, unobservedFolderProblems } from "../folder-problems.testing";
+import { unrecordedFolders } from "../recorded-folders.testing";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -27,8 +31,9 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import type { SessionStart } from "@hercule/protocol";
-import { resolveSessionContext, type Machine } from "./context";
-import { NO_USER_MATERIAL_PATHS } from "../harnesses/testing";
+import { removeSessionDirectory, resolveSessionContext, type Machine } from "./context";
+import { ANTIGRAVITY, CODEX } from "../harnesses";
+import { NO_USER_MATERIAL } from "../harnesses/testing";
 
 import {
   addBranch,
@@ -128,6 +133,8 @@ const buildMachine = (overrides: Partial<Machine> = {}): Machine => {
       skill: "# hercule",
       claudePluginDir: join(under, "claude-plugin"),
     },
+    recordedFolders: unrecordedFolders,
+    folderProblems: unobservedFolderProblems,
     controllerUrl: "https://controller.example:4938",
     baseEnv: { PATH: "/usr/bin", HOME: "/home/somebody" },
     findBinary: (name) => `/usr/local/bin/${name}`,
@@ -226,6 +233,95 @@ describe("what a workspace-less session runs in", () => {
     // No guessed path: when the machine has no harness, it is up to the
     // adapter to fail the start.
     expect(outcome._tag === "Success" ? outcome.success.ctx.binary : "").toBeUndefined();
+  });
+});
+
+describe.skipIf(process.getuid?.() === 0)("a session folder the runner cannot remove", () => {
+  /** Makes `<parent>/<name>/locked/file`, so the user cannot remove `<parent>/<name>`. */
+  const createStuckFolder = (folder: string): string => {
+    mkdirSync(join(folder, "locked"), { recursive: true });
+    writeFileSync(join(folder, "locked", "file"), "");
+    chmodSync(join(folder, "locked"), 0o500);
+    return folder;
+  };
+
+  it("is reported when the teardown removes it, and teardown still finishes", async () => {
+    const stuck = createStuckFolder(join(createRoot(), "scratch", SESSION));
+
+    try {
+      const held = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const folderProblems = yield* makeFolderProblems();
+            yield* removeSessionDirectory(folderProblems, stuck);
+            return (yield* readReportedProblems(folderProblems)).map((problem) => problem.path);
+          }),
+        ),
+      );
+
+      expect(held).toEqual([stuck]);
+    } finally {
+      chmodSync(join(stuck, "locked"), 0o700);
+    }
+  });
+
+  it("fails the next start of the same session, and clears once that start can remove it", async () => {
+    const machine = buildMachine();
+    const stuck = createStuckFolder(join(machine.scratchDir, SESSION));
+
+    const outcome = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const folderProblems = yield* makeFolderProblems();
+          const failed = yield* Effect.result(
+            resolveSessionContext(buildSessionStart(), { ...machine, folderProblems }, "claude"),
+          );
+          const whileStuck = (yield* readReportedProblems(folderProblems)).map(
+            (problem) => problem.path,
+          );
+          chmodSync(join(stuck, "locked"), 0o700);
+          const retried = yield* Effect.result(
+            resolveSessionContext(buildSessionStart(), { ...machine, folderProblems }, "claude"),
+          );
+          return {
+            failed,
+            whileStuck,
+            retried,
+            after: yield* readReportedProblems(folderProblems),
+          };
+        }),
+      ),
+    );
+
+    // The start keeps failing in the user's thread, as before, and the problem is held too.
+    expect(outcome.failed._tag).toBe("Failure");
+    expect(outcome.whileStuck).toEqual([stuck]);
+    expect(outcome.retried._tag).toBe("Success");
+    expect(outcome.after).toEqual([]);
+  });
+
+  it("drops the problem of an attachments folder the next start of the session takes over", async () => {
+    const machine = buildMachine();
+    const attachments = join(machine.attachmentsDir, SESSION);
+    mkdirSync(attachments, { recursive: true });
+
+    const held = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const folderProblems = yield* makeFolderProblems();
+          // A teardown that failed to remove the folder held it.
+          folderProblems.couldNotRemove(attachments, new Error("busy"));
+          const started = yield* Effect.result(
+            resolveSessionContext(buildSessionStart(), { ...machine, folderProblems }, "claude"),
+          );
+          expect(started._tag).toBe("Success");
+          return yield* readReportedProblems(folderProblems);
+        }),
+      ),
+    );
+
+    // The folder is in use again, so it is not one for the user to remove.
+    expect(held).toEqual([]);
   });
 });
 
@@ -485,7 +581,7 @@ describe("a session that has a workspace", () => {
     );
 
     expect(outcome._tag === "Success" ? outcome.success.checkouts : undefined).toEqual([
-      { resourceId, path: realpathSync(folder) },
+      expect.objectContaining({ resourceId, path: realpathSync(folder) }),
     ]);
   });
 
@@ -710,6 +806,20 @@ describe("the user's own material", () => {
     expect(readdirSync(join(machine.storageDir, HARNESS_HOME))).toEqual([]);
   });
 
+  it("is left out of an Antigravity session whose frame does not set the userMaterial flag", () => {
+    const userHome = createRoot();
+    mkdirSync(join(userHome, ".gemini"));
+    writeFileSync(join(userHome, ".gemini", "AGENTS.md"), "the user's instructions");
+    const machine = buildMachine({ baseEnv: { PATH: "/usr/bin", HOME: userHome } });
+
+    const outcome = resolveSync(buildSessionStart({ harnessId: ANTIGRAVITY }), machine);
+
+    expect(outcome._tag).toBe("Success");
+    expect(
+      outcome._tag === "Success" ? outcome.success.ctx.userMaterial : "failed",
+    ).toBeUndefined();
+  });
+
   it("reaches a session whose frame sets the userMaterial flag, and Claude Code's is linked into the Harness Home", () => {
     const machine = buildMachineWithUserMaterial();
 
@@ -717,11 +827,40 @@ describe("the user's own material", () => {
 
     expect(outcome._tag).toBe("Success");
     expect(outcome._tag === "Success" ? outcome.success.ctx.userMaterial : undefined).toEqual(
-      NO_USER_MATERIAL_PATHS,
+      NO_USER_MATERIAL,
     );
     const link = join(machine.storageDir, HARNESS_HOME, "CLAUDE.md");
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(link, "utf8")).toBe("the user's instructions");
+  });
+});
+
+describe("the user's instructions across a start and a resume", () => {
+  it("are read again for every start frame, so a resumed session gets the text as it is then", () => {
+    const userHome = createRoot();
+    mkdirSync(join(userHome, ".codex"));
+    const instructions = join(userHome, ".codex", "AGENTS.md");
+    const machine = buildMachine({ baseEnv: { PATH: "/usr/bin", HOME: userHome } });
+    // A resume reaches the runner as one more start frame for the same session.
+    const start = buildSessionStart({ harnessId: CODEX, userMaterial: true });
+    const resume = buildSessionStart({
+      harnessId: CODEX,
+      userMaterial: true,
+      spec: {
+        ...start.spec,
+        continue: { nativeSessionId: "native-session", mode: "resume" },
+      },
+    });
+    const readInstructions = (frame: SessionStart): string | undefined => {
+      const outcome = resolveSync(frame, machine);
+      return outcome._tag === "Success" ? outcome.success.ctx.userMaterial?.instructions : "failed";
+    };
+
+    writeFileSync(instructions, "The old text.");
+    expect(readInstructions(start)).toBe("The old text.");
+
+    writeFileSync(instructions, "The new text.");
+    expect(readInstructions(resume)).toBe("The new text.");
   });
 });
 
@@ -749,6 +888,7 @@ describe("where the session's token is written", () => {
         skill: "# hercule",
         claudePluginDir: join(under, "claude-plugin"),
       },
+      recordedFolders: unrecordedFolders,
     });
     const token = `hercule-token-${crypto.randomUUID()}`;
 

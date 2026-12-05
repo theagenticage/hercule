@@ -55,12 +55,16 @@ import {
 } from "../promotion";
 import {
   BoundOperationsLayer,
+  BranchLinksLayer,
   ArrivalLayer,
   TextGenerationTargetChangesLayer,
   AssistantSessionsLayer,
   DiscussionInputsLayer,
   DiscussionInputsReferenceFill,
   DispatchLayer,
+  EntityAttention,
+  EntityAttentionLayer,
+  EntityObservationsLayer,
   PromotionFleetLayer,
   InboundLayer,
   Live,
@@ -88,6 +92,8 @@ import {
   McpServerListHoldersLayer,
   Provisioning,
   ProvisioningLayer,
+  WorkspaceDiffs,
+  WorkspaceDiffsLayer,
   TextGenerationLayer,
   Retirement,
   RetirementLayer,
@@ -114,7 +120,7 @@ import {
   SignalServiceLayer,
 } from "../signals";
 import { Profiles, ProfilesLayer } from "../permissions";
-import { EntityLookupsLayer, EventKindCatalogLayer, Plugins } from "../plugins";
+import { EntityLookupsLayer, EntityRefreshLayer, EventKindCatalogLayer, Plugins } from "../plugins";
 import {
   ExternalEntityHandoffs,
   ExternalEntityHandoffsLayer,
@@ -127,6 +133,7 @@ import { SubscriptionService, SubscriptionServiceLayer } from "../subscriptions"
 import { SettingsOperations, SettingsOperationsLayer } from "../settings";
 import { LastTextGenerationFailureLayer, TextGenerationModelsLayer } from "../text-generation";
 import { InitiativeService, InitiativeServiceLayer } from "../initiatives";
+import { ReviewCommentService, ReviewCommentServiceLayer } from "../review-comments";
 import { ProjectService, ProjectServiceLayer } from "../projects";
 import { ResourceService, ResourceServiceLayer } from "../resources";
 import { WorkspaceService } from "../workspaces";
@@ -147,6 +154,7 @@ import {
   WorkflowService,
 } from "../workflows";
 import { buildAttachmentResponse } from "./attachment-response";
+import { ListenerDrainLayer } from "./drain";
 
 /**
  * Wraps a handler's service call: the contract's errors pass through, and
@@ -318,11 +326,12 @@ const taskRoutes = HttpApiBuilder.group(api, "task", (handlers) =>
       .handle("read", ({ params }) => withApiErrors(tasks.read(params.id)))
       .handle("create", ({ payload }) => withApiErrors(tasks.create(payload)))
       .handle("update", ({ params, payload }) =>
-        withApiErrors(tasks.update({ id: params.id, ...payload })),
+        withApiErrors(tasks.update({ taskId: params.id, ...payload })),
       )
       .handle("move", ({ params, payload }) =>
         withApiErrors(tasks.move({ id: params.id, ...payload })),
       )
+      .handle("reportStage", ({ payload }) => withApiErrors(tasks.reportStage(payload)))
       .handle("linkEntity", ({ params, payload }) =>
         withApiErrors(tasks.linkEntity({ id: params.id, ...payload })),
       )
@@ -350,6 +359,7 @@ const externalEntityRoutes = HttpApiBuilder.group(api, "externalEntity", (handle
   Effect.gen(function* () {
     const entities = yield* ExternalEntityService;
     const handoffs = yield* ExternalEntityHandoffs;
+    const attention = yield* EntityAttention;
     return handlers
       .handle("queryInbox", ({ payload }) => withApiErrors(entities.queryInbox(payload)))
       .handle("countInbox", () => withApiErrors(entities.countInbox()))
@@ -362,10 +372,17 @@ const externalEntityRoutes = HttpApiBuilder.group(api, "externalEntity", (handle
       )
       .handle("matchProject", ({ payload }) => withApiErrors(entities.matchProject(payload)))
       .handle("readCards", ({ payload }) => withApiErrors(entities.readCards(payload)))
+      .handle("listForTask", ({ params }) => withApiErrors(entities.listForTask(params.taskId)))
       .handle("search", ({ query }) => withApiErrors(entities.search(query)))
       .handle("listSuggestions", ({ query }) => withApiErrors(entities.listSuggestions(query)))
       .handle("read", ({ params }) => withApiErrors(entities.read(params.id)))
       .handle("readBlocks", ({ params }) => withApiErrors(entities.readBlocks(params.id)))
+      .handle("readChanges", ({ params, query }) =>
+        withApiErrors(entities.readChanges(params.id, query.cursor ?? null)),
+      )
+      .handle("readReviewThreads", ({ params }) =>
+        withApiErrors(entities.readReviewThreads(params.id)),
+      )
       .handle("takeOn", ({ params }) => withApiErrors(entities.takeOn(params.id)))
       .handle("undoTakeOn", ({ params, payload }) =>
         withApiErrors(entities.undoTakeOn(params.id, payload.taskId)),
@@ -378,6 +395,9 @@ const externalEntityRoutes = HttpApiBuilder.group(api, "externalEntity", (handle
         withApiErrors(handoffs.handOff(params.id, payload)),
       )
       .handle("undoHandOff", ({ params }) => withApiErrors(handoffs.undoHandOff(params.runId)))
+      .handle("reportAttention", ({ payload }) =>
+        withApiErrors(attention.reportAttention(payload.target)),
+      )
       .handle("dismiss", ({ payload }) => withApiErrors(entities.dismiss(payload)))
       .handle("restore", ({ payload }) => withApiErrors(entities.restore(payload)))
       .handle("addToWork", ({ payload }) => withApiErrors(entities.addToWork(payload)))
@@ -601,12 +621,20 @@ const workspaceRoutes = HttpApiBuilder.group(api, "workspace", (handlers) =>
     // Provisioning and disposing of a workspace do more than write rows: the
     // runner holding the directory has to be told.
     const provisioning = yield* Provisioning;
+    // A checkout's changes are read from its runner, not from a row.
+    const diffs = yield* WorkspaceDiffs;
     return handlers
       .handle("query", ({ query }) => withApiErrors(workspaces.query(query)))
       .handle("read", ({ params }) => withApiErrors(workspaces.read(params.id)))
       .handle("provision", ({ payload }) => withApiErrors(provisioning.provisionWorkspace(payload)))
       .handle("attach", ({ payload }) => withApiErrors(provisioning.attachWorkspace(payload)))
       .handle("inspect", ({ params }) => withApiErrors(provisioning.inspectWorkspace(params.id)))
+      .handle("readChanges", ({ params, query }) =>
+        withApiErrors(diffs.readChanges({ id: params.id, ...query })),
+      )
+      .handle("readFileDiff", ({ params, query }) =>
+        withApiErrors(diffs.readFileDiff({ id: params.id, ...query })),
+      )
       .handle("dispose", ({ params, payload }) =>
         withApiErrors(provisioning.disposeWorkspace(params.id, payload)),
       )
@@ -901,6 +929,18 @@ const inputRoutes = HttpApiBuilder.group(api, "input", (handlers) =>
   }),
 );
 
+const reviewCommentRoutes = HttpApiBuilder.group(api, "reviewComment", (handlers) =>
+  Effect.gen(function* () {
+    const comments = yield* ReviewCommentService;
+    return handlers
+      .handle("create", ({ params, payload }) => withApiErrors(comments.create(params.id, payload)))
+      .handle("query", ({ params, query }) => withApiErrors(comments.query(params.id, query)))
+      .handle("read", ({ params }) => withApiErrors(comments.read(params.id)))
+      .handle("update", ({ params, payload }) => withApiErrors(comments.update(params.id, payload)))
+      .handle("delete", ({ params }) => withApiErrors(Effect.as(comments.delete(params.id), {})));
+  }),
+);
+
 /**
  * The images a user attaches to an input. The content is streamed from its
  * file (`buildAttachmentResponse`).
@@ -977,6 +1017,12 @@ const WorkflowDomainLayer = Layer.mergeAll(
 ).pipe(Layer.provideMerge(TriggerHealthLayer));
 
 /**
+ * Dispatch with the Task service it reads a lead's Task title from. A layer is
+ * built once, so this shares the Task service with every other group.
+ */
+const DispatchWithTasksLayer = DispatchLayer.pipe(Layer.provide(TaskServiceWithPortsLayer));
+
+/**
  * The External Entity service with the services it is built from: the task
  * service, which makes the Task of a thing taken on, and the plugin host's
  * lookups, which read a thing at its source. Placement uses it to start a
@@ -1021,7 +1067,10 @@ const RunDomainLayer = RunServiceLayer.pipe(
   Layer.provideMerge(
     WorkspaceStepsLayer.pipe(
       Layer.provide(
-        Layer.mergeAll(PlacementDomainLayer, LiveLayer).pipe(Layer.provide(DispatchLayer)),
+        Layer.mergeAll(PlacementDomainLayer, LiveLayer).pipe(
+          Layer.provide(DispatchWithTasksLayer),
+          Layer.provide(ReviewCommentServiceLayer),
+        ),
       ),
     ),
   ),
@@ -1171,6 +1220,18 @@ const operationServices = Layer.mergeAll(
   // Taking an entity on makes a Task through the task service, and reading a
   // thing at its source goes through the plugin host's lookups.
   ExternalEntityDomainLayer,
+  // Attention reads what a screen in view shows through the plugins'
+  // Entity Refresh, which stores it through the Entity Observations port, as
+  // a poll's refresh does, and asks Branch Links for the screen's branches.
+  // It keeps in memory what it read last, so it is one instance, built here.
+  EntityAttentionLayer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        EntityRefreshLayer.pipe(Layer.provide(EntityObservationsLayer)),
+        BranchLinksLayer.pipe(Layer.provide(TaskServiceWithPortsLayer)),
+      ),
+    ),
+  ),
   ResourceServiceLayer,
   // The controller daemon's retirement uses the runner service, so the runner
   // service is provided to it rather than merged next to it. Retiring a runner
@@ -1272,9 +1333,13 @@ const operationServices = Layer.mergeAll(
     Layer.provideMerge(DiscussionInputsLayer.pipe(Layer.provideMerge(DiscussionServiceLayer))),
     Layer.provideMerge(LiveLayer),
     Layer.provideMerge(ConversationMessagesLayer),
-    Layer.provideMerge(DispatchLayer),
+    Layer.provideMerge(DispatchWithTasksLayer),
+    // `Live` checks and marks the Review Comments a message carries, and the
+    // routes serve the comments' own operations.
+    Layer.provideMerge(ReviewCommentServiceLayer),
   ),
   ProvisioningLayer,
+  WorkspaceDiffsLayer,
   SessionSkillsLayer,
   // The subscription service checks a run target through its Run Targets
   // port: the controller daemon answers it with RunService.read, which checks
@@ -1307,6 +1372,8 @@ export const operationLayers = operationServices.pipe(
   // Also offered to the drivers: the summary writer asks it whether a text
   // generation could run now.
   Layer.provideMerge(TextGenerationStatusLayer),
+  // One drain for the listener and for the routes that upgrade a socket.
+  Layer.provideMerge(ListenerDrainLayer),
 );
 
 /** The handlers of every group, which `HttpApiBuilder.layer(api)` needs to build routes. */
@@ -1354,6 +1421,7 @@ export const handlerLayers = Layer.mergeAll(
   modelProfileRoutes,
   sessionRoutes,
   inputRoutes,
+  reviewCommentRoutes,
   transcriptRoutes,
   attachmentRoutes,
 );

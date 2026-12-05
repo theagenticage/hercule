@@ -6,7 +6,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll } from "vitest";
 import { Effect, Layer, Option, Schema } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
@@ -19,6 +18,8 @@ import {
   registerWorkflowAction,
   type ActionContext,
   type ActivationContext,
+  type Deactivate,
+  type EntityLookup,
   type AuthError,
   type EntityKindDeclaration,
   type EventSourceContribution,
@@ -41,6 +42,7 @@ import { TestDatabase } from "../db/testing";
 import { AuditLogLayer, PlatformEventsLayer } from "../events";
 import { NotificationServiceTestLayer } from "../notifications/testing";
 import { masterKeyLayer, SecretLayer, secretsLayer } from "../secrets";
+import type { ConnectionStatus } from "@hercule/contract";
 import { connectionRepository, ConnectionTypesLayer, type StoredConnection } from "../connections";
 import { EntityObservationsLayer, IngestExecutorLayer, OpenSignalsLayer } from "../daemon/ingest";
 import { nowIso, withTransaction } from "../db";
@@ -49,12 +51,39 @@ import { PluginConfigsLayer, PluginHostLayer, PluginsLayer } from "./index";
 import { PluginObserver } from "./observer";
 
 /**
+ * Returns the plugin with every harness it registers declaring
+ * `textGeneration: "unsupported"`, as the Antigravity harness does. Use it to
+ * make a plugin from a shared fixture set unable to make text generations
+ * without rebuilding that fixture.
+ */
+export const declareNoTextGeneration = (plugin: Plugin): Plugin => ({
+  ...plugin,
+  register: (host) => {
+    const harnesses = host.harnesses;
+    if (harnesses === undefined) return plugin.register(host);
+    return plugin.register({
+      ...host,
+      harnesses: {
+        ...harnesses,
+        register: (definition) =>
+          harnesses.register({
+            ...definition,
+            declared: { ...definition.declared, textGeneration: "unsupported" },
+          }),
+      },
+    });
+  },
+});
+
+/**
  * Builds a harness definition that supports everything natively and, unless
- * `runs` says otherwise, runs no provider.
+ * `runs` says otherwise, runs no provider. `declared` replaces the capabilities
+ * it names, for a harness that lacks one.
  */
 export const buildHarnessDefinition = (
   id: string,
   runs: HarnessDefinition["runs"] = [],
+  declared: Partial<HarnessDefinition["declared"]> = {},
 ): HarnessDefinition => ({
   id,
   displayName: `Harness ${id}`,
@@ -73,6 +102,9 @@ export const buildHarnessDefinition = (
     mcpPassthrough: "native",
     disallowedTools: "native",
     structuredOutput: "supported",
+    textGeneration: "supported",
+    autoCompactTokenLimit: "native",
+    ...declared,
   },
   runs,
 });
@@ -155,25 +187,28 @@ export const buildPluginWithProviderPerHarness = (
 
 const SUBSCRIPTION_KIND = "subscription";
 
-const homes: Array<string> = [];
-
-// Registered on the suite of the file that imports this module, which is the
-// only scope that knows when its last stack is no longer used.
-afterAll(() => {
-  for (const home of homes) rmSync(home, { recursive: true, force: true });
-  homes.length = 0;
-});
+/**
+ * Provides a `HerculeHome` in a new temporary folder, which is deleted when the
+ * scope of the layer closes. Each build of the layer gets its own folder.
+ */
+const TemporaryHomeLayer = Layer.effect(
+  HerculeHome,
+  Effect.acquireRelease(
+    Effect.sync(() => mkdtempSync(join(tmpdir(), "hercule-plugins-"))),
+    (home) => Effect.sync(() => rmSync(home, { recursive: true, force: true })),
+  ).pipe(Effect.map((home) => buildHomePaths(home, join(home, "data")))),
+);
 
 /**
  * Builds the real plugin services on a temporary database file, including a real
  * master key file, with a `PluginObserver` that does nothing. A plugin's
  * secrets are rows in the secrets table, so the encryption is part of what
  * is tested.
+ *
+ * The folder with the key file is deleted when the scope of the layer closes.
  */
-export const buildPluginStack = () => {
-  const home = mkdtempSync(join(tmpdir(), "hercule-plugins-"));
-  homes.push(home);
-  return PluginsLayer.pipe(
+export const buildPluginStack = () =>
+  PluginsLayer.pipe(
     // This stack stores no workflows, so no one listens to a status change.
     Layer.provide(Layer.succeed(PluginObserver)({ pluginStatusChanged: () => Effect.void })),
     Layer.provideMerge(
@@ -195,9 +230,8 @@ export const buildPluginStack = () => {
     Layer.provideMerge(AuditLogLayer),
     Layer.provideMerge(ServingPromotionStateLayer),
     Layer.provideMerge(TestDatabase),
-    Layer.provideMerge(Layer.succeed(HerculeHome, buildHomePaths(home, join(home, "data")))),
+    Layer.provideMerge(TemporaryHomeLayer),
   );
-};
 
 /** The actor every call runs as, the same as a request through the API. */
 export const USER: Actor = {
@@ -243,6 +277,8 @@ export const createPluginFixture = (options: {
   readonly deactivateFails?: string;
   /** Whether the returned deactivate never returns, like a plugin stuck on a lock. */
   readonly deactivateHangs?: boolean;
+  /** Whether `activate` never returns, like a plugin waiting on a network connection. */
+  readonly activateHangs?: boolean;
   /** Whether the hooks yield, so a second caller can interleave with them. */
   readonly slow?: boolean;
   /** A hook that misbehaves in a way the options above cannot express. */
@@ -284,6 +320,7 @@ export const createPluginFixture = (options: {
       Effect.suspend(() => {
         calls.push("activate");
         contexts.push(ctx);
+        if (options.activateHangs === true) return Effect.never;
         if (remainingFailures > 0) {
           remainingFailures -= 1;
           return Effect.fail(new PluginError({ message: `${options.id} could not start` }));
@@ -720,6 +757,96 @@ export const insertFixtureConnection = (
       }),
     );
   });
+
+/**
+ * Builds a plugin with one Connection type, and one event source with
+ * `lookup` and the entity kind `ticket` (refs `tracker:ticket:`). `deactivate`
+ * runs when the plugin stops; by default it returns at once.
+ */
+export const buildLookupPlugin = (
+  id: string,
+  lookup: EntityLookup | undefined,
+  deactivate: Deactivate = Effect.void,
+): Plugin => ({
+  manifest: {
+    id,
+    displayName: id,
+    hostApi: HOST_API,
+    capabilities: ["connections", "event-sources", "events", "entities"],
+    configSchema: Schema.Struct({}),
+  },
+  register: (host) =>
+    Effect.andThen(
+      registerConnectionType(host, {
+        type: id,
+        displayName: id,
+        setup: [],
+        validate: () => Effect.succeed({ displayName: id, accountId: id }),
+      }),
+      registerEventSource(host, {
+        id,
+        connectionType: `${id}/${id}`,
+        feeds: IDLE_FEEDS,
+        kinds: {
+          [`${id}.thing.done`]: {
+            description: "Something was done.",
+            schema: Schema.Struct({ title: Schema.String }),
+            availableToTriage: true,
+          },
+        },
+        entityKinds: [
+          {
+            word: "ticket",
+            noun: "Ticket",
+            refPrefix: "tracker:ticket:",
+            pace: "slow",
+            patience: 48,
+            identifier: "{key}",
+            person: null,
+            owner: null,
+            status: null,
+            facts: [],
+            reasons: {},
+          },
+        ],
+        ...(lookup === undefined ? {} : { entityLookup: lookup }),
+        open: IDLE_INGEST_OPEN,
+      }),
+    ),
+  activate: () => Effect.succeed(deactivate),
+});
+
+/** Inserts a Connection of `buildLookupPlugin`'s plugin `pluginId`, named by `accountId`, created at the `order`th second. */
+export const insertLookupConnection = (
+  pluginId: string,
+  accountId: string,
+  order: number,
+  status: ConnectionStatus = "connected",
+): Effect.Effect<StoredConnection, never, SqlClient.SqlClient> =>
+  Effect.orDie(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const connections = yield* connectionRepository;
+      const at = new Date(Date.UTC(2026, 0, 1, 0, 0, order)).toISOString();
+      return yield* withTransaction(
+        sql,
+        Effect.gen(function* () {
+          const inserted = yield* connections.insert({
+            pluginId,
+            type: `${pluginId}/${pluginId}`,
+            label: accountId,
+            displayName: accountId,
+            accountId,
+            labels: [],
+            config: {},
+            at,
+          });
+          if (status !== "connected") yield* connections.update(inserted.id, { status }, at);
+          return inserted;
+        }),
+      );
+    }),
+  );
 
 /**
  * The plugin id, Connection type, event kinds and signal kinds of

@@ -6,8 +6,10 @@ import dev.hercule.android.wire.ApiErrorEnvelope
 import dev.hercule.android.wire.ApiKeyCreateInput
 import dev.hercule.android.wire.ApprovalDecision
 import dev.hercule.android.wire.Assistant
+import dev.hercule.android.wire.AttentionTarget
 import dev.hercule.android.wire.ConversationMessage
 import dev.hercule.android.wire.ConversationSendInput
+import dev.hercule.android.wire.EntityAttentionInput
 import dev.hercule.android.wire.LoginPayload
 import dev.hercule.android.wire.LoginResult
 import dev.hercule.android.wire.MintedApiKey
@@ -190,6 +192,14 @@ class ControllerApi(
             encode(SessionRespondToQuestionInput(requestId, answers)),
             Session.serializer(),
         )
+
+    /**
+     * Says the user is looking at [target] now (`externalEntity.reportAttention`), so the
+     * controller reads the things on it again at their source. Answers at once.
+     */
+    suspend fun reportAttention(target: AttentionTarget) {
+        send("POST", buildUrl("external-entities/attention"), encode(EntityAttentionInput(target)), JsonObject.serializer())
+    }
 
     /** Lists every runner (`runner.query`). */
     suspend fun listRunners(): List<Runner> =

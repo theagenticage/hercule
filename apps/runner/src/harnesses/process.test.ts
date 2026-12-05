@@ -9,7 +9,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { Duration, Effect } from "effect";
-import { isExecutableNotFound, killProcessesHolding, stopChild, type StopSignal } from "./process";
+import {
+  isExecutableNotFound,
+  killProcessesHolding,
+  MAX_LINE_LENGTH,
+  spawnCheckedFramed,
+  spawnPi,
+  splitLines,
+  stopChild,
+  type StopSignal,
+} from "./process";
 
 const directory = mkdtempSync(join(tmpdir(), "hercule-process-"));
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
@@ -133,6 +142,36 @@ describe("stopping a child", () => {
   });
 });
 
+describe("writing to a checked framed child", () => {
+  it("resolves when the process is alive and takes the line", async () => {
+    const child = spawnCheckedFramed(["cat"], {});
+    try {
+      await expect(child.write("hello\n")).resolves.toBeUndefined();
+    } finally {
+      child.kill();
+      await child.exited;
+    }
+  });
+
+  it("rejects when the process has exited", async () => {
+    const child = spawnCheckedFramed(["true"], {});
+    await child.exited;
+    await expect(child.write("hello\n")).rejects.toThrow("has exited");
+  });
+
+  it("rejects when the process is alive but closed its stdin", async () => {
+    const child = spawnCheckedFramed(["sh", "-c", "exec 0<&-; sleep 5"], {});
+    try {
+      // Gives the shell time to close its stdin.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await expect(child.write("hello\n")).rejects.toThrow();
+    } finally {
+      child.kill();
+      await child.exited;
+    }
+  });
+});
+
 describe("recognising a spawn of a missing executable", () => {
   /** Returns what spawning `command` in `cwd` throws, and fails when it does not throw. */
   const catchSpawnError = (command: string, cwd?: string): unknown => {
@@ -173,5 +212,108 @@ describe("recognising a spawn of a missing executable", () => {
     ).toBe(false);
     expect(isExecutableNotFound(new Error("boom"), spawn)).toBe(false);
     expect(isExecutableNotFound("ENOENT", spawn)).toBe(false);
+  });
+});
+
+/** Builds a byte stream that delivers each of `chunks` as one read. */
+const streamOf = (
+  chunks: ReadonlyArray<Uint8Array | string>,
+  options: { readonly leaveOpen?: boolean } = {},
+): ReadableStream<Uint8Array> => {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start: (controller) => {
+      for (const chunk of chunks) {
+        controller.enqueue(typeof chunk === "string" ? encoder.encode(chunk) : chunk);
+      }
+      if (options.leaveOpen !== true) controller.close();
+    },
+  });
+};
+
+const readLines = async (
+  stream: ReadableStream<Uint8Array>,
+  maxLength?: number,
+): Promise<Array<string>> => {
+  const lines: Array<string> = [];
+  for await (const line of splitLines(stream, maxLength)) lines.push(line);
+  return lines;
+};
+
+describe("splitting a stream into lines", () => {
+  it("returns whole lines in order, joins a line split over chunks, and keeps a trailing partial line", async () => {
+    const lines = await readLines(streamOf(["one\ntw", "o\n\nthr", "ee\nfo", "ur"]));
+    expect(lines).toEqual(["one", "two", "", "three", "four"]);
+  });
+
+  it("keeps the carriage return of a CRLF line", async () => {
+    expect(await readLines(streamOf(["a\r\nb\r", "\n"]))).toEqual(["a\r", "b\r"]);
+  });
+
+  it("joins a multi-byte character split between two chunks", async () => {
+    const bytes = new TextEncoder().encode("é€\n");
+    // Cuts inside the three bytes of the euro sign.
+    expect(await readLines(streamOf([bytes.slice(0, 3), bytes.slice(3)]))).toEqual(["é€"]);
+  });
+
+  it("returns a long line that arrives in many small chunks", async () => {
+    const chunks = Array.from({ length: 2000 }, () => "x".repeat(1000));
+    const lines = await readLines(streamOf([...chunks, "\nnext\n"]));
+    expect(lines.map((line) => line.length)).toEqual([2_000_000, 4]);
+  });
+
+  it("accepts a line of exactly the limit and fails on one longer", async () => {
+    expect(await readLines(streamOf(["x".repeat(10), "\n"]), 10)).toEqual(["x".repeat(10)]);
+    await expect(readLines(streamOf(["x".repeat(10), "x\n"]), 10)).rejects.toThrow(
+      "longer than 10 characters",
+    );
+  });
+
+  it("fails on a line with no newline that grows past the limit over many chunks", async () => {
+    const chunks = Array.from({ length: 20 }, () => "x");
+    // The stream never ends, as a harness that never sends a newline does, so a
+    // reader that waited for the end of the stream would wait forever.
+    await expect(readLines(streamOf(chunks, { leaveOpen: true }), 10)).rejects.toThrow(
+      "longer than 10 characters",
+    );
+  });
+
+  it("counts each line of a chunk alone, so many short lines are not too long together", async () => {
+    expect(await readLines(streamOf(["aaaa\nbbbb\ncccc\n"]), 5)).toEqual(["aaaa", "bbbb", "cccc"]);
+  });
+});
+
+describe("the limit on a line from a spawned harness", () => {
+  const OVER_THE_LIMIT = MAX_LINE_LENGTH + 1;
+  const writeLongLine = (stream: "stdout" | "stderr"): Array<string> => [
+    "bun",
+    "-e",
+    `process.${stream}.write("x".repeat(${OVER_THE_LIMIT}) + "\\n" + "after\\n")`,
+  ];
+
+  it("fails the reader of a Codex or pi stdout on a line over the limit", async () => {
+    const child = spawnPi(writeLongLine("stdout"), process.env, null);
+    try {
+      await expect(
+        (async () => {
+          for await (const line of child.stdout) void line;
+        })(),
+      ).rejects.toThrow("is longer than");
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
+  });
+
+  it("does not limit stderr, which an adapter reads only for its last lines", async () => {
+    const child = spawnPi(writeLongLine("stderr"), process.env, null);
+    try {
+      const lengths: Array<number> = [];
+      for await (const line of child.stderr) lengths.push(line.length);
+      expect(lengths).toEqual([OVER_THE_LIMIT, "after".length]);
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
   });
 });

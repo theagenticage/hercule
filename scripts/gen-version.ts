@@ -16,7 +16,7 @@
  * Codex has no SDK to read a version from, so its release is written here as a
  * literal: a devDependency on `@openai/codex` would pull a per-platform binary
  * into `node_modules` for one string. pi's release is a literal for the same
- * reason.
+ * reason. Antigravity has no SDK either, so its release is a literal too.
  */
 import { fileURLToPath } from "node:url";
 import { $ } from "bun";
@@ -27,18 +27,40 @@ const CODEX_RELEASE = "0.171.0";
 /**
  * The pi release this build's adapter was verified against, and the oldest
  * version a machine may run. pi's MCP needs 0.99 or newer: `-e builtin:mcp`
- * makes pi 0.85 to 0.87 exit at start. 1.3.0 and 1.6.0 were both run against
- * the MCP Gateway, and behaved the same.
+ * makes pi 0.85 to 0.87 exit at start. 1.7.0 is the oldest release whose
+ * compaction honours a token limit: pi 1.3.0 compacted with the wrong
+ * `maxTokens` (pi issue #9512).
  */
-const PI_RELEASE = "1.3.0";
+const PI_RELEASE = "1.7.0";
 
 /**
  * The newest pi release anyone ran this build's adapter against. A pi newer
  * than this is reported as untested. It is apart from `PI_RELEASE` because
- * both 1.3.0 and 1.6.0 ran the MCP Gateway tests on 2026-11-22, so the oldest
- * supported release and the newest tested one are no longer the same.
+ * the oldest supported release and the newest tested one need not be the
+ * same; today both are 1.7.0.
  */
-const PI_TESTED_RELEASE = "1.6.0";
+const PI_TESTED_RELEASE = "1.7.0";
+
+/**
+ * The one Antigravity release (Google's CLI `agy`) this build is tested with,
+ * and the SHA-256 digest of each of its assets, keyed by the asset's name
+ * without `.tar.gz`. The release is both the oldest version a machine may run
+ * and the newest one tested. The digests belong to the release: change them
+ * together. GitHub lists the digest of each asset on the page of the release
+ * in `google-antigravity/antigravity-cli`. The installer refuses a download
+ * whose digest differs.
+ */
+const ANTIGRAVITY = {
+  release: "1.5.22",
+  checksums: {
+    agy_cli_linux_arm64: "e30a9c3967d83cbd133db82270f2f594cecf2d69b015d233687c0b9554478df1",
+    agy_cli_linux_arm64_musl: "37db01b1c48300fc114ebceff973a3b29618dbe35926a7a48baae053291b51cf",
+    agy_cli_linux_x64: "20bb40340b92eaa59adac40b4b7afa02da0d10eed87faeac46d89bea009c648b",
+    agy_cli_linux_x64_musl: "bf524daaf39ec46a212568aa62f744ae254fb9fb2c9e50231771776ee273e2a4",
+    agy_cli_mac_arm64: "41c133a87705e7ac33c5cb79f180c57ab1749468874fc11d1517f4e2b5f7e3ef",
+    agy_cli_mac_x64: "f370a68c102cc68f315c460b7e88770323e252787f20719c783d8ee954bc07de",
+  },
+};
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const { version } = (await Bun.file(`${root}package.json`).json()) as { version: string };
@@ -63,5 +85,11 @@ export const PI_VERSION = ${JSON.stringify(PI_RELEASE)};
 
 /** The newest pi release this build's adapter was tested against. */
 export const PI_TESTED_VERSION = ${JSON.stringify(PI_TESTED_RELEASE)};
+
+/** The Antigravity release this build was tested against, which is also the oldest it supports. */
+export const ANTIGRAVITY_VERSION = ${JSON.stringify(ANTIGRAVITY.release)};
+
+/** The SHA-256 digest of each asset of that Antigravity release, keyed by the asset's name without \`.tar.gz\`. */
+export const ANTIGRAVITY_CHECKSUMS: Readonly<Record<string, string>> = ${JSON.stringify(ANTIGRAVITY.checksums, null, 2)};
 `,
 );

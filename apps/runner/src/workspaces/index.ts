@@ -20,10 +20,16 @@ import {
   type WorkspaceRemoval,
   type WorkspaceProvision,
   type WorkspaceReport,
+  type FileDiff,
+  type WorkspaceChanges,
+  type WorkspaceChangesRequest,
+  type WorkspaceFileDiffRequest,
 } from "@hercule/protocol";
 import type { WorkspaceLifecycleObserver } from "../disk-usage";
 import { attachWorkspace, reserveManagedRepositories } from "./attachment";
 import { hasExpectedCheckoutIdentity } from "./identity";
+import { readChanges, readFileDiff } from "./changes/read";
+import { removeLeftoverShadows } from "./changes/read-only-git";
 import { disposeWorkspace, detachWorkspace, hasSameRemovalIntent } from "./dispose";
 import { observeWorkspace, provisionWorkspace, reprovision } from "./provision";
 import {
@@ -43,6 +49,9 @@ export { buildStepResultsDir, buildStepResultsRoot } from "./dispose";
 export { switchBranch, type GitOutcome, type GitEnv } from "./git";
 export { buildTailMessage, drainTail } from "./output";
 export { buildSubstrateEnv } from "./substrate";
+export { cutToBytes } from "./changes/read";
+export { describeReadFailure } from "./changes/read-only-git";
+export { DIFF_READ_DEADLINE, MAX_DIFF_READS, MAX_FAILURE_BYTES } from "./changes/limits";
 export { ensureRootBoundary } from "./root-boundary";
 
 /** The directories a session placed in a workspace works with. */
@@ -79,6 +88,16 @@ export interface Workspaces {
    * recovery report when this runner cannot read a valid workspace record.
    */
   readonly inspect: (workspaceId: string) => Effect.Effect<WorkspaceReport>;
+  /**
+   * Reads one checkout's Changed Files (spec 03 section 6.10). Fails with a
+   * message for the user when the workspace is not held ready here, the
+   * checkout is unknown, the scope is unavailable or git fails.
+   */
+  readonly readChanges: (
+    request: WorkspaceChangesRequest,
+  ) => Effect.Effect<WorkspaceChanges, Error>;
+  /** Reads one file's File Diff; fails as `readChanges` does. */
+  readonly readFileDiff: (request: WorkspaceFileDiffRequest) => Effect.Effect<FileDiff, Error>;
   /** Reads checkout facts after a turn or exit; returns undefined for an unknown workspace. */
   readonly reportAfterSession: (
     workspaceId: string,
@@ -164,6 +183,10 @@ export const makeWorkspaces = (options: {
       setupDeadlineMs: options.setupDeadlineMs ?? SETUP_DEADLINE_MS,
       deleteArchivedSessionFiles: options.deleteArchivedSessionFiles,
     };
+    // A shadow git directory lives for one read; any left here was left by a
+    // runner that stopped mid-read. The folder itself stays, so the storage
+    // keeps the same shape across restarts.
+    removeLeftoverShadows(options.storageDir);
 
     /**
      * Coalesces duplicate delivery while preparation is active. A second request
@@ -231,6 +254,44 @@ export const makeWorkspaces = (options: {
           : undefined;
       });
 
+    /**
+     * Returns the checkout a diff read names, in a workspace this runner holds
+     * ready. Fails with a message for the user otherwise.
+     *
+     * It does not run `hasExpectedCheckoutIdentity`, which spawns git
+     * synchronously and would block the runner inside a read's deadline. The
+     * read checks the checkout's storage itself, with bounded git, before it
+     * reads anything (`openRepository`).
+     */
+    const findDiffCheckout = (
+      workspaceId: string,
+      checkoutId: string,
+    ): Effect.Effect<RegisteredCheckout, Error> =>
+      Effect.gen(function* () {
+        const entry = removalsInFlight.has(workspaceId)
+          ? undefined
+          : yield* substrate.registry
+              .held(workspaceId)
+              .pipe(Effect.catch(() => Effect.succeed(undefined)));
+        if (
+          entry === undefined ||
+          !(
+            entry.preparation === undefined ||
+            (entry.preparation.phase === "terminal" && entry.preparation.report.status === "ready")
+          ) ||
+          !isStillOnDisk(entry)
+        )
+          return yield* Effect.fail(
+            new Error(
+              "This runner does not hold the workspace ready: it is unknown here, being removed, or its files are gone.",
+            ),
+          );
+        const checkout = entry.checkouts.find((candidate) => candidate.checkoutId === checkoutId);
+        if (checkout === undefined)
+          return yield* Effect.fail(new Error(`The workspace has no checkout ${checkoutId}.`));
+        return checkout;
+      });
+
     const observations = new Map<string, Deferred.Deferred<WorkspaceReport>>();
     const inspect = (workspaceId: string): Effect.Effect<WorkspaceReport> =>
       Effect.uninterruptibleMask((restore) =>
@@ -247,7 +308,7 @@ export const makeWorkspaces = (options: {
                   "This runner has no record of the workspace. Restore its registry before continuing.",
                 ),
               );
-            let report = yield* observeWorkspace(entry, substrate.gitEnv);
+            let report = yield* observeWorkspace(entry, substrate.gitEnv, substrate.storageDir);
             const source =
               entry.kind === "primary" && entry.ownership === "adopted"
                 ? entry.checkouts[0]
@@ -280,8 +341,7 @@ export const makeWorkspaces = (options: {
                       .map((workspace) => workspace.workspaceId);
               report = { ...report, derivedWorkspaceIds };
             }
-            const available =
-              isStillOnDisk(entry) && (yield* hasExpectedCheckoutIdentity(entry, substrate.gitEnv));
+            const available = report.available === true;
             if (entry.ownership === "adopted" && entry.available !== available)
               yield* substrate.registry.update((entries) =>
                 entries.map((held) =>
@@ -433,7 +493,7 @@ export const makeWorkspaces = (options: {
                           : entry,
                       ),
                     );
-                    return yield* observeWorkspace(held, substrate.gitEnv);
+                    return yield* observeWorkspace(held, substrate.gitEnv, substrate.storageDir);
                   }
                   return failureReport(frame.workspaceId, error);
                 }),
@@ -481,6 +541,14 @@ export const makeWorkspaces = (options: {
           );
         }).pipe(Effect.catch(() => Effect.succeed(false))),
       inspect,
+      readChanges: (request) =>
+        Effect.flatMap(findDiffCheckout(request.workspaceId, request.checkoutId), (checkout) =>
+          readChanges(substrate.storageDir, checkout, request.scope),
+        ),
+      readFileDiff: (request) =>
+        Effect.flatMap(findDiffCheckout(request.workspaceId, request.checkoutId), (checkout) =>
+          readFileDiff(substrate.storageDir, checkout, request.scope, request.path),
+        ),
       reportAfterSession: (workspaceId) =>
         Effect.gen(function* () {
           if (

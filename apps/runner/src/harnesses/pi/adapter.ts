@@ -83,6 +83,7 @@ import {
   stopChild,
   type Run,
 } from "../process";
+import { keepStderrTail } from "../stderr-tail";
 import {
   isRealFolder,
   PLAIN_ID_PATTERN,
@@ -90,7 +91,7 @@ import {
   removeSessionFiles,
 } from "../session-files";
 import { truncateFact, truncateMessage } from "../text";
-import { captureUnknownItemReporter } from "../message-reporting";
+import { captureIgnoredMessageReporter, captureUnknownItemReporter } from "../message-reporting";
 import { SESSION_MARKS_DIR_VARIABLE } from "../../edit-marks";
 import { now } from "../../report";
 import { decideMcpLaunch, type McpLaunch } from "./mcp";
@@ -126,7 +127,7 @@ import {
   writeModelFiles,
   type ModelFiles,
 } from "./agent-folder";
-import { writeFileAtomically } from "./atomic-file";
+import { writeFileAtomically } from "../atomic-file";
 import { DEFAULT_THINKING, makePiInstall, makeProbe } from "./probe";
 import { readPiProvider } from "./provider";
 import {
@@ -147,9 +148,6 @@ const PI_BINARY = "pi";
 
 /** The name the user knows this harness by, as it appears in the messages shown to them. */
 const PI_NAME = "pi";
-
-/** How many of pi's last stderr lines are kept, to report why it exited. */
-const MAX_COMPLAINT_LINES = 5;
 
 /**
  * How long pi gets to exit by itself after its stdin is closed, even when it is
@@ -198,6 +196,11 @@ interface RunningAgent {
   readonly state: Normalizing;
   /** How many levels below the session's own agent this agent runs: 0 for the session's own. */
   readonly depth: number;
+  /**
+   * Why pi's output could not be read, once that has happened. It is reported
+   * with pi's last error output when pi's process ends.
+   */
+  readFailure?: string;
 }
 
 /** A subagent: an agent that another agent of the session started with its `subagent` tool. */
@@ -761,7 +764,7 @@ const PI_TOOLS_BY_FAMILY: Readonly<Record<DisallowedTool, ReadonlyArray<string>>
 /**
  * Builds the flags that load the user's own material into one pi process:
  * `--prompt-template` per prompt template directory, and
- * `--append-system-prompt` with the instructions file when the user has one.
+ * `--append-system-prompt` for the instructions file the user has.
  * Returns no flags when there is no material, which is the case for every
  * session that is not a Thread on the controller's local runner.
  */
@@ -845,7 +848,9 @@ const buildArgv = (
     "--no-prompt-templates",
     "--no-themes",
     // Hercule handles approvals through the extension below. pi's own prompt
-    // would appear on the JSON channel, where no person is reading it.
+    // would appear on the JSON channel, where no person is reading it. It also
+    // leaves the workspace untrusted, so pi never reads its `.pi/settings.json`
+    // over the agent folder's (see `agent-folder.ts`).
     "--no-approve",
     "--offline",
     "-e",
@@ -1289,7 +1294,11 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     const state = buildSubagentState(held.root.state, subagentId);
     const subagent: Subagent = {
       child,
-      rpc: makeRpc(child, (line, frame) => onLine(held, subagent, line, frame)),
+      rpc: makeRpc(child, {
+        onLine: (line, frame) => onLine(held, subagent, line, frame),
+        onWarning: (message) => warn(held.binding.sessionId, message),
+        onReadError: (message) => void (subagent.readFailure = message),
+      }),
       state,
       depth,
       subagentId,
@@ -1352,7 +1361,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           emit(event);
         }
         yield* Effect.catch(
-          subagent.rpc.send({ type: "prompt", message: dialog.prompt }),
+          subagent.rpc.send({ type: "prompt", message: dialog.prompt }, STARTUP_DEADLINE),
           (error) =>
             Effect.sync(() => {
               // A pi that exited is reported by `watchChild`, with its stderr as
@@ -1556,27 +1565,21 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
    */
   const watchChild = (held: Held, agent: RunningAgent): (() => Promise<string>) => {
     const child = agent.child;
-    const complaints: Array<string> = [];
-    const drained = (async () => {
-      try {
-        for await (const line of child.stderr) {
-          if (line.trim() === "") continue;
-          complaints.push(line);
-          if (complaints.length > MAX_COMPLAINT_LINES) complaints.shift();
-        }
-      } catch {
-        // A child killed while being read has no more output, and the lines
-        // already read are still worth reporting.
-      }
-    })();
+    const stderr = keepStderrTail(child.stderr);
+    // The read failure comes first: it is Hercule's own account of why pi was
+    // stopped, and the error output after it is pi's.
+    const describeFailure = (): string =>
+      [...(agent.readFailure === undefined ? [] : [agent.readFailure]), ...stderr.lastLines()].join(
+        "\n",
+      );
     const onChildGone = async (code: number | undefined): Promise<void> => {
       // `stopSession` waits for this exit and reports its own reason. A pi
       // that exited by itself has nobody else to report it.
       if (held.stopping) return;
       // pi's last stderr lines can still be in the pipe when the exit arrives.
       // Wait for them, so a crash is reported with its reason.
-      await drained;
-      const message = code === 0 ? "" : complaints.join("\n");
+      await stderr.ended;
+      const message = code === 0 && agent.readFailure === undefined ? "" : describeFailure();
       if (!isSubagent(agent)) {
         if (held.startup._tag === "checking") {
           held.startup = { _tag: "exited", message };
@@ -1595,8 +1598,8 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     };
     void child.exited.then(onChildGone, () => onChildGone(undefined));
     return async () => {
-      await drained;
-      return complaints.join("\n");
+      await stderr.ended;
+      return describeFailure();
     };
   };
 
@@ -1759,7 +1762,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     const { spec, ctx, agent } = request;
     let folder: string;
     try {
-      folder = createAgentFolder(request.modelFiles);
+      folder = createAgentFolder(ctx.recordedFolders, request.modelFiles);
     } catch (error) {
       throw new PrepareFailed(error);
     }
@@ -1795,12 +1798,12 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
         ctx.cwd,
         extensionFile,
         () => {
-          removeAgentFolder(folder);
+          removeAgentFolder(ctx.recordedFolders, folder);
           request.onReleased();
         },
       );
     } catch (error) {
-      removeAgentFolder(folder);
+      removeAgentFolder(ctx.recordedFolders, folder);
       throw error;
     }
   };
@@ -1878,7 +1881,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
       // The scratch directory is pi's agent directory for this call: the
       // account's model files are written into it, with the models the request
       // carries declared (see `makeModelFilesBuilder`).
-      buildModelFiles(ctx.binary, ctx, buildEnv(ctx)).pipe(
+      buildModelFiles(ctx.binary, ctx, buildEnv(ctx), undefined).pipe(
         Effect.mapError(describeError),
         Effect.andThen((files) =>
           Effect.try({
@@ -1950,30 +1953,44 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           })();
           const id = crypto.randomUUID();
           const reportUnknownMessage = yield* captureUnknownItemReporter("Pi", id);
+          const reportLineFault = yield* captureIgnoredMessageReporter(id);
           const agent: RunningAgent = {
             child,
-            rpc: makeRpc(child, (line, frame) => {
-              const violation = findTextGenerationViolation(frame);
-              if (violation !== undefined) {
-                Deferred.doneUnsafe(
-                  settled,
-                  Effect.succeed<TextGenerationOutcome>({ outcome: "failed", message: violation }),
-                );
-                return;
-              }
-              for (const event of normalize(agent.state, line, frame)) {
-                if (event._tag === "turn.completed") {
-                  Deferred.doneUnsafe(settled, Effect.succeed(decideTextGenerationOutcome(event)));
+            rpc: makeRpc(child, {
+              onLine: (line, frame) => {
+                const violation = findTextGenerationViolation(frame);
+                if (violation !== undefined) {
+                  Deferred.doneUnsafe(
+                    settled,
+                    Effect.succeed<TextGenerationOutcome>({
+                      outcome: "failed",
+                      message: violation,
+                    }),
+                  );
+                  return;
                 }
-              }
-              // A model that keeps sending answers the schema rejects would
-              // otherwise run until the deadline.
-              if (
-                agent.state.refusedAnswers >= MAX_REFUSED_ANSWERS &&
-                agent.state.endedBySystem === undefined
-              ) {
-                Effect.runFork(abortTurn(agent, "schema"));
-              }
+                for (const event of normalize(agent.state, line, frame)) {
+                  if (event._tag === "turn.completed") {
+                    Deferred.doneUnsafe(
+                      settled,
+                      Effect.succeed(decideTextGenerationOutcome(event)),
+                    );
+                  }
+                }
+                // A model that keeps sending answers the schema rejects would
+                // otherwise run until the deadline.
+                if (
+                  agent.state.refusedAnswers >= MAX_REFUSED_ANSWERS &&
+                  agent.state.endedBySystem === undefined
+                ) {
+                  Effect.runFork(abortTurn(agent, "schema"));
+                }
+              },
+              // A text generation has no thread to warn. The runner's log
+              // holds it, once per cause, and the call's own deadline ends a
+              // call that lost the line it waited for.
+              onWarning: (message) => reportLineFault(message, message),
+              onReadError: (message) => void (agent.readFailure = message),
             }),
             state: buildNormalizingState(
               id,
@@ -1994,7 +2011,9 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
                     settled,
                     Effect.succeed<TextGenerationOutcome>({
                       outcome: "failed",
-                      message: "pi exited before it answered",
+                      // Unlike pi's error output, a read failure is Hercule's own
+                      // text and holds no credential.
+                      message: agent.readFailure ?? "pi exited before it answered",
                     }),
                   ),
                 ),
@@ -2010,10 +2029,12 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
               failure.exited ? Effect.void : Effect.fail(failure.message),
             ),
           );
-          yield* Effect.catch(agent.rpc.send({ type: "prompt", message: spec.input }), (error) =>
-            // A pi that already exited is reported below, by the watch on its
-            // exit.
-            error._tag === "PiExited" ? Effect.void : Effect.fail(error.message),
+          yield* Effect.catch(
+            agent.rpc.send({ type: "prompt", message: spec.input }, STARTUP_DEADLINE),
+            (error) =>
+              // A pi that already exited is reported below, by the watch on its
+              // exit.
+              error._tag === "PiExited" ? Effect.void : Effect.fail(error.message),
           );
           return yield* Deferred.await(settled);
         }),
@@ -2087,8 +2108,13 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           catch: buildPrepareFailure,
         });
         // Computed once, before any folder exists. The session's own pi and
-        // each subagent's get these files written into a folder of their own.
-        const modelFiles = yield* buildModelFiles(binary, ctx, buildEnv(ctx)).pipe(
+        // each subagent's get these files written into a folder of their own,
+        // so a token limit caps a subagent's context too. Unlike
+        // `autoCompaction: false`, which only the rotated session needs, a
+        // limit is about how large any of the session's contexts may grow.
+        const tokenLimit =
+          typeof spec.autoCompaction === "object" ? spec.autoCompaction.tokenLimit : undefined;
+        const modelFiles = yield* buildModelFiles(binary, ctx, buildEnv(ctx), tokenLimit).pipe(
           Effect.mapError(buildPrepareFailure),
         );
         const child = yield* Effect.try({
@@ -2135,7 +2161,11 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
         };
         const root: RunningAgent = {
           child,
-          rpc: makeRpc(child, (line, frame) => onLine(held, root, line, frame)),
+          rpc: makeRpc(child, {
+            onLine: (line, frame) => onLine(held, root, line, frame),
+            onWarning: (message) => warn(sessionId, message),
+            onReadError: (message) => void (root.readFailure = message),
+          }),
           state,
           depth: 0,
         };
@@ -2192,6 +2222,8 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           at: now(),
           harnessRefs: { nativeSessionId },
         });
+        // What the user's material lost, so the user knows what pi does not see.
+        for (const warning of ctx.userMaterial?.warnings ?? []) warn(sessionId, warning);
         // pi answered and then exited before the check was over. The exit is
         // reported now, after the start it follows.
         if (exitedDuringCheck !== undefined) {
@@ -2233,10 +2265,11 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
         // arrive before its response to the prompt, and the normalizer uses
         // whatever turn id the state holds at that moment.
         const turnId = (root.state.turnId ??= crypto.randomUUID());
+        const prompt = buildPiPrompt(input, listSkillFolders(held.ctx));
         const response = yield* Effect.tapError(
           root.rpc.send({
             type: steered ? "steer" : "prompt",
-            message: buildPiPrompt(input, listSkillFolders(held.ctx)),
+            message: prompt.text,
             ...(images.length === 0 ? {} : { images }),
           }),
           (failure) =>
@@ -2287,7 +2320,12 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           turnId,
           text: input.text,
           attachments: input.attachments,
-          skillReferences: input.skillReferences,
+          // Only the skills pi got, so the client draws no chip for a skill the
+          // thread warns it was skipped.
+          skillReferences: input.skillReferences?.filter(
+            (reference) => !prompt.skipped.includes(reference.referenceName),
+          ),
+          skippedSkills: { harnessName: PI_NAME, names: prompt.skipped },
           senderSessionId: input.senderSessionId,
           steered,
           harnessRefs: { nativeSessionId: held.binding.nativeSessionId },

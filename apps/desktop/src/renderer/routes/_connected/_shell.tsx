@@ -12,7 +12,12 @@ import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../.
 import { useWaiting } from "../../app/waiting";
 import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
 import { Shell } from "../../shell";
-import { buildWaitingRequest, useOpenDestination } from "./-destinations";
+import {
+  buildWaitingRequest,
+  useOpenAppLinkDestination,
+  useOpenDestination,
+} from "./-destinations";
+import { AppLinkNavigationProvider } from "../../screens/app-link-navigation";
 import { NewThreadDialogs, type NewThreadDialog } from "./-new-thread-dialogs";
 import { useUndoAnywhere } from "./-undo-anywhere";
 
@@ -99,6 +104,7 @@ function ShellScreen(): JSX.Element {
   });
   const waiting = useWaiting();
   const openDestination = useOpenDestination();
+  const openAppLink = useOpenAppLinkDestination();
   const [dialog, setDialog] = useState<NewThreadDialog | null>(null);
 
   // Opens the Draft Thread in `projectId`, or in no project when it is
@@ -180,11 +186,11 @@ function ShellScreen(): JSX.Element {
   );
 
   return (
-    <>
+    <AppLinkNavigationProvider onOpen={openAppLink}>
       <Shell onNewThread={openNewThread}>
         <Outlet />
       </Shell>
       <NewThreadDialogs dialog={dialog} setDialog={setDialog} onDraft={openDraft} />
-    </>
+    </AppLinkNavigationProvider>
   );
 }

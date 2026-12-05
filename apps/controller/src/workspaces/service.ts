@@ -332,6 +332,7 @@ const make = Effect.gen(function* () {
     headCommit: checkout.headCommit,
     baseCommit: checkout.baseCommit,
     remoteBranches: checkout.remoteBranches,
+    changeTotals: checkout.changeTotals,
   });
 
   /**

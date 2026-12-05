@@ -8,14 +8,19 @@ const WorkspaceDetails = lazy(() =>
 export function WorkspaceDetailsTrigger({
   workspaceId,
   children,
-  className = "workspace-details-trigger",
-  label = "Workspace details",
+  className: classNameProp,
+  label: labelProp,
+  title: titleProp,
 }: {
   readonly workspaceId: string;
   readonly children: ReactNode;
   readonly className?: string;
   readonly label?: string;
+  /** The tooltip; "Workspace details" when left out. */
+  readonly title?: string;
 }): JSX.Element {
+  const className = classNameProp ?? "workspace-details-trigger";
+  const label = labelProp ?? "Workspace details";
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   return (
@@ -25,7 +30,7 @@ export function WorkspaceDetailsTrigger({
         type="button"
         className={className}
         aria-label={label}
-        title="Workspace details"
+        title={titleProp ?? "Workspace details"}
         onClick={() => setOpen(true)}
       >
         {children}

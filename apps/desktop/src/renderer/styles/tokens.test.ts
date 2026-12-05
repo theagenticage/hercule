@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { computeWcagContrast } from "../../../scripts/ui-colour.ts";
 import { MOTION_EASE } from "../app/motion/ease";
 
 /**
@@ -73,14 +74,19 @@ const SHARED_TOKENS = [
   "--band-share",
 ];
 
-type Block = { selectors: string[]; declared: Set<string> };
+type Block = { selectors: string[]; declared: Map<string, string> };
 
 /** Splits CSS text into its innermost blocks: the selectors of each, and the custom properties it declares. */
 const readBlocks = (css: string): Block[] =>
   [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(
     ([, selector, body]) => ({
       selectors: selector!.split(",").map((part) => part.trim()),
-      declared: new Set([...body!.matchAll(/(--[\w-]+)\s*:/g)].map(([, name]) => name!)),
+      declared: new Map(
+        [...body!.matchAll(/(--[\w-]+)\s*:\s*([^;]*)/g)].map(([, name, value]) => [
+          name!,
+          value!.trim(),
+        ]),
+      ),
     }),
   );
 
@@ -130,4 +136,95 @@ describe("the motion tokens", () => {
       `--m-ease: ${MOTION_EASE};`,
     );
   });
+});
+
+/** The syntax colours of code blocks and diffs. */
+const SYNTAX_TOKENS = [
+  "--syn-keyword",
+  "--syn-string",
+  "--syn-function",
+  "--syn-constant",
+  "--syn-parameter",
+  "--syn-comment",
+  "--syn-punctuation",
+  "--syn-link",
+];
+
+/**
+ * Returns the value of a custom property in a theme, with every `var()` in it
+ * replaced by its own value, as the cascade gives it: the blocks that apply to
+ * the theme (`:root`, the shared `[data-theme]` rules and the theme's own) in
+ * file order, a later declaration replacing an earlier one.
+ */
+const resolveToken = (theme: string, token: string): string => {
+  const values = new Map<string, string>();
+  for (const block of blocks) {
+    if (
+      block.selectors.some((selector) => selector === ":root" || selector === SHARED_SELECTOR) ||
+      appliesToTheme(block, theme)
+    ) {
+      for (const [name, value] of block.declared) values.set(name, value);
+    }
+  }
+  const resolve = (value: string): string =>
+    value.replace(/var\((--[\w-]+)\)/g, (_, name: string) => resolve(values.get(name)!));
+  return resolve(values.get(token)!);
+};
+
+/**
+ * Converts an `oklch(L C H)` colour to sRGB, channels from 0 to 255, with
+ * Bjorn Ottosson's OKLab matrices. A channel outside the gamut is clamped.
+ * Fails on any other colour syntax.
+ */
+const convertOklchToSrgb = (colour: string): readonly [number, number, number, number] => {
+  const match = /^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/.exec(colour);
+  if (match === null) throw new Error(`Expected oklch(L C H), got ${colour}`);
+  const [lightness, chroma, hue] = match.slice(1).map(Number) as [number, number, number];
+  const a = chroma * Math.cos((hue * Math.PI) / 180);
+  const b = chroma * Math.sin((hue * Math.PI) / 180);
+  const long = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const medium = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const short = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const linear = [
+    4.0767416621 * long - 3.3077115913 * medium + 0.2309699292 * short,
+    -1.2684380046 * long + 2.6097574011 * medium - 0.3413193965 * short,
+    -0.0041960863 * long - 0.7034186147 * medium + 1.707614701 * short,
+  ];
+  const [red, green, blue] = linear.map((channel) => {
+    const clamped = Math.min(1, Math.max(0, channel));
+    const encoded = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
+    return encoded * 255;
+  }) as [number, number, number];
+  return [red, green, blue, 1];
+};
+
+describe("the syntax colours", () => {
+  it("converts OKLCH as CSS does", () => {
+    // Guards the conversion: white, black, and the sRGB red of CSS Color 4's examples.
+    expect(convertOklchToSrgb("oklch(1 0 0)").map(Math.round)).toEqual([255, 255, 255, 1]);
+    expect(convertOklchToSrgb("oklch(0 0 0)").map(Math.round)).toEqual([0, 0, 0, 1]);
+    expect(convertOklchToSrgb("oklch(0.627955 0.257683 29.2339)").map(Math.round)).toEqual([
+      255, 0, 0, 1,
+    ]);
+  });
+
+  it.each(THEMES)("draws the code text with the ink in the %s theme", (theme) => {
+    expect(resolveToken(theme, "--syn-foreground")).toBe(resolveToken(theme, "--ink"));
+  });
+
+  // WCAG 1.4.3: code is text, so each colour holds 4.5:1 on both grounds a code block or a diff
+  // draws on.
+  it.each(THEMES.flatMap((theme) => SYNTAX_TOKENS.map((token) => [theme, token])))(
+    "holds 4.5:1 in the %s theme for %s, on --sunken and on --surface",
+    (theme, token) => {
+      const colour = convertOklchToSrgb(resolveToken(theme, token));
+      for (const ground of ["--sunken", "--surface"]) {
+        const contrast = computeWcagContrast(
+          colour,
+          convertOklchToSrgb(resolveToken(theme, ground)),
+        );
+        expect(contrast, `${token} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
 });

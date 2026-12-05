@@ -41,6 +41,7 @@ const MOSS: Runner = {
   facts: null,
   metrics: null,
   diskUsage: null,
+  problems: [],
   maxConcurrentSessions: 4,
   diskWatermarkBytes: 10 * 1024 ** 3,
   lastSeenAt: "2026-09-08T11:59:00.000Z",
@@ -77,6 +78,7 @@ const BASE_SESSION: Session = {
   exitedAt: null,
   lastActivityAt: "2026-09-08T09:05:00.000Z",
   unenforced: [],
+  subagentCounts: { total: 0, running: 0 },
   mcpServers: [],
 };
 

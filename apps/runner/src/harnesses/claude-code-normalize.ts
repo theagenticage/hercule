@@ -1938,6 +1938,29 @@ const emitMemoryRecallNotice = (
   );
 };
 
+/**
+ * Handles `session_writes_lost`: a warning that Claude Code could not save
+ * part of its transcript or its config, because the disk was full. A lost
+ * transcript means a resume may miss part of the conversation, so the user
+ * has to hear of it.
+ */
+const emitWritesLostWarning = (
+  state: Normalizing,
+  message: ClaudeMessageFor<"system/session_writes_lost">,
+  out: Emit,
+) => {
+  const reason = message.error_code === "EDQUOT" ? "the disk quota is used up" : "the disk is full";
+  const lostTranscript = message.lost.includes("transcript");
+  emitRuntimeEvent(
+    state,
+    out,
+    "runtime.warning",
+    lostTranscript
+      ? `Claude Code could not save part of the session transcript because ${reason}, so a resume may miss part of the conversation`
+      : `Claude Code could not save its settings because ${reason}`,
+  );
+};
+
 /** Handles `api_retry`: a warning that names the error and the attempt. */
 const emitRetryWarning = (
   state: Normalizing,
@@ -2244,6 +2267,7 @@ const CLAUDE_MESSAGE_DECISIONS = {
       requireText(message.content, "model_refusal_no_fallback content"),
     ),
   "system/api_retry": emitRetryWarning,
+  "system/session_writes_lost": emitWritesLostWarning,
   rate_limit_event: emitUsageLimitWarning,
   "system/local_command_output": emitLocalCommandOutput,
   // `task_started` and `task_notification` are a subagent's turn boundaries.

@@ -16,22 +16,36 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { ProvisionCheckout, WorkspaceKind, WorkspaceProvision } from "@hercule/protocol";
+import type { RegisteredCheckout } from "./registry";
 
 /**
  * The user's own git configuration is kept out: a test must not depend on the
  * machine's `init.defaultBranch`, hooks, or credential helpers.
+ *
+ * Git's automatic maintenance and garbage collection are turned off too. After
+ * a commit, clone or fetch, git may start `git maintenance` in the background,
+ * which creates and removes files such as `.git/objects/maintenance.lock`.
+ * That changes a repository behind the test's back, and `snapshotContents` fails
+ * when a file it listed has vanished before it reads it.
  */
 const GIT_ENV: Record<string, string> = {
   PATH: process.env["PATH"] ?? "/usr/bin:/bin",
   HOME: process.env["HOME"] ?? "/tmp",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "maintenance.auto",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "gc.auto",
+  GIT_CONFIG_VALUE_1: "0",
   GIT_TERMINAL_PROMPT: "0",
   GIT_AUTHOR_NAME: "Test Author",
   GIT_AUTHOR_EMAIL: "author@example.invalid",
@@ -138,24 +152,54 @@ export const cloneUserCheckout = (remote: Remote, branch = "main"): string => {
 };
 
 /**
- * Returns a hash of every path, file mode, file and symlink under a directory,
- * so a test can check that nothing there changed.
+ * Returns one line for every path, file mode, file and symlink under a
+ * directory, so a test can check that nothing there changed.
+ *
+ * It returns the lines, not one hash of them, so that when two snapshots
+ * differ the assertion's diff names the files that changed.
  */
-export const hashContents = (dir: string): string => {
+export const snapshotContents = (dir: string): string => {
   const entries = readdirSync(dir, { recursive: true, encoding: "utf8" }).sort();
-  const hash = createHash("sha256");
+  const lines: Array<string> = [];
   for (const entry of entries) {
     const full = join(dir, entry);
     const stat = lstatSync(full);
-    hash.update(`${relative(dir, full)}\0${String(stat.mode)}\0`);
-    if (stat.isSymbolicLink()) hash.update(readlinkSync(full));
-    else if (stat.isFile()) hash.update(readFileSync(full));
-    hash.update("\0");
+    let content = "";
+    if (stat.isSymbolicLink()) content = `-> ${JSON.stringify(readlinkSync(full))}`;
+    else if (stat.isFile())
+      content = `sha256:${createHash("sha256").update(readFileSync(full)).digest("hex")}`;
+    lines.push(`${JSON.stringify(relative(dir, full))} mode=${String(stat.mode)} ${content}`);
   }
-  return hash.digest("hex");
+  return lines.join("\n");
 };
 
 export const createId = (): string => crypto.randomUUID();
+
+/**
+ * Registers the checkout at `path` the way the registry records it: its real
+ * root and, for a linked worktree, the common Git directory with its inode.
+ * A test that reads a checkout's changes needs the record, because the read
+ * checks the checkout's storage against it.
+ */
+export const registerTestCheckout = (
+  path: string,
+  extra: Partial<RegisteredCheckout> = {},
+): RegisteredCheckout => {
+  const root = realpathSync(path);
+  const common = realpathSync(resolve(root, runGitOrThrow(root, "rev-parse", "--git-common-dir")));
+  return {
+    checkoutId: createId(),
+    resourceId: createId(),
+    remote: "file:///unused",
+    path,
+    canonicalRoot: root,
+    ...(common === join(root, ".git")
+      ? {}
+      : { commonDirectory: common, commonDirectoryIdentity: String(statSync(common).ino) }),
+    remoteName: "origin",
+    ...extra,
+  };
+};
 
 type CheckoutOverrides = Partial<ProvisionCheckout> &
   Pick<ProvisionCheckout, "resourceId" | "remote">;

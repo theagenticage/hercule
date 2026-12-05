@@ -37,6 +37,7 @@ import {
   Id,
   InvalidState,
   NotFound,
+  refuseEmptyInputPayload,
   refuseEmptyPrompt,
   SESSION_INPUT_FIELDS,
   SESSION_INPUT_PAYLOAD_FIELDS,
@@ -45,6 +46,7 @@ import {
   SESSION_UPDATE_FIELDS,
   SessionInterruptInput,
   type Forbidden,
+  type ReviewCommentContextReference,
   type Session,
   type SessionIdsInput,
   type SessionInputOutcome,
@@ -70,6 +72,7 @@ import {
   ProviderAccountRunners,
   providerAccountRepository,
 } from "../../provider-accounts";
+import { ReviewCommentService } from "../../review-comments";
 import { RunnerConnections } from "../../runners";
 import {
   buildContinuingSpec,
@@ -78,6 +81,7 @@ import {
   isResumeHeld,
   readSessionOrFail,
   refuseArchived,
+  requireReviewContextGrants,
   sessionRecordComposer,
   SessionService,
   sessionRepository,
@@ -106,7 +110,7 @@ type InputInput = Schema.Schema.Type<typeof InputInput>;
  * reasons the first call would be.
  */
 const InputCall = Schema.Struct({ id: Id, ...SESSION_INPUT_PAYLOAD_FIELDS }).check(
-  refuseEmptyPrompt,
+  refuseEmptyInputPayload,
 );
 
 type InputCall = Schema.Schema.Type<typeof InputCall>;
@@ -238,6 +242,7 @@ const make = Effect.gen(function* () {
   const connections = yield* RunnerConnections;
   const settings = yield* Settings;
   const audit = yield* AuditLog;
+  const reviewComments = yield* ReviewCommentService;
   const { dispatch } = yield* Dispatch;
   const agents = yield* agentRepository;
   const forkAfterCommit = yield* makeForkAfterCommit;
@@ -450,7 +455,7 @@ const make = Effect.gen(function* () {
           ),
         );
       }
-      yield* sessions.setAccess(session.id, {
+      yield* sessions.setAccess(session, {
         requestedAccessMode: assistant.accessMode,
         accessMode,
         permissionProfileId: assistant.permissionProfileId,
@@ -665,6 +670,10 @@ const make = Effect.gen(function* () {
    */
   const storeInput = (
     input: InputInput,
+    review?: {
+      readonly context: ReadonlyArray<ReviewCommentContextReference>;
+      readonly renderedContext: string;
+    },
   ): Effect.Effect<{ readonly session: StoredSession; readonly row: StoredInput }, InputError> =>
     Effect.gen(function* () {
       const { id, text, attachments, ...picks } = input;
@@ -691,6 +700,7 @@ const make = Effect.gen(function* () {
                 ? undefined
                 : (now: StoredSession) => buildResumeSpec(now, modelSelection, nativeSessionId),
             text,
+            ...review,
             attachments: attachments ?? [],
             at,
             claimWhenIdle: true,
@@ -1266,6 +1276,14 @@ const make = Effect.gen(function* () {
      * after the grant checks and the decode. A repeat of an input that was
      * cancelled fails with `InvalidState`. Spec 11, "Retrying a call", has the
      * full rules.
+     *
+     * With `context`, the input carries Review Comments of the session. A
+     * session caller also needs `review.read` and `session.read`, checked
+     * with the other grants. After the dedup key, the same transaction checks
+     * the comments and writes the review block beside the words
+     * (`ReviewCommentService.renderForInput`), stores the input, and marks
+     * the comments `sent` with it (`ReviewCommentService.markSent`). The
+     * agent gets the words and the block together (`buildTurnInput`).
      */
     input: (call: InputCall): Effect.Effect<SessionInputOutcome, InputError> =>
       Effect.gen(function* () {
@@ -1273,10 +1291,11 @@ const make = Effect.gen(function* () {
         // dedup key is looked up: a repeat of a keyed call is refused for the
         // same reasons the first call was.
         yield* requireGrant("session.input");
-        const { steer, dedupKey, ...input } = yield* Effect.mapError(
+        const { steer, dedupKey, context, ...input } = yield* Effect.mapError(
           decodeInputCall(call),
           createDecodeValidationError,
         );
+        if (context !== undefined) yield* requireReviewContextGrants;
         const actor = yield* CurrentActor;
         const steered = steer ?? (actor._tag === "session" && actor.sessionId !== input.id);
         if (steered) yield* requireGrant("input.steer");
@@ -1295,7 +1314,24 @@ const make = Effect.gen(function* () {
                 return { _tag: "existing" as const, inputId };
               }
             }
-            const { session, row } = yield* storeInput(input);
+            // After the key: a retry answers with the first input, although
+            // its comments are `sent` by then. The session is read first, so
+            // an unknown one is `not_found` rather than a refusal of its
+            // comments.
+            if (context !== undefined) yield* readSession(input.id);
+            const review =
+              context === undefined
+                ? undefined
+                : {
+                    context,
+                    renderedContext: yield* reviewComments.renderForInput(
+                      input.id,
+                      context,
+                      input.text,
+                    ),
+                  };
+            const { session, row } = yield* storeInput(input, review);
+            if (context !== undefined) yield* reviewComments.markSent(input.id, context, row.id);
             if (dedupKey !== undefined) {
               yield* dedupKeys.recordDedupKey("session.input", dedupKey, row.id);
             }
@@ -1394,6 +1430,7 @@ const make = Effect.gen(function* () {
         // from another session fails with not_found, whatever this session's
         // status is.
         const row = yield* sessions.queuedInput(sessionId, inputId);
+        if (row.renderedContext !== null) yield* requireReviewContextGrants;
         if (session.status !== "busy") return yield* Effect.fail(createInvalidStateError(NOT_BUSY));
         const outcome = yield* steerInto(session, row);
         if (Option.isNone(outcome)) return yield* Effect.fail(createInvalidStateError(NOT_WAITING));
@@ -1684,4 +1721,5 @@ export const LiveLayer: Layer.Layer<
   | Dispatch
   | PromotionState
   | ProviderAccountRunners
+  | ReviewCommentService
 > = Layer.effect(Live)(make);

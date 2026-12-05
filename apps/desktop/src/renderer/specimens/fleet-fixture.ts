@@ -13,7 +13,8 @@
  *   in on it and OpenAI is not.
  * - beelink: a Linux server, and the controller's own machine. Online, a cap
  *   of 24 with 9 running, so its sessions draw as 24 narrower cells. Healthy, but 85 % of
- *   its memory is in use, which turns the memory marigold.
+ *   its memory is in use, which turns the memory marigold. It is the one
+ *   machine with Runner Problems: two folders it could not remove.
  * - bosgame: a Linux server, online, whose free disk is below its limit, so
  *   it takes no new sessions.
  * - mini: a Mac laptop with 16 GB, offline since 09:12 today. Two of its
@@ -160,6 +161,7 @@ const buildMachine = (
   labels: [],
   metrics: { diskFreeBytes, availableMemoryBytes, cpu },
   diskUsage: null,
+  problems: [],
   diskWatermarkBytes: DEFAULT_DISK_LIMIT_BYTES,
   lastSeenAt: minutesAgo(0.5),
   ...over,
@@ -290,7 +292,31 @@ export const ATLAS: Runner = buildMachine(
   { averagePercent: 34, peakPercent: 71 },
 );
 
-/** Beelink: a Linux server with 128 GB, 85 % of it in use, with a cap of 24. */
+/**
+ * The folders beelink's runner could not remove while it ran: one holds
+ * folders owned by root, so the page offers the command that clears it, and
+ * the other the operating system refused with an error of its own, so the page
+ * says to remove it by hand.
+ */
+const BEELINK_FOLDER_PROBLEMS = [
+  {
+    kind: "folderNotRemoved",
+    since: "2026-09-29T07:48:00.000Z",
+    path: "/home/mara/.hercule/runner/scratch/01a1c4f9-7b2e-7c31-9d0a-5e8b2f61a3d4",
+    reason: "It holds folders owned by root, such as bin/Debug.",
+    fix: "sudo rm -rf -- '/home/mara/.hercule/runner/scratch/01a1c4f9-7b2e-7c31-9d0a-5e8b2f61a3d4'",
+  },
+  {
+    kind: "folderNotRemoved",
+    since: "2026-09-29T08:31:00.000Z",
+    path: "/home/mara/.hercule/runner/attachments/01a1c5e0-2d4a-7f10-8b3c-1a9e7d54c6f2",
+    reason:
+      "EPERM: operation not permitted, unlink '/home/mara/.hercule/runner/attachments/01a1c5e0-2d4a-7f10-8b3c-1a9e7d54c6f2/invoice-march.pdf'",
+    fix: null,
+  },
+] as const satisfies Runner["problems"];
+
+/** Beelink: a Linux server with 128 GB, 85 % of it in use, with a cap of 24, and two folders it could not remove. */
 export const BEELINK: Runner = buildMachine(
   BEELINK_ID,
   "beelink",
@@ -307,6 +333,7 @@ export const BEELINK: Runner = buildMachine(
     maxConcurrentSessions: 24,
     labels: ["linux", "docker"],
     diskUsage: buildRunnerDiskUsage(120, 64),
+    problems: BEELINK_FOLDER_PROBLEMS,
   },
   1900 * GB,
   19 * GIB,
@@ -1069,6 +1096,34 @@ export const FLEET_SIDEBAR_RECORDS: SidebarRecords = {
   ],
   runners: FLEET_RUNNERS,
   accounts: FLEET_ACCOUNTS,
+};
+
+/**
+ * The sidebar's lists where beelink's runner has stopped (`?stopped`): beelink
+ * is offline since 09:12, and the controller, which starts that runner, records
+ * why it stopped, so the page shows that problem and the two folders. Only the
+ * controller's own runner can have stopped.
+ */
+export const FLEET_STOPPED_SIDEBAR_RECORDS: SidebarRecords = {
+  ...FLEET_SIDEBAR_RECORDS,
+  runners: FLEET_RUNNERS.map((runner) =>
+    runner.id === BEELINK_ID
+      ? {
+          ...runner,
+          connectivity: "offline",
+          lastSeenAt: "2026-09-29T09:12:00.000Z",
+          problems: [
+            {
+              kind: "exited",
+              since: "2026-09-29T09:12:00.000Z",
+              error:
+                "Could not listen on 127.0.0.1:4939 (EADDRINUSE). Another program is using the port.",
+            },
+            ...BEELINK_FOLDER_PROBLEMS,
+          ],
+        }
+      : runner,
+  ),
 };
 
 /**

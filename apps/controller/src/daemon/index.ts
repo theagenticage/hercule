@@ -100,6 +100,8 @@ export {
   SessionEditObserverLayer,
 } from "./discussions";
 export {
+  EntityAttention,
+  EntityAttentionLayer,
   EntityObservationsLayer,
   IngestExecutorLayer,
   ClaimResolverInterval,
@@ -187,6 +189,7 @@ export {
   WorkflowValidityObserversLayer,
 } from "./workflows";
 export {
+  BranchLinksLayer,
   runTaskSummaryLoop,
   TaskBoardFactsLayer,
   TaskDetailFactsLayer,
@@ -195,7 +198,13 @@ export {
   TaskServicePortsLayer,
   TaskServiceWithPortsLayer,
 } from "./tasks";
-export { Provisioning, ProvisioningLayer, WorkspaceSweepInterval } from "./workspaces";
+export {
+  Provisioning,
+  ProvisioningLayer,
+  WorkspaceDiffs,
+  WorkspaceDiffsLayer,
+  WorkspaceSweepInterval,
+} from "./workspaces";
 export {
   forwardTargetChanges,
   TextGenerationDeadline,

@@ -9,7 +9,7 @@
  */
 import type { QueryClient } from "@tanstack/react-query";
 import type { HerculeClient } from "@hercule/client-core";
-import { agentsQuery, eventKindsQuery, workflowActionsQuery } from "../../../app/queries";
+import { agentsQuery, eventKindsQuery, workflowActionsQuery } from "../../../app/screen-queries";
 
 /** Loads the three autocomplete lists into the query cache. Resolves at once when they are cached. */
 export const prefetchWorkflowCatalog = async (

@@ -7,6 +7,8 @@ import {
   MAX_FRAME_BYTES,
   type RepositorySkillsInspection,
   type RunnerToController,
+  type WorkspaceChangesReport,
+  type WorkspaceFileDiffReport,
 } from "@hercule/protocol";
 
 const BYTES_PER_MIB = 1024 * 1024;
@@ -15,10 +17,8 @@ const BYTES_PER_MIB = 1024 * 1024;
  * Measures the bytes `frame` takes on the socket, as its UTF-8 JSON text.
  *
  * The socket sends `JSON.stringify` of the frame as the `RunnerToController`
- * schema encodes it. The encoding changes no value. It only renames keys, and
- * only on the metrics report (`metrics` is written as `watermark`, 2 bytes
- * longer). That frame is a few hundred bytes, so this function measures the
- * decoded frame, which is exact for every frame that can grow near the limit.
+ * schema encodes it, and the encoding changes no value, so measuring the
+ * decoded frame is exact.
  */
 export const measureFrameBytes = (frame: RunnerToController): number =>
   Buffer.byteLength(JSON.stringify(frame), "utf8");
@@ -54,4 +54,92 @@ export const fitRepositorySkillsInspection = (
           message: `The list of skills was ${describeExcessSize(bytes)}. Shorten the skill descriptions in the repository.`,
         },
       };
+};
+
+/**
+ * The most bytes a changes or file diff answer takes. It stays 64 KiB under
+ * `MAX_FRAME_BYTES`, so an answer measured just under it still fits safely.
+ */
+export const DIFF_FRAME_BUDGET = MAX_FRAME_BYTES - 64 * 1024;
+
+const measureJsonBytes = (value: unknown): number =>
+  Buffer.byteLength(JSON.stringify(value), "utf8");
+
+/** Drops items from the end of `items` until their JSON, with a comma each, fits in `room` bytes. */
+const keepFittingPrefix = <A>(items: ReadonlyArray<A>, room: number): ReadonlyArray<A> => {
+  let used = 0;
+  let kept = 0;
+  for (const item of items) {
+    const size = measureJsonBytes(item) + 1;
+    if (used + size > room) break;
+    used += size;
+    kept += 1;
+  }
+  return items.slice(0, kept);
+};
+
+/**
+ * Returns `report` when it fits in `DIFF_FRAME_BUDGET`. Otherwise drops
+ * Changed Files from the end, then commits, until it fits, and marks it
+ * `truncated`. Answers `failed` when even the answer without any file or
+ * commit cannot fit. Measures UTF-8 JSON bytes, never characters: a lone
+ * surrogate in a path takes six bytes.
+ */
+export const fitWorkspaceChangesReport = (
+  report: WorkspaceChangesReport,
+): WorkspaceChangesReport => {
+  if (report.result._tag === "failed" || measureFrameBytes(report) <= DIFF_FRAME_BUDGET)
+    return report;
+  const changes = report.result.changes;
+  const bare = {
+    ...report,
+    result: { _tag: "read" as const, changes: { ...changes, files: [], commits: [] } },
+  };
+  // The empty arrays already hold their brackets; the files and commits fill the rest.
+  const room = DIFF_FRAME_BUDGET - measureFrameBytes(bare);
+  if (room < 0)
+    return {
+      ...report,
+      result: { _tag: "failed", message: "The list of changes is too large to send." },
+    };
+  const files = keepFittingPrefix(changes.files, room);
+  const commits = keepFittingPrefix(
+    changes.commits,
+    room - files.reduce((sum, file) => sum + measureJsonBytes(file) + 1, 0),
+  );
+  return {
+    ...report,
+    result: {
+      _tag: "read",
+      changes: {
+        ...changes,
+        files: [...files],
+        commits: [...commits],
+        additions: files.reduce((sum, file) => sum + file.additions, 0),
+        deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+        truncated: true,
+      },
+    },
+  };
+};
+
+/**
+ * Returns `report` when it fits in `DIFF_FRAME_BUDGET`. Otherwise leaves the
+ * patch out as `tooLarge`, and answers `failed` when even that cannot fit.
+ */
+export const fitWorkspaceFileDiffReport = (
+  report: WorkspaceFileDiffReport,
+): WorkspaceFileDiffReport => {
+  if (report.result._tag === "failed" || measureFrameBytes(report) <= DIFF_FRAME_BUDGET)
+    return report;
+  const withoutPatch: WorkspaceFileDiffReport = {
+    ...report,
+    result: {
+      _tag: "read",
+      file: { ...report.result.file, patch: null, patchOmitted: "tooLarge" },
+    },
+  };
+  return measureFrameBytes(withoutPatch) <= DIFF_FRAME_BUDGET
+    ? withoutPatch
+    : { ...report, result: { _tag: "failed", message: "The file's diff is too large to send." } };
 };

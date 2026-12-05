@@ -9,6 +9,7 @@ import {
 } from "@hercule/client-core";
 import type { ThreadRows, ThreadWorkspace } from "@hercule/contract";
 import { FormCard, Row, SegmentedControl, SegmentedControlItem, Select } from "@hercule/ui";
+import { settingsQuery } from "../../../app/queries";
 import {
   ensureProviderAccountReads,
   localRunnerQuery,
@@ -18,8 +19,7 @@ import {
   providerAccountsQuery,
   providersQuery,
   runnersQuery,
-  settingsQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { AccessModeControl } from "../../../screens/access-mode-control";
 import { SaveStatus } from "../../../screens/save-status";
 import { useSaveSettings } from "./-form";

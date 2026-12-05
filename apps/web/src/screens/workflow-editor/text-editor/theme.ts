@@ -11,11 +11,15 @@ import { tags } from "@lezer/highlight";
 
 /**
  * The colour of each YAML token, keyed by the tags from the YAML grammar. A
- * plain value has no rule, so it uses ink.
+ * plain value has no rule, so it uses ink. The colours match what the code
+ * blocks' highlighter gives YAML in a fenced block (`@hercule/client-core/syntax`),
+ * so a workflow reads the same in the editor and in a message: a key is a
+ * property, which it colours as a constant, and a tag, an anchor or an alias
+ * is a type, which it colours as a function.
  */
 export const syntaxHighlightStyle = syntaxHighlighting(
   HighlightStyle.define([
-    { tag: tags.propertyName, color: "var(--syn-key)" },
+    { tag: tags.propertyName, color: "var(--syn-constant)" },
     { tag: tags.string, color: "var(--syn-string)" },
     { tag: tags.comment, color: "var(--syn-comment)", fontStyle: "italic" },
     // The `|` that starts a block scalar is punctuation, not a string.
@@ -23,7 +27,7 @@ export const syntaxHighlightStyle = syntaxHighlighting(
     // Directives, anchors, aliases and tags. Workflow validation rejects all of them.
     {
       tag: [tags.keyword, tags.attributeValue, tags.meta, tags.labelName, tags.typeName],
-      color: "var(--syn-meta)",
+      color: "var(--syn-function)",
     },
   ]),
 );

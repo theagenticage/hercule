@@ -2,10 +2,11 @@ import type { JSX } from "react";
 import { Link } from "@tanstack/react-router";
 import type { SettingsSectionPath } from "../../app/last-settings-section";
 import type { IconProps } from "../../icons/icon-frame";
+import { AttentionDot } from "../attention-dot";
 import { SELECTED_LINK_PROPS } from "../selected-link-props";
 
 /** The text of the Connections row's dot, as its tooltip and its accessible name. */
-const CONNECTION_ATTENTION = "A Connection needs attention";
+export const CONNECTION_ATTENTION = "A Connection needs attention";
 
 /**
  * The Machines section's route, or `null` while the section is not built.
@@ -32,32 +33,26 @@ export const CONNECTIONS_SECTION: SettingsSectionPath | null = "/settings/connec
  *   carries `aria-disabled` and the tooltip "Not built yet". It is drawn so
  *   the list keeps the book's shape and does not change shape when the
  *   section is built.
- * - While `someConnectionNeedsAttention` is true, the row ends in the red dot
- *   that shows a Connection needs attention.
+ * - With an `attentionLabel`, the row ends in the red dot that shows
+ *   something needs the user, and the label is the dot's tooltip and its
+ *   accessible name.
  */
 export function SettingsNavRow({
   label,
   Icon,
   to,
-  someConnectionNeedsAttention = false,
+  attentionLabel,
 }: {
   readonly label: string;
   readonly Icon: (props: IconProps) => JSX.Element;
   readonly to: SettingsSectionPath | null;
-  readonly someConnectionNeedsAttention?: boolean;
+  readonly attentionLabel?: string | undefined;
 }): JSX.Element {
   const content = (
     <>
       <Icon />
       <span>{label}</span>
-      {someConnectionNeedsAttention && (
-        <i
-          className="dot dot--fail"
-          role="img"
-          aria-label={CONNECTION_ATTENTION}
-          title={CONNECTION_ATTENTION}
-        />
-      )}
+      {attentionLabel !== undefined && <AttentionDot label={attentionLabel} />}
     </>
   );
   return to === null ? (

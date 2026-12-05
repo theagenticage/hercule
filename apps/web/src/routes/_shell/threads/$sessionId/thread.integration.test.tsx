@@ -25,7 +25,6 @@ import {
 } from "@hercule/client-core";
 import { buildMcpServerViews } from "@hercule/client-core/mcp-servers";
 import { describeThreadServers } from "@hercule/client-core/mcp-servers/first-screen";
-import { buildRunner } from "@hercule/client-core/threads/testing";
 import type {
   Assistant,
   Input,
@@ -49,7 +48,6 @@ import {
   buildSubagentTapTopic,
 } from "@hercule/contract";
 import {
-  buildCatalogFields,
   buildErrorBody,
   buildMainProfile,
   fakeMainScrollGeometry,
@@ -82,10 +80,14 @@ import {
   readSubmenuSwitches,
 } from "../../../../app/testing-mcp-servers";
 import {
+  ACCOUNT_STARTED,
+  PROFILE_STARTED,
+  RUNNER_STARTED,
   SESSION,
   SESSION_ID,
   ZONE,
   buildController,
+  buildProviderAccountSnapshot,
   buildSession,
   buildSubagent,
 } from "./-fixtures";
@@ -102,59 +104,6 @@ vi.mock("@hercule/client-core/mcp-servers", async (importOriginal) => {
   const original = await importOriginal<typeof import("@hercule/client-core/mcp-servers")>();
   return { ...original, buildMcpServerViews: vi.fn(original.buildMcpServerViews) };
 });
-
-/**
- * Fixtures for the composer tests:
- * - A Provider Account, a runner and a profile with `SESSION`'s ids,
- *   which the started thread's read-only fields and model menu read.
- * - A second account, runner and profile, which exist only to prove that
- *   they never show up in a started thread's read-only fields or its
- *   other-account groups.
- */
-const buildProviderAccountSnapshot = (
-  runnerId: string,
-  identity: string,
-  planLabel: string,
-  models: ProviderAccount["snapshots"][number]["models"],
-): ProviderAccount["snapshots"][number] => ({
-  runnerId,
-  harnessId: "claude-code/claude-code",
-  probedAt: "2026-09-08T09:50:00.000Z",
-  harnessVersion: "2.1.263",
-  versionVerdict: "ok",
-  auth: { status: "ok", identity, planLabel },
-  models,
-});
-
-const SNAPSHOTS_STARTED = [
-  buildProviderAccountSnapshot(SESSION.runnerId, "rogier@example.com", "Claude Max", [
-    {
-      slug: "claude-sonnet-5",
-      name: "Claude Sonnet 5",
-      imageInput: { maxBytes: null },
-      isDefault: true,
-      options: [],
-    },
-    { slug: "claude-opus-5", name: "Claude Opus 5", imageInput: { maxBytes: null }, options: [] },
-  ]),
-];
-
-const ACCOUNT_STARTED: ProviderAccount = {
-  id: SESSION.providerAccountId,
-  providerId: "anthropic/anthropic",
-  kind: "subscription-per-machine",
-  label: "personal",
-  identity: "rogier@example.com",
-  planLabel: "Claude Max",
-  defaultHarnessId: "claude-code/claude-code",
-  expiresAt: null,
-  usage: [],
-  failure: null,
-  snapshots: SNAPSHOTS_STARTED,
-  ...buildCatalogFields(SNAPSHOTS_STARTED),
-  createdAt: "2026-09-08T09:00:00.000Z",
-  updatedAt: "2026-09-08T09:00:00.000Z",
-};
 
 /**
  * The same descriptor `new.integration.test.tsx` uses, for the model option
@@ -196,6 +145,11 @@ const ACCOUNT_OPTIONS: ProviderAccount = {
   ],
 };
 
+/**
+ * A second account, and below it a second runner and profile, beside the
+ * shared ones (`-fixtures.ts`), which exist only to prove that they never
+ * show up in a started thread's read-only fields or its other-account groups.
+ */
 const ACCOUNT_OTHER: ProviderAccount = {
   ...ACCOUNT_STARTED,
   id: "01a06d02-1000-7000-8000-000000000099",
@@ -215,36 +169,10 @@ const ACCOUNT_OTHER: ProviderAccount = {
   ],
 };
 
-const RUNNER_STARTED: Runner = {
-  id: SESSION.runnerId,
-  name: "moss",
-  connectivity: "online",
-  lifecycle: "active",
-  reserved: false,
-  version: "0.4.2",
-  labels: [],
-  // Claude Code and Codex installed, so the accounts of the tests are ready here.
-  facts: buildRunner("", "").facts,
-  metrics: null,
-  diskUsage: null,
-  maxConcurrentSessions: 4,
-  diskWatermarkBytes: 10 * 1024 * 1024 * 1024,
-  lastSeenAt: "2026-09-08T09:50:00.000Z",
-};
-
 const RUNNER_OTHER: Runner = {
   ...RUNNER_STARTED,
   id: "01a06d02-3000-7000-8000-000000000099",
   name: "cove",
-};
-
-const PROFILE_STARTED: Profile = {
-  id: SESSION.permissionProfileId,
-  name: "unrestricted",
-  grants: [],
-  shipped: true,
-  createdAt: "2026-09-08T09:00:00.000Z",
-  updatedAt: "2026-09-08T09:00:00.000Z",
 };
 
 const PROFILE_OTHER: Profile = {
@@ -851,6 +779,124 @@ describe("Thread: transcript", () => {
     await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
     expect(readPageText()).toContain("command · running");
     expect(readPageText()).not.toContain("· ·");
+  });
+
+  it("opens a compaction's line to the summary the harness wrote, and no other line", async () => {
+    const user = userEvent.setup();
+    const summary = "The user asked for a login fix.";
+    await openApp(
+      buildSession({ status: "idle" }),
+      buildTranscript(
+        buildTurnStart("t1", "2026-09-08T10:00:00.000Z"),
+        buildUserMessage("t1", "2026-09-08T10:00:00.100Z", "u1", "Fix the login bug"),
+        buildCommandStart("t1", "2026-09-08T10:00:01.000Z", "tool1", {
+          name: "Bash",
+          input: { command: "pnpm test" },
+        }),
+        [
+          {
+            _tag: "item.started",
+            eventId: "",
+            sessionId: SESSION_ID,
+            at: "2026-09-08T10:00:02.000Z",
+            turnId: "t1",
+            itemId: "compaction1",
+            kind: "context_compaction",
+          },
+          {
+            _tag: "item.completed",
+            eventId: "",
+            sessionId: SESSION_ID,
+            at: "2026-09-08T10:00:03.000Z",
+            turnId: "t1",
+            itemId: "compaction1",
+            kind: "context_compaction",
+            status: "completed",
+            detail: { trigger: "auto", tokensBefore: 182_000, tokensAfter: 31_000, summary },
+          },
+        ],
+        buildTurnCompletion("t1", "2026-09-08T10:00:05.000Z"),
+      ),
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
+    const line = screen.getByText(/^compaction · 182k → 31k tokens \(auto\) · completed/);
+    const disclosure = line.closest("details")!;
+    expect(disclosure.open).toBe(false);
+    // A closed line mounts no summary.
+    expect(screen.queryByText(summary)).toBeNull();
+
+    await user.click(line);
+    expect(disclosure.open).toBe(true);
+    expect(await within(disclosure).findByText(summary)).toBeTruthy();
+
+    expect(screen.getByText(/^command · /).closest("details")).toBeNull();
+  });
+
+  /** Returns the rows of a reasoning item that thought `text`: its start, its text and its completion, all at `at`. */
+  const buildReasoning = (itemId: string, at: string, text: string): TurnEvent[] => {
+    const envelope = { eventId: "", sessionId: SESSION_ID, at, turnId: "t1", itemId };
+    return [
+      { _tag: "item.started", ...envelope, kind: "reasoning" },
+      { _tag: "content.delta", ...envelope, streamKind: "reasoning_text", delta: text },
+      { _tag: "item.completed", ...envelope, kind: "reasoning", status: "completed" },
+    ];
+  };
+
+  it("opens a turn that only reasoned straight to what the agent thought, as Markdown", async () => {
+    const user = userEvent.setup();
+    await openApp(
+      buildSession({ status: "idle" }),
+      buildTranscript(
+        buildTurnStart("t1", "2026-09-08T10:00:00.000Z"),
+        buildUserMessage("t1", "2026-09-08T10:00:00.100Z", "u1", "Fix the login bug"),
+        buildReasoning(
+          "r1",
+          "2026-09-08T10:00:01.000Z",
+          "**Plan**\n\nRead `auth.ts` first.\n\n```ts",
+        ),
+        buildReasoning("r2", "2026-09-08T10:00:02.000Z", "Then **commit**."),
+        buildTurnCompletion("t1", "2026-09-08T10:00:05.000Z"),
+      ),
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
+
+    const box = screen.getByRole("region", { name: "Reasoning" });
+    expect(within(box).getByText("Plan").tagName).toBe("STRONG");
+    expect(within(box).getByText("auth.ts").tagName).toBe("CODE");
+    // Each item is Markdown of its own, so the first one's open fence ends with it.
+    expect(within(box).getByText("commit").tagName).toBe("STRONG");
+    // No list stands between the divider and the text.
+    expect(screen.queryByText(/^reasoning · /)).toBeNull();
+  });
+
+  it("opens a reasoning line of a mixed turn to what the agent thought, closed at first", async () => {
+    const user = userEvent.setup();
+    await openApp(
+      buildSession({ status: "idle" }),
+      buildTranscript(
+        buildTurnStart("t1", "2026-09-08T10:00:00.000Z"),
+        buildUserMessage("t1", "2026-09-08T10:00:00.100Z", "u1", "Fix the login bug"),
+        buildReasoning("r1", "2026-09-08T10:00:01.000Z", "Check the **tests**."),
+        buildCommandStart("t1", "2026-09-08T10:00:02.000Z", "tool1", {
+          name: "Bash",
+          input: { command: "pnpm test" },
+        }),
+        buildTurnCompletion("t1", "2026-09-08T10:00:05.000Z"),
+      ),
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Worked for/ }));
+    const disclosure = screen.getByText(/^reasoning · completed/).closest("details")!;
+    expect(disclosure.open).toBe(false);
+    // A closed line parses no Markdown.
+    expect(screen.queryByRole("region", { name: "Reasoning" })).toBeNull();
+
+    await user.click(screen.getByText(/^reasoning · completed/));
+    expect(disclosure.open).toBe(true);
+    const box = await within(disclosure).findByRole("region", { name: "Reasoning" });
+    expect(within(box).getByText("tests").tagName).toBe("STRONG");
   });
 });
 
@@ -1614,9 +1660,12 @@ describe("Thread: the assistant's prose renders markdown", () => {
 
     // The fenced block has the mono font and the hairline card. These classes
     // can be on the code element, its `<pre>`, or the wrapper around it.
-    const code = within(column).getByText("const x = 1;");
-    const pre = code.closest("pre");
+    // The syntax highlighter may already have split `const x = 1;` into token
+    // spans inside `<code>`, so read the `<pre>` text rather than `getByText`.
+    const pre = column.querySelector("pre");
     expect(pre, "the fenced block is not a <pre>").not.toBeNull();
+    expect(readPageText(pre).trim()).toBe("const x = 1;");
+    const code = pre!.querySelector("code");
     const shell = [code, pre, pre?.parentElement]
       .map((element) => element?.className ?? "")
       .join(" ");
@@ -4438,6 +4487,7 @@ const buildEphemeralWorkspace = (sessionIds: readonly string[]): Workspace => ({
       baseCommit: null,
       startingRevision: null,
       baseBranch: null,
+      changeTotals: null,
     },
   ],
   designatedConnectionId: null,
@@ -4470,6 +4520,7 @@ const buildPrimaryWorkspace = (sessionIds: readonly string[]): Workspace => ({
       baseCommit: null,
       startingRevision: null,
       baseBranch: null,
+      changeTotals: null,
     },
   ],
 });

@@ -193,6 +193,18 @@ describe("session.spawn with context", () => {
     });
   });
 
+  it("records the references on the first input, beside the block in its text", async () => {
+    await withThings(async (arranged, account) => {
+      const first = await arrange(arranged, account, "WEB-1");
+      const second = await arrange(arranged, account, "WEB-2");
+
+      const session = await spawnOk(arranged, { prompt: "Fix it", context: ids(first, second) });
+
+      const [input] = await listInputs(arranged, session.id);
+      expect(input?.context).toEqual(ids(first, second));
+    });
+  });
+
   it("titles a Thread that has only context from the first thing's title", async () => {
     await withThings(async (arranged, account) => {
       const thing = await arrange(arranged, account, "WEB-1");

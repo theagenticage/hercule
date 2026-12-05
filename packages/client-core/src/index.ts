@@ -5,6 +5,26 @@
  * import `createClient` and see only promises, plain objects and the three
  * error classes below.
  */
+export { joinNamesWithOr } from "./join-names";
+export {
+  buildAutoCompactionField,
+  type AutoCompactionChoice,
+  type AutoCompactionField,
+} from "./auto-compaction";
+export {
+  APP_LINK_KINDS,
+  APP_LINK_URI_PREFIX,
+  describeAppLinkFallback,
+  describeAppLinkKind,
+  findAppLinks,
+  formatAppLink,
+  formatAppLinkUri,
+  parseAppLinkUri,
+  type AppLink,
+  type AppLinkKind,
+  type AppLinkMatch,
+} from "./app-link";
+export { startAttentionReports } from "./entity-attention";
 export { describeActor, readActorSessionId, type ActorReading } from "./actor-display";
 export { decideConversationActivity, type ConversationActivity } from "./assistants/activity";
 export {
@@ -234,11 +254,11 @@ export {
   describeTriggerOn,
   type TriggerReading,
 } from "./trigger-display";
+export { isPausedWithHeldEvents } from "./paused-trigger";
 export {
   buildDiscardHeldQuestion,
   buildSpawnBoundRows,
   describeBreakerPauses,
-  isPausedWithHeldEvents,
   parseSpawnBoundDraft,
   type SpawnBoundDraft,
   type SpawnBoundRow,
@@ -429,6 +449,7 @@ export { listUrgentSignals, type UrgentSignal } from "./urgent-signals";
 export { describeIgnoreRuleCatches, listPluginIgnoreRules } from "./ignore-rules";
 export { describeRefusalReason } from "./plugin-refusal";
 export { describeCapacity, listQueuedSessions, RUNNING_STATUSES } from "./runner-capacity";
+export { runnerNeedsAttention } from "./runner-attention";
 export {
   listProviderAccountHarnessChoices,
   type ProviderAccountHarnessChoice,
@@ -631,7 +652,7 @@ export {
 export { resolveThreadRowsMode } from "./thread-rows";
 export {
   buildTextGenerationField,
-  describeTextGenerationFailure,
+  describeTextGenerationProblem,
   describeTextGenerationModel,
   describeTextGenerationRecap,
   type TextGenerationChoice,
@@ -639,7 +660,10 @@ export {
 } from "./text-generation";
 export { findTimeOfDayError, formatTimeOfDay } from "./time-of-day";
 export { countUsedTokens, describeTokenUsage } from "./token-usage";
-export { formatAccessMode, type AccessModeMenuItem } from "./threads/access-modes";
+// The name lives in contract so the controller and the CLI can use it. The web
+// app and the desktop app import their display helpers from here.
+export { formatAccessMode } from "@hercule/contract";
+export type { AccessModeMenuItem } from "./threads/access-modes";
 export { describeAge, findNextAgeChange, formatAge } from "./threads/age";
 export {
   buildSessionAgentState,
@@ -926,19 +950,27 @@ export {
 } from "./threads/siblings";
 export {
   CLOSED_SIDE_PANE,
-  DEFAULT_SIDE_PANE_WIDTH,
   MIN_MAIN_PANE_WIDTH,
   MIN_SIDE_PANE_WIDTH,
   SIDE_PANE_SURFACES,
-  closeSidePaneSurface,
+  SUBAGENTS_TAB,
+  closeSidePane,
+  closeSidePaneTab,
+  findDefaultSidePaneWidth,
   fitSidePaneWidth,
-  openSidePaneSurface,
+  isSameSidePaneTab,
+  nameSidePaneTab,
+  openSidePaneTab,
   parseSidePaneLayout,
   parseSidePaneWidth,
+  resolveWorkKey,
   toggleSidePane,
-  toggleSidePaneSurface,
+  toggleSidePaneMaximized,
+  toggleSidePaneTab,
+  toggleChangesTab,
   type SidePaneLayout,
-  type SidePaneSurface,
+  type SidePaneTab,
+  type SidePaneWorkspace,
 } from "./threads/side-pane";
 export { buildProjectPickerRows, type ProjectPickerRow } from "./threads/projects";
 export { pickProjectHue, type ProjectTone } from "./threads/tone";
@@ -990,6 +1022,7 @@ export {
 export { splitSendingTexts, type SentText } from "./threads/first-message";
 export {
   buildTurns,
+  isReasoningOnly,
   mayBeRunningTurn,
   type RuntimeNote,
   type ThreadItem,

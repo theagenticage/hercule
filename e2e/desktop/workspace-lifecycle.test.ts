@@ -48,23 +48,13 @@ import { join } from "node:path";
 import { Effect, Scope, Exit } from "effect";
 import { makeWorkspaces } from "./apps/runner/src/workspaces/index.ts";
 import { resolveSessionContext } from "./apps/runner/src/sessions/context.ts";
-import { openFileClock } from "./apps/runner/src/edit-marks/index.ts";
-import { makeAttachmentCache, makeAttachmentUploader } from "./apps/runner/src/attachments/index.ts";
+import { buildFixtureMachine } from "./apps/runner/src/sessions/machine.testing.ts";
 import { PROTOCOL_VERSION, WORKSPACE_LIFECYCLE_CAPABILITY } from "./packages/protocol/src/index.ts";
 const options = JSON.parse(process.env.WORKSPACE_JOURNEY_RUNNER);
 const scope = Effect.runSync(Scope.make());
 const workspaces = Effect.runSync(makeWorkspaces({ storageDir: options.home, gitEnv: options.gitEnv }).pipe(Scope.provide(scope)));
 process.once("SIGTERM", async () => { await Effect.runPromise(Scope.close(scope, Exit.void)); process.exit(0); });
-const machine = {
-  storageDir: options.home, scratchDir: join(options.home, "scratch"),
-  attachmentsDir: join(options.home, "attachments"),
-  editMarksDir: join(options.home, "edit-marks"), fileClock: openFileClock(join(options.home, "edit-marks", "clock")),
-  attachments: makeAttachmentCache({ controllerUrl: options.url, credential: options.credential }),
-  attachmentUploader: makeAttachmentUploader({ controllerUrl: options.url, credential: options.credential }),
-  binDir: join(options.home, "bin"), herculeTool: { skill: "# fixture", claudePluginDir: join(options.home, "plugin") },
-  controllerUrl: options.url, baseEnv: { PATH: process.env.PATH }, findBinary: () => "/fixture/never-executed",
-  workspaces, socketPath: join(options.home, "credentials.sock"),
-};
+const machine = buildFixtureMachine({ home: options.home, controllerUrl: options.url, credential: options.credential, workspaces });
 const sessions = new Map();
 let socket;
 const send = (frame) => socket.send(JSON.stringify(frame));
@@ -629,7 +619,12 @@ it("onboards existing files, retains and resumes a local worktree, then inspects
         .locator(`a.side-row[href="/threads/${session.id}"]`)
         .first()
         .click();
-      await page.getByRole("button", { name: /workspace.*details|details.*workspace/i }).click();
+      // The Thread Card's runner and branch rows both open the details; the
+      // composer's lip hides its own trigger while the card sits inline.
+      await page
+        .getByRole("button", { name: /workspace.*details|details.*workspace/i })
+        .first()
+        .click();
       await expect
         .poll(() => page.getByRole("dialog", { name: /workspace/i }).textContent())
         .toContain("externally-renamed");
@@ -708,15 +703,17 @@ it("onboards existing files, retains and resumes a local worktree, then inspects
     .locator(`a.side-row[href="/threads/${shared.id}"]`)
     .first()
     .click();
-  // The details button of the thread that was open before the click is still
-  // on screen until the page has moved to the new thread. A press on it then
-  // opens a dialog on a page that goes away, and the dialog goes with it.
+  // The sidebar marks the thread as soon as the click lands, but the route's
+  // loader is still reading it, and the previous thread's page stays on screen
+  // until the loader ends. A press on that page's details button opens a dialog
+  // that goes away with the page. The header of the main pane (not the
+  // sidebar) names the new thread only once the page is the new thread's, or
+  // its "Opening the thread" placeholder, which has no details button.
+  await page.locator("header.top").getByText("Share existing working files").first().waitFor();
   await page
-    .getByRole("navigation", { name: "Threads", exact: true })
-    .locator(`a.side-row[href="/threads/${shared.id}"][aria-current="page"]`)
+    .getByRole("button", { name: /workspace.*details|details.*workspace/i })
     .first()
-    .waitFor();
-  await page.getByRole("button", { name: /workspace.*details|details.*workspace/i }).click();
+    .click();
   const adoptedDetails = page.getByRole("dialog", { name: "Workspace details", exact: true });
   await adoptedDetails.waitFor().catch(async (error: unknown) => {
     throw new Error(

@@ -1,16 +1,21 @@
 /**
- * The block of text that tells an agent about things (External Entities) at
- * the start of its prompt, and the reading of that block back out of a prompt.
+ * The blocks of text the controller writes after a user's words, and the
+ * reading of those blocks back out of a prompt. There are two:
  *
- * When a user starts a Thread on things, the controller appends a short
- * description of each thing after the user's words. The prompt the agent gets
- * is stored as it is, so the transcript later has only text to show. A client
- * that wants to draw the block as cards, not as a wall of text, finds it again
- * with `splitPromptContext`. Both directions live here so the prompt has one
- * spelling: the controller writes it with `appendPromptContext`, and clients
- * read it with `splitPromptContext`.
+ * - The **entity block** tells an agent about things (External Entities) at
+ *   the start of a Thread. `appendPromptContext` writes it into the stored
+ *   prompt itself.
+ * - The **review block** carries Review Comments with a later message.
+ *   `formatReviewContext` writes it, the controller stores it apart from the
+ *   words (`rendered_context`), and `composePrompt` joins the two into what
+ *   the agent gets.
  *
- * The block looks like this, after a blank line that ends the user's words:
+ * A client that wants to draw a block folded, not as a wall of text, finds it
+ * again with `splitPromptContext`. Both directions live here so each block
+ * has one spelling.
+ *
+ * The entity block looks like this, after a blank line that ends the user's
+ * words:
  *
  *     From your linked group “Show the delivery cost” (2 things)
  *     1. linear:issue:northwind/SHOP-142 · “Show the delivery cost” · In Progress · priority High · <id>
@@ -25,10 +30,18 @@
  * always mark where the text ends, and a status can never pass for a title.
  * Every other character stays as it was written: apostrophes, plain quotes,
  * backticks and semicolons are part of what a thing says.
+ *
+ * The review block is framed by a random boundary token instead, so nothing
+ * in it is escaped or changed (see `formatReviewContext`).
  */
 import { flattenToOneLine } from "./agent-text";
 import type { EntityFieldValue } from "./groups/external-entity";
-import { MAX_CONTEXT_REFERENCES } from "./groups/session";
+import {
+  isReviewThreadUrl,
+  MAX_REVIEW_COMMENT_BODY_LENGTH,
+  MAX_REVIEW_COMMENT_EXCERPT_LENGTH,
+} from "./groups/review-comment";
+import { MAX_CONTEXT_REFERENCES, MAX_REVIEW_COMMENTS_PER_INPUT } from "./groups/session";
 import { isExternalRef, isId } from "./ids";
 
 /** The longest title written in the block, in characters. A longer title is cut and ends with an ellipsis. */
@@ -330,57 +343,478 @@ const readEntry = (
 };
 
 /**
- * Splits a prompt into the user's words and the block that tells the agent
- * about things. It never fails: a text with no block comes back as `words`
- * with no `context`.
- *
- * It finds the block only as the whole last paragraph (the text after the
- * last blank line), or as the whole text when the text is only a block. The
- * block must be exactly what `appendPromptContext` writes:
- *
- * - an origin line that announces N things;
- * - exactly N entries, numbered 1 to N, each starting with a valid External
- *   Ref and ending with an id, with no id twice;
- * - an N that is at most `MAX_CONTEXT_REFERENCES`, the most things a Thread
- *   can start on;
- * - a share line, only when N is at least 2;
- * - the read line, last.
- *
- * Anything else keeps the whole text as `words`: a wrong count, too many
- * things, a repeated id, a bad ref or id, a missing read line, or a block
- * that is not last. The match is for showing the block nicely, never for
- * trusting it: a user who types a block by hand gets it shown the same way,
- * and nothing else changes.
- *
- * `words` is the text before the blank line, without that blank line, and is
- * empty when the text is only a block.
+ * Reads the entity block at the end of a text: the whole last paragraph (the
+ * text after the last blank line), or the whole text when the text is only a
+ * block. Returns `undefined` when there is none (see `splitPromptContext`).
  */
-export const splitPromptContext = (
+const readEntityBlock = (
   text: string,
-): { readonly words: string; readonly context?: PromptContextBlock } => {
+): { readonly words: string; readonly context: PromptContextBlock } | undefined => {
   const blankLine = text.lastIndexOf(BLOCK_SEPARATOR);
   const block = blankLine < 0 ? text : text.slice(blankLine + BLOCK_SEPARATOR.length);
   const lines = block.split("\n");
   const count = readOriginCount(lines[0] ?? "");
-  if (count === undefined || count > MAX_CONTEXT_REFERENCES) return { words: text };
+  if (count === undefined || count > MAX_CONTEXT_REFERENCES) return undefined;
 
   const things: PromptContextBlock["things"][number][] = [];
   for (let number = 1; number <= count; number++) {
     const thing = readEntry(lines[number] ?? "", number);
-    if (thing === undefined) return { words: text };
+    if (thing === undefined) return undefined;
     things.push(thing);
   }
-  if (new Set(things.map((thing) => thing.entityId)).size !== things.length) return { words: text };
+  if (new Set(things.map((thing) => thing.entityId)).size !== things.length) return undefined;
 
   // After the entries come an optional share line (only for 2 or more things) and the read line.
   const tail = lines.slice(count + 1);
   const shareLine = tail.length === 2 && count >= 2 ? tail[0] : undefined;
   const hasValidShareLine = shareLine?.startsWith(SHARE_LINE_PREFIX) === true;
   const tailMatches = tail.length === 1 || (tail.length === 2 && hasValidShareLine);
-  if (!tailMatches || tail.at(-1) !== READ_LINE) return { words: text };
+  if (!tailMatches || tail.at(-1) !== READ_LINE) return undefined;
 
   return {
     words: blankLine < 0 ? "" : text.slice(0, blankLine),
     context: { text: block, lineCount: lines.length, things },
   };
+};
+
+/**
+ * Splits a prompt into the user's words and the block that ends it. It never
+ * fails: a text with no block comes back as `words` alone.
+ *
+ * - `review` is a review block (see `formatReviewContext`), found at the end
+ *   of any message whose last line closes one. It must be exactly what
+ *   `formatReviewContext` writes, after a blank line or as the whole text,
+ *   and its token must appear nowhere in the words or the comments. When
+ *   there is one, `context` is looked for at the end of the words before it.
+ * - `context` is an entity block, found only as the whole last paragraph (the
+ *   text after the last blank line), or as the whole text when the text is
+ *   only a block. It must be exactly what `appendPromptContext` writes:
+ *   - an origin line that announces N things;
+ *   - exactly N entries, numbered 1 to N, each starting with a valid External
+ *     Ref and ending with an id, with no id twice;
+ *   - an N that is at most `MAX_CONTEXT_REFERENCES`, the most things a Thread
+ *     can start on;
+ *   - a share line, only when N is at least 2;
+ *   - the read line, last.
+ *
+ * Anything else keeps the whole text as `words`, verbatim: a wrong count, too
+ * many things, a repeated id, a bad ref or id, a missing line, a block that
+ * is not last, or a review block cut short. The match is for showing the
+ * block nicely, never for trusting it: a user who types a block by hand gets
+ * it shown the same way, and nothing else changes.
+ *
+ * `words` is the text before the blank line, without that blank line, and is
+ * empty when the text is only a block.
+ */
+export const splitPromptContext = (
+  text: string,
+): {
+  readonly words: string;
+  readonly context?: PromptContextBlock;
+  readonly review?: ReviewContextBlock;
+} => {
+  const review = readReviewBlock(text);
+  if (review === undefined) return readEntityBlock(text) ?? { words: text };
+  // A review block ends the message; the words before it may end with an
+  // entity block of their own, which is found the same way.
+  return { ...(readEntityBlock(review.words) ?? { words: review.words }), review: review.review };
+};
+
+/** One Review Comment as the review block quotes it. */
+export interface ReviewContextComment {
+  /** The comment's UUIDv7, which `hercule review-comment read` takes. */
+  readonly id: string;
+  readonly path: string;
+  readonly side: "old" | "new";
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly excerpt: string;
+  readonly body: string;
+  /**
+   * Who wrote it: the Actor (`user`, `session:<id>`) for a comment written in
+   * Hercule, or the outside reviewer's name for one that quotes an outside
+   * review thread.
+   */
+  readonly author: string;
+  /** The outside review thread's address, for a comment that quotes one. */
+  readonly url?: string;
+}
+
+/** A review block found in a message by `splitPromptContext`. */
+export interface ReviewContextBlock {
+  /** The block exactly as it was sent, lines joined by line feeds. */
+  readonly text: string;
+  /** The comments the block quotes, in order. */
+  readonly comments: ReadonlyArray<ReviewContextComment>;
+}
+
+/**
+ * Returns a fresh boundary token: 8 random lowercase hex characters. The
+ * controller passes it to `formatReviewContext`; a test passes a source of
+ * fixed tokens instead.
+ */
+export const drawBoundaryToken = (): string =>
+  Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+/** What a boundary token looks like. */
+const BOUNDARY_TOKEN_PATTERN = /^[0-9a-f]{8}$/;
+
+/** The start of the review block's first line, before the token. */
+const REVIEW_OPENING_PREFIX = "~~~hercule-review-comments boundary=";
+
+const REVIEW_READ_LINE = "Read one again: hercule review-comment read <id>";
+
+const writeReviewIntroLine = (count: number): string =>
+  `Review comments (${String(count)}). Each is about the quoted lines of a file. Line numbers are those of the diff the reviewer saw.`;
+
+/**
+ * The language each file extension names, for the excerpt's fence. An
+ * extension not listed names none, and the fence then has no language. A map,
+ * not an object, so an extension such as `constructor` names nothing.
+ */
+const LANGUAGE_OF_EXTENSION: ReadonlyMap<string, string> = new Map([
+  ["c", "c"],
+  ["cc", "cpp"],
+  ["cjs", "js"],
+  ["cpp", "cpp"],
+  ["cs", "csharp"],
+  ["css", "css"],
+  ["go", "go"],
+  ["h", "c"],
+  ["hpp", "cpp"],
+  ["html", "html"],
+  ["java", "java"],
+  ["js", "js"],
+  ["json", "json"],
+  ["jsx", "jsx"],
+  ["kt", "kotlin"],
+  ["kts", "kotlin"],
+  ["md", "markdown"],
+  ["mjs", "js"],
+  ["mts", "ts"],
+  ["cts", "ts"],
+  ["php", "php"],
+  ["py", "python"],
+  ["rb", "ruby"],
+  ["rs", "rust"],
+  ["scss", "scss"],
+  ["sh", "sh"],
+  ["sql", "sql"],
+  ["svelte", "svelte"],
+  ["swift", "swift"],
+  ["toml", "toml"],
+  ["ts", "ts"],
+  ["tsx", "tsx"],
+  ["vue", "vue"],
+  ["xml", "xml"],
+  ["yaml", "yaml"],
+  ["yml", "yaml"],
+  ["zsh", "sh"],
+]);
+
+/** Returns the language the extension of `path`'s file name names, or `""` when it names none. */
+const findLanguage = (path: string): string => {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? "" : (LANGUAGE_OF_EXTENSION.get(name.slice(dot + 1).toLowerCase()) ?? "");
+};
+
+/** Returns a run of backticks longer than any run in `excerpt`, and at least 4. */
+const buildFence = (excerpt: string): string => {
+  const longest = Math.max(0, ...(excerpt.match(/`+/g) ?? []).map((run) => run.length));
+  return "`".repeat(Math.max(4, longest + 1));
+};
+
+/** Writes the line that starts comment `number` of `count`. */
+const writeCommentHeader = (
+  token: string,
+  comment: ReviewContextComment,
+  number: number,
+  count: number,
+): string =>
+  [
+    `--- ${token} comment ${String(number)}/${String(count)}`,
+    `id=${comment.id}`,
+    `path=${JSON.stringify(comment.path)}`,
+    `lines=${String(comment.startLine)}-${String(comment.endLine)}`,
+    `side=${comment.side}`,
+    `author=${JSON.stringify(comment.author)}`,
+    ...(comment.url === undefined ? [] : [`url=${comment.url}`]),
+  ].join(PART_SEPARATOR);
+
+/** Writes the whole review block with `token` as its boundary. */
+const writeReviewBlock = (token: string, comments: ReadonlyArray<ReviewContextComment>): string => {
+  const count = comments.length;
+  const lines = [
+    `${REVIEW_OPENING_PREFIX}${token} count=${String(count)}`,
+    writeReviewIntroLine(count),
+  ];
+  comments.forEach((comment, index) => {
+    const fence = buildFence(comment.excerpt);
+    lines.push(
+      writeCommentHeader(token, comment, index + 1, count),
+      `${fence}${findLanguage(comment.path)}`,
+      comment.excerpt,
+      fence,
+      comment.body,
+    );
+  });
+  lines.push(`--- ${token} end`, REVIEW_READ_LINE, `~~~${token}`);
+  return lines.join("\n");
+};
+
+/** Counts the places `token` appears in `text`. */
+const countOccurrences = (text: string, token: string): number => text.split(token).length - 1;
+
+/**
+ * Checks that `token` appears in `block` only where the block itself writes
+ * it: on the first line, on each of the `count` comment headers, on the end
+ * line and on the last line. So it appears in no comment's text, and in the
+ * words before the block.
+ */
+const isUniqueBoundary = (block: string, words: string, token: string, count: number): boolean =>
+  !words.includes(token) && countOccurrences(block, token) === count + 3;
+
+/**
+ * Returns the review block that carries `comments` to an agent after the
+ * user's `words`. The block, with nothing escaped:
+ *
+ *     ~~~hercule-review-comments boundary=<token> count=<n>
+ *     Review comments (<n>). Each is about the quoted lines of a file. Line numbers are those of the diff the reviewer saw.
+ *     --- <token> comment <i>/<n> · id=<id> · path=<json> · lines=<start>-<end> · side=<old|new> · author=<json>[ · url=<url>]
+ *     <fence><language>
+ *     <excerpt>
+ *     <fence>
+ *     <body>
+ *     --- <token> end
+ *     Read one again: hercule review-comment read <id>
+ *     ~~~<token>
+ *
+ * The lines from the comment header to the body repeat for each comment, in
+ * the given order.
+ *
+ * - `<token>` comes from `drawToken`, and is drawn again until it appears in
+ *   none of the words, excerpts, bodies, paths, authors, URLs and ids. So no
+ *   line a comment holds can pass for a line of the block, and nothing needs
+ *   escaping.
+ * - `path` and `author` are JSON strings.
+ * - `<fence>` is a run of backticks, at least 4 and longer than any run in
+ *   the excerpt. `<language>` is the language the path's file extension
+ *   names (`ts` for `.ts`), and is empty when it names none.
+ *
+ * The caller checks the composed prompt (`composePrompt`) against
+ * `MAX_PROMPT_LENGTH`.
+ */
+export const formatReviewContext = (
+  words: string,
+  comments: ReadonlyArray<ReviewContextComment>,
+  drawToken: () => string = drawBoundaryToken,
+): string => {
+  for (;;) {
+    const token = drawToken();
+    const block = writeReviewBlock(token, comments);
+    if (isUniqueBoundary(block, words, token, comments.length)) return block;
+  }
+};
+
+/**
+ * Returns the prompt an agent gets for an input: the user's `words`, a blank
+ * line, and the stored review block. With no block it is the words alone,
+ * and with empty words it is the block alone. Every dispatch, resume and
+ * steer of the input sends this same text.
+ */
+export const composePrompt = (words: string, renderedContext: string | null): string =>
+  renderedContext === null
+    ? words
+    : words === ""
+      ? renderedContext
+      : `${words}${BLOCK_SEPARATOR}${renderedContext}`;
+
+/** Reads the boundary token and the count from a review block's first line, or `undefined`. */
+const readReviewOpening = (
+  line: string,
+): { readonly token: string; readonly count: number } | undefined => {
+  if (!line.startsWith(REVIEW_OPENING_PREFIX)) return undefined;
+  const match = /^([0-9a-f]{8}) count=([1-9][0-9]?)$/.exec(
+    line.slice(REVIEW_OPENING_PREFIX.length),
+  );
+  if (match === null) return undefined;
+  return { token: match[1]!, count: Number(match[2]) };
+};
+
+/**
+ * Returns the stored review block with a fresh boundary token when the
+ * user's new `words` contain its token, and the block unchanged otherwise.
+ * `input.update` calls it, so the edited words can never end the block or
+ * start a comment. Only the token changes: the comments stay exactly as they
+ * were quoted when the input was accepted.
+ *
+ * The new token is drawn until it appears nowhere in the words and nowhere
+ * in the block but where the block writes it.
+ */
+export const replacePromptContextBoundary = (
+  renderedContext: string,
+  words: string,
+  drawToken: () => string = drawBoundaryToken,
+): string => {
+  const lines = renderedContext.split("\n");
+  const opening = readReviewOpening(lines[0] ?? "");
+  if (opening === undefined) throw new Error("The stored review block has no opening line.");
+  if (!words.includes(opening.token)) return renderedContext;
+  const { token: old, count } = opening;
+  for (;;) {
+    const token = drawToken();
+    if (renderedContext.includes(token)) continue;
+    // Only the lines the block itself starts with the token change: no line a
+    // comment holds contains the old token.
+    const replaced = lines
+      .map((line, index) => {
+        if (index === 0) return `${REVIEW_OPENING_PREFIX}${token} count=${String(count)}`;
+        if (index === lines.length - 1 && line === `~~~${old}`) return `~~~${token}`;
+        return line.startsWith(`--- ${old} `) ? `--- ${token} ${line.slice(old.length + 5)}` : line;
+      })
+      .join("\n");
+    if (isUniqueBoundary(replaced, words, token, count)) return replaced;
+  }
+};
+
+/**
+ * Reads one JSON string at the start of `text`. Returns the string and the
+ * rest of the text after it, or `undefined` when `text` does not start with
+ * one.
+ */
+const readJsonString = (
+  text: string,
+): { readonly value: string; readonly rest: string } | undefined => {
+  if (!text.startsWith('"')) return undefined;
+  for (let end = 1; end < text.length; end++) {
+    if (text[end] === "\\") {
+      end++;
+      continue;
+    }
+    if (text[end] !== '"') continue;
+    try {
+      const value: unknown = JSON.parse(text.slice(0, end + 1));
+      return typeof value === "string" ? { value, rest: text.slice(end + 1) } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Reads the header line of comment `number` of `count`, or returns
+ * `undefined` when the line is not exactly what `writeCommentHeader` writes.
+ */
+const readCommentHeader = (
+  line: string,
+  token: string,
+  number: number,
+  count: number,
+): Omit<ReviewContextComment, "excerpt" | "body"> | undefined => {
+  const prefix = `--- ${token} comment ${String(number)}/${String(count)}${PART_SEPARATOR}id=`;
+  if (!line.startsWith(prefix)) return undefined;
+  const afterPrefix = line.slice(prefix.length);
+  const pathStart = afterPrefix.indexOf(`${PART_SEPARATOR}path=`);
+  const id = afterPrefix.slice(0, pathStart);
+  if (pathStart < 0 || !isId(id)) return undefined;
+  const path = readJsonString(afterPrefix.slice(pathStart + PART_SEPARATOR.length + 5));
+  if (path === undefined) return undefined;
+  const middle = /^ · lines=([1-9][0-9]*)-([1-9][0-9]*) · side=(old|new) · author=/.exec(path.rest);
+  if (middle === null) return undefined;
+  const author = readJsonString(path.rest.slice(middle[0].length));
+  if (author === undefined) return undefined;
+  const url = author.rest.startsWith(`${PART_SEPARATOR}url=`)
+    ? author.rest.slice(PART_SEPARATOR.length + 4)
+    : undefined;
+  if (author.rest !== "" && (url === undefined || url === "")) return undefined;
+  const startLine = Number(middle[1]);
+  const endLine = Number(middle[2]);
+  if (endLine < startLine) return undefined;
+  const side = middle[3] as "old" | "new";
+  const read = { id, path: path.value, side, startLine, endLine, author: author.value };
+  return url === undefined ? read : { ...read, url };
+};
+
+/**
+ * Checks that a comment read from a block holds only what a Review Comment
+ * may hold: a body and an excerpt of 1 to 4,096 UTF-16 code units, and an
+ * http or https address with no whitespace when it has one. A block quoting
+ * anything else was not written by `formatReviewContext`.
+ */
+const isWithinReviewCommentBounds = (comment: ReviewContextComment): boolean =>
+  comment.body.length >= 1 &&
+  comment.body.length <= MAX_REVIEW_COMMENT_BODY_LENGTH &&
+  comment.excerpt.length >= 1 &&
+  comment.excerpt.length <= MAX_REVIEW_COMMENT_EXCERPT_LENGTH &&
+  (comment.url === undefined || isReviewThreadUrl(comment.url));
+
+/**
+ * Reads the review block at the end of `text`, or returns `undefined` when
+ * the text does not end with exactly what `formatReviewContext` writes,
+ * after a blank line or as the whole text (see `splitPromptContext`).
+ */
+const readReviewBlock = (
+  text: string,
+): { readonly words: string; readonly review: ReviewContextBlock } | undefined => {
+  const closing = text.slice(text.lastIndexOf("\n") + 1);
+  if (!closing.startsWith("~~~")) return undefined;
+  const token = closing.slice(3);
+  if (!BOUNDARY_TOKEN_PATTERN.test(token)) return undefined;
+  const openingAt = text.lastIndexOf(`${REVIEW_OPENING_PREFIX}${token} count=`);
+  if (openingAt < 0) return undefined;
+  if (openingAt > 0 && !text.slice(0, openingAt).endsWith(BLOCK_SEPARATOR)) return undefined;
+  const block = text.slice(openingAt);
+  const lines = block.split("\n");
+  const opening = readReviewOpening(lines[0] ?? "");
+  if (opening === undefined || opening.token !== token) return undefined;
+  const { count } = opening;
+  if (count > MAX_REVIEW_COMMENTS_PER_INPUT || lines[1] !== writeReviewIntroLine(count))
+    return undefined;
+
+  const comments: ReviewContextComment[] = [];
+  let at = 2;
+  for (let number = 1; number <= count; number++) {
+    const header = readCommentHeader(lines[at] ?? "", token, number, count);
+    const fence = /^(`{4,})[A-Za-z0-9_+-]*$/.exec(lines[at + 1] ?? "")?.[1];
+    if (header === undefined || fence === undefined) return undefined;
+    const excerptEnd = lines.indexOf(fence, at + 2);
+    if (excerptEnd < 0) return undefined;
+    // The body runs to the next line the block starts with its token, which
+    // no comment's text holds.
+    const bodyEnd = lines.findIndex(
+      (line, index) => index > excerptEnd && line.startsWith(`--- ${token} `),
+    );
+    if (bodyEnd < 0) return undefined;
+    comments.push({
+      ...header,
+      excerpt: lines.slice(at + 2, excerptEnd).join("\n"),
+      body: lines.slice(excerptEnd + 1, bodyEnd).join("\n"),
+    });
+    at = bodyEnd;
+  }
+  const tail = lines.slice(at);
+  if (
+    tail.length !== 3 ||
+    tail[0] !== `--- ${token} end` ||
+    tail[1] !== REVIEW_READ_LINE ||
+    tail[2] !== `~~~${token}`
+  )
+    return undefined;
+  if (new Set(comments.map((comment) => comment.id)).size !== comments.length) return undefined;
+
+  // Only a block exactly as `formatReviewContext` writes it is recognised:
+  // the same fences and languages, the same JSON, and a token that appears
+  // nowhere in the words or the comments.
+  const words = openingAt === 0 ? "" : text.slice(0, openingAt - BLOCK_SEPARATOR.length);
+  if (
+    !comments.every(isWithinReviewCommentBounds) ||
+    writeReviewBlock(token, comments) !== block ||
+    !isUniqueBoundary(block, words, token, count)
+  )
+    return undefined;
+  return { words, review: { text: block, comments } };
 };

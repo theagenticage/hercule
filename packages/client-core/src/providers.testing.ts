@@ -45,6 +45,7 @@ export const BARE: Runner = {
   },
   metrics: null,
   diskUsage: null,
+  problems: [],
   maxConcurrentSessions: 4,
   diskWatermarkBytes: 10 * GIB,
   lastSeenAt: "2026-09-05T09:14:00.000Z",
@@ -89,6 +90,8 @@ const DECLARED: Harness["declared"] = {
   mcpPassthrough: "native",
   disallowedTools: "native",
   structuredOutput: "supported",
+  textGeneration: "supported",
+  autoCompactTokenLimit: "native",
 };
 
 /** The providers of the shipped plugins, as `provider.query` lists them. */
@@ -368,6 +371,7 @@ export const buildProfileEntry = (
   model: string,
   fields: Partial<ResolvedModelProfileEntry> = {},
 ): ResolvedModelProfileEntry => ({
+  canGenerateText: true,
   providerAccountId: identity.id,
   model,
   harnessId: null,

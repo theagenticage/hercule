@@ -23,10 +23,10 @@
  * `pnpm test` does not. It requires the built release binary, so the checks
  * cover the program a user installs.
  */
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { Workspace } from "../packages/contract/src/index";
+import type { FileDiff, Workspace, WorkspaceChanges } from "../packages/contract/src/index";
 import {
   PASSWORD,
   USERNAME,
@@ -38,6 +38,9 @@ import {
 } from "../scripts/controller-process";
 import {
   readApiKey,
+  readRunnerStorageDir,
+  sendSessionInput,
+  waitForTurns,
   buildGitEnv,
   parseJsonOutput,
   isLiveSessionTestEnabled,
@@ -274,6 +277,78 @@ describe("a repo, its main workspace and a thread's worktree, through the CLI", 
     expect(runGit(["rev-parse", "HEAD"], checkout)).toBe(head);
   }, 120_000);
 
+  it("reads the main workspace's changes and one file's diff, and the totals follow the next observation", async () => {
+    const workspaces = expectJsonOutput<{ items: ReadonlyArray<Workspace> }>(
+      await runLoggedInCli(["workspace", "list", "--resource", resourceId, "--json"]),
+    ).items;
+    const main = workspaces.find((one) => one.kind === "primary")!;
+    // A managed main workspace is its repository's checkout, under `primaries/`.
+    const folder = join(readRunnerStorageDir(state.home), "primaries", main.id);
+    expect(existsSync(join(folder, "README.md"))).toBe(true);
+    writeFileSync(join(folder, "README.md"), "hercule e2e\nchanged by the test\n");
+    writeFileSync(join(folder, "notes.txt"), "new\n");
+
+    const changes = expectJsonOutput<WorkspaceChanges>(
+      await runLoggedInCli(["workspace", "changes", main.id, "--json"]),
+    );
+    expect(changes.scope).toEqual({ kind: "branch" });
+    expect(changes.files).toEqual([
+      {
+        path: "README.md",
+        previousPath: null,
+        change: "modified",
+        additions: 1,
+        deletions: 0,
+        binary: false,
+        // Both modes and both blob ids: it moves with the file's content.
+        revision: expect.stringMatching(/^100644:[0-9a-f]{40}:100644:[0-9a-f]{40}$/) as string,
+      },
+      {
+        path: "notes.txt",
+        previousPath: null,
+        change: "added",
+        additions: 1,
+        deletions: 0,
+        binary: false,
+        revision: expect.stringMatching(/^000000:0{40}:100644:[0-9a-f]{40}$/) as string,
+      },
+    ]);
+
+    const diff = expectJsonOutput<FileDiff>(
+      await runLoggedInCli(["workspace", "diff", main.id, "--path", "README.md", "--json"]),
+    );
+    expect(diff.patch).toContain("+changed by the test");
+    expect(diff.revision).toBe(changes.files[0]!.revision);
+    const printed = await runLoggedInCli(["workspace", "diff", main.id, "--path", "README.md"]);
+    expect(printed.stdout).toContain("diff --git a/README.md b/README.md");
+
+    const commitWithoutScope = await runLoggedInCli([
+      "workspace",
+      "changes",
+      main.id,
+      "--commit",
+      "0".repeat(40),
+      "--json",
+    ]);
+    expect(commitWithoutScope.code).not.toBe(0);
+    expect(`${commitWithoutScope.stdout}${commitWithoutScope.stderr}`).toMatch(/scope=commit/);
+
+    // The same observation a turn's end makes refreshes the stored totals.
+    const inspected = expectJsonOutput<Workspace>(
+      await runLoggedInCli(["workspace", "inspect", main.id, "--json"]),
+    );
+    expect(inspected.checkouts[0]!.changeTotals).toEqual({
+      files: 2,
+      additions: 2,
+      deletions: 0,
+      unpushed: null,
+    });
+    const read = expectJsonOutput<Workspace>(
+      await runLoggedInCli(["workspace", "read", main.id, "--json"]),
+    );
+    expect(read.checkouts[0]!.changeTotals).toEqual(inspected.checkouts[0]!.changeTotals);
+  }, 60_000);
+
   it("rejects a second main workspace of the same repo on the same machine", async () => {
     const ran = await runLoggedInCli([
       "workspace",
@@ -289,7 +364,7 @@ describe("a repo, its main workspace and a thread's worktree, through the CLI", 
   }, 30_000);
 
   it.skipIf(!live)(
-    "gives a thread its own worktree, on a branch named after the session",
+    "gives a thread its own worktree, whose changes the thread reads with its own token",
     async (ctx) => {
       if (!(await isAnyAccountLoggedIn())) {
         ctx.skip(
@@ -335,10 +410,58 @@ describe("a repo, its main workspace and a thread's worktree, through the CLI", 
       // `sessionIds`, and the reaper reads it before disposing anything.
       expect(workspace.sessionIds).toContain(spawned.id);
 
+      // The thread reads its own workspace's changes with its session token,
+      // through the CLI the runner put on its PATH. The output goes to files
+      // the test reads, so nothing depends on how the model reports it.
+      await waitForTurns({
+        home: state.home,
+        binary: binary!,
+        id: spawned.id,
+        count: 1,
+        timeoutMs: 180_000,
+      });
+      await sendSessionInput({
+        home: state.home,
+        binary: binary!,
+        id: spawned.id,
+        input:
+          "Run exactly this shell command once, then stop without saying anything: " +
+          `printf 'hi\\n' > hello.txt && hercule workspace changes ${workspace.id} --scope uncommitted --json > changes.json && ` +
+          `hercule workspace diff ${workspace.id} --scope uncommitted --path hello.txt --json > diff.json`,
+      });
+      await waitForTurns({
+        home: state.home,
+        binary: binary!,
+        id: spawned.id,
+        count: 2,
+        timeoutMs: 180_000,
+      });
+      const folder = join(readRunnerStorageDir(state.home), "workspaces", workspace.id);
+      const read = JSON.parse(
+        readFileSync(join(folder, "changes.json"), "utf8"),
+      ) as WorkspaceChanges;
+      expect(read.files.map((file) => file.path)).toContain("hello.txt");
+      const file = JSON.parse(readFileSync(join(folder, "diff.json"), "utf8")) as FileDiff;
+      expect(file.patch).toContain("+hi");
+      // The report at the turn's end carries the new totals; it may land just
+      // after the transcript's `turn.completed`.
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const after = expectJsonOutput<Workspace>(
+          await runLoggedInCli(["workspace", "read", workspace.id, "--json"]),
+        );
+        if ((after.checkouts[0]!.changeTotals?.files ?? 0) >= 3) break;
+        if (Date.now() > deadline)
+          throw new Error(
+            `the totals never counted the turn's files: ${JSON.stringify(after.checkouts)}`,
+          );
+        await Bun.sleep(250);
+      }
+
       // The thread belongs to the test, so it must not outlive it.
       const stopped = await runLoggedInCli(["session", "stop", spawned.id, "--json"]);
       expect(stopped.code, `${stopped.stdout}\n${stopped.stderr}`).toBe(0);
     },
-    180_000,
+    480_000,
   );
 });

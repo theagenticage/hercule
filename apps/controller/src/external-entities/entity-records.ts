@@ -147,6 +147,8 @@ export interface ActiveEntityKind {
   readonly fields?: ReadonlyArray<QualifiedEntityFieldDeclaration>;
   /** What the kind's card shows beyond the generic card. Left out for the generic card. */
   readonly face?: CardFaceDeclaration;
+  /** Set when a thing of the kind is a change someone reviews, such as a pull request. */
+  readonly changeReview?: true;
 }
 
 /** Builds the active kind of a plugin's declaration of an entity kind. */
@@ -157,6 +159,7 @@ export const buildActiveEntityKind = (declaration: {
   readonly lasting?: number;
   readonly fields?: ReadonlyArray<QualifiedEntityFieldDeclaration>;
   readonly face?: CardFaceDeclaration;
+  readonly changeReview?: true;
 }): ActiveEntityKind => ({
   kind: declaration.word,
   noun: declaration.noun,
@@ -164,6 +167,7 @@ export const buildActiveEntityKind = (declaration: {
   ...(declaration.lasting === undefined ? {} : { lasting: declaration.lasting }),
   ...(declaration.fields === undefined ? {} : { fields: declaration.fields }),
   ...(declaration.face === undefined ? {} : { face: declaration.face }),
+  ...(declaration.changeReview === undefined ? {} : { changeReview: declaration.changeReview }),
 });
 
 /** Returns the active kind that owns `ref`, or undefined when no active kind's `refPrefix` starts it. */
@@ -209,33 +213,44 @@ export const deriveAccess = (
 };
 
 /**
+ * Builds the SQL condition that some Connection reads the thing of the row
+ * `entityAlias` now: an observation of its ref has `access = 'ok'`. It is the
+ * SQL form of `deriveAccess(observations) === "ok"`. The subquery names its
+ * observation `readable_observation`, so `entityAlias` must not be that name.
+ *
+ * Other conditions on observations look similar and stay separate on purpose,
+ * because they mean something else:
+ * - `OBSERVING_SQL` also counts a Connection that only reports a concern.
+ * - `presenter_usable` (repository) asks about one Connection, the presenter,
+ *   and also needs its status and its active plugin.
+ * - The acting filter of the workflow offers asks about the Connections that
+ *   can run something, so it also excludes disabled ones.
+ */
+export const buildReadableCondition = (entityAlias: string): string =>
+  `EXISTS (SELECT 1 FROM external_entity_observations readable_observation WHERE readable_observation.ref = ${entityAlias}.ref AND readable_observation.access = 'ok')`;
+
+/**
  * Checks that a record is a restricted place (spec 20 section 1.3): not a
  * full work record, and no Connection can read it now. Such a record shows no
  * title, identifier or URL anywhere, only its kind and noun. A full work
  * record that lost access is not restricted: it keeps its last known facts and
  * shows its `access`.
  *
- * Three places use this rule when they draw a thing outside the Inbox's own
- * queries: the context block of a prompt (`buildPromptContextThing`), the
- * cards (`buildEntityCard`) and the label of a linked group
- * (`buildPromptContextOrigin`).
+ * Every place that draws a thing outside the Inbox's own queries uses this
+ * rule: the context block of a prompt (`buildPromptContextThing`), the label
+ * of a linked group (`buildPromptContextOrigin`), the cards
+ * (`buildEntityCard`), and the places and peers of the Linked rows
+ * (`buildPlace`, `buildPeer`). The words for a restricted place are
+ * `describeRestrictedThing` of the contract.
+ *
+ * `buildReadableCondition` is the SQL form of the access half of this rule
+ * ("some Connection can read it"), for the Inbox's facet values and pins,
+ * which are always places.
  */
 export const isRestrictedPlace = (record: {
   readonly isWorkRecord: boolean;
   readonly access: EntityAccess;
 }): boolean => !record.isWorkRecord && record.access !== "ok";
-
-/**
- * Builds the label of a restricted place: it names the kind of record and
- * never the ref or the title. The wording matches the locked rows the apps
- * draw, such as "A pull request you cannot open". `noun` is empty or null
- * for a record that has no noun stored.
- */
-export const buildLockedLabel = (noun: string | null): string => {
-  const kind =
-    noun === null || noun === "" ? "record" : noun.charAt(0).toLowerCase() + noun.slice(1);
-  return `${/^[aeiou]/i.test(kind) ? "An" : "A"} ${kind} you cannot open`;
-};
 
 /** Checks that any Connection reports the thing as the user's own. */
 export const deriveYours = (
@@ -256,7 +271,8 @@ export const deriveStale = (
  * any Connection, and the newest complete scan of each Connection whose
  * inventory still lists the thing, whether or not the thing concerns the
  * user. A scan of unrelated items does not make an item that left the
- * inventory look fresh. Falls back to `fallback` when nothing was read.
+ * inventory look fresh. A thing the Connection can no longer read keeps the
+ * time it was last known true. Falls back to `fallback` when nothing was read.
  */
 export const deriveObservedAt = (
   observations: ReadonlyArray<ObservationRow>,
@@ -351,15 +367,18 @@ export const readLinkedEntityFacts = (row: EntityRow): LinkedEntityFacts => {
 };
 
 /**
- * Builds the place a record draws as above the cards. A thing no Connection
- * reads now is restricted: it keeps its kind and noun, and shows no title,
- * URL, status, progress or date.
+ * Builds the place a record draws as above the cards. A restricted place
+ * (`isRestrictedPlace`) keeps its kind and noun, and shows no title, URL,
+ * status, progress or date. A full work record that lost access is not
+ * restricted: it keeps its last known facts and carries its `access`, so a row
+ * can say they are last known.
  */
 export const buildPlace = (
   row: EntityRow,
   observations: ReadonlyArray<ObservationRow>,
 ): EntityPlace => {
-  const restricted = deriveAccess(observations) !== "ok";
+  const access = deriveAccess(observations);
+  const restricted = isRestrictedPlace({ isWorkRecord: isWorkRecord(row), access });
   const status = restricted ? undefined : parseStoredStatus(row.status as string | null).status;
   const progress = restricted
     ? undefined
@@ -375,6 +394,7 @@ export const buildPlace = (
     ...(status === undefined ? {} : { status }),
     ...(progress === undefined ? {} : { progress }),
     ...(restricted || row.target_date === null ? {} : { targetDate: row.target_date as string }),
+    ...(restricted || access === "ok" ? {} : { access }),
     restricted,
   };
 };

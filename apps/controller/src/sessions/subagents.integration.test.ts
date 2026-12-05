@@ -289,7 +289,13 @@ describe("the one rule: the session reads only its own agent", () => {
         waitForSession(arranged, alone.id, (one) => one.status === "idle"),
         waitForSession(arranged, id, (one) => one.status === "idle"),
       ]);
-      expect(omitIdentity(helpedAfter)).toEqual(omitIdentity(aloneAfter));
+      // The one field that counts the subagents differs, as it must.
+      expect({ ...omitIdentity(helpedAfter), subagentCounts: undefined }).toEqual({
+        ...omitIdentity(aloneAfter),
+        subagentCounts: undefined,
+      });
+      expect(helpedAfter.subagentCounts).toEqual({ total: 1, running: 0 });
+      expect(aloneAfter.subagentCounts).toEqual({ total: 0, running: 0 });
       expect(helpedAfter.usage).toEqual({ inputTokens: 10, outputTokens: 2 });
     });
   });
@@ -555,6 +561,39 @@ describe("the open Requests of several agents", () => {
         return statuses["main-req"] === "resolved:withdrawn" ? statuses : undefined;
       });
       expect((await readNotificationStatuses(arranged, session.id))["sub-req"]).toBe("open");
+    });
+  });
+
+  it("keeps a subagent running and its Request open when a late completion of its earlier turn arrives", async () => {
+    await withAgentFleet(async (arranged) => {
+      const session = await startSession(arranged);
+      const id = session.id;
+      const next = reportEvents(arranged, 2, [
+        { ...buildBase(id), _tag: "turn.started", turnId: "t1" },
+        { ...buildBase(id), _tag: "subagent.started", subagentId: "a1" },
+        { ...buildBase(id, "a1"), _tag: "turn.started", turnId: "s1" },
+        { ...buildBase(id, "a1"), _tag: "turn.started", turnId: "s2" },
+        buildApprovalRequest(id, "sub-req", "a1"),
+      ]);
+      await waitForOpenRequests(arranged, id, ["sub-req"]);
+
+      // Codex can report the end of s1 after s2 has started. The Request the
+      // main agent opens after it shows the late completion was applied
+      // before the reads below.
+      reportEvents(arranged, next, [
+        { ...buildBase(id, "a1"), _tag: "turn.completed", turnId: "s1", state: "completed" },
+        buildApprovalRequest(id, "main-req"),
+      ]);
+      const after = await waitForSession(arranged, id, (one) =>
+        one.openRequests.some((request) => request.requestId === "main-req"),
+      );
+      expect(after.openRequests.map((request) => request.requestId)).toEqual([
+        "sub-req",
+        "main-req",
+      ]);
+      expect((await listSubagents(arranged, id)).items.map((one) => one.status)).toEqual([
+        "running",
+      ]);
     });
   });
 });

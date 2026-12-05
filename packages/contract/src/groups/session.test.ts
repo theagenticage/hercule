@@ -200,29 +200,25 @@ describe("text and images in a session prompt or input", () => {
         expect(String(exit)).toContain(
           name === "session.spawn"
             ? "A prompt needs text, an image, or context."
-            : "A prompt needs text or at least one image.",
+            : name === "session.input"
+              ? "A prompt needs text, an image, or Review Comments."
+              : "A prompt needs text or at least one image.",
         );
         expect(String(exit)).toContain(`["${field}"]`);
       }
     },
   );
 
-  it("input.update takes empty text without `attachments`, which keeps the input's images", () => {
+  it("input.update takes empty text, which the service checks against the stored input", () => {
     const decode = Schema.decodeUnknownSync(InputUpdatePayload);
     for (const payload of [
       { text: "" },
       { text: "Look at this" },
       { text: "", attachments: [image] },
+      { text: "", attachments: [] },
       { text: "Look at this", attachments: [] },
     ])
       expect(decode(payload)).toEqual(payload);
-  });
-
-  it("input.update refuses empty text that removes every image, at the text field", () => {
-    const exit = Schema.decodeUnknownExit(InputUpdatePayload)({ text: "", attachments: [] });
-    expect(exit._tag).toBe("Failure");
-    expect(String(exit)).toContain("A prompt needs text or at least one image.");
-    expect(String(exit)).toContain(`["text"]`);
   });
 
   it("refuses more than ten images on one input", () => {
@@ -297,5 +293,58 @@ describe("LIVE_SESSION_STATUSES", () => {
     expect([...LIVE_SESSION_STATUSES]).toEqual(
       SESSION_STATUSES.filter((status) => status !== "exited"),
     );
+  });
+});
+
+describe("Review Comments on session.input", () => {
+  const comment = (commentId: string) => ({ kind: "reviewComment", commentId }) as const;
+  const first = "0199e0e7-1111-7000-8000-000000000011";
+  const second = "0199e0e7-1111-7000-8000-000000000012";
+
+  it("takes blank words when the message carries Review Comments", () => {
+    const payload = { text: "", context: [comment(first), comment(second)] };
+    expect(Schema.decodeUnknownSync(SessionInputPayload)(payload)).toEqual(payload);
+  });
+
+  it("refuses a comment listed twice", () => {
+    const exit = Schema.decodeUnknownExit(SessionInputPayload)({
+      text: "",
+      context: [comment(first), comment(first)],
+    });
+    expect(String(exit)).toContain("Each Review Comment can be listed once in context");
+  });
+
+  it("refuses an empty list and more than 50 comments", () => {
+    const decode = Schema.decodeUnknownExit(SessionInputPayload);
+    expect(decode({ text: "words", context: [] })._tag).toBe("Failure");
+    const many = Array.from({ length: 51 }, (_, index) =>
+      comment(`0199e0e7-1111-7000-8000-${String(index).padStart(12, "0")}`),
+    );
+    expect(decode({ text: "words", context: many })._tag).toBe("Failure");
+  });
+
+  it("refuses an entity reference, which only session.spawn takes", () => {
+    const exit = Schema.decodeUnknownExit(SessionInputPayload)({
+      text: "words",
+      context: [{ kind: "entity", entityId: first }],
+    });
+    expect(exit._tag).toBe("Failure");
+  });
+
+  it("is refused on a bound answer, which carries no Review Comments", () => {
+    const exit = Schema.decodeUnknownExit(SessionInputCall)({
+      sessionId: first,
+      text: "words",
+      context: [comment(second)],
+    });
+    expect(exit._tag).toBe("Failure");
+  });
+
+  it("is refused on session.spawn, whose context takes entity references only", () => {
+    const exit = Schema.decodeUnknownExit(SessionSpawnInput)({
+      prompt: "words",
+      context: [comment(first)],
+    });
+    expect(exit._tag).toBe("Failure");
   });
 });

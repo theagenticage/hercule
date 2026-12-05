@@ -1,26 +1,21 @@
-import { Suspense, lazy, type JSX } from "react";
-import { Outlet, createFileRoute, useMatch } from "@tanstack/react-router";
+import type { JSX } from "react";
+import { Outlet, createFileRoute } from "@tanstack/react-router";
 import { isNotFound } from "@hercule/client-core";
 import { throwScreenNotFound } from "../../../../../app/last-screen";
-import { useSubagentsLive } from "../../../../../app/live";
+import {
+  REVIEW_COMMENT_TOPICS,
+  useScreenTopicsLive,
+  useSubagentsLive,
+} from "../../../../../app/live";
 import { ensureThreadData, showThreadCopy, transcriptQuery } from "../../../../../app/queries";
 import { useKeepRequestDrafts } from "../../../../../app/request-drafts";
 import { useKeepThreadCopy } from "../../../../../app/keep-thread-copy";
-import { useSidePaneLayout } from "../../../../../screens/subagents/use-side-pane";
+import { useEntityAttention } from "../../../../../app/entity-attention";
+import { useSourceStaleness } from "../../../../../app/source-staleness";
+import { useWindowVisible } from "../../../../../app/window-visibility";
+import { ThreadSplit } from "../../../../../screens/side-pane/thread-split";
 import { ThreadNotFound } from "../../../../../screens/thread/not-found";
 import { ThreadOpening } from "../../../../../screens/thread/opening";
-import "../../../../../screens/subagents/side-pane-split.css";
-
-/**
- * The side pane, loaded the first time a thread's pane opens, so its code
- * and its surfaces' code stay out of the first screen's chunk (spec 17
- * §What subagents cost).
- */
-const SidePane = lazy(() =>
-  import("../../../../../screens/subagents/side-pane").then((module) => ({
-    default: module.SidePane,
-  })),
-);
 
 /**
  * The thread: the layout around the page of each of its agents, the
@@ -38,7 +33,9 @@ const SidePane = lazy(() =>
  * instead and waits for no read from the controller (`showThreadCopy`). The
  * reads that bring it up to date run in the background while the page
  * shows "Syncing…". A thread with no copy, or one whose transcript is
- * cached, loads as described above.
+ * cached, loads as described above. Its loader data says which it was
+ * (`openedFromCopy`), so a page's own loader waits for no read either when
+ * the thread opened from its copy.
  *
  * While the loader runs, the sidebar already marks the thread. Past 150 ms,
  * the route shows `ThreadOpening` in place of the previous screen, so the
@@ -61,9 +58,10 @@ export const Route = createFileRoute("/_connected/_shell/threads/$sessionId")({
       const copy = isCached ? undefined : await threadCopies.read(sessionId);
       if (copy !== undefined) {
         showThreadCopy(queryClient, client, threadCopies, copy);
-        return;
+        return { openedFromCopy: true };
       }
       await ensureThreadData(queryClient, client, sessionId);
+      return { openedFromCopy: false };
     } catch (error) {
       if (!isNotFound(error)) throw error;
       throwScreenNotFound(location);
@@ -92,40 +90,35 @@ function ThreadPending(): JSX.Element {
  * It also keeps the thread's saved copy: it saves the copy when the page
  * closes and when a turn ends (see `useKeepThreadCopy`).
  *
+ * While the window can be seen, it reports attention to the thread, so the
+ * things its Task links and the pull requests of its branches are read again
+ * at their source, even when the thread is archived (see `useEntityAttention`).
+ * While the window can be seen, a push that names a linked thing marks what
+ * a closed Entity tab read of its source stale, so the tab reads it again
+ * when it opens; leaving the thread marks them all (`useSourceStaleness`).
+ *
  * The `subagent` topic is subscribed here, while a thread is open, because
  * only a thread's pages show subagents (spec 17 §What subagents cost); the
- * Office's drawer subscribes it the same way while it shows a thread. The
- * shell already holds the `session` topic.
+ * Office's drawer subscribes it the same way while it shows a thread. So is
+ * the `reviewComment` topic, while the window can be seen too
+ * (`REVIEW_COMMENT_TOPICS`). The shell already holds the `session` topic.
  *
- * The side pane stays as it was while the main pane moves between the
- * thread's pages, because it is drawn here and not by a page.
+ * The side pane of the thread's work stays as it was while the main pane
+ * moves between the thread's pages, and between the sibling threads of the
+ * work, because the split draws it and not a page (`ThreadSplit`).
  */
 function ThreadLayout(): JSX.Element {
   const { controller, queryClient } = Route.useRouteContext();
   const { sessionId } = Route.useParams();
   useSubagentsLive(controller.live, queryClient, sessionId);
+  useScreenTopicsLive(controller.live, queryClient, REVIEW_COMMENT_TOPICS);
   useKeepRequestDrafts(sessionId);
   useKeepThreadCopy(controller, queryClient, sessionId);
-  const { layout } = useSidePaneLayout(sessionId);
-  // The subagent whose page is open, so the side pane can mark its row.
-  const subagentId = useMatch({
-    from: "/_connected/_shell/threads/$sessionId/subagents/$subagentId",
-    shouldThrow: false,
-  })?.params.subagentId;
-
+  useEntityAttention(controller.client, { kind: "thread", id: sessionId });
+  useSourceStaleness(controller.live, queryClient, useWindowVisible());
   return (
-    // Keyed by the session, so nothing one thread's pages hold shows on
-    // another: the router keeps this layout when only the session id changes.
-    <div key={sessionId} className="thread-split">
-      <div className="thread-split-main">
-        <Outlet />
-      </div>
-      {layout.open ? (
-        // Nothing is drawn while the pane's code loads, which happens once.
-        <Suspense fallback={null}>
-          <SidePane sessionId={sessionId} openSubagentId={subagentId} />
-        </Suspense>
-      ) : null}
-    </div>
+    <ThreadSplit sessionId={sessionId}>
+      <Outlet />
+    </ThreadSplit>
   );
 }

@@ -34,6 +34,7 @@ import { postponeClaims } from "./retry-backoff";
 export type { ClaimChanges, NewLink } from "./claim-changes";
 export type { AncestorWalk } from "./claim-graph";
 export type { ObservedClaims, RecognizedEvidence } from "./observed-claims";
+export { explainConflict } from "./observed-claims";
 
 /** What a lookup found for one pending claim. */
 export type ClaimResolutionOutcome =

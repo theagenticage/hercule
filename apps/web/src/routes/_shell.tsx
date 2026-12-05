@@ -1,8 +1,11 @@
-import type { JSX } from "react";
-import { createFileRoute, Outlet } from "@tanstack/react-router";
+import { useCallback, type JSX } from "react";
+import { createFileRoute, Outlet, useNavigate } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
+import type { AppLink } from "@hercule/client-core";
 import { useLiveInvalidation } from "../app/live-invalidation";
-import { modelProfilesQuery, settingsQuery } from "../app/queries";
+import { settingsQuery } from "../app/queries";
+import { modelProfilesQuery } from "../app/screen-queries";
+import { AppLinkNavigationProvider } from "../screens/app-link-navigation";
 import { Shell } from "../shell";
 
 /**
@@ -22,15 +25,46 @@ export const Route = createFileRoute("/_shell")({
 
 function ShellLayout(): JSX.Element {
   const { client, queryClient, live } = Route.useRouteContext();
+  const navigate = useNavigate();
   const settings = useSuspenseQuery(settingsQuery(client)).data;
   // A sign-in, a new Model Catalog or a profile edit reaches the Model
   // Profiles only through this topic. It is subscribed here, not by the
   // screens that draw the profiles, so it holds on every screen.
   useLiveInvalidation(live, queryClient, "provider");
 
+  const openAppLink = useCallback(
+    (link: AppLink) => {
+      switch (link.kind) {
+        case "session":
+          void navigate({ to: "/threads/$sessionId", params: { sessionId: link.target } });
+          return;
+        case "workflow":
+          void navigate({ to: "/workflows/$workflowId", params: { workflowId: link.target } });
+          return;
+        case "run":
+          void navigate({ to: "/runs/$runId", params: { runId: link.target } });
+          return;
+        case "task":
+          void navigate({ to: "/tasks", search: { task: link.target } });
+          return;
+        case "assistant":
+          void navigate({ to: "/assistants/$assistantId", params: { assistantId: link.target } });
+          return;
+        case "machine":
+          void navigate({ to: "/fleet/$runnerId", params: { runnerId: link.target } });
+          return;
+        default:
+          return;
+      }
+    },
+    [navigate],
+  );
+
   return (
-    <Shell settings={settings} client={client} queryClient={queryClient} live={live}>
-      <Outlet />
-    </Shell>
+    <AppLinkNavigationProvider onOpen={openAppLink}>
+      <Shell settings={settings} client={client} queryClient={queryClient} live={live}>
+        <Outlet />
+      </Shell>
+    </AppLinkNavigationProvider>
   );
 }

@@ -107,21 +107,31 @@
      the image stands apart from the page whatever its own colours are. */
   --scrim-strong: rgba(10, 11, 15, 0.78);
 
-  /* Syntax highlighting colours for code, such as a workflow's YAML. Keys are
-     blue, quoted strings are olive, and comments and punctuation are grey in
-     the neutrals' hue, so the structure is visible at a glance. Plain values
-     use ink. Each colour has at least 4.5:1 contrast on the raised layer.
+  /* Syntax colours for code: a fenced code block's, coloured by the
+     highlighter of `@hercule/client-core/syntax`, and a workflow's YAML in the
+     editor. The nine names are the desktop app's, so one map of the
+     highlighter's scopes serves both apps; the values are this app's own.
+     Plain code and punctuation take the theme's ink and muted ink, and
+     comments step back further. Each colour holds at least 4.5:1 on --surface,
+     where a code block draws, and on --raised, where the editor draws, in both
+     themes, which styles.test.ts checks. Colour only: no token sets a font
+     style or weight.
 
-     So that code is never mistaken for a status, each hue is at least 29
-     degrees of oklch hue away from the colour doctrine's hues, in both themes:
-     - keys at 255, between live (222-224) and the hercule dot (286-287)
-     - strings at 117, between attention (77-81) and done (155-157)
-     - meta at 317, between the two project dots (286-287 and 347-348) */
-  --syn-key: oklch(46% 0.1 255);
-  --syn-string: oklch(50% 0.075 117);
-  --syn-comment: oklch(55% 0.0156 265);
-  --syn-punctuation: oklch(56% 0.0156 265);
-  --syn-meta: oklch(48% 0.11 317);
+     So that code is not mistaken for a status, each hue keeps at least 25
+     degrees of oklch hue from the four status hues of the colour doctrine,
+     fail (27), attention (77-81), done (154-157) and live (222-224):
+     constant 52, string 117, link 190, function 255, keyword 312 and
+     parameter 350. The project dots (286-287 and 347-348) are not statuses,
+     so keyword and parameter sit near them. */
+  --syn-keyword: oklch(48% 0.12 312);
+  --syn-string: oklch(48% 0.09 117);
+  --syn-function: oklch(48% 0.11 255);
+  --syn-constant: oklch(50% 0.11 52);
+  --syn-parameter: oklch(49% 0.12 350);
+  --syn-comment: oklch(53% 0.0156 265);
+  --syn-punctuation: var(--muted);
+  --syn-link: oklch(48% 0.08 190);
+  --syn-foreground: var(--ink);
 
   --sans: "Onest", -apple-system, system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
@@ -155,11 +165,13 @@
     --scrim-ink: rgb(0, 0, 0);
     --scrim-strength: 45%;
 
-    --syn-key: oklch(80% 0.075 255);
-    --syn-string: oklch(80% 0.07 117);
+    --syn-keyword: oklch(80% 0.09 312);
+    --syn-string: oklch(80% 0.08 117);
+    --syn-function: oklch(80% 0.08 255);
+    --syn-constant: oklch(80% 0.08 52);
+    --syn-parameter: oklch(80% 0.08 350);
     --syn-comment: oklch(64% 0.0288 265);
-    --syn-punctuation: oklch(64% 0.0288 265);
-    --syn-meta: oklch(78% 0.09 317);
+    --syn-link: oklch(80% 0.07 190);
   }
 }
 
@@ -188,11 +200,13 @@
   --scrim-ink: rgb(0, 0, 0);
   --scrim-strength: 45%;
 
-  --syn-key: oklch(80% 0.075 255);
-  --syn-string: oklch(80% 0.07 117);
+  --syn-keyword: oklch(80% 0.09 312);
+  --syn-string: oklch(80% 0.08 117);
+  --syn-function: oklch(80% 0.08 255);
+  --syn-constant: oklch(80% 0.08 52);
+  --syn-parameter: oklch(80% 0.08 350);
   --syn-comment: oklch(64% 0.0288 265);
-  --syn-punctuation: oklch(64% 0.0288 265);
-  --syn-meta: oklch(78% 0.09 317);
+  --syn-link: oklch(80% 0.07 190);
 }
 
 /* The type scale and radii are defined directly as Tailwind theme values.

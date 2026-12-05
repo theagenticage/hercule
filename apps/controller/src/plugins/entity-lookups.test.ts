@@ -5,34 +5,35 @@
  * touches a network. The database, the host and the Connections are real.
  */
 import { describe, expect, it } from "vitest";
-import { Deferred, Effect, Exit, Fiber, Layer, Logger, Redacted, Schema } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Logger, Redacted } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import {
   AuthError,
-  HOST_API,
   PluginError,
-  registerConnectionType,
-  registerEventSource,
+  SourceRateLimited,
   type EntityBlockDraft,
+  type EntityChangesDraft,
+  type EntityReviewThreadsDraft,
   type EntityLookup,
   type EntityLookupContext,
   type EntityObservation,
   type EntityRecognition,
   type EntityResolution,
   type IngestConnection,
-  type Plugin,
 } from "@hercule/plugin-host";
-import { connectionRepository, type StoredConnection } from "../connections";
+import { connectionRepository } from "../connections";
 import type { ConnectionStatus } from "@hercule/contract";
 import { withTransaction } from "../db";
 import { Secrets } from "../secrets";
 import { PluginHost, Plugins } from "./index";
 import { EntityLookups, EntityLookupsLayer } from "./entity-lookups";
-import { asUser, buildPluginStack, IDLE_FEEDS, IDLE_INGEST_OPEN } from "./testing";
+import { asUser, buildLookupPlugin, buildPluginStack, insertLookupConnection } from "./testing";
 
 /** What a fake Connection does when asked, by the Connection's account id. */
-type Behavior<A> = (accountId: string) => Effect.Effect<A, AuthError | PluginError>;
+type Behavior<A> = (
+  accountId: string,
+) => Effect.Effect<A, AuthError | PluginError | SourceRateLimited>;
 
 interface FakeLookup {
   readonly lookup: EntityLookup;
@@ -48,6 +49,10 @@ interface FakeLookup {
   search: Behavior<ReadonlyArray<EntityObservation>>;
   resolve: Behavior<EntityResolution>;
   readBlocks: Behavior<ReadonlyArray<EntityBlockDraft>>;
+  readFiles: Behavior<EntityChangesDraft>;
+  readReviewThreads: Behavior<EntityReviewThreadsDraft>;
+  /** The ref and cursor of every `readFiles` call, and the ref of every `readReviewThreads` call. */
+  readonly reads: Array<string>;
 }
 
 const buildObservation = (ref: string): EntityObservation => ({
@@ -61,8 +66,11 @@ const buildObservation = (ref: string): EntityObservation => ({
   sourceUpdatedAt: "2026-01-01T00:00:00Z",
 });
 
-/** Builds a lookup that records its calls. `withReadBlocks` false leaves out the optional `readBlocks` hook. */
-const buildFakeLookup = (withReadBlocks = true): FakeLookup => {
+/**
+ * Builds a lookup that records its calls. `withOptionalReads` false leaves out
+ * the optional `readBlocks` hook and the `changeReview` facet.
+ */
+const buildFakeLookup = (withOptionalReads = true): FakeLookup => {
   const fake: FakeLookup = {
     calls: [],
     targets: [],
@@ -72,6 +80,9 @@ const buildFakeLookup = (withReadBlocks = true): FakeLookup => {
     search: () => Effect.succeed([]),
     resolve: () => Effect.succeed({ missing: "unknown" }),
     readBlocks: () => Effect.succeed([]),
+    readFiles: () => Effect.fail(new PluginError({ message: "not scripted" })),
+    readReviewThreads: () => Effect.fail(new PluginError({ message: "not scripted" })),
+    reads: [],
     lookup: {
       recognize: () => {
         if (fake.recognizeThrows) throw new Error("boom");
@@ -89,13 +100,27 @@ const buildFakeLookup = (withReadBlocks = true): FakeLookup => {
           fake.targets.push(target);
           return fake.resolve(connection.accountId);
         }),
-      ...(withReadBlocks
+      ...(withOptionalReads
         ? {
             readBlocks: (connection: IngestConnection) =>
               Effect.suspend(() => {
                 fake.calls.push(connection.accountId);
                 return fake.readBlocks(connection.accountId);
               }),
+            changeReview: {
+              readFiles: (connection: IngestConnection, _context, ref, cursor) =>
+                Effect.suspend(() => {
+                  fake.calls.push(connection.accountId);
+                  fake.reads.push(`${ref} ${String(cursor)}`);
+                  return fake.readFiles(connection.accountId);
+                }),
+              readReviewThreads: (connection: IngestConnection, _context, ref) =>
+                Effect.suspend(() => {
+                  fake.calls.push(connection.accountId);
+                  fake.reads.push(ref);
+                  return fake.readReviewThreads(connection.accountId);
+                }),
+            },
           }
         : {}),
     },
@@ -103,74 +128,7 @@ const buildFakeLookup = (withReadBlocks = true): FakeLookup => {
   return fake;
 };
 
-/** Builds a plugin with one Connection type, and one event source with `lookup`. */
-const buildLookupPlugin = (id: string, lookup: EntityLookup | undefined): Plugin => ({
-  manifest: {
-    id,
-    displayName: id,
-    hostApi: HOST_API,
-    capabilities: ["connections", "event-sources", "events", "entities"],
-    configSchema: Schema.Struct({}),
-  },
-  register: (host) =>
-    Effect.andThen(
-      registerConnectionType(host, {
-        type: id,
-        displayName: id,
-        setup: [],
-        validate: () => Effect.succeed({ displayName: id, accountId: id }),
-      }),
-      registerEventSource(host, {
-        id,
-        connectionType: `${id}/${id}`,
-        feeds: IDLE_FEEDS,
-        kinds: {
-          [`${id}.thing.done`]: {
-            description: "Something was done.",
-            schema: Schema.Struct({ title: Schema.String }),
-            availableToTriage: true,
-          },
-        },
-        ...(lookup === undefined ? {} : { entityLookup: lookup }),
-        open: IDLE_INGEST_OPEN,
-      }),
-    ),
-  activate: () => Effect.succeed(Effect.void),
-});
-
 const layer = EntityLookupsLayer.pipe(Layer.provideMerge(buildPluginStack()));
-
-/** Inserts a Connection of the plugin `pluginId`, named by `accountId`, created at the `order`th second. */
-const insertConnection = (
-  pluginId: string,
-  accountId: string,
-  order: number,
-  status: ConnectionStatus = "connected",
-): Effect.Effect<StoredConnection, never, SqlClient.SqlClient> =>
-  Effect.orDie(
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const connections = yield* connectionRepository;
-      const at = new Date(Date.UTC(2026, 0, 1, 0, 0, order)).toISOString();
-      return yield* withTransaction(
-        sql,
-        Effect.gen(function* () {
-          const inserted = yield* connections.insert({
-            pluginId,
-            type: `${pluginId}/${pluginId}`,
-            label: accountId,
-            displayName: accountId,
-            accountId,
-            labels: [],
-            config: {},
-            at,
-          });
-          if (status !== "connected") yield* connections.update(inserted.id, { status }, at);
-          return inserted;
-        }),
-      );
-    }),
-  );
 
 /** Boots `plugin` with the fake lookup, inserts one Connection per account id, and runs the test body. */
 const runWith = <A>(
@@ -179,16 +137,16 @@ const runWith = <A>(
     fake: FakeLookup,
     lookups: EntityLookups["Service"],
   ) => Effect.Effect<A, never, SqlClient.SqlClient | Plugins | Secrets>,
-  withReadBlocks = true,
+  withOptionalReads = true,
 ): Promise<A> =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const fake = buildFakeLookup(withReadBlocks);
+      const fake = buildFakeLookup(withOptionalReads);
       const host = yield* PluginHost;
       yield* host.boot([buildLookupPlugin("tracker", fake.lookup)]);
       for (const [index, account] of accounts.entries()) {
         const [accountId, status] = typeof account === "string" ? [account, undefined] : account;
-        yield* insertConnection("tracker", accountId, index, status);
+        yield* insertLookupConnection("tracker", accountId, index, status);
       }
       return yield* body(fake, yield* EntityLookups);
     }).pipe(Effect.provide(layer), Effect.provide(TestClock.layer())) as Effect.Effect<A>,
@@ -441,10 +399,10 @@ describe("resolve", () => {
           buildLookupPlugin("tracker", target.lookup),
           buildLookupPlugin("other", mentioner.lookup),
         ]);
-        const connection = yield* insertConnection("tracker", "t-ok", 1);
-        yield* insertConnection("tracker", "t-reauth", 0, "needs-reauth");
-        yield* insertConnection("tracker", "t-disabled", 0, "disabled");
-        yield* insertConnection("other", "o-1", 0);
+        const connection = yield* insertLookupConnection("tracker", "t-ok", 1);
+        yield* insertLookupConnection("tracker", "t-reauth", 0, "needs-reauth");
+        yield* insertLookupConnection("tracker", "t-disabled", 0, "disabled");
+        yield* insertLookupConnection("other", "o-1", 0);
         const lookups = yield* EntityLookups;
         const answer = yield* lookups.resolve("tracker", byRef);
         return { answer, connection, asked: target.calls, askedOther: mentioner.calls };
@@ -598,6 +556,75 @@ describe("readBlocks", () => {
       }),
     );
     expect(answer).toEqual({ unreadable: true });
+  });
+});
+
+describe("readFiles and readReviewThreads", () => {
+  const PAGE: EntityChangesDraft = {
+    base: "a".repeat(40),
+    head: "b".repeat(40),
+    additions: 0,
+    deletions: 0,
+    files: [],
+    truncated: false,
+  };
+
+  it("pass the ref and the cursor, and read from the first Connection that answers", async () => {
+    const { files, threads, calls, reads } = await runWith(["a", "b"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.readFiles = (account) =>
+          account === "a"
+            ? Effect.fail(new PluginError({ message: "boom" }))
+            : Effect.succeed(PAGE);
+        fake.readReviewThreads = () => Effect.succeed({ threads: [], truncated: false });
+        return {
+          files: yield* lookups.readFiles("tracker", "tracker:change:1", "2", []),
+          threads: yield* lookups.readReviewThreads("tracker", "tracker:change:1", []),
+          calls: fake.calls,
+          reads: fake.reads,
+        };
+      }),
+    );
+    expect(files).toEqual({ read: PAGE });
+    expect(threads).toEqual({ read: { threads: [], truncated: false } });
+    expect(calls).toEqual(["a", "b", "a"]);
+    expect(reads).toEqual(["tracker:change:1 2", "tracker:change:1 2", "tracker:change:1"]);
+  });
+
+  it("are unreadable, and ask no Connection, for a plugin whose lookup has no changeReview", async () => {
+    const { files, threads, calls } = await runWith(
+      ["a"],
+      (fake, lookups) =>
+        Effect.gen(function* () {
+          return {
+            files: yield* lookups.readFiles("tracker", "tracker:change:1", null, []),
+            threads: yield* lookups.readReviewThreads("tracker", "tracker:change:1", []),
+            calls: fake.calls,
+          };
+        }),
+      false,
+    );
+    expect(files).toEqual({ unreadable: true });
+    expect(threads).toEqual({ unreadable: true });
+    expect(calls).toEqual([]);
+  });
+
+  it("say the shortest wait when a source asked a Connection to wait", async () => {
+    const answer = await runWith(["a", "b", "c"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.readFiles = (account) =>
+          account === "c"
+            ? Effect.fail(new PluginError({ message: "boom" }))
+            : Effect.fail(
+                new SourceRateLimited({
+                  message: "wait",
+                  retryAfterSeconds: account === "a" ? 50 : 20,
+                }),
+              );
+        return yield* lookups.readFiles("tracker", "tracker:change:1", null, []);
+      }),
+    );
+    expect(answer).toEqual({ unreadable: true, retryAfterSeconds: 20 });
   });
 });
 

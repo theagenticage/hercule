@@ -1,5 +1,6 @@
 /**
- * Tests `fetchNewestItems`, which reads a listing GitHub sorts oldest first
+ * Tests how the feeds read GitHub's listings: how a failed next page is
+ * named, `fetchNewestItems`, which reads a listing GitHub sorts oldest first
  * from its last page backwards, and `truncateRaw`, which keeps an event's
  * `raw` within what the host accepts.
  */
@@ -10,7 +11,31 @@ import { TEST_TOKEN } from "../actions/testing";
 import { readStubRequestTarget, runAgainstStub, stubGithub, type StubResponse } from "../testing";
 import { MAX_EMITTED_FIELD_BYTES } from "@hercule/plugin-host";
 import { countJsonBytes } from "../text";
-import { fetchNewestItems, truncateRaw } from "./requests";
+import { fetchListing, fetchNewestItems, truncateRaw } from "./requests";
+
+describe("a listing whose next page fails", () => {
+  it("names a next page by its path, without the cursor in its query", async () => {
+    const result = await runAgainstStub(
+      fetchListing({ method: "GET", path: "/notifications", token: TEST_TOKEN }, 2),
+      stubGithub((request) =>
+        readStubRequestTarget(request).query["page"] === undefined
+          ? {
+              status: 200,
+              body: [],
+              headers: {
+                link: '<https://api.github.com/notifications?page=2&before=secret-cursor>; rel="next"',
+              },
+            }
+          : { status: 502, body: { message: "Server Error" } },
+      ),
+    );
+
+    if (!Result.isFailure(result)) throw new Error("the listing was expected to fail");
+    expect(result.failure.message).toBe(
+      "Reading another page of GET /notifications failed. GitHub returned status 502 for GET /notifications: Server Error",
+    );
+  });
+});
 
 const PATH = "/repos/acme/webshop/issues/7/events";
 

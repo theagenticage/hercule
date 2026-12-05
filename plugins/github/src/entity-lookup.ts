@@ -1,31 +1,36 @@
 /**
  * How the Add button on Work finds GitHub things: it recognizes a pull
  * request or issue in pasted text, searches GitHub by words, and reads one
- * item. The observations it returns are the ones the `entities` feed reports
+ * item. It also reads again, at once, the things and the branches' pull
+ * requests on a screen the user is looking at. The observations it returns are the ones the `entities` feed reports
  * (`entity-reads.ts`), so a thing reads the same whichever way it was found.
  */
-import { Effect } from "effect";
+import { Effect, type Layer } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type * as HttpClient from "effect/http/HttpClient";
 import {
   PluginError,
+  SourceRateLimited,
   type AuthError,
   type EntityLookup,
   type EntityLookupContext,
   type EntityObservation,
   type EntityRecognition,
   type EntityResolution,
+  type IngestConnection,
 } from "@hercule/plugin-host";
 import { readItemBlocks } from "./entity-blocks";
+import { readPullRequestFiles, readPullRequestReviewThreads } from "./entity-changes";
 import { ISSUE_KIND, PULL_REQUEST_KIND } from "./entity-kinds";
 import {
+  buildFoundObservation,
   buildItemObservation,
   readEntitiesByRef,
+  readPullRequestsByBranch,
   readSearchPage,
-  readTargets,
+  readTargetsInBatches,
 } from "./entity-reads";
-import { readConnectionToken } from "./ingest";
-import type { FeedError } from "./ingest/requests";
+import { governGithubRequests, readConnectionToken, type FeedError } from "./github-client";
 import { REPO_NAME_PATTERN } from "./repo-name";
 import { buildItemPlace, buildItemRef, parseRepoRef } from "./subject";
 
@@ -83,6 +88,22 @@ export const recognizeGithubItems = (text: string): ReadonlyArray<EntityRecognit
   return recognitions;
 };
 
+/**
+ * Reads the pull request or issue `number` of `repo` in a batch, so a gateway
+ * failure is read again without check results. Returns undefined when GitHub
+ * answers `null`.
+ */
+const readItem = (
+  token: string,
+  repo: string,
+  number: number,
+): Effect.Effect<EntityObservation | undefined, FeedError, HttpClient.HttpClient> =>
+  Effect.map(readTargetsInBatches(token, [{ kind: "item", repo, number }]), ([answer]) =>
+    answer === undefined || answer.found === null
+      ? undefined
+      : buildFoundObservation(answer.found, answer.viewerLogin, []),
+  );
+
 /** The most results GitHub returns for one search request. */
 const MAX_SEARCH_RESULTS = 100;
 
@@ -112,9 +133,7 @@ export const searchItems = (
     }
     const itemNumber = ITEM_NUMBER.exec(query.text.trim())?.[1];
     if (scope !== undefined && itemNumber !== undefined) {
-      const [item] = yield* readTargets(token, [
-        { kind: "item", repo: scope, number: Number(itemNumber) },
-      ]);
+      const item = yield* readItem(token, scope, Number(itemNumber));
       return item === undefined ? [] : [item];
     }
     const text = scope === undefined ? query.text : `${query.text} repo:${scope}`;
@@ -158,37 +177,72 @@ export const resolveItem = (
         message: `GitHub reads an item written owner/repo#number, and ${target.identifier} is not.`,
       });
     }
-    const [found] = yield* readTargets(token, [
-      { kind: "item", repo: match[1]!.toLowerCase(), number: Number(match[2]) },
-    ]);
+    const found = yield* readItem(token, match[1]!.toLowerCase(), Number(match[2]));
     return found === undefined ? { missing: "unknown" as const } : { found };
   });
 
 /**
- * Runs `use` with the Connection's token and a fetch client. A rate limit is
- * a `PluginError` here, because a lookup has no way to wait.
+ * Builds the lookup, which sends its requests through the HTTP client
+ * `httpClient` provides: the fetch client in the plugin, a stub in tests.
+ *
+ * Each call runs with the Connection's token, as interactive work under the
+ * Connection's rate-limit governor (`governGithubRequests`), which its ingest
+ * handle and workflow actions share: a lookup may spend the share of each
+ * bucket that background feeds leave free, and still waits out an empty
+ * bucket or a wait GitHub asked for. A rate limit is a `SourceRateLimited`
+ * here, because a lookup has no way to wait, so the host tells the user how
+ * long to wait instead. An error status from GitHub is a `PluginError`.
  */
-const withToken = <A>(
-  context: EntityLookupContext,
-  use: (token: string) => Effect.Effect<A, FeedError, HttpClient.HttpClient>,
-): Effect.Effect<A, AuthError | PluginError> =>
-  readConnectionToken(context).pipe(
-    Effect.flatMap(use),
-    Effect.catchTag("GithubRateLimited", (limit) =>
-      Effect.fail(
-        new PluginError({
-          message: `GitHub is limiting how fast this Connection may ask. Try again in ${String(limit.retryAfterSeconds)} seconds.`,
-        }),
+export const buildGithubEntityLookup = (
+  httpClient: Layer.Layer<HttpClient.HttpClient>,
+): EntityLookup => {
+  const withToken = <A>(
+    connection: IngestConnection,
+    context: EntityLookupContext,
+    use: (token: string) => Effect.Effect<A, FeedError, HttpClient.HttpClient>,
+  ): Effect.Effect<A, AuthError | PluginError | SourceRateLimited> =>
+    readConnectionToken(context).pipe(
+      Effect.flatMap((token) =>
+        use(token).pipe(governGithubRequests(connection.id, token, "interactive")),
       ),
-    ),
-    Effect.provide(FetchHttpClient.layer),
-  );
+      Effect.catchTag("GithubRateLimited", (limit) =>
+        Effect.fail(
+          new SourceRateLimited({
+            message: `GitHub is limiting how fast this Connection may ask. Try again in ${String(limit.retryAfterSeconds)} seconds.`,
+            retryAfterSeconds: limit.retryAfterSeconds,
+          }),
+        ),
+      ),
+      Effect.provide(httpClient),
+    );
 
-export const githubEntityLookup: EntityLookup = {
-  recognize: recognizeGithubItems,
-  search: (_connection, context, query) => withToken(context, (token) => searchItems(token, query)),
-  resolve: (_connection, context, target) =>
-    withToken(context, (token) => resolveItem(token, target)),
-  readBlocks: (_connection, context, ref) =>
-    withToken(context, (token) => readItemBlocks(token, ref)),
+  return {
+    recognize: recognizeGithubItems,
+    search: (connection, context, query) =>
+      withToken(connection, context, (token) => searchItems(token, query)),
+    resolve: (connection, context, target) =>
+      withToken(connection, context, (token) => resolveItem(token, target)),
+    readBlocks: (connection, context, ref) =>
+      withToken(connection, context, (token) => readItemBlocks(token, ref)),
+    changeReview: {
+      readFiles: (connection, context, ref, cursor) =>
+        withToken(connection, context, (token) => readPullRequestFiles(token, ref, cursor)),
+      readReviewThreads: (connection, context, ref) =>
+        withToken(connection, context, (token) => readPullRequestReviewThreads(token, ref)),
+    },
+    refreshRefs: (connection, context, refs) =>
+      withToken(connection, context, (token) =>
+        Effect.map(readEntitiesByRef(token, refs), ({ observations }) => observations),
+      ),
+    refreshBranches: (connection, context, branches) =>
+      withToken(connection, context, (token) =>
+        Effect.map(readPullRequestsByBranch(token, branches), (found) =>
+          found.map(({ pullRequest, viewerLogin }) =>
+            buildItemObservation(pullRequest, viewerLogin, []),
+          ),
+        ),
+      ),
+  };
 };
+
+export const githubEntityLookup: EntityLookup = buildGithubEntityLookup(FetchHttpClient.layer);

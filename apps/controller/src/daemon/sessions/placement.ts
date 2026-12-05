@@ -40,6 +40,7 @@ import {
   createDecodeValidationError,
   InvalidState,
   type Conflict,
+  type EntityContextReference,
   type Forbidden,
   type NotFound,
   type Session,
@@ -61,7 +62,7 @@ import { mcpServerListRule, requireMcpManage } from "../../mcp-servers";
 import { memoryRepository, renderSessionMemory } from "../../memory";
 import { modelProfileRepository } from "../../model-profiles";
 import { PermissionProfiles, type GrantsError, type PermissionProfile } from "../../permissions";
-import { deriveCatalogJsonSchema, PluginHost } from "../../plugins";
+import { deriveCatalogJsonSchema, PluginHost, type RegisteredHarness } from "../../plugins";
 import { projectRepository } from "../../projects";
 import { PromotionState } from "../../promotion";
 import {
@@ -81,6 +82,7 @@ import {
   runnerRepository,
 } from "../../runners";
 import {
+  buildAutoCompaction,
   buildContinuingSpec,
   buildConversationTimeouts,
   buildStepSessionTimeouts,
@@ -364,6 +366,8 @@ interface Placing {
   /** The spec the runner receives. Its workspace id is filled in while placing. */
   readonly spec: SessionSpec;
   readonly prompt: string;
+  /** The things a spawn told the agent about, stored on its first input; absent for none. */
+  readonly context?: ReadonlyArray<EntityContextReference>;
   /** The ids of the prompt's images, from `attachment.create`, in order. */
   readonly attachments: ReadonlyArray<string>;
   /** The session's title, or undefined to take it from the prompt. */
@@ -542,7 +546,11 @@ const make = Effect.gen(function* () {
    * session on `providerAccountId` starts with, in this order:
    *
    * 0. the harness: the one requested, or else the account's default. The
-   *    session stores it, so it runs in the same harness for good;
+   *    session stores it, so it runs in the same harness for good. The
+   *    output schema is checked against it (`requireUsableOutputSchema`):
+   *    the harness must give a structured result, and the schema must stay
+   *    inside the supported subset. That happens before a runner is chosen,
+   *    so the answer is the same when no machine is connected;
    * 1. the runner: the one named, or else the first placeable runner that can
    *    run the account in the harness (`ProviderAccountRunners`);
    * 2. the access mode: the nearest one at or below the requested mode that
@@ -557,7 +565,8 @@ const make = Effect.gen(function* () {
    * the harness supports no such access mode, or no model was requested and
    * no runner has reported a model list for the account in the harness yet,
    * and with `Validation` for an unknown account, harness, runner or
-   * option.
+   * option, or for an output schema that the harness cannot give a result for
+   * or that breaks the supported subset (on the path `outputSchema`).
    */
   const resolveStartSettings = (request: {
     readonly providerAccountId: string;
@@ -569,12 +578,16 @@ const make = Effect.gen(function* () {
     /** The model asked for, or undefined for the runner's default. */
     readonly model: string | undefined;
     readonly options: ModelSelection["options"];
+    /** The schema the session's result must match, or undefined for none. */
+    readonly outputSchema: SessionSpec["outputSchema"];
   }): Effect.Effect<
     {
       readonly harnessId: string;
       readonly runnerId: string;
       readonly accessMode: AccessMode;
       readonly modelSelection: ModelSelection;
+      /** How the harness takes a token limit to compact at, for `buildAutoCompaction`. */
+      readonly autoCompactTokenLimit: RegisteredHarness["declared"]["autoCompactTokenLimit"];
     },
     InvalidState | Validation | SqlError | Schema.SchemaError
   > =>
@@ -583,6 +596,7 @@ const make = Effect.gen(function* () {
         request.providerAccountId,
         request.harnessId,
       );
+      yield* requireUsableOutputSchema(request.outputSchema, definition);
       const available = yield* accountRunners.list(request.providerAccountId, harnessId);
       const hostingRunnerId = yield* request.runnerId === undefined
         ? choosePlacement(available)
@@ -619,6 +633,7 @@ const make = Effect.gen(function* () {
         runnerId: hostingRunnerId,
         accessMode,
         modelSelection: { model, options: request.options },
+        autoCompactTokenLimit: definition.declared.autoCompactTokenLimit,
       };
     });
 
@@ -702,18 +717,36 @@ const make = Effect.gen(function* () {
     ACCESS_MODE_CHAIN.indexOf(requested) <= ACCESS_MODE_CHAIN.indexOf(agent.accessMode);
 
   /**
-   * Checks the output schema against the subset every harness supports.
-   * Returns the schema, or fails with a validation error for each rule it
-   * breaks. The check runs before anything is written, so an invalid schema
-   * leaves no session behind.
+   * Checks that a session may run with this output schema in this harness.
+   * Succeeds when there is no schema. Otherwise fails with a validation error
+   * on `outputSchema`, and names the first problem that applies:
+   *
+   * 1. the harness cannot give a structured result: one issue, and the schema
+   *    is not looked at;
+   * 2. the schema breaks a rule of the subset that every harness giving
+   *    structured results supports: one issue for each rule it breaks.
+   *
+   * The check runs before anything is written, so a refused schema leaves no
+   * session behind.
    */
-  const validateOutputSchema = (
+  const requireUsableOutputSchema = (
     schema: SessionSpec["outputSchema"],
-  ): Effect.Effect<SessionSpec["outputSchema"], Validation> => {
-    if (schema === undefined) return Effect.succeed(undefined);
+    definition: Pick<RegisteredHarness, "displayName" | "declared">,
+  ): Effect.Effect<void, Validation> => {
+    if (schema === undefined) return Effect.void;
+    if (definition.declared.structuredOutput === "unsupported") {
+      return Effect.fail(
+        createValidationError([
+          {
+            path: ["outputSchema"],
+            message: `${definition.displayName} cannot give a structured result. Leave out the output schema, or run on another harness.`,
+          },
+        ]),
+      );
+    }
     const issues = lintOutputSchema(schema);
     return issues.length === 0
-      ? Effect.succeed(schema)
+      ? Effect.void
       : Effect.fail(
           createValidationError(
             issues.map((issue) => ({ path: ["outputSchema"], message: issue })),
@@ -957,24 +990,24 @@ const make = Effect.gen(function* () {
     });
 
   /**
-   * Writes the workspace and the session in one transaction, joining the
-   * caller's when there is one. Returns the new session's id, the workspace
-   * frame the runner must be told about after the commit, if any, and the id
-   * of the Task made for the session, if any (`SessionService.create` decides
-   * the session's Task).
+   * Writes the workspace and the session `sessionId` in one transaction,
+   * joining the caller's when there is one. The caller mints the id, so a
+   * Task made for the session before this runs can already name it as its
+   * lead. Returns the workspace frame the runner must be told about after the
+   * commit, if any, and the id of the Task made for the session, if any
+   * (`SessionService.create` decides the session's Task).
    */
   const writeSession = (
+    sessionId: string,
     open: Placing,
   ): Effect.Effect<
     {
-      readonly sessionId: string;
       readonly frame: WorkspaceProvision | undefined;
       readonly madeTaskId: string | undefined;
     },
     Validation | NotFound | InvalidState | SqlError
   > =>
     Effect.gen(function* () {
-      const sessionId = uuidToString(mintUuid());
       const { frame, madeTaskId } = yield* withTransaction(
         sql,
         Effect.gen(function* () {
@@ -1010,6 +1043,7 @@ const make = Effect.gen(function* () {
             parentSessionId: open.parentSessionId,
             spec: { ...open.spec, workspaceId: opened.workspaceId },
             prompt: open.prompt,
+            ...(open.context === undefined ? {} : { context: open.context }),
             attachments: open.attachments,
             title: open.title,
             titleParts: open.titleParts,
@@ -1033,7 +1067,7 @@ const make = Effect.gen(function* () {
           return { frame: opened.frame, madeTaskId };
         }),
       );
-      return { sessionId, frame, madeTaskId };
+      return { frame, madeTaskId };
     });
 
   /**
@@ -1060,7 +1094,7 @@ const make = Effect.gen(function* () {
    */
   const readSessionRecord = (sessionId: string): Effect.Effect<Session, SqlError> =>
     Effect.gen(function* () {
-      const stored = yield* rows.one(sessionId);
+      const stored = yield* rows.read(sessionId);
       if (Option.isNone(stored)) {
         return yield* Effect.die(`session ${sessionId} does not exist`);
       }
@@ -1078,6 +1112,10 @@ const make = Effect.gen(function* () {
    * retried call with the same `dedupKey` makes no second Task. Fails with
    * `NotFound` or `InvalidState` when the call named a Task that is missing,
    * deleted or finished.
+   *
+   * `sessionId` is the id the new session gets. The caller mints it, so
+   * `prepare` can name the session in a Task it makes for it first
+   * (`session.spawn` with `newTask`).
    *
    * `prepare` builds the `Placing` and is the part of the call that can be
    * refused. It runs inside the transaction, so it may wait on nothing but the
@@ -1098,6 +1136,7 @@ const make = Effect.gen(function* () {
   const place = <E>(
     operation: DedupOperation,
     dedupKey: string | undefined,
+    sessionId: string,
     prepare: Effect.Effect<Placing, E>,
   ): Effect.Effect<Session, E | Validation | NotFound | InvalidState | SqlError> =>
     promotion.whenServing(
@@ -1106,19 +1145,21 @@ const make = Effect.gen(function* () {
           sql,
           Effect.gen(function* () {
             if (dedupKey !== undefined) {
-              const sessionId = yield* dedupKeys.findResultId(operation, dedupKey);
-              if (sessionId !== undefined) return { _tag: "existing" as const, sessionId };
+              const existingSessionId = yield* dedupKeys.findResultId(operation, dedupKey);
+              if (existingSessionId !== undefined) {
+                return { _tag: "existing" as const, sessionId: existingSessionId };
+              }
             }
             const open = yield* prepare;
-            const written = yield* writeSession(open);
+            const written = yield* writeSession(sessionId, open);
             if (dedupKey !== undefined) {
-              yield* dedupKeys.recordDedupKey(operation, dedupKey, written.sessionId);
+              yield* dedupKeys.recordDedupKey(operation, dedupKey, sessionId);
             }
             return { _tag: "created" as const, open, ...written };
           }),
         );
         if (saved._tag === "existing") return yield* readSessionRecord(saved.sessionId);
-        const { open, sessionId, frame, madeTaskId } = saved;
+        const { open, frame, madeTaskId } = saved;
         yield* tellRunnerAndDispatch(open.runnerId, frame);
         // Read back instead of using the inserted row, so the caller sees
         // `starting` when dispatch started the session at once, not `queued`.
@@ -1205,6 +1246,7 @@ const make = Effect.gen(function* () {
           requestedAccessMode: agent.accessMode,
           model: agent.model?.model,
           options: agent.model?.options ?? {},
+          outputSchema: undefined,
         });
         const defaults = yield* settings.allForUser(user.userId);
         const core = yield* memory.read(agent.id, MEMORY_CORE);
@@ -1225,7 +1267,7 @@ const make = Effect.gen(function* () {
           timeouts: buildConversationTimeouts(yield* settings.all()),
         } satisfies SessionSpec;
 
-        const { frame } = yield* writeSession({
+        const { frame } = yield* writeSession(uuidToString(mintUuid()), {
           permissionProfileId: agent.permissionProfileId,
           agentId: agent.id,
           conversationId: request.conversationId,
@@ -1276,7 +1318,10 @@ const make = Effect.gen(function* () {
      * gives the account, the harness, the permission profile, the system
      * prompt and the disallowed tools. The step's output schema goes on the spec, and so
      * does an idle unload of a few seconds, so the session frees its runner
-     * slot soon after each of its turns ends (`buildStepSessionTimeouts`).
+     * slot soon after each of its turns ends (`buildStepSessionTimeouts`),
+     * and so does the controller's compaction token limit when the harness
+     * takes one (`buildAutoCompaction`), as for any session but an
+     * assistant's.
      *
      * It checks no grant: the caller is the run's execution, and the user
      * gave the run this step by saving the workflow. The current actor must
@@ -1321,16 +1366,18 @@ const make = Effect.gen(function* () {
         // A model and its options are one selection, as for a spawn: the
         // Agent's options apply only when the Agent's model is used.
         const agentSelection = request.model === undefined ? agent.model : undefined;
-        const { harnessId, runnerId, accessMode, modelSelection } = yield* resolveStartSettings({
-          providerAccountId: agent.providerAccountId,
-          harnessId: agent.harnessId ?? undefined,
-          runnerId: request.runnerId,
-          requestedAccessMode,
-          model: request.model ?? agentSelection?.model,
-          options: request.options ?? agentSelection?.options ?? {},
-        });
-        const outputSchema = yield* validateOutputSchema(request.outputSchema);
+        const { harnessId, runnerId, accessMode, modelSelection, autoCompactTokenLimit } =
+          yield* resolveStartSettings({
+            providerAccountId: agent.providerAccountId,
+            harnessId: agent.harnessId ?? undefined,
+            runnerId: request.runnerId,
+            requestedAccessMode,
+            model: request.model ?? agentSelection?.model,
+            options: request.options ?? agentSelection?.options ?? {},
+            outputSchema: request.outputSchema,
+          });
 
+        const controller = yield* settings.all();
         const spec = {
           providerAccountId: agent.providerAccountId,
           // The session joins the run's workspace: `writeSession` opens no
@@ -1339,12 +1386,14 @@ const make = Effect.gen(function* () {
           modelSelection,
           accessMode,
           systemPrompt: agent.systemPrompt,
+          ...buildAutoCompaction(controller, autoCompactTokenLimit),
           ...(agent.disallowedTools.length === 0 ? {} : { disallowedTools: agent.disallowedTools }),
-          ...(outputSchema === undefined ? {} : { outputSchema }),
-          timeouts: buildStepSessionTimeouts(yield* settings.all()),
+          ...(request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema }),
+          timeouts: buildStepSessionTimeouts(controller),
         } satisfies SessionSpec;
 
-        const { sessionId, frame } = yield* writeSession({
+        const sessionId = uuidToString(mintUuid());
+        const { frame } = yield* writeSession(sessionId, {
           permissionProfileId: agent.permissionProfileId,
           agentId: agent.id,
           conversationId: undefined,
@@ -1511,6 +1560,8 @@ const make = Effect.gen(function* () {
           decoded.newTask === undefined
             ? undefined
             : yield* externalEntities.prepareThingsForTask(decoded.newTask.entityIds);
+        // Minted here so the Task `newTask` makes can name the Thread as its lead.
+        const sessionId = uuidToString(mintUuid());
         const prepareSpawn = Effect.gen(function* () {
           if (decoded.agentId !== undefined) yield* refuseAgentOwnedFields(decoded);
           // The calling session, when a session spawns: its spawn runs next to
@@ -1567,7 +1618,6 @@ const make = Effect.gen(function* () {
               return yield* Effect.fail(createForbiddenError("session.spawn", NOT_ITS_ACCESS_MODE));
             }
           }
-          const outputSchema = yield* validateOutputSchema(decoded.outputSchema);
           const projectId = decoded.projectId ?? threadDefaults?.projectId;
           // A project the call names must be live. One inherited from the
           // caller was checked when its defaults were copied.
@@ -1658,23 +1708,25 @@ const make = Effect.gen(function* () {
             decoded.model === undefined
               ? (agent?.model?.options ?? (threadDefaultsFit ? threadDefaults?.options : undefined))
               : undefined;
-          const { harnessId, runnerId, accessMode, modelSelection } = yield* resolveStartSettings({
-            providerAccountId,
-            harnessId: requestedHarnessId,
-            runnerId: pinnedTo ?? decoded.runnerId ?? caller?.runnerId,
-            requestedAccessMode,
-            model: decoded.model ?? agent?.model?.model ?? defaultModel,
-            options: decoded.options ?? defaultOptions ?? {},
-          }).pipe(
-            Effect.mapError((error) =>
-              caller !== undefined &&
-              decoded.runnerId === undefined &&
-              decoded.workspace?.kind !== "existing" &&
-              error instanceof InvalidState
-                ? createInvalidStateError(`${error.error.message}; ${FOLLOWED_CALLER}`)
-                : error,
-            ),
-          );
+          const { harnessId, runnerId, accessMode, modelSelection, autoCompactTokenLimit } =
+            yield* resolveStartSettings({
+              providerAccountId,
+              harnessId: requestedHarnessId,
+              runnerId: pinnedTo ?? decoded.runnerId ?? caller?.runnerId,
+              requestedAccessMode,
+              model: decoded.model ?? agent?.model?.model ?? defaultModel,
+              options: decoded.options ?? defaultOptions ?? {},
+              outputSchema: decoded.outputSchema,
+            }).pipe(
+              Effect.mapError((error) =>
+                caller !== undefined &&
+                decoded.runnerId === undefined &&
+                decoded.workspace?.kind !== "existing" &&
+                error instanceof InvalidState
+                  ? createInvalidStateError(`${error.error.message}; ${FOLLOWED_CALLER}`)
+                  : error,
+              ),
+            );
 
           const profileId =
             decoded.permissionProfileId ??
@@ -1682,17 +1734,19 @@ const make = Effect.gen(function* () {
             threadDefaults?.permissionProfileId ??
             (yield* readThreadProfileId());
 
+          const controller = yield* settings.all();
           const spec = {
             providerAccountId,
             workspaceId: null,
             modelSelection,
             accessMode,
             ...(agent === undefined ? {} : { systemPrompt: agent.systemPrompt }),
+            ...buildAutoCompaction(controller, autoCompactTokenLimit),
             ...(agent === undefined || agent.disallowedTools.length === 0
               ? {}
               : { disallowedTools: agent.disallowedTools }),
-            ...(outputSchema === undefined ? {} : { outputSchema }),
-            timeouts: buildTimeouts(yield* settings.all()),
+            ...(decoded.outputSchema === undefined ? {} : { outputSchema: decoded.outputSchema }),
+            timeouts: buildTimeouts(controller),
           } satisfies SessionSpec;
 
           // The Task is made last, after every refusal that writes nothing, and
@@ -1706,6 +1760,7 @@ const make = Effect.gen(function* () {
               : yield* externalEntities.takeOnAsOneTask(prepared, {
                   title: decoded.newTask.title,
                   projectId: Option.isSome(project) ? projectId : undefined,
+                  leadSessionId: sessionId,
                 });
 
           // The entries are read after the take-on, so a thing that was read
@@ -1740,6 +1795,7 @@ const make = Effect.gen(function* () {
             parentSessionId: undefined,
             spec,
             prompt,
+            ...(decoded.context === undefined ? {} : { context: decoded.context }),
             attachments: decoded.attachments ?? [],
             title: undefined,
             titleParts:
@@ -1775,7 +1831,7 @@ const make = Effect.gen(function* () {
           } satisfies Placing;
         });
 
-        return yield* place("session.spawn", decoded.dedupKey, prepareSpawn);
+        return yield* place("session.spawn", decoded.dedupKey, sessionId, prepareSpawn);
       }),
 
     /**
@@ -1792,6 +1848,10 @@ const make = Effect.gen(function* () {
      * open a Thread with a prompt of its own choosing, which `session.spawn`
      * refuses without the grant. Forking an Agent's session needs no
      * `thread.start`.
+     *
+     * Fails with `InvalidState` when the parent's harness declares
+     * `fork: "unsupported"`. Resuming a session is not a fork and is not
+     * affected (it is `session.input`).
      *
      * The fork takes the parent's profile rather than the user's thread
      * defaults. So a session may fork a session only from a parent on its own
@@ -1832,6 +1892,20 @@ const make = Effect.gen(function* () {
           }
           if (actor._tag === "session" && parent.permissionProfileId !== actor.profileId) {
             return yield* Effect.fail(createForbiddenError("session.spawn", NOT_ITS_PROFILE));
+          }
+          // Asked before the resume check, which tells the user to stop a live
+          // parent: nobody should stop a session for a fork that can never
+          // happen. A harness this build does not carry passes here and is
+          // refused by `resolveHarnessChoice` below.
+          const parentHarness = (yield* host.harnesses()).find(
+            (harness) => harness.id === parent.harnessId,
+          );
+          if (parentHarness?.declared.fork === "unsupported") {
+            return yield* Effect.fail(
+              createInvalidStateError(
+                `${parentHarness.displayName} cannot fork a thread. Start a new thread and tell it what to build on.`,
+              ),
+            );
           }
           // A fork a session makes copies that session's list, and a fork the
           // user makes copies its parent's. An Agent's lineage has no list yet.
@@ -1894,7 +1968,7 @@ const make = Effect.gen(function* () {
           } satisfies Placing;
         });
 
-        return yield* place("session.continue", dedupKey, prepareFork);
+        return yield* place("session.continue", dedupKey, uuidToString(mintUuid()), prepareFork);
       }),
   };
 });

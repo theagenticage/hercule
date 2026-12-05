@@ -1,8 +1,52 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
+
+/**
+ * The modules `@pierre/diffs` loads with `import()` only for an engine or a
+ * theme this app never uses: its Shiki backend, Shiki's core, and the theme
+ * catalogs of Pierre and of `@pierre/highlights`. The app tokenizes every
+ * diff with the highlights engine and its own theme of custom properties
+ * (screens/changes/diff-view.tsx), which reach none of them. Left in, they
+ * ship Shiki, every grammar and every theme as lazy chunks, about 10.8 MB,
+ * that never load.
+ */
+const UNUSED_DIFF_MODULES = new Set([
+  "./backends/shiki.js",
+  "shiki/core",
+  "@pierre/theming/themes",
+  "@pierre/highlights/themes/loader",
+]);
+
+/** The module that stands in for each of `UNUSED_DIFF_MODULES`. */
+const UNUSED_DIFF_MODULE_ID = "\0unused-diff-module";
+
+/**
+ * Resolves each of `UNUSED_DIFF_MODULES`, when `@pierre/diffs` imports it, to
+ * a module that fails as it loads, so the build leaves the module out. Should
+ * a change make the library load one, its `import()` rejects with the reason
+ * and the diff draws plain, instead of the app shipping Shiki unnoticed. The
+ * web app's build has the same plugin (apps/web/vite.config.ts); the two
+ * configs are separate TypeScript programs, so each keeps its copy, and a
+ * change to the list goes in both.
+ */
+const leaveOutUnusedDiffModules = (): Plugin => ({
+  name: "hercule:leave-out-unused-diff-modules",
+  // Before Vite's own resolver, which would otherwise resolve the modules first.
+  enforce: "pre",
+  resolveId(source, importer) {
+    return UNUSED_DIFF_MODULES.has(source) && importer?.includes("/@pierre/diffs/") === true
+      ? UNUSED_DIFF_MODULE_ID
+      : undefined;
+  },
+  load(id) {
+    return id === UNUSED_DIFF_MODULE_ID
+      ? 'throw new Error("The app tokenizes diffs with @pierre/highlights and its own theme, so the build leaves out Shiki and the bundled themes (vite.renderer.config.ts).");'
+      : undefined;
+  },
+});
 
 /**
  * Builds the renderer: the React app the window shows. The output goes to
@@ -39,6 +83,7 @@ export default defineConfig(({ command }) => {
       }),
       react(),
       babel({ presets: [reactCompilerPreset()] }),
+      leaveOutUnusedDiffModules(),
     ],
     build: {
       // The Chromium version inside Electron 44. The app only ever runs in

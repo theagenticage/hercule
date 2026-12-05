@@ -55,7 +55,7 @@ const landByFact = (taskId: string, factId: number) =>
   Effect.gen(function* () {
     yield* TestClock.adjust(A_MINUTE);
     const tasks = yield* TaskService;
-    return yield* tasks.update({ id: taskId, stage: "landed", stageFactId: factId });
+    return yield* tasks.update({ taskId, stage: "landed", stageFactId: factId });
   });
 
 const MERGED = {
@@ -80,7 +80,7 @@ describe("the cause of a card's stage", () => {
         };
       }),
     );
-    const expected = { factId: 1, ref: pr(6221), text: "Pull request #6221 merged" };
+    const expected = { kind: "fact", factId: 1, ref: pr(6221), text: "Pull request #6221 merged" };
     expect(board).toEqual(expected);
     expect(detail).toEqual(expected);
   });
@@ -92,11 +92,13 @@ describe("the cause of a card's stage", () => {
     ],
     [
       "an edit of the stage",
-      (id: string) => Effect.flatMap(TaskService, (tasks) => tasks.update({ id, stage: "landed" })),
+      (id: string) =>
+        Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId: id, stage: "landed" })),
     ],
     [
       "a legacy status write that moves the stage",
-      (id: string) => Effect.flatMap(TaskService, (tasks) => tasks.update({ id, status: "open" })),
+      (id: string) =>
+        Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId: id, status: "open" })),
     ],
   ])("is gone after %s", async (_name, write) => {
     const cause = await run(
@@ -126,7 +128,7 @@ describe("the cause of a card's stage", () => {
         return yield* readBoardCause(task.id);
       }),
     );
-    expect(cause?.factId).toBe(1);
+    expect(cause).toMatchObject({ kind: "fact", factId: 1 });
   });
 
   it("stays after the thing is unlinked, because it is the history of why the card is there", async () => {
@@ -142,7 +144,12 @@ describe("the cause of a card's stage", () => {
         return yield* readBoardCause(task.id);
       }),
     );
-    expect(cause).toEqual({ factId: 1, ref: pr(6221), text: "Pull request #6221 merged" });
+    expect(cause).toEqual({
+      kind: "fact",
+      factId: 1,
+      ref: pr(6221),
+      text: "Pull request #6221 merged",
+    });
   });
 
   it("names a thing whose record is gone", async () => {

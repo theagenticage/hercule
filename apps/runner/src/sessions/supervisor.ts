@@ -60,6 +60,7 @@ import {
   buildSessionNotRunning,
   buildSessionStopping,
 } from "../harnesses/adapter-error-builders";
+import type { FolderProblems } from "../folder-problems";
 import { describeCause, endSentence, now } from "../report";
 import {
   buildLoadedSkills,
@@ -175,6 +176,12 @@ interface Live {
    * It holds the start's library skills and its staged repository skills.
    */
   readonly sessionSkillsFolder: string | undefined;
+  /**
+   * Told about each folder of the session that cannot be removed. It is the
+   * tracker of the connection the session started on, which is the runner's
+   * one tracker, so a teardown after that connection ended still reports.
+   */
+  readonly folderProblems: FolderProblems;
   /**
    * The skills this session's process loaded when it started, which a message
    * may reference. A repository skill added to a checkout later is not in it.
@@ -329,6 +336,8 @@ interface ArrivedStart {
    * ends before the entry exists.
    */
   sessionSkillsFolder: string | undefined;
+  /** Told about each folder of the start that cannot be removed. See `Live.folderProblems`. */
+  readonly folderProblems: FolderProblems;
   /**
    * Releases the start's hold on its GitHub Connection's token. The start
    * takes the hold once it knows it is not a duplicate and the earlier entry
@@ -650,23 +659,27 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
     );
 
   /**
-   * Removes a start's session skills folder in the background, and logs a
-   * failure. Returns at once, so the caller's teardown stays one step that
-   * nothing can run in the middle of. A session skills folder can hold many
+   * Removes a start's session skills folder in the background, and reports a
+   * failure to `folderProblems`. Returns at once, so the caller's teardown
+   * stays one step that nothing can run in the middle of. A session skills folder can hold many
    * files, and removing them synchronously would hold up the events of every
    * other session on the runner. No other start uses the folder, because its path
    * is unique to its start, so nothing waits for the removal. A removal cut
    * short by the runner exiting is finished by the wipe at the next boot.
    */
-  const removeSessionSkillsFolder = (path: string | undefined): Effect.Effect<void> =>
+  const removeSessionSkillsFolder = (
+    folderProblems: FolderProblems,
+    path: string | undefined,
+  ): Effect.Effect<void> =>
     path === undefined
       ? Effect.void
       : Effect.asVoid(
           Effect.forkDetach(
             Effect.tryPromise(() => rm(path, { recursive: true, force: true })).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning(`could not remove ${path}: ${String(error.cause)}`),
-              ),
+              Effect.match({
+                onSuccess: () => folderProblems.removed(path),
+                onFailure: (error) => folderProblems.couldNotRemove(path, error.cause),
+              }),
             ),
           ),
         );
@@ -676,18 +689,34 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
    * attached. Ignores any failure, not only a failed write. A frame that fails
    * to encode then loses one event instead of ending the watch, which would
    * silently drop every session's events for the rest of the process.
+   *
+   * An encoding failure is a defect, and the runner's log gets one warning
+   * for it with the frame's tags and the error's name. It never gets the error's
+   * message or the frame, because a schema message quotes the rejected value,
+   * which may be user text. A failed write is not logged: it only means the
+   * connection is going away.
    */
   const sendFrame = (frame: RunnerToController): Effect.Effect<void> =>
-    Effect.ignoreCause(Effect.suspend(() => attached?.send(frame) ?? Effect.void));
+    Effect.suspend(() => attached?.send(frame) ?? Effect.void).pipe(
+      Effect.catchDefect((defect) =>
+        Effect.logWarning(
+          `Dropped a ${frame._tag} frame${
+            frame._tag === "sessionEvent" ? ` (${frame.event._tag})` : ""
+          } that failed its protocol schema: ${defect instanceof Error ? defect.name : "unknown error"}`,
+        ),
+      ),
+      Effect.ignoreCause,
+    );
 
   /** Removes the scratch, image and marks directories of a session, those it has. */
   const removeSessionDirectories = (
+    folderProblems: FolderProblems,
     directories: SessionDirectories | undefined,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      yield* removeSessionDirectory(directories?.scratch);
-      yield* removeSessionDirectory(directories?.attachmentsDir);
-      yield* removeSessionDirectory(directories?.sessionMarksDir ?? undefined);
+      yield* removeSessionDirectory(folderProblems, directories?.scratch);
+      yield* removeSessionDirectory(folderProblems, directories?.attachmentsDir);
+      yield* removeSessionDirectory(folderProblems, directories?.sessionMarksDir ?? undefined);
     });
 
   /**
@@ -702,8 +731,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
       if (held.inactivity !== undefined) yield* Fiber.interrupt(held.inactivity);
       if (held.absolute !== undefined) yield* Fiber.interrupt(held.absolute);
       yield* cancelIdleUnload(held);
-      yield* removeSessionDirectories(held);
-      yield* removeSessionSkillsFolder(held.sessionSkillsFolder);
+      yield* removeSessionDirectories(held.folderProblems, held);
+      yield* removeSessionSkillsFolder(held.folderProblems, held.sessionSkillsFolder);
       held.releaseGithubToken();
       if (held.workspaceStartReported && held.workspaceId !== null) {
         held.workspaceStartReported = false;
@@ -1658,6 +1687,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
           // The entry owns the start's hold from here on, so every way the
           // entry ends releases it.
           releaseGithubToken: arrived.releaseGithubToken,
+          folderProblems: arrived.folderProblems,
           step: undefined,
           // The report was made while the start was prepared. The entry owns
           // its end from here on.
@@ -1870,7 +1900,10 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
       //   makes two (the handshake and opening the thread). Its input makes
       //   one or two more (a steer, then a new turn), and each of those is
       //   retried up to three times while Codex reports it is overloaded.
-      // - pi: `RPC_DEADLINE`, 5 seconds per command.
+      // - pi: `STARTUP_DEADLINE`, 30 seconds, for the check of the model it
+      //   started on, and `RPC_DEADLINE`, 5 seconds, for each command of an
+      //   input. A subagent's task and a text generation's prompt get
+      //   `STARTUP_DEADLINE` too, but no input of a session waits on those.
       // - Claude Code: `CONTROL_DEADLINE`, 5 seconds, for a change of model
       //   before the input. Its start and the input itself do not wait on
       //   the harness.
@@ -1888,6 +1921,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
           directories: undefined,
           librarySkills: frame.skills ?? [],
           sessionSkillsFolder: undefined,
+          folderProblems: connection.machine.folderProblems,
           releaseGithubToken: () => undefined,
           workspaceStartReported: false,
         };
@@ -1930,8 +1964,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
               // A start that ended before the session's entry existed leaves
               // its place in the edit watch behind.
               arrived.editWatch?.removeSession(frame.sessionId);
-              yield* removeSessionDirectories(arrived.directories);
-              yield* removeSessionSkillsFolder(arrived.sessionSkillsFolder);
+              yield* removeSessionDirectories(arrived.folderProblems, arrived.directories);
+              yield* removeSessionSkillsFolder(arrived.folderProblems, arrived.sessionSkillsFolder);
               arrived.releaseGithubToken();
               // A start that ended before the session's entry existed still
               // owes the observer the end of its report.

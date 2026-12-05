@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -20,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -42,6 +44,9 @@ import dev.hercule.android.threads.SenderLink
 import dev.hercule.android.ui.BureauTheme
 import dev.hercule.android.ui.ShowCallFailures
 import dev.hercule.android.ui.Tab
+import dev.hercule.android.markdown.AppLinkKind
+import dev.hercule.android.ui.markdown.AppLinkOpener
+import dev.hercule.android.ui.markdown.LocalAppLinkOpener
 import dev.hercule.android.ui.assistant.AssistantScreen
 import dev.hercule.android.ui.assistant.AssistantViewModel
 import dev.hercule.android.ui.assistant.rememberOnDeviceSpeechInput
@@ -222,6 +227,26 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
         }
     }
 
+    val appLinkOpener = remember(backStack, graph) {
+        AppLinkOpener(
+            canOpen = { kind, target ->
+                when (kind) {
+                    AppLinkKind.Session -> graph.client.value?.store?.threadSessions?.value?.any { it.id == target } == true
+                    AppLinkKind.Assistant -> graph.client.value?.store?.assistants?.value?.any { it.id == target } == true
+                    else -> false
+                }
+            },
+            open = { kind, target ->
+                when (kind) {
+                    AppLinkKind.Session -> openSender(SenderLink.Thread(target))
+                    AppLinkKind.Assistant -> openSender(SenderLink.Assistant(target))
+                    else -> Unit
+                }
+            },
+        )
+    }
+
+    CompositionLocalProvider(LocalAppLinkOpener provides appLinkOpener) {
     NavDisplay(
         backStack = backStack,
         onBack = { backStack.removeLastOrNull() },
@@ -291,6 +316,11 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 ShowCallFailures(viewModel.calls)
                 MarkOnScreen(graph, ThreadAlertKey(destination.sessionId))
+                // While the thread is in front, the things on it are read again at their source.
+                LifecycleResumeEffect(viewModel) {
+                    val reports = viewModel.startAttentionReports()
+                    onPauseOrDispose { reports.cancel() }
+                }
                 // Read once, when the thread opens: while the thread closes, it is no longer on the
                 // stack, and its back button must not change. An alert opens a thread over the Office.
                 val backLabel = remember {
@@ -360,6 +390,7 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
             }
         },
     )
+    }
 }
 
 /**

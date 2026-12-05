@@ -38,6 +38,7 @@ import {
   waitForOptionalReads,
 } from "@hercule/client-core";
 import { WALK_CATCH_UP_SECONDS } from "../office/engine/contracts";
+import { readRunSessions } from "@hercule/client-core/run-sessions";
 import type { TimelineDay } from "@hercule/client-core/run-timeline";
 import {
   DEFAULT_PAGE_LIMIT,
@@ -50,6 +51,7 @@ import {
   type InboxList,
   type InboxValueQuery,
   type Input,
+  type ReviewComment,
   type RunSummary,
   type Runner,
   type Session,
@@ -1248,14 +1250,13 @@ export const prefetchRunWorkflow = (
  * again.
  */
 export const liveRunSessionsQuery = (client: HerculeClient, runIds: readonly string[]) => {
-  const [first, ...rest] = [...runIds].sort();
-  const filter = first === undefined ? null : ({ runId: [first, ...rest] } as const);
+  const sortedRunIds = [...runIds].sort();
   return queryOptions({
-    queryKey: filter === null ? [...queryKeys.sessions(), "of no run"] : queryKeys.sessions(filter),
-    queryFn: () =>
-      filter === null
-        ? Promise.resolve<readonly Session[]>([])
-        : readEveryPage((page) => client.session.query({ query: { ...filter, ...page } })),
+    queryKey:
+      sortedRunIds.length === 0
+        ? [...queryKeys.sessions(), "of no run"]
+        : queryKeys.sessions({ runId: sortedRunIds }),
+    queryFn: () => readRunSessions(client, sortedRunIds),
     ...LIVE_KEPT_READ_OPTIONS,
   });
 };
@@ -1334,13 +1335,10 @@ export const endedWorkQuery = (client: HerculeClient) =>
         ),
       ]);
       const runs = activeRuns.filter((run) => "finishedAt" in run);
-      const [first, ...rest] = runs.map((run) => run.id);
-      const runSessions =
-        first === undefined
-          ? []
-          : await readEveryPage((page) =>
-              client.session.query({ query: { runId: [first, ...rest], ...page } }),
-            );
+      const runSessions = await readRunSessions(
+        client,
+        runs.map((run) => run.id),
+      );
       return { since, runs, sessions: [...sessions, ...runSessions] };
     },
     staleTime: Infinity,
@@ -1587,6 +1585,43 @@ export const runningTurnQuery = (client: HerculeClient, sessionId: string) =>
     ...LIVE_KEPT_READ_OPTIONS,
   });
 
+/**
+ * Reads the Review Comments of the session `sessionId` that the app draws:
+ * the open, included and sent ones, oldest first, following the cursor to
+ * the last page. A dismissed comment is drawn nowhere. The Changes margin,
+ * the composer's chips, the queued inputs' chips and the Thread Card all
+ * read it. A push on the `reviewComment` topic that names the session reads
+ * it again.
+ */
+export const reviewCommentsQuery = (client: HerculeClient, sessionId: string) =>
+  queryOptions({
+    queryKey: queryKeys.reviewComments(sessionId),
+    queryFn: async ({ signal }): Promise<readonly ReviewComment[]> => {
+      const comments: ReviewComment[] = [];
+      let cursor: string | undefined;
+      for (;;) {
+        // A cancelled read stops between pages too, and sends no more of them.
+        signal.throwIfAborted();
+        const page = await client.reviewComment.query(
+          {
+            params: { id: sessionId },
+            query: {
+              state: ["open", "included", "sent"],
+              limit: MAX_PAGE_LIMIT,
+              ...(cursor === undefined ? {} : { cursor }),
+            },
+          },
+          { signal },
+        );
+        comments.push(...page.items);
+        if (page.nextCursor === undefined) return comments;
+        cursor = page.nextCursor;
+      }
+    },
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
 /** Reads the signed-in user's name, for the sidebar's foot and Settings > Profile. */
 export const userQuery = (client: HerculeClient) =>
   queryOptions({
@@ -1654,6 +1689,30 @@ export const sessionQuery = (client: HerculeClient, id: string) =>
   queryOptions({
     queryKey: queryKeys.session(id),
     queryFn: () => client.session.read({ params: { id } }),
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads one Task: its title and stage, which a thread's card draws. A plain
+ * `task` push that names it reads it again.
+ */
+export const taskQuery = (client: HerculeClient, taskId: string) =>
+  queryOptions({
+    queryKey: queryKeys.task(taskId),
+    queryFn: () => client.task.read({ params: { id: taskId } }),
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads the External Entities one Task links, in link order, for a thread's
+ * card (`queryKeys.taskLinkedEntities` says which pushes read it again).
+ */
+export const taskLinkedEntitiesQuery = (client: HerculeClient, taskId: string) =>
+  queryOptions({
+    queryKey: queryKeys.taskLinkedEntities(taskId),
+    queryFn: async () => (await client.externalEntity.listForTask({ params: { taskId } })).items,
     retry: isWorthRetrying,
     ...LIVE_KEPT_READ_OPTIONS,
   });
@@ -2216,6 +2275,8 @@ export const ensureThreadData = async (
     transcript,
     inputs,
     senders,
+    // The comments add chips to the composer and its queued inputs; the thread opens without them.
+    waitForOptionalReads([queryClient.prefetchQuery(reviewCommentsQuery(client, sessionId))]),
   ]);
 };
 

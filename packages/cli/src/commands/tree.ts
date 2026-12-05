@@ -129,17 +129,22 @@ export interface Field {
    */
   readonly resolves: OperationId | undefined;
   /**
-   * The queries sent to the list operation in `resolves`, whose answers are
-   * read together to match a tail. One query such as `{ closed: true }`
-   * matches among the closed initiatives; `[{}]`, the default, is the listing
-   * as it comes, which holds the ids this field takes.
+   * The query sent to the list operation in `resolves`, whose answer is
+   * matched against a tail. `{}`, the default, is the listing as it comes,
+   * which holds the ids this field takes.
    */
-  readonly resolvesQueries: ReadonlyArray<ResolvingQuery>;
+  readonly resolvesQuery: ResolvingQuery;
   /**
    * The key under which each word of a list positional is sent as an object,
    * for a list of objects; absent when the list holds the words themselves.
    */
   readonly itemKey: string | undefined;
+  /**
+   * The keys sent with a fixed value in each object of an `itemKey` list:
+   * the object's keys that hold one string literal, such as `kind`. Empty
+   * for every other field.
+   */
+  readonly itemFixed: Readonly<Record<string, string>>;
   /**
    * The name of the object field of the request that this flag fills one key
    * of, when it does; `undefined` for every other field. Set by the row's
@@ -176,6 +181,8 @@ export interface Returns {
   readonly fields: ReadonlyArray<string>;
   /** The fields of one item, when the result is a page or a bare list. */
   readonly items: ReadonlyArray<string> | undefined;
+  /** True when the reply is one of several shapes, so `fields` is not what one reply holds. */
+  readonly isUnion: boolean;
 }
 
 export interface Command {
@@ -381,15 +388,6 @@ const readItemKeyType = (name: string, element: Ast | undefined, itemKey: string
 };
 
 /**
- * Returns the queries a field's row sends to its list operation: the row's
- * `resolvesQuery` as a list, or `[{}]` (the listing as it comes) when the row
- * names none.
- */
-const listResolvingQueries = (
-  query: ResolvingQuery | ReadonlyArray<ResolvingQuery> | undefined,
-): ReadonlyArray<ResolvingQuery> => (query === undefined ? [{}] : [query].flat());
-
-/**
  * Builds one field from its schema type and its CLI row.
  *
  * `schema` is the field's own schema, when the operation declares one; the
@@ -441,8 +439,9 @@ const buildField = (
     standsInForStdin: "standsInForStdin" in row && row.standsInForStdin === true,
     readsSkillFolder,
     resolves: "resolves" in row ? row.resolves : undefined,
-    resolvesQueries: listResolvingQueries("resolvesQuery" in row ? row.resolvesQuery : undefined),
+    resolvesQuery: "resolvesQuery" in row ? (row.resolvesQuery ?? {}) : {},
     itemKey,
+    itemFixed: itemKey === undefined || element === undefined ? {} : readLiteralKeys(element),
     within: undefined,
     help: row.help,
   };
@@ -571,8 +570,11 @@ const buildOneOfFields = (
 };
 
 /**
- * Builds every field of one schema, except the three paging fields: `--limit`,
- * `--cursor` and `--sort` are handled by name everywhere and have no row.
+ * Builds every field of one schema, except the three paging fields of a query
+ * that pages: `--limit`, `--cursor` and `--sort` are handled by name
+ * everywhere and have no row. A query pages when it has `limit`; the
+ * `cursor` of a query without one, whose source chooses the page size, is
+ * an ordinary flag with its own row.
  *
  * - A field with no row is missing from the contract's CLI table, so this
  *   throws rather than creating a flag with no name.
@@ -593,6 +595,7 @@ const buildFields = (
   // the fields of all its members, each one given once.
   const members = struct?.members ?? (struct === undefined ? [] : [struct]);
   const properties = mergeProperties(members);
+  const pages = carriedIn === "query" && properties.some(([name]) => name === "limit");
   // A query parameter schema is wrapped in the codec that reads a query
   // string, so for a query the struct with the field schemas is one level
   // down.
@@ -605,9 +608,9 @@ const buildFields = (
   };
   return (
     properties
-      // Only a query string pages by name. A payload field called `cursor`, such
-      // as the Inbox's, is an ordinary flag with its own row.
-      .filter(([name]) => carriedIn !== "query" || !PAGE_FIELDS.has(name))
+      // Only a query string that pages does so by name. A payload field called
+      // `cursor`, such as the Inbox's, is an ordinary flag with its own row.
+      .filter(([name]) => !pages || !PAGE_FIELDS.has(name))
       .flatMap(([name, type]) => {
         const row = rows[name];
         if (row === undefined) throw new Error(`${id}: ${name} has no row`);
@@ -676,16 +679,30 @@ const readPayloadSchema = (payload: unknown): unknown => {
 const listPropertyNames = (ast: Ast | undefined): ReadonlyArray<string> =>
   (ast?.propertySignatures ?? []).map((property) => String(property.name));
 
-/** Returns what the success schema describes: a record, a page of records, or a bare list. */
+/**
+ * Returns what the success schema describes: a record, a page of records, or a
+ * bare list. A reply that is a union of records (one for each mode of the
+ * request, or one for each state of a run) has `fields` that are every field
+ * any member has, each name once, in the order they first appear, and
+ * `isUnion` is true because no single reply holds them all.
+ */
 const readReturns = (success: unknown): Returns => {
   const ast = [...((success as Set<{ ast?: Ast }> | undefined) ?? [])][0]?.ast;
-  if (ast === undefined) return { fields: [], items: undefined };
+  if (ast === undefined) return { fields: [], items: undefined, isUnion: false };
   if (ast._tag === "Arrays") {
-    return { fields: [], items: listPropertyNames(ast.rest?.[0]) };
+    return { fields: [], items: listPropertyNames(ast.rest?.[0]), isUnion: false };
+  }
+  if (ast._tag === "Union") {
+    const fields = [...new Set((ast.types ?? []).flatMap(listPropertyNames))];
+    return { fields, items: undefined, isUnion: true };
   }
   const fields = listPropertyNames(ast);
   const page = ast.propertySignatures?.find((property) => String(property.name) === "items");
-  return { fields, items: page === undefined ? undefined : listPropertyNames(page.type.rest?.[0]) };
+  return {
+    fields,
+    items: page === undefined ? undefined : listPropertyNames(page.type.rest?.[0]),
+    isUnion: false,
+  };
 };
 
 /**

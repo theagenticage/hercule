@@ -1,3 +1,4 @@
+import { decideAccountKindHarnessSupport } from "@hercule/contract";
 import type { AccountKind } from "@hercule/plugin-host";
 import type { RegisteredHarness } from "./harnesses";
 import { findCredentialSecretName, type RegisteredProvider } from "./providers";
@@ -26,6 +27,8 @@ interface HarnessSupport {
   readonly credentialVariable: string | undefined;
   /** The name of the Secret that holds the account's credential, or absent when the login is in the Harness Home. */
   readonly credentialSecretName: string | undefined;
+  /** The harness-declared sign-in flow for this account kind, or absent for the harness's default flow. */
+  readonly loginVariant: string | undefined;
 }
 
 /**
@@ -52,6 +55,10 @@ interface HarnessRefusal {
   readonly field: "harnessId" | "providerAccountId";
   readonly reason: string;
 }
+
+/** Returns `harnessId` when the caller named a harness, else `providerAccountId`. */
+const selectRefusedField = (harnessId?: string | null): HarnessRefusal["field"] =>
+  harnessId === undefined || harnessId === null ? "providerAccountId" : "harnessId";
 
 /**
  * Decides which harness a Provider Account runs in and whether it can. The
@@ -99,27 +106,27 @@ export const decideProviderAccountHarness = (
     };
   }
   const wanted = harnessId ?? account.defaultHarnessId;
-  const field = harnessId === undefined || harnessId === null ? "providerAccountId" : "harnessId";
+  const field = selectRefusedField(harnessId);
   const harness = harnesses.find((candidate) => candidate.id === wanted);
   if (harness === undefined) {
     return { _tag: "refused", field, reason: `this build carries no ${wanted} harness` };
   }
-  if (!kind.harnesses.includes(harness.id)) {
+  const decision = decideAccountKindHarnessSupport(provider.id, kind, harness);
+  if (decision._tag === "disallowed-by-provider") {
     return {
       _tag: "refused",
       field,
       reason: `${provider.displayName} does not allow ${kind.title} accounts to run in ${harness.displayName}`,
     };
   }
-  const support = harness.runs.find((candidate) => candidate.providerId === provider.id);
-  const supportedKind = support?.kinds.find((candidate) => candidate.kind === kind.id);
-  if (supportedKind === undefined) {
+  if (decision._tag === "unsupported-by-harness") {
     return {
       _tag: "refused",
       field,
       reason: `${harness.displayName} cannot run ${provider.displayName} ${kind.title} accounts`,
     };
   }
+  const supportedKind = decision.support;
   return {
     _tag: "chosen",
     provider,
@@ -129,6 +136,39 @@ export const decideProviderAccountHarness = (
       modelArgument: supportedKind.modelArgument,
       credentialVariable: supportedKind.credentialVariable,
       credentialSecretName: findCredentialSecretName(kind),
+      loginVariant: supportedKind.loginVariant,
     },
+  };
+};
+
+/**
+ * Decides whether a Provider Account can make text generations in a harness.
+ * Takes the same parameters as `decideProviderAccountHarness` and returns the
+ * same result. Returns that decision's refusal unchanged, and refuses when the
+ * chosen harness declares `textGeneration: "unsupported"`; the refusal's
+ * `field` follows the same rule (`harnessId` when the caller named the
+ * harness, else `providerAccountId`). Otherwise returns the choice.
+ *
+ * It is the one place that decides this, so `settings.update`, Automatic,
+ * `controller.read` and the Model Profile entries cannot disagree.
+ */
+export const decideTextGenerationHarness = (
+  providers: ReadonlyArray<RegisteredProvider>,
+  harnesses: ReadonlyArray<RegisteredHarness>,
+  account: {
+    readonly providerId: string;
+    readonly kind: string;
+    readonly defaultHarnessId: string;
+  },
+  harnessId?: string | null,
+): HarnessChoice | HarnessRefusal => {
+  const decision = decideProviderAccountHarness(providers, harnesses, account, harnessId);
+  if (decision._tag === "refused" || decision.harness.declared.textGeneration === "supported") {
+    return decision;
+  }
+  return {
+    _tag: "refused",
+    field: selectRefusedField(harnessId),
+    reason: `${decision.harness.displayName} makes no text generations; pick another model in Settings › System, or Automatic`,
   };
 };

@@ -49,6 +49,7 @@ export const AUDIT_KINDS = [
   "task.deleted",
   "task.summarized",
   "task.merged",
+  "task.stageReported",
   "task.failureRestored",
   "project.created",
   "project.updated",
@@ -117,6 +118,9 @@ export const AUDIT_KINDS = [
   "mcpServer.created",
   "mcpServer.updated",
   "mcpServer.deleted",
+  "reviewComment.created",
+  "reviewComment.updated",
+  "reviewComment.deleted",
   // One per tool call a session sends through the MCP Gateway. It names no
   // record, so it announces no live topic.
   "mcpTool.called",
@@ -285,6 +289,11 @@ const RECORD_KINDS = {
   "mcpServer.created": "created",
   "mcpServer.updated": "updated",
   "mcpServer.deleted": "deleted",
+  // A Review Comment is read through its session, so the record these
+  // entries name is the session, whose list of comments changed.
+  "reviewComment.created": "updated",
+  "reviewComment.updated": "updated",
+  "reviewComment.deleted": "updated",
 } as const satisfies Partial<Record<AuditKind, InvalidateKind>>;
 
 type RecordAuditKind = keyof typeof RECORD_KINDS;

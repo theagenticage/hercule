@@ -3,12 +3,8 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import type { HerculeClient } from "@hercule/client-core";
 import { buildMcpServerViews, listKnownServerIds } from "@hercule/client-core/mcp-servers";
 import { Button, LaneLabel } from "@hercule/ui";
-import {
-  connectionsQuery,
-  mcpServersQuery,
-  pluginsQuery,
-  settingsQuery,
-} from "../../../../app/queries";
+import { settingsQuery } from "../../../../app/queries";
+import { connectionsQuery, mcpServersQuery, pluginsQuery } from "../../../../app/screen-queries";
 import { useMcpListEdit } from "../../../../app/mcp-list-edits";
 import { McpServerPicker } from "../../../../screens/mcp-server-picker";
 import { ProviderMark } from "../../../../screens/provider-mark";

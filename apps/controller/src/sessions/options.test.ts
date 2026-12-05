@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { Cause, Effect, Exit, Option } from "effect";
 import type { ModelDescriptor, SessionSpec } from "@hercule/protocol";
 import {
+  buildAutoCompaction,
   buildContinuingSpec,
   buildStepSessionTimeouts,
   validateOptions,
@@ -154,6 +155,20 @@ describe("buildContinuingSpec", () => {
     },
   );
 
+  it("keeps the token limit the parent was placed with, not the current setting", () => {
+    for (const autoCompaction of [false, { tokenLimit: 300_000 }] as const) {
+      const spec = buildContinuingSpec(
+        { ...buildParent({ inactivityMs: MINUTE_MS, absoluteMs: MINUTE_MS }), autoCompaction },
+        { ...CONTROLLER, "session.autoCompactTokenLimit": 800_000 },
+        { model: "clever", options: {} },
+        { nativeSessionId: "native-1", mode: "resume" },
+        { conversationId: null, runId: null },
+      );
+
+      expect(spec.autoCompaction).toEqual(autoCompaction);
+    }
+  });
+
   it("gives no idle unload to a session that answers no conversation and runs no step, even from a parent that had one", () => {
     const spec = buildContinuingSpec(
       buildParent({ inactivityMs: MINUTE_MS, absoluteMs: MINUTE_MS, idleMs: MINUTE_MS }),
@@ -164,5 +179,25 @@ describe("buildContinuingSpec", () => {
     );
 
     expect(spec.timeouts).toEqual({ inactivityMs: 10 * MINUTE_MS, absoluteMs: 60 * MINUTE_MS });
+  });
+});
+
+describe("buildAutoCompaction", () => {
+  it("sets the controller's limit for a harness that takes one", () => {
+    expect(buildAutoCompaction({ "session.autoCompactTokenLimit": 200_000 }, "native")).toEqual({
+      autoCompaction: { tokenLimit: 200_000 },
+    });
+  });
+
+  it.each([
+    ["the setting is unset", {}, "native"],
+    ["the setting is null", { "session.autoCompactTokenLimit": null }, "native"],
+    [
+      "the harness compacts at its own threshold",
+      { "session.autoCompactTokenLimit": 200_000 },
+      "unsupported",
+    ],
+  ] as const)("leaves the harness's default when %s", (_when, controller, support) => {
+    expect(buildAutoCompaction(controller, support)).toEqual({});
   });
 });

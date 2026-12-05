@@ -34,6 +34,7 @@ import {
   type ModelProfile,
   type MutableLiveTopic,
   type ProviderAccount,
+  type ReviewComment,
   type Session,
   type SessionSkill,
   type Subagent,
@@ -70,7 +71,7 @@ import {
   NO_SIDEBAR_RECORDS,
 } from "./fake-controller";
 import { buildRouterContext, type RouterContext } from "./context";
-import { REQUEST_TIMEOUT_MS } from "./controller-client";
+import { BODY_SILENCE_MS, HEADER_WAIT_MS } from "./controller-client";
 import { SHARED_READ_WINDOW_MS } from "./live";
 import { createAppRouter } from "./router";
 
@@ -375,9 +376,9 @@ export const neverAnswer = (): Promise<Answer> => new Promise(() => {});
  * kept and answers the first request as soon as it arrives. Without this, the
  * reply would be lost and the request would wait forever.
  *
- * The app gives up on a request after `REQUEST_TIMEOUT_MS` of real time. A
- * test that holds a request across steps that can be slow on a busy machine
- * calls `stopRequestTimeLimit` first.
+ * The app gives up on a request that gets no answer within `HEADER_WAIT_MS`
+ * of real time. A test that holds a request across steps that can be slow on
+ * a busy machine calls `stopRequestTimeLimit` first.
  */
 export const holdAnswer = (): {
   readonly handler: () => Promise<Answer>;
@@ -411,15 +412,18 @@ export const holdAnswer = (): {
 };
 
 /**
- * Stops the app's request time limit (`REQUEST_TIMEOUT_MS`) from firing for
- * the rest of the test, so a request that the test holds stays pending
- * however slowly the test's other steps run. Without it, a busy machine can
- * take longer than the limit, and the app fails the held request with a
- * `ConnectionError` the test did not plan. It replaces each timer of that
- * length with a real timer that never fires by itself, and restores
- * `setTimeout` when the test ends. Fake timers cannot be used here: Testing
- * Library's `findBy` and `waitFor` wait on a timer of their own, which a fake
- * clock never fires. Any other timer of that length is held too.
+ * Stops the app's two request time limits (`HEADER_WAIT_MS` and
+ * `BODY_SILENCE_MS`) from firing for the rest of the test, so a request that
+ * the test holds stays pending however slowly the test's other steps run. A
+ * held answer has not sent its headers yet, so the header wait is the limit
+ * that matters; `BODY_SILENCE_MS` is held too because it has the same length.
+ * Without this, a busy machine can take longer than the limit, and the app
+ * fails the held request with a `ConnectionError` the test did not plan. It
+ * replaces each timer of either length with a real timer that never fires by
+ * itself, and restores `setTimeout` when the test ends. Fake timers cannot be
+ * used here: Testing Library's `findBy` and `waitFor` wait on a timer of its
+ * own, which a fake clock never fires. Any other timer of either length is
+ * held too.
  */
 export const stopRequestTimeLimit = (): void => {
   const realSetTimeout = globalThis.setTimeout;
@@ -428,7 +432,7 @@ export const stopRequestTimeLimit = (): void => {
     .mockImplementation(((callback: () => void, delay?: number, ...rest: unknown[]) =>
       realSetTimeout(
         callback,
-        delay === REQUEST_TIMEOUT_MS ? 2 ** 30 : delay,
+        delay === HEADER_WAIT_MS || delay === BODY_SILENCE_MS ? 2 ** 30 : delay,
         ...rest,
       )) as typeof setTimeout);
   onTestFinished(() => {
@@ -742,6 +746,7 @@ export const FIXTURE_MODEL_PROFILE: ModelProfile = {
           options: model.options,
           imageInput: model.imageInput,
           problem: null,
+          canGenerateText: true,
         }),
       ),
       newModels: [],
@@ -788,6 +793,8 @@ export interface ThreadRecords {
   readonly subagentTranscripts?: Readonly<Record<string, readonly TranscriptRow[]>>;
   /** The skills the session has, for the composer's `$` list; none when absent. */
   readonly skills?: readonly SessionSkill[];
+  /** The session's Review Comments the app draws, oldest first; none when absent. */
+  readonly reviewComments?: readonly ReviewComment[];
 }
 
 /** A harness event, as a transcript row holds it. */
@@ -1202,6 +1209,92 @@ export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<stri
     },
     [`GET ${path}/inputs`]: { body: { items: [...thread.inputs].reverse() } },
     [`GET ${path}/skills`]: { body: { items: thread.skills ?? [], skipped: [] } },
+    [`GET ${path}/review-comments`]: { body: { items: thread.reviewComments ?? [] } },
+  };
+};
+
+/** Returns the id the stubbed controller gives the `n`th comment it creates, from 1. */
+export const buildCreatedCommentId = (n: number): string =>
+  `01a23c00-0000-7000-8000-0000000c${String(n).padStart(4, "0")}`;
+
+/** How many created comments the stub answers updates and deletes for. */
+const CREATED_COMMENT_SLOTS = 5;
+
+/**
+ * Plays the controller's Review Comments of the session `sessionId`, which
+ * hold `comments` at first: the list answers what the writes left; a create
+ * stores a comment of its anchor, body and origin, `createdState` (the user's
+ * `included` unless given), with the id `buildCreatedCommentId` gives it, or
+ * answers the active comment that already quotes the same outside thread; an
+ * update changes the comment; and a delete removes it. `comments` is the live
+ * array, so a test can read or change what the controller holds.
+ */
+export const buildReviewCommentHandlers = (
+  sessionId: string,
+  comments: ReviewComment[],
+  createdState: ReviewComment["state"] = "included",
+): Readonly<Record<string, Handler>> => {
+  const at = "2026-09-10T09:20:00.000Z";
+  let createdCount = 0;
+  const ids = [
+    ...comments.map((comment) => comment.id),
+    ...Array.from({ length: CREATED_COMMENT_SLOTS }, (_, index) =>
+      buildCreatedCommentId(index + 1),
+    ),
+  ];
+  const writes = ids.flatMap((id): (readonly [string, Handler])[] => [
+    [
+      `PATCH /api/v1/review-comments/${id}`,
+      (call) => {
+        const index = comments.findIndex((comment) => comment.id === id);
+        comments[index] = { ...comments[index]!, ...(call.body as object), updatedAt: at };
+        return { body: comments[index] };
+      },
+    ],
+    [
+      `DELETE /api/v1/review-comments/${id}`,
+      () => {
+        comments.splice(
+          comments.findIndex((comment) => comment.id === id),
+          1,
+        );
+        return { body: {} };
+      },
+    ],
+  ]);
+  return {
+    [`GET /api/v1/sessions/${sessionId}/review-comments`]: () => ({
+      body: { items: comments.filter((comment) => comment.state !== "dismissed") },
+    }),
+    [`POST /api/v1/sessions/${sessionId}/review-comments`]: (call) => {
+      const payload = call.body as Pick<ReviewComment, "anchor" | "body" | "origin">;
+      // A comment that quotes an outside thread the session already has an active comment
+      // for answers with that comment, as the controller does.
+      const threadId = payload.origin?.externalThreadId;
+      const twin = comments.find(
+        (comment) =>
+          threadId !== undefined &&
+          comment.origin?.entityId === payload.origin?.entityId &&
+          comment.origin?.externalThreadId === threadId &&
+          (comment.state === "open" || comment.state === "included"),
+      );
+      if (twin !== undefined) return { body: twin };
+      createdCount += 1;
+      const comment: ReviewComment = {
+        id: buildCreatedCommentId(createdCount),
+        sessionId,
+        anchor: payload.anchor,
+        body: payload.body,
+        ...(payload.origin === undefined ? {} : { origin: payload.origin }),
+        state: createdState,
+        createdAt: at,
+        createdBy: "user",
+        updatedAt: at,
+      };
+      comments.push(comment);
+      return { body: comment };
+    },
+    ...Object.fromEntries(writes),
   };
 };
 

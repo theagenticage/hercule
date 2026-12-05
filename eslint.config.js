@@ -130,7 +130,8 @@ const buildImportCalls = (source, message) => [
  * Each library that draws or edits a workflow sits behind a facade, so that
  * it can be replaced there without a change anywhere else. A fence rejects an
  * import of the library's packages everywhere but in its facade, in a static
- * import and in a dynamic `import()` alike.
+ * import and in a dynamic `import()` alike. The fence of the copy of T3 Code's
+ * ACP client, further down, is held the same way.
  */
 const fenceLibrary = (scopes, message) => ({
   pattern: { group: scopes.map((scope) => `${scope}/*`), message },
@@ -150,9 +151,135 @@ const dagreFence = fenceLibrary(
   ["@dagrejs"],
   `The layout engine is imported only in ${graphLayout}, so that it can be replaced there alone. Use computeGraphLayout from @hercule/client-core/graph-layout.`,
 );
-const editorLibraryFences = [codeMirrorFence, reactFlowFence, dagreFence];
-const editorLibraryPatterns = editorLibraryFences.map((fence) => fence.pattern);
-const editorLibraryCalls = editorLibraryFences.flatMap((fence) => fence.calls);
+/**
+ * The ACP client of `packages/acp` is a copy of T3 Code's, replaced as a whole
+ * on every sync, so its API can change under us. Only `src/connection.ts`
+ * imports the copy and turns what it returns into the package's own types.
+ * Everyone else, tests of the package included, imports `@hercule/acp`, and
+ * `@hercule/acp/testing` for the fake harness. The fence matches the text of
+ * the specifier, so a relative path, an absolute path and a path through
+ * `node_modules` are all refused, and so is an import of a type. It also
+ * refuses every other subpath of `@hercule/acp`, which would reach the copy
+ * through the package.
+ */
+const acpFenceMessage =
+  "The copy of T3 Code's ACP client is imported only in packages/acp/src/connection.ts, so that a sync with T3 Code can break that one file and nothing else learns the library's types. Import from @hercule/acp, and from @hercule/acp/testing for the fake harness; export from the package's index.ts what you need.";
+const acpFenceSpecifiers = "vendor/effect-acp|^@hercule/acp/(?!testing$)";
+const acpFenceSource = `/${acpFenceSpecifiers.replaceAll("/", "\\x2F")}/`;
+const acpFence = {
+  pattern: { regex: acpFenceSpecifiers, message: acpFenceMessage },
+  calls: [
+    ...buildImportCalls(acpFenceSource, acpFenceMessage),
+    {
+      selector: `CallExpression[callee.name='require'][arguments.0.value=${acpFenceSource}]`,
+      message: acpFenceMessage,
+    },
+    {
+      selector: `TSImportType[source.value=${acpFenceSource}]`,
+      message: acpFenceMessage,
+    },
+  ],
+};
+
+/**
+ * The syntax highlighter of both apps is one large module, loaded lazily
+ * through the store beside it (`@hercule/client-core/syntax`). A static
+ * import anywhere else would put it in that file's chunk, maybe the first
+ * screen's, and a namespace `import()` would keep the library's bundled
+ * colour themes, which neither app uses. So the fence refuses every import of
+ * the package outside its facade, and every `import()` of it, the facade's
+ * own included.
+ */
+const syntaxHighlighter = "packages/client-core/src/syntax/highlighter.ts";
+const highlightsFenceMessage = `@pierre/highlights is imported only in ${syntaxHighlighter}, by name and statically. Colour a code block with readSyntaxRuns from @hercule/client-core/syntax, through the app's useSyntaxRuns.`;
+const highlightsFence = {
+  pattern: {
+    group: ["@pierre/highlights", "@pierre/highlights/*"],
+    message: highlightsFenceMessage,
+  },
+  calls: buildImportCalls("/^@pierre\\x2Fhighlights(\\x2F|$)/", highlightsFenceMessage),
+};
+
+/**
+ * The facade imports the library by name: a namespace import keeps every
+ * export, the bundled colour themes among them, in the highlighter's chunk.
+ */
+const highlightsNamespaceImport = {
+  selector:
+    "ImportDeclaration[source.value=/^@pierre\\x2Fhighlights(\\x2F|$)/] > ImportNamespaceSpecifier",
+  message:
+    "Import what you use from @pierre/highlights by name: a namespace import keeps the library's bundled colour themes in the highlighter's chunk.",
+};
+
+/**
+ * Each app's diff library is imported only in its adapter, which builds the
+ * options of every diff in one function. The library keeps one highlighter
+ * for the whole page, and the first options that ask for one pick its
+ * engine; the adapter always picks the highlights engine, the one the code
+ * blocks use, where any other file could pick the library's default, a
+ * Shiki the app does not ship. The adapter imports the library statically
+ * and is itself loaded lazily, so the fence refuses every `import()` of it,
+ * the adapter's own included.
+ */
+const diffView = "apps/desktop/src/renderer/screens/changes/diff-view.tsx";
+const webDiffView = "apps/web/src/screens/changes/diff-view.tsx";
+const diffsFenceMessage = `@pierre/diffs is imported only in ${diffView} and ${webDiffView}, statically. Draw a diff with the app's DiffView.`;
+const diffsFence = {
+  pattern: { group: ["@pierre/diffs", "@pierre/diffs/*"], message: diffsFenceMessage },
+  calls: buildImportCalls("/^@pierre\\x2Fdiffs(\\x2F|$)/", diffsFenceMessage),
+};
+/**
+ * The diff library's worker pool is refused everywhere, the adapter
+ * included: the app tokenizes on the main thread and starts no worker (ADR
+ * 0060).
+ */
+const diffsWorkerFenceMessage =
+  "Neither app starts a worker: diffs are tokenized on the main thread (ADR 0060), so @pierre/diffs/worker is never imported.";
+const diffsWorkerFence = {
+  pattern: {
+    group: ["@pierre/diffs/worker", "@pierre/diffs/worker/*"],
+    message: diffsWorkerFenceMessage,
+  },
+  calls: buildImportCalls("/^@pierre\\x2Fdiffs\\x2Fworker/", diffsWorkerFenceMessage),
+};
+
+const libraryFences = [
+  codeMirrorFence,
+  reactFlowFence,
+  dagreFence,
+  acpFence,
+  highlightsFence,
+  diffsFence,
+  diffsWorkerFence,
+];
+const libraryPatterns = libraryFences.map((fence) => fence.pattern);
+const libraryCalls = libraryFences.flatMap((fence) => fence.calls);
+
+/**
+ * The rules of a facade: every ban of the base block, which a block's options
+ * replace, except the fence of the library that this facade is the one file
+ * to import.
+ */
+const buildFacadeRules = (facadeFence) => {
+  const fences = libraryFences.filter((fence) => fence !== facadeFence);
+  return {
+    "no-restricted-imports": [
+      "error",
+      {
+        paths: [...bannedEverywhere, ...bannedChildProcess],
+        patterns: fences.map((fence) => fence.pattern),
+      },
+    ],
+    "no-restricted-syntax": [
+      "error",
+      ...bannedChildProcessCalls,
+      ...inlineSchemaCalls,
+      ...fences.flatMap((fence) => fence.calls),
+    ],
+  };
+};
+
+const highlighterFacadeRules = buildFacadeRules(highlightsFence);
 
 /** The workflow editor is one module: the rest of the app reaches it through its index only. */
 const workflowEditorFenceMessage =
@@ -190,7 +317,7 @@ const browserImports = ({ allowed, more = [] } = {}) => [
       routeLocalPattern,
       workflowEditorFencePattern,
       yamlPattern,
-      ...editorLibraryFences.filter((fence) => fence !== allowed).map((fence) => fence.pattern),
+      ...libraryFences.filter((fence) => fence !== allowed).map((fence) => fence.pattern),
       ...more,
     ],
   },
@@ -206,7 +333,7 @@ const browserSyntax = ({ allowed, more = [] } = {}) => [
   ...inlineSchemaCalls,
   ...workflowEditorFenceCalls,
   ...yamlCalls,
-  ...editorLibraryFences.filter((fence) => fence !== allowed).flatMap((fence) => fence.calls),
+  ...libraryFences.filter((fence) => fence !== allowed).flatMap((fence) => fence.calls),
   ...more,
 ];
 
@@ -302,6 +429,9 @@ export default tseslint.config(
       "apps/desktop/src/renderer/routeTree.gen.ts",
       "apps/desktop/out/**",
       "apps/runner/src/harnesses/codex/generated/**",
+      // Copied unchanged from T3 Code (packages/acp/README.md), so that a sync
+      // is a plain copy. Its own tests run in our suite; its style is not ours.
+      "packages/acp/vendor/**",
       "/hercule",
     ],
   },
@@ -322,18 +452,40 @@ export default tseslint.config(
     rules: {
       "no-restricted-imports": [
         "error",
-        { paths: [...bannedEverywhere, ...bannedChildProcess], patterns: editorLibraryPatterns },
+        { paths: [...bannedEverywhere, ...bannedChildProcess], patterns: libraryPatterns },
       ],
       "no-restricted-syntax": [
         "error",
         ...bannedChildProcessCalls,
         ...inlineSchemaCalls,
-        ...editorLibraryCalls,
+        ...libraryCalls,
       ],
       // `import { type X } from "./x"` keeps an import of `./x` after the types
       // are removed, because the repository compiles with verbatimModuleSyntax.
       // `import type { X }` removes the import with them.
       "@typescript-eslint/no-import-type-side-effects": "error",
+    },
+  },
+  {
+    // The controller upgrades a request to a WebSocket only through
+    // `ListenerDrain.serveSocket`, which is the one place that knows every
+    // open socket. A socket upgraded anywhere else is not closed when the
+    // controller stops, and holds the stop up until the drain deadline. The
+    // rule's options replace the base block's, so its selectors are repeated.
+    files: ["apps/controller/src/**/*.ts"],
+    ignores: ["apps/controller/src/http/drain.ts", "**/*.test.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...bannedChildProcessCalls,
+        ...inlineSchemaCalls,
+        ...libraryCalls,
+        {
+          selector: "MemberExpression[property.name=/^upgrade(With)?$/]",
+          message:
+            "Upgrade a request to a WebSocket with ListenerDrain.serveSocket, so the controller can close the socket when it stops.",
+        },
+      ],
     },
   },
   {
@@ -382,6 +534,29 @@ export default tseslint.config(
     files: ["apps/desktop/src/renderer/specimens/reference.ts"],
     rules: {
       "no-restricted-syntax": browserSyntax({ more: desktopRendererSyntax }),
+    },
+  },
+  {
+    // The diff library's adapter. Its `import()` of the library stays
+    // refused, and so does the library's worker.
+    files: [diffView],
+    rules: {
+      "no-restricted-imports": browserImports({
+        allowed: diffsFence,
+        more: [specimensPattern, iconListPattern],
+      }),
+      "no-restricted-syntax": browserSyntax({
+        more: [...desktopRendererSyntax, ...markupSyntax],
+      }),
+    },
+  },
+  {
+    // The web app's diff library adapter. Its `import()` of the library stays
+    // refused, and so does the library's worker.
+    files: [webDiffView],
+    rules: {
+      "no-restricted-imports": browserImports({ allowed: diffsFence }),
+      "no-restricted-syntax": browserSyntax(),
     },
   },
   {
@@ -449,28 +624,30 @@ export default tseslint.config(
     },
   },
   {
-    // The layout engine's facade. It keeps every ban of the base block above,
-    // because a rule's options here replace the ones there.
+    // The layout engine's facade. It keeps every ban of the base block, because
+    // a rule's options here replace the ones there.
     files: [graphLayout],
+    rules: buildFacadeRules(dagreFence),
+  },
+  {
+    // The syntax highlighter's facade, and its test, which checks the facade
+    // against the library's list of scopes. It keeps every ban of the base
+    // block, because a rule's options here replace the ones there, and its
+    // `import()` of the library and a namespace import stay refused.
+    files: [syntaxHighlighter, syntaxHighlighter.replace(/\.ts$/, ".test.ts")],
     rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          paths: [...bannedEverywhere, ...bannedChildProcess],
-          patterns: editorLibraryFences
-            .filter((fence) => fence !== dagreFence)
-            .map((fence) => fence.pattern),
-        },
-      ],
+      ...highlighterFacadeRules,
       "no-restricted-syntax": [
-        "error",
-        ...bannedChildProcessCalls,
-        ...inlineSchemaCalls,
-        ...editorLibraryFences
-          .filter((fence) => fence !== dagreFence)
-          .flatMap((fence) => fence.calls),
+        ...highlighterFacadeRules["no-restricted-syntax"],
+        ...highlightsFence.calls,
+        highlightsNamespaceImport,
       ],
     },
+  },
+  {
+    // The one file that imports the copy of T3 Code's ACP client.
+    files: ["packages/acp/src/connection.ts"],
+    rules: buildFacadeRules(acpFence),
   },
   {
     // The desktop app's Node code: main, and the build tooling around it.
@@ -492,7 +669,7 @@ export default tseslint.config(
         "error",
         ...bannedChildProcessCalls,
         ...inlineSchemaCalls,
-        ...editorLibraryCalls,
+        ...libraryCalls,
         viteGlobSyntax,
       ],
     },
@@ -545,11 +722,8 @@ export default tseslint.config(
       "e2e/https-stand-in.ts",
     ],
     rules: {
-      "no-restricted-imports": [
-        "error",
-        { paths: bannedEverywhere, patterns: editorLibraryPatterns },
-      ],
-      "no-restricted-syntax": ["error", ...inlineSchemaCalls, ...editorLibraryCalls],
+      "no-restricted-imports": ["error", { paths: bannedEverywhere, patterns: libraryPatterns }],
+      "no-restricted-syntax": ["error", ...inlineSchemaCalls, ...libraryCalls],
     },
   },
   {
@@ -559,10 +733,7 @@ export default tseslint.config(
     // installed Hercule binary, the user's login shell, and git.
     files: ["apps/desktop/src/main/run-program.ts"],
     rules: {
-      "no-restricted-imports": [
-        "error",
-        { paths: bannedEverywhere, patterns: editorLibraryPatterns },
-      ],
+      "no-restricted-imports": ["error", { paths: bannedEverywhere, patterns: libraryPatterns }],
     },
   },
   {

@@ -9,7 +9,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { Session } from "@hercule/contract";
+import type { Session, TranscriptRow } from "@hercule/contract";
 import type { Plugin, HarnessDefinition } from "@hercule/plugin-host";
 import {
   MAX_OUTPUT_SCHEMA_LENGTH,
@@ -40,6 +40,7 @@ import {
   reportEvent,
   spawnSession,
   spawnSessionOrFail,
+  waitForRunnerGone,
   waitForSession,
   waitForStartFrames,
   waitUntil,
@@ -67,13 +68,34 @@ const ALPHA: HarnessDefinition = buildHarnessDefinition("alpha");
 const BETA: HarnessDefinition = buildHarnessDefinition("beta");
 
 /** A harness that stores a tool restriction but does not enforce it, like Codex. */
-const GAMMA: HarnessDefinition = {
-  ...buildHarnessDefinition("gamma"),
-  declared: {
-    ...buildHarnessDefinition("gamma").declared,
-    disallowedTools: "unsupported",
+const GAMMA: HarnessDefinition = buildHarnessDefinition("gamma", [], {
+  disallowedTools: "unsupported",
+});
+
+/** A harness that cannot fork a thread, like Antigravity. */
+const UNFORKABLE: HarnessDefinition = buildHarnessDefinition("unforkable", [], {
+  fork: "unsupported",
+});
+
+/** A harness that cannot give a structured result, like Antigravity. */
+const UNSTRUCTURED: HarnessDefinition = buildHarnessDefinition("unstructured", [], {
+  structuredOutput: "unsupported",
+});
+
+/** A harness that has no Auto mode, so a session that asks for Auto runs in Auto-accept edits. */
+const WITHOUT_AUTO: HarnessDefinition = buildHarnessDefinition("without-auto", [], {
+  accessModes: {
+    "approval-required": "native",
+    "auto-accept-edits": "native",
+    auto: "unsupported",
+    "full-access": "native",
   },
-};
+});
+
+/** A harness that compacts at its own threshold whatever the spec says, like Antigravity. */
+const OWN_COMPACTION: HarnessDefinition = buildHarnessDefinition("own-compaction", [], {
+  autoCompactTokenLimit: "unsupported",
+});
 
 /** What both multi-harness harnesses run: one provider's subscription, signed in on each machine. */
 const MULTI_RUN = {
@@ -89,7 +111,15 @@ const DELTA = buildHarnessDefinition("delta", [MULTI_RUN]);
 const EPSILON = buildHarnessDefinition("epsilon", [MULTI_RUN]);
 
 const buildPlugins = (): ReadonlyArray<Plugin> => [
-  buildPluginWithProviderPerHarness("harnesses", [ALPHA, BETA, GAMMA]),
+  buildPluginWithProviderPerHarness("harnesses", [
+    ALPHA,
+    BETA,
+    GAMMA,
+    UNFORKABLE,
+    UNSTRUCTURED,
+    WITHOUT_AUTO,
+    OWN_COMPACTION,
+  ]),
   // One provider that two harnesses run, so one account can be placed in either.
   createPluginFixture({
     id: "multi",
@@ -127,6 +157,10 @@ const FACTS: RunnerFacts = {
     "harnesses/alpha",
     "harnesses/beta",
     "harnesses/gamma",
+    "harnesses/unforkable",
+    "harnesses/unstructured",
+    "harnesses/without-auto",
+    "harnesses/own-compaction",
     "multi/delta",
     "multi/epsilon",
   ],
@@ -228,6 +262,33 @@ describe("placeSession", () => {
     });
   });
 
+  it("tells the user when the harness runs the session in another access mode than the default asked for", async () => {
+    await withFleet(async (arranged) => {
+      await setThreadDefaults(arranged, {
+        "thread.providerAccountId": findProviderAccountId(arranged, "harnesses/without-auto"),
+        "thread.accessMode": "auto",
+      });
+
+      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
+
+      expect(session.requestedAccessMode).toBe("auto");
+      expect(session.accessMode).toBe("auto-accept-edits");
+      const transcript = await send(
+        "GET",
+        arranged.harness.base,
+        `/api/v1/sessions/${session.id}/transcript`,
+        { token: arranged.token },
+      );
+      expect(transcript.status).toBe(200);
+      const rows = ((await transcript.json()) as { readonly items: ReadonlyArray<TranscriptRow> })
+        .items;
+      expect(rows[0]?.event).toMatchObject({
+        _tag: "runtime.notice",
+        message: "Runs in Auto-accept edits, because this harness does not support Auto.",
+      });
+    });
+  });
+
   it("places the session on the chosen runner, in the new workspace, with the prompt as its first input", async () => {
     await withFleet(async (arranged) => {
       const web = await createRepo(arranged, "https://github.com/acme/web");
@@ -302,6 +363,76 @@ const SCHEMA = {
   required: ["verdict"],
   properties: { verdict: { type: "string", enum: ["accept", "dismiss"] } },
 };
+
+describe("placeSession with an auto-compaction token limit", () => {
+  const setTokenLimit = async (arranged: Arranged, limit: number | null): Promise<void> => {
+    const response = await send("PATCH", arranged.harness.base, "/api/v1/settings", {
+      body: { controller: { "session.autoCompactTokenLimit": limit } },
+      token: arranged.token,
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+  };
+
+  it("leaves the harness's default when the setting is unset or null", async () => {
+    await withFleet(async (arranged) => {
+      const unset = await spawnSessionOrFail(arranged, { prompt: "hello" });
+      await setTokenLimit(arranged, null);
+      const cleared = await spawnSessionOrFail(arranged, { prompt: "hello" });
+
+      for (const session of [unset, cleared]) {
+        expect(await readStoredSpec(arranged, session.id)).not.toHaveProperty("autoCompaction");
+      }
+    });
+  });
+
+  it("puts the limit on a Thread's spec and on the start frame when its harness takes one", async () => {
+    await withFleet(async (arranged) => {
+      await setTokenLimit(arranged, 200_000);
+
+      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
+
+      expect((await readStoredSpec(arranged, session.id))["autoCompaction"]).toEqual({
+        tokenLimit: 200_000,
+      });
+      const [frame] = await waitForStartFrames(arranged, session.id, 1);
+      expect(frame!.spec.autoCompaction).toEqual({ tokenLimit: 200_000 });
+    });
+  });
+
+  it("puts the limit on a session spawned from an Agent", async () => {
+    await withFleet(async (arranged) => {
+      await setTokenLimit(arranged, 500_000);
+      const agent = await createAgent(arranged, {
+        name: "compacter",
+        systemPrompt: "You work.",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/alpha"),
+        permissionProfileId: (await readProfileNamed(arranged, "worker")).id,
+        accessMode: "auto",
+      });
+
+      const session = await spawnSessionOrFail(arranged, { agentId: agent.id, prompt: "go" });
+
+      expect((await readStoredSpec(arranged, session.id))["autoCompaction"]).toEqual({
+        tokenLimit: 500_000,
+      });
+    });
+  });
+
+  it("leaves the limit off the spec of a harness that compacts at its own threshold", async () => {
+    await withFleet(async (arranged) => {
+      await setTokenLimit(arranged, 200_000);
+
+      const session = await spawnSessionOrFail(arranged, {
+        prompt: "hello",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/own-compaction"),
+      });
+
+      expect(await readStoredSpec(arranged, session.id)).not.toHaveProperty("autoCompaction");
+      const [frame] = await waitForStartFrames(arranged, session.id, 1);
+      expect(frame!.spec).not.toHaveProperty("autoCompaction");
+    });
+  });
+});
 
 describe("placeSession from an Agent", () => {
   /** Creates the agent the tests start from, with every field that has to be copied to the session. */
@@ -2003,6 +2134,100 @@ describe("placeSession and continueSession with a dedupKey", () => {
       // The +1 is the sentinel session of `waitForOrderedFrames`.
       expect(await countRows(arranged, "sessions")).toBe(sessionsBefore + 1);
       expect(listStartedSessionIds(arranged).filter((id) => id === child.id)).toHaveLength(1);
+    });
+  });
+});
+
+describe("placing a session on a harness that lacks a capability", () => {
+  const SCHEMA_REFUSAL =
+    "Harness unstructured cannot give a structured result. Leave out the output schema, or run on another harness.";
+
+  /** Lists the ids of every session the controller holds. */
+  const listSessionIds = async (arranged: Arranged): Promise<ReadonlyArray<string>> => {
+    const listing = await get(arranged.harness.base, "/api/v1/sessions", arranged.token);
+    expect(listing.status, await listing.clone().text()).toBe(200);
+    return ((await listing.json()) as { items: ReadonlyArray<{ id: string }> }).items.map(
+      (one) => one.id,
+    );
+  };
+
+  it("refuses a fork where the parent's harness cannot fork, even while the parent is live, and writes no session", async () => {
+    await withFleet(async (arranged) => {
+      const parent = await spawnSessionOrFail(arranged, {
+        prompt: "start the work",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/unforkable"),
+      });
+
+      const response = await fork(arranged, parent.id, "now do the tests");
+
+      expect(response.status).toBe(409);
+      const refused = await parseRefusal(response);
+      expect(refused.code).toBe("invalid_state");
+      expect(refused.text).toContain(
+        "Harness unforkable cannot fork a thread. Start a new thread and tell it what to build on.",
+      );
+      expect(await listSessionIds(arranged)).toEqual([parent.id]);
+    });
+  });
+
+  it("still accepts input for an exited session on that harness, because a resume is not a fork", async () => {
+    await withFleet(async (arranged) => {
+      const parent = await spawnAndEnd(arranged, {
+        prompt: "start the work",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/unforkable"),
+      });
+
+      const response = await post(
+        arranged.harness.base,
+        `/api/v1/sessions/${parent.id}/input`,
+        { text: "go on", steer: false },
+        arranged.token,
+      );
+
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(await listSessionIds(arranged)).toEqual([parent.id]);
+    });
+  });
+
+  it("refuses an output schema where the harness cannot give a structured result, with no machine connected, and writes no session", async () => {
+    await withFleet(async (arranged) => {
+      arranged.wire.close();
+      await waitForRunnerGone(arranged);
+      const refuse = async (outputSchema: unknown) => {
+        const response = await spawnSession(arranged, {
+          prompt: "assess this",
+          providerAccountId: findProviderAccountId(arranged, "harnesses/unstructured"),
+          outputSchema,
+        });
+        expect(response.status).toBe(400);
+        const refused = (await response.json()) as {
+          error: { code: string; details: { issues: ReadonlyArray<unknown> } };
+        };
+        expect(refused.error.code).toBe("validation");
+        return refused.error.details.issues;
+      };
+
+      expect(await refuse(SCHEMA)).toEqual([{ path: ["outputSchema"], message: SCHEMA_REFUSAL }]);
+      // The harness is judged first: a schema that also breaks the subset gets
+      // the one issue about the harness.
+      expect(
+        await refuse({
+          ...SCHEMA,
+          properties: { verdict: { type: "string", oneOf: [{ type: "string" }] } },
+        }),
+      ).toEqual([{ path: ["outputSchema"], message: SCHEMA_REFUSAL }]);
+      expect(await listSessionIds(arranged)).toEqual([]);
+    });
+  });
+
+  it("places a session on that harness when it has no output schema", async () => {
+    await withFleet(async (arranged) => {
+      const session = await spawnSessionOrFail(arranged, {
+        prompt: "assess this",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/unstructured"),
+      });
+
+      expect(session.runnerId).toBe(arranged.runnerId);
     });
   });
 });

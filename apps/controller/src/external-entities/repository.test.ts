@@ -810,8 +810,222 @@ describe("access and Connections that go away", () => {
   });
 });
 
+describe("observedAt with retained things and listed refs", () => {
+  /** Reconciles as a two-step plugin does: what it read, what it retains, and what it lists. */
+  const reconcileRetaining = (
+    repository: Repository,
+    input: {
+      readonly minutes: number;
+      readonly complete: boolean;
+      readonly observed: ReadonlyArray<ObservedEntity>;
+      readonly retained: ReadonlyArray<string>;
+      readonly listedRefs?: ReadonlyArray<string>;
+    },
+  ) =>
+    repository.reconcile({
+      connectionId: ACCOUNT_A,
+      kind: TICKET_KIND,
+      complete: input.complete,
+      observed: input.observed,
+      retained: input.retained.map((ref) => ({ ref, concerns: ["assigned" as const] })),
+      ...(input.listedRefs === undefined ? {} : { listedRefs: input.listedRefs }),
+      actor: `plugin:${PLUGIN}`,
+      environment: environment(input.minutes),
+    });
+
+  /** Reads the observedAt of each thing on the Inbox, by ref. */
+  const readObservedAt = (minutes: number) =>
+    Effect.map(
+      readInbox(minutes),
+      (inbox) => new Map(inbox.things.map((thing) => [thing.ref, thing.observedAt])),
+    );
+
+  it.each([true, false])(
+    "dates a thing read now by the read, and leaves a retained one where it was (complete: %s)",
+    async (complete) => {
+      const times = await run(({ repository, reconcile }) =>
+        Effect.gen(function* () {
+          yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
+          yield* reconcileRetaining(repository, {
+            minutes: 10,
+            complete,
+            observed: [ticket("t2", { title: "Renamed" })],
+            retained: [ticketRef("t1")],
+          });
+          return yield* readObservedAt(11);
+        }),
+      );
+
+      expect(times.get(ticketRef("t1"))).toBe(at(1));
+      expect(times.get(ticketRef("t2"))).toBe(at(10));
+    },
+  );
+
+  it("never dates a retained thing the Connection could not read", async () => {
+    const times = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
+        yield* repository.reportMissing({
+          connectionId: ACCOUNT_A,
+          ref: ticketRef("t1"),
+          reason: "inaccessible",
+          environment: environment(5),
+        });
+        yield* reconcileRetaining(repository, {
+          minutes: 10,
+          complete: true,
+          observed: [ticket("t2")],
+          retained: [ticketRef("t1")],
+        });
+        return yield* readObservedAt(21);
+      }),
+    );
+
+    expect(times.get(ticketRef("t1"))).toBe(at(1));
+  });
+
+  it("never dates a retained thing listed again by a scan of other things", async () => {
+    const times = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        // t1 is read at minute 5, then a complete scan at minute 10 leaves it out.
+        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 5, complete: false });
+        yield* reconcile(ACCOUNT_A, [ticket("t2")], { minutes: 10 });
+        // It comes back unchanged, so the plugin retains it.
+        yield* reconcileRetaining(repository, {
+          minutes: 20,
+          complete: true,
+          observed: [],
+          retained: [ticketRef("t1"), ticketRef("t2")],
+        });
+        return yield* readObservedAt(21);
+      }),
+    );
+
+    expect(times.get(ticketRef("t1"))).toBe(at(5));
+    expect(times.get(ticketRef("t2"))).toBe(at(10));
+  });
+
+  it("keeps the time of the scan that read a thing once the Connection can no longer read it", async () => {
+    const times = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 5, complete: false });
+        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 10 });
+        yield* repository.reportMissing({
+          connectionId: ACCOUNT_A,
+          ref: ticketRef("t1"),
+          reason: "inaccessible",
+          environment: environment(12),
+        });
+        const afterMissing = yield* readObservedAt(13);
+        yield* reconcileRetaining(repository, {
+          minutes: 20,
+          complete: true,
+          observed: [],
+          retained: [ticketRef("t1")],
+        });
+        return { afterMissing, afterRetained: yield* readObservedAt(21) };
+      }),
+    );
+
+    expect(times.afterMissing.get(ticketRef("t1"))).toBe(at(10));
+    expect(times.afterRetained.get(ticketRef("t1"))).toBe(at(10));
+  });
+
+  it("never takes texts or relations from a read older than the stored facts", async () => {
+    const claims = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(
+          ACCOUNT_A,
+          [
+            ticket("t1", {
+              sourceUpdatedAt: at(10),
+              relations: { complete: true, partOf: [], linked: [] },
+            }),
+          ],
+          { minutes: 10 },
+        );
+        // A lagging read from before, which still names a parent the thing has left.
+        yield* repository.refresh({
+          connectionId: ACCOUNT_A,
+          observed: [
+            ticket("t1", {
+              sourceUpdatedAt: at(5),
+              relations: { complete: true, partOf: [epicRef("e1")], linked: [] },
+            }),
+          ],
+          environment: environment(12),
+        });
+        return yield* sql`SELECT * FROM external_entity_relation_claims`;
+      }),
+    );
+
+    expect(claims).toEqual([]);
+  });
+
+  it("takes the relations of a partial read with no source time, though its facts lose", async () => {
+    const claims = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 10 });
+        const partial: ObservedEntity = {
+          kind: TICKET_KIND,
+          slots: { noun: "Ticket", pace: "context" },
+          observation: {
+            kind: "ticket",
+            ref: ticketRef("t1"),
+            title: "Ticket t1",
+            partial: true,
+            relations: { complete: true, partOf: [epicRef("e1")], linked: [] },
+          },
+        };
+        yield* repository.refresh({
+          connectionId: ACCOUNT_A,
+          observed: [partial],
+          environment: environment(12),
+        });
+        return yield* sql<{ readonly to_ref: string }>`
+          SELECT to_ref FROM external_entity_relation_claims`;
+      }),
+    );
+
+    expect(claims.map(({ to_ref }) => to_ref)).toEqual([epicRef("e1")]);
+  });
+
+  it("unlists, with an incomplete call, what is in none of the observed, retained and listed refs", async () => {
+    const rows = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2"), ticket("t3")], { minutes: 1 });
+        yield* reconcileRetaining(repository, {
+          minutes: 10,
+          complete: false,
+          observed: [],
+          retained: [ticketRef("t1")],
+          listedRefs: [ticketRef("t1"), ticketRef("t2")],
+        });
+        return {
+          observations: yield* sql<{
+            readonly ref: string;
+            readonly listed: number;
+            readonly concerns: string;
+          }>`
+            SELECT ref, listed, concerns FROM external_entity_observations ORDER BY ref`,
+          scans: yield* sql<{ readonly last_complete_at: string }>`
+            SELECT last_complete_at FROM external_entity_scans`,
+        };
+      }),
+    );
+
+    expect(rows.observations).toEqual([
+      { ref: ticketRef("t1"), listed: 1, concerns: JSON.stringify(["assigned"]) },
+      { ref: ticketRef("t2"), listed: 1, concerns: JSON.stringify(["assigned"]) },
+      { ref: ticketRef("t3"), listed: 0, concerns: "[]" },
+    ]);
+    // The call that retained t1 retired the scan of the first, complete call.
+    expect(rows.scans).toEqual([]);
+  });
+});
+
 describe("observedAt of a listed record with no concerns", () => {
-  it("is dated by the complete scan that lists it, with or without concerns, and by none once the inventory leaves it out", async () => {
+  it("is dated by the complete scan that lists it, with or without concerns, and keeps that time once the inventory leaves it out", async () => {
     const times = await run(({ reconcile }) =>
       Effect.gen(function* () {
         const observedAt = (minutes: number) =>
@@ -823,12 +1037,12 @@ describe("observedAt of a listed record with no concerns", () => {
           minutes: 10,
         });
         const listed = yield* observedAt(11);
-        // A scan that leaves it out stops dating it: the record falls back to its first sight.
+        // A scan that leaves it out does not date it: it keeps the time of the scan that read it last.
         yield* reconcile(ACCOUNT_A, [ticket("t2")], { minutes: 20 });
         return { listed, departed: yield* observedAt(21) };
       }),
     );
-    expect(times).toEqual({ listed: at(10), departed: at(1) });
+    expect(times).toEqual({ listed: at(10), departed: at(10) });
   });
 });
 
@@ -2320,5 +2534,202 @@ describe("a new link from a source as news", () => {
     );
 
     expect(rows).toEqual([]);
+  });
+});
+
+describe("listWanted: how often a ref is read again", () => {
+  const SECOND = 1000;
+  const HOUR = 60 * MINUTE;
+
+  /** Returns the instant `milliseconds` after the start of the test, as an ISO string. */
+  const atMs = (milliseconds: number): string => new Date(BASE + milliseconds).toISOString();
+
+  /** Asks Connection B, which lists nothing, for the tickets it should read at `milliseconds`. */
+  const askTickets = (repository: Repository, milliseconds: number, limit = 50) =>
+    repository.listWanted({
+      connectionId: ACCOUNT_B,
+      refPrefix: TICKET_PREFIX,
+      includesSignalRefs: true,
+      limit,
+      now: atMs(milliseconds),
+    });
+
+  /** Writes a session of `taskId` with the given status, last active at `lastActivityAt`. */
+  const insertSession = (
+    sql: SqlClient.SqlClient,
+    taskId: string,
+    options: {
+      readonly status: "idle" | "busy";
+      readonly lastActivityAt: string;
+      readonly archived?: boolean;
+    },
+  ) =>
+    Effect.gen(function* () {
+      const runner = mintUuid();
+      yield* sql`INSERT INTO runners (id, name, connectivity, lifecycle, reserved, labels,
+                                      credential_hash, created_at, updated_at)
+                 VALUES (${runner}, ${uuidToString(runner)}, 'online', 'active', 0, '[]',
+                         ${uuidToString(runner)}, ${at(0)}, ${at(0)})`;
+      yield* sql`INSERT INTO sessions (id, permission_profile_id, provider_account_id, runner_id,
+                                       requested_access_mode, access_mode, spec, title, status,
+                                       created_at, last_activity_at, task_id, archived_at, archived_by)
+                 VALUES (${mintUuid()}, ${mintUuid()}, ${mintUuid()}, ${runner}, 'default', 'default',
+                         '{}', 'thread', ${options.status}, ${at(0)}, ${options.lastActivityAt},
+                         ${uuidFromString(taskId)},
+                         ${options.archived === true ? at(0) : null},
+                         ${options.archived === true ? "user" : null})`;
+    });
+
+  it.each([
+    { tier: "concerned", concerned: true, idleFor: 0 },
+    { tier: "hot", concerned: false, idleFor: 10 * MINUTE },
+  ])("asks for a $tier ref at once, and again at every poll", async ({ concerned, idleFor }) => {
+    const asked = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1", concerned ? {} : { concerns: [] })], {
+          minutes: 0,
+        });
+        if (!concerned) yield* linkTaskToRef(ticketRef("t1"), 0);
+        return {
+          first: yield* askTickets(repository, idleFor),
+          again: yield* askTickets(repository, idleFor),
+        };
+      }),
+    );
+    expect(asked).toEqual({ first: [ticketRef("t1")], again: [ticketRef("t1")] });
+  });
+
+  it.each([
+    { tier: "warm", concerned: false, idleFor: HOUR, waits: 5 * MINUTE },
+    { tier: "cool", concerned: false, idleFor: 2 * DAY, waits: 15 * MINUTE },
+    { tier: "cold", concerned: false, idleFor: 8 * DAY, waits: 30 * MINUTE },
+  ])(
+    "asks for a $tier ref at once, and again only after its wait",
+    async ({ concerned, idleFor, waits }) => {
+      const asked = await run(({ repository, reconcile }) =>
+        Effect.gen(function* () {
+          yield* reconcile(ACCOUNT_A, [ticket("t1", concerned ? {} : { concerns: [] })], {
+            minutes: 0,
+          });
+          if (!concerned) yield* linkTaskToRef(ticketRef("t1"), 0);
+          return {
+            first: yield* askTickets(repository, idleFor),
+            early: yield* askTickets(repository, idleFor + waits - SECOND),
+            due: yield* askTickets(repository, idleFor + waits),
+          };
+        }),
+      );
+      expect(asked).toEqual({ first: [ticketRef("t1")], early: [], due: [ticketRef("t1")] });
+    },
+  );
+
+  it("asks for a fetched project above the work every 30 minutes", async () => {
+    const asked = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        const relations = { complete: true, partOf: [PROJECT], linked: [] };
+        yield* reconcile(ACCOUNT_A, [ticket("t1", { relations })], { minutes: 0 });
+        yield* reconcile(ACCOUNT_A, [project()], { minutes: 0, kind: PROJECT_KIND });
+        const ask = (milliseconds: number) =>
+          repository.listWanted({
+            connectionId: ACCOUNT_B,
+            refPrefix: "acme-tracker:project:",
+            includesSignalRefs: false,
+            limit: 50,
+            now: atMs(milliseconds),
+          });
+        return {
+          first: yield* ask(MINUTE),
+          early: yield* ask(16 * MINUTE),
+          due: yield* ask(31 * MINUTE),
+        };
+      }),
+    );
+    expect(asked).toEqual({ first: [PROJECT], early: [], due: [PROJECT] });
+  });
+
+  it("asks every minute again for a quiet ref once a session of its Task works or moves", async () => {
+    const asked = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("busy", { concerns: [] })], { minutes: 0 });
+        yield* reconcile(ACCOUNT_A, [ticket("moved", { concerns: [] })], { minutes: 0 });
+        const busy = yield* linkTaskToRef(ticketRef("busy"), 0);
+        const moved = yield* linkTaskToRef(ticketRef("moved"), 0);
+        const quiet = 8 * DAY;
+        yield* askTickets(repository, quiet);
+        yield* insertSession(sql, busy.id, { status: "busy", lastActivityAt: at(0) });
+        yield* insertSession(sql, moved.id, { status: "idle", lastActivityAt: atMs(quiet) });
+        return yield* askTickets(repository, quiet + MINUTE);
+      }),
+    );
+    expect(asked).toEqual([ticketRef("busy"), ticketRef("moved")]);
+  });
+
+  it("does not let an archived Thread make a quiet ref hot", async () => {
+    const asked = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1", { concerns: [] })], { minutes: 0 });
+        const task = yield* linkTaskToRef(ticketRef("t1"), 0);
+        const quiet = 8 * DAY;
+        yield* askTickets(repository, quiet);
+        yield* insertSession(sql, task.id, {
+          status: "busy",
+          lastActivityAt: atMs(quiet),
+          archived: true,
+        });
+        return yield* askTickets(repository, quiet + MINUTE);
+      }),
+    );
+    expect(asked).toEqual([]);
+  });
+
+  it("asks for a hot ref before a cold one when the limit is tight", async () => {
+    const asked = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(
+          ACCOUNT_A,
+          [ticket("a-cold", { concerns: [] }), ticket("b-hot", { concerns: [] })],
+          { minutes: 0 },
+        );
+        yield* linkTaskToRef(ticketRef("a-cold"), 0);
+        const hot = yield* linkTaskToRef(ticketRef("b-hot"), 0);
+        yield* insertSession(sql, hot.id, { status: "busy", lastActivityAt: at(0) });
+        const quiet = 8 * DAY;
+        yield* askTickets(repository, quiet);
+        return yield* askTickets(repository, quiet + 30 * MINUTE, 1);
+      }),
+    );
+    expect(asked).toEqual([ticketRef("b-hot")]);
+  });
+
+  it("never starves a cold ref behind more hot refs than the limit: the one due longest ago goes first", async () => {
+    const asked = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        const hotNames = ["h1", "h2", "h3"];
+        yield* reconcile(
+          ACCOUNT_A,
+          ["z-cold", ...hotNames].map((name) => ticket(name, { concerns: [] })),
+          { minutes: 0 },
+        );
+        yield* linkTaskToRef(ticketRef("z-cold"), 0);
+        for (const name of hotNames) {
+          const task = yield* linkTaskToRef(ticketRef(name), 0);
+          yield* insertSession(sql, task.id, { status: "busy", lastActivityAt: at(0) });
+        }
+        const quiet = 8 * DAY;
+        yield* askTickets(repository, quiet, 4);
+        // Every hot ref is due again at each poll, and they fill the limit of 3.
+        const whenColdBecameDue = yield* askTickets(
+          repository,
+          quiet + 30 * MINUTE + 10 * SECOND,
+          3,
+        );
+        const aMinuteLater = yield* askTickets(repository, quiet + 31 * MINUTE, 3);
+        return { whenColdBecameDue, aMinuteLater };
+      }),
+    );
+    expect(asked).toEqual({
+      whenColdBecameDue: [ticketRef("h1"), ticketRef("h2"), ticketRef("h3")],
+      aMinuteLater: [ticketRef("z-cold"), ticketRef("h1"), ticketRef("h2")],
+    });
   });
 });

@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type { AgySpawn } from "./antigravity";
 import type { AppServerSpawn } from "./codex";
 import type { LoginChild, LoginSpawn, LoginSpawnOptions } from "./login";
 import type { PiSpawn } from "./pi";
@@ -152,17 +153,58 @@ const decodeStream = (stream: ReadableStream<Uint8Array>): AsyncIterable<string>
   })();
 };
 
-/** Splits a stream into lines, holding back a trailing partial line until it is complete. */
-const splitLines = (stream: ReadableStream<Uint8Array>): AsyncIterable<string> =>
+/**
+ * The longest line, in characters, that the stdout of a Codex or pi process may
+ * have (`spawnFramed`). The
+ * largest real lines are Codex tool results that carry base64 images, a few
+ * megabytes each. 64 MiB is more than ten times that, and still stops a harness
+ * that never sends a newline from filling the runner's memory.
+ */
+export const MAX_LINE_LENGTH = 64 * 1024 * 1024;
+
+/**
+ * Splits a stream into lines and returns them in order, without the newline
+ * (a `\r` before it stays). A trailing partial line is held back until its
+ * newline arrives, and is returned at the end of the stream. Each chunk is
+ * searched for a newline once, and the pieces of a partial line are joined once
+ * when it completes, so a long line in many chunks costs time linear in its
+ * length.
+ *
+ * The iterator fails with an error that names `maxLength` when a line grows
+ * past it, and the stream is not read any further. With no `maxLength` a line
+ * has no limit.
+ */
+export const splitLines = (
+  stream: ReadableStream<Uint8Array>,
+  maxLength: number = Number.POSITIVE_INFINITY,
+): AsyncIterable<string> =>
   (async function* () {
-    let buffered = "";
+    // The pieces of the line being read, and their total length.
+    let pieces: Array<string> = [];
+    let pendingLength = 0;
+    const failTooLong = (): never => {
+      throw new Error(`A line is longer than ${maxLength} characters, the limit for one line.`);
+    };
     for await (const chunk of decodeStream(stream)) {
-      buffered += chunk;
-      const parts = buffered.split("\n");
-      buffered = parts.pop() ?? "";
-      yield* parts;
+      let start = 0;
+      for (;;) {
+        const newline = chunk.indexOf("\n", start);
+        if (newline === -1) break;
+        const piece = chunk.slice(start, newline);
+        if (pendingLength + piece.length > maxLength) failTooLong();
+        yield pieces.length === 0 ? piece : [...pieces, piece].join("");
+        pieces = [];
+        pendingLength = 0;
+        start = newline + 1;
+      }
+      if (start < chunk.length) {
+        const rest = start === 0 ? chunk : chunk.slice(start);
+        pendingLength += rest.length;
+        if (pendingLength > maxLength) failTooLong();
+        pieces.push(rest);
+      }
     }
-    if (buffered !== "") yield buffered;
+    if (pieces.length > 0) yield pieces.join("");
   })();
 
 /**
@@ -224,8 +266,8 @@ export const spawnLogin: LoginSpawn = (command, env, options): LoginChild => {
       void child.stdin.write(value);
       void child.stdin.flush();
     },
-    kill: () => {
-      child.kill();
+    kill: (signal) => {
+      child.kill(signal);
     },
     exited: child.exited,
   };
@@ -271,8 +313,8 @@ const spawnLoginInTerminal = (
     write: (value) => {
       child.terminal?.write(value);
     },
-    kill: () => {
-      child.kill();
+    kill: (signal) => {
+      child.kill(signal);
     },
     exited: child.exited,
   };
@@ -292,6 +334,14 @@ export interface FramedChild {
   /** Sends a signal to this child only. Without an argument it sends SIGTERM. */
   readonly kill: (signal?: StopSignal) => void;
   readonly exited: Promise<number>;
+}
+
+/**
+ * A `FramedChild` whose `write` returns a promise that rejects when the line
+ * could not be written to the process's stdin.
+ */
+export interface CheckedFramedChild extends Omit<FramedChild, "write"> {
+  readonly write: (text: string) => Promise<void>;
 }
 
 /** The two signals the runner sends to stop a harness: a polite request, then a certain end. */
@@ -314,9 +364,9 @@ export const STOP_GRACE: Duration.Duration = Duration.seconds(2);
  * not count the process as gone while it runs. Never fails.
  *
  * A text generation uses this to release its runner slot and remove its
- * scratch folder only after the harness is really gone. A session stops its
- * harness in its own way (see `stopSession` in the adapters) and does not use
- * this.
+ * scratch folder only after the harness is really gone. Sessions use it too:
+ * the Antigravity adapter stops its process with it, and the Codex and pi
+ * adapters use it as part of stopping theirs.
  */
 export const stopChild = (
   child: Pick<FramedChild, "kill" | "exited">,
@@ -341,6 +391,20 @@ export const stopChild = (
 
 const noop = (): void => undefined;
 
+/** Starts a harness process with piped stdin, stdout and stderr. */
+const startFramedProcess = (
+  command: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+  cwd: string | null | undefined,
+) =>
+  Bun.spawn([...command], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    env,
+    ...(cwd === undefined || cwd === null ? {} : { cwd }),
+  });
+
 /** Spawns a line-framed harness. Shared by the Codex and pi adapters. */
 const spawnFramed = (
   command: ReadonlyArray<string>,
@@ -353,15 +417,9 @@ const spawnFramed = (
    */
   cwd?: string | null,
 ): FramedChild => {
-  const child = Bun.spawn([...command], {
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-    env,
-    ...(cwd === undefined || cwd === null ? {} : { cwd }),
-  });
+  const child = startFramedProcess(command, env, cwd);
   return {
-    stdout: splitLines(child.stdout),
+    stdout: splitLines(child.stdout, MAX_LINE_LENGTH),
     stderr: splitLines(child.stderr),
     write: (text) => {
       // Write and flush without waiting: the response arrives on stdout,
@@ -379,7 +437,52 @@ const spawnFramed = (
   };
 };
 
+/**
+ * Spawns a line-framed harness whose `write` reports failure: it returns a
+ * promise that resolves once the line is written and flushed, and rejects when
+ * that fails. `spawnFramed` cannot do this, so a reply to a dead process looks
+ * written.
+ *
+ * Bun's stdin sink reports a dead process in two ways:
+ *
+ * - When the process is alive but closed its stdin, `write` rejects with EPIPE.
+ * - When the process has exited, Bun closes the sink, and `write` resolves with
+ *   `true` instead of a byte count and `flush` with `undefined`, and nothing
+ *   throws. A successful write resolves with the number of bytes.
+ *
+ * Unlike `spawnFramed`, it puts no limit on the length of a stdout line. Its
+ * only reader, the Antigravity session, loses the cause when the reader fails,
+ * so a limit would end a session with no reason shown.
+ */
+export const spawnCheckedFramed = (
+  command: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+  cwd?: string | null,
+): CheckedFramedChild => {
+  const child = startFramedProcess(command, env, cwd);
+  return {
+    stdout: splitLines(child.stdout),
+    stderr: splitLines(child.stderr),
+    write: async (text) => {
+      const written: unknown = await child.stdin.write(text);
+      await child.stdin.flush();
+      if (typeof written !== "number") {
+        throw new Error("The process has exited, so its stdin is closed.");
+      }
+    },
+    end: () => {
+      void child.stdin.end();
+    },
+    kill: (signal) => {
+      child.kill(signal);
+    },
+    exited: child.exited,
+  };
+};
+
 /** Spawns Codex's app-server, which is ended by killing it rather than by closing its stdin. */
 export const spawnAppServer: AppServerSpawn = spawnFramed;
 
 export const spawnPi: PiSpawn = spawnFramed;
+
+export const spawnAgy: AgySpawn = spawnCheckedFramed;

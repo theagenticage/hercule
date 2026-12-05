@@ -343,6 +343,26 @@ const make = Effect.gen(function* () {
         (rows) => rows.length > 0,
       ),
 
+    /**
+     * Sets the status detail, and `updated_at`, of a Connection that is in
+     * `error`, when the detail differs from the stored one. Returns whether
+     * the row changed.
+     *
+     * The ingest loops call it while a Connection stays in `error`, so its
+     * card shows the latest failure. The condition leaves any other status
+     * alone, such as `disabled` or `needs-reauth`, and makes an unchanged
+     * detail no write at all, so the caller announces only a real change.
+     */
+    changeErrorDetail: (id: string, detail: string, at: string): Effect.Effect<boolean, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          UPDATE connections SET status_detail = ${detail}, updated_at = ${at}
+          WHERE id = ${uuidFromString(id)} AND status = 'error' AND status_detail IS NOT ${detail}
+          RETURNING id
+        `,
+        (rows) => rows.length > 0,
+      ),
+
     /** Lists every connection whose status is one of `statuses`, oldest first. */
     listByStatus: (
       statuses: ReadonlyArray<ConnectionStatus>,

@@ -1326,6 +1326,9 @@ private class MessageMapper(private val breaks: Boolean, private val embeddedHtm
         if (source.text[start] == '<') {
             // An autolink. Its address and text are literal: no character references.
             val text = source.text.substring(start + 1, maxOf(start + 1, end - 1))
+            parseAppLinkUri(node.destination)?.let { appLink ->
+                return listOf(MarkdownInline.AppLink(appLink.kind, appLink.target, label = null))
+            }
             val href = normalizeAddress(node.destination)
             val children = listOf(MarkdownInline.Text(text))
             return if (isSafeAddress(href)) listOf(MarkdownInline.Link(href, null, children)) else children
@@ -1338,7 +1341,13 @@ private class MessageMapper(private val breaks: Boolean, private val embeddedHtm
         }
         val children = mapInlines(node.firstChild, source, textStart, textEnd, context, document, inLink = true)
         val (rawHref, rawTitle) = readDestination(node, source, textStart, textEnd, end, document)
-        val href = normalizeAddress(decodeCharacterReferences(rawHref))
+        val decodedHref = decodeCharacterReferences(rawHref)
+        parseAppLinkUri(decodedHref)?.let { appLink ->
+            val plain = extractPlainText(children).trim()
+            val label = if (plain.isEmpty() || plain == decodedHref) null else plain
+            return listOf(MarkdownInline.AppLink(appLink.kind, appLink.target, label))
+        }
+        val href = normalizeAddress(decodedHref)
         // A link holds no link: the one around an HTML link in the text wins.
         return if (isSafeAddress(href)) listOf(MarkdownInline.Link(href, decodeTitle(rawTitle), removeNestedLinks(children))) else children
     }
@@ -1437,32 +1446,35 @@ private fun appendBackReference(blocks: List<MarkdownBlock>, number: Int): List<
  *
  * A port of `mergeAdjacentTexts` in packages/client-core/src/markdown.ts.
  */
-private fun mergeAdjacentTexts(inlines: List<MarkdownInline>): List<MarkdownInline> {
+private fun mergeAdjacentTexts(inlines: List<MarkdownInline>, insideLink: Boolean = false): List<MarkdownInline> {
     val merged = ArrayList<MarkdownInline>(inlines.size)
     val run = StringBuilder()
     var inRun = false
+    fun flushRun() {
+        if (!inRun) return
+        val text = run.toString()
+        if (insideLink) merged.add(MarkdownInline.Text(text)) else merged.addAll(splitBareAppLinks(text))
+        run.setLength(0)
+        inRun = false
+    }
     for (inline in inlines) {
         if (inline is MarkdownInline.Text) {
             run.append(inline.text)
             inRun = true
             continue
         }
-        if (inRun) {
-            merged.add(MarkdownInline.Text(run.toString()))
-            run.setLength(0)
-            inRun = false
-        }
+        flushRun()
         merged.add(
             when (inline) {
-                is MarkdownInline.Strong -> MarkdownInline.Strong(mergeAdjacentTexts(inline.children))
-                is MarkdownInline.Emphasis -> MarkdownInline.Emphasis(mergeAdjacentTexts(inline.children))
-                is MarkdownInline.Strikethrough -> MarkdownInline.Strikethrough(mergeAdjacentTexts(inline.children))
-                is MarkdownInline.Link -> inline.copy(children = mergeAdjacentTexts(inline.children))
+                is MarkdownInline.Strong -> MarkdownInline.Strong(mergeAdjacentTexts(inline.children, insideLink))
+                is MarkdownInline.Emphasis -> MarkdownInline.Emphasis(mergeAdjacentTexts(inline.children, insideLink))
+                is MarkdownInline.Strikethrough -> MarkdownInline.Strikethrough(mergeAdjacentTexts(inline.children, insideLink))
+                is MarkdownInline.Link -> inline.copy(children = mergeAdjacentTexts(inline.children, insideLink = true))
                 else -> inline
             },
         )
     }
-    if (inRun) merged.add(MarkdownInline.Text(run.toString()))
+    flushRun()
     return merged
 }
 

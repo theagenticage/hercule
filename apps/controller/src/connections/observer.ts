@@ -22,15 +22,15 @@ export interface CreatedConnection {
  * daemon, because both listeners depend on this domain:
  *
  * - The workflows domain listens for a delete, because a stored workflow can
- *   name the Connection where `ConnectionReferences` does not look, so the
- *   delete went ahead: as the default of a Connection input, or as a value a
- *   `run.start` step gives. Such a workflow no longer validates.
+ *   still name the Connection: as the default of a Connection input, or as a
+ *   value a `run.start` step gives. Such a workflow no longer validates.
  * - The mcp-servers domain listens for a create, because a plugin's MCP
  *   server can ask to be added for each new Connection of its type.
  *
- * Each method is called after the change has committed, so it never fails:
- * the implementation logs its own failure. A reconnect creates no
- * Connection, so it is not reported.
+ * Each method is called once the change has committed, as part of the commit
+ * (`runAfterCommitUninterruptibly`), so it never fails: the implementation
+ * logs its own failure. A reconnect creates no Connection, so it is not
+ * reported.
  */
 export class ConnectionObserver extends Context.Service<
   ConnectionObserver,

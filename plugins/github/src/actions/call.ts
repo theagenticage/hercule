@@ -6,8 +6,9 @@
  * - `unauthenticated`: the step has no Connection, the Connection has no
  *   token, or GitHub rejected the token (401).
  * - `rate_limited`: GitHub refused the request because of a rate limit on
- *   the account (429, or a 403 that `isRateLimited` counts as one). The
- *   message says when to try again.
+ *   the account (429, or a 403 that `isRateLimited` counts as one), or the
+ *   Connection is still waiting out one GitHub asked for. The message says
+ *   when to try again.
  * - `forbidden`: the account may not do this (403), or the token lacks a
  *   scope it needs.
  * - `not_found`: the thing does not exist, the account cannot see it (404),
@@ -37,11 +38,11 @@ import {
   isRateLimited,
   readGithubExplanation,
   readToken,
-  requestGithub,
   type GithubRequest,
   type GithubResponse,
 } from "../api";
 import { GITHUB_CONNECTION_TYPE } from "../connection-type";
+import { governGithubRequests, sendGithub } from "../github-client";
 
 /**
  * Where a GitHub workflow action may be bound. A step-only action leaves
@@ -82,18 +83,31 @@ export type GithubAction<
 /**
  * Builds a GitHub workflow action from its definition. The action declares
  * the GitHub Connection type, and its `execute` calls `perform` with the
- * fetch client.
+ * fetch client. `perform` runs as interactive work under the rate-limit
+ * governor of the step's Connection and token, so an action shares what the
+ * Connection's feeds and entity lookup learned of its rate limits.
  */
 export const defineGithubAction = <Input extends Schema.Top, Output extends Schema.Top>(
   definition: GithubActionDefinition<Input, Output>,
-): GithubAction<Input, Output> => ({
-  ...definition,
-  connection: { type: GITHUB_CONNECTION_TYPE },
-  // The host decodes the step's params with `input` before it calls
-  // `execute`, so the input already has the input schema's type.
-  execute: (input, context) =>
-    Effect.provide(definition.perform(input as Input["Type"], context), FetchHttpClient.layer),
-});
+): GithubAction<Input, Output> => {
+  const perform: GithubActionDefinition<Input, Output>["perform"] = (input, context) => {
+    const { connection } = context;
+    const token = connection === undefined ? undefined : readToken(connection.credentials);
+    const performed = definition.perform(input, context);
+    return token === undefined
+      ? performed
+      : performed.pipe(governGithubRequests(connection!.id, token, "interactive"));
+  };
+  return {
+    ...definition,
+    perform,
+    connection: { type: GITHUB_CONNECTION_TYPE },
+    // The host decodes the step's params with `input` before it calls
+    // `execute`, so the input already has the input schema's type.
+    execute: (input, context) =>
+      Effect.provide(perform(input as Input["Type"], context), FetchHttpClient.layer),
+  };
+};
 
 /**
  * Returns the token of the Connection the step acts through. Fails with
@@ -130,8 +144,7 @@ const appendExplanation = (sentence: string, explanation: string): string =>
  * as "Try again in 45 seconds." or "Try again in 12 minutes, at 14:05 UTC."
  * `nowMillis` is the current time, in milliseconds since the epoch.
  */
-const describeRateLimitWait = (response: GithubResponse, nowMillis: number): string => {
-  const seconds = computeRateLimitWaitSeconds(response, nowMillis);
+export const describeRateLimitWait = (seconds: number, nowMillis: number): string => {
   if (seconds < 120) return `Try again in ${String(seconds)} seconds.`;
   // Rounded up to the minute, so that the time given is never too early.
   const at = new Date(Math.ceil((nowMillis + seconds * 1000) / 60_000) * 60_000);
@@ -163,7 +176,7 @@ export const convertGithubFailure = (
     return buildError(
       "rate_limited",
       appendExplanation(
-        `GitHub refused the request because of a rate limit on the Connection's account. ${describeRateLimitWait(response, nowMillis)}`,
+        `GitHub refused the request because of a rate limit on the Connection's account. ${describeRateLimitWait(computeRateLimitWaitSeconds(response, nowMillis), nowMillis)}`,
         explanation,
       ),
     );
@@ -212,16 +225,29 @@ export const convertGithubFailure = (
 
 /**
  * Sends one request to GitHub and returns the response, whatever its status.
- * Fails with `unavailable` when GitHub could not be reached. Use it instead
- * of `callGithub` when one failure status means something else for the
- * action, and convert the others with `convertGithubFailure`.
+ * Fails with `unavailable` when GitHub could not be reached, and with
+ * `rate_limited`, sending nothing, while the Connection waits out a rate
+ * limit GitHub asked for or has nothing left of the request's bucket. Use it
+ * instead of `callGithub` when one failure status means something else for
+ * the action, and convert the others with `convertGithubFailure`.
  */
 export const sendGithubRequest = (
   request: GithubRequest,
 ): Effect.Effect<GithubResponse, ActionError, HttpClient.HttpClient> =>
-  Effect.mapError(
-    requestGithub(request),
-    (error) => new ActionError({ code: "unavailable", message: error.message }),
+  sendGithub(request).pipe(
+    Effect.catchTags({
+      PluginError: (error) =>
+        Effect.fail(new ActionError({ code: "unavailable", message: error.message })),
+      GithubRateLimited: (limit) =>
+        Effect.flatMap(Clock.currentTimeMillis, (nowMillis) =>
+          Effect.fail(
+            new ActionError({
+              code: "rate_limited",
+              message: `GitHub is limiting how fast the Connection's account may ask. ${describeRateLimitWait(limit.retryAfterSeconds, nowMillis)}`,
+            }),
+          ),
+        ),
+    }),
   );
 
 /** Checks whether GitHub's response has a 2xx status. */

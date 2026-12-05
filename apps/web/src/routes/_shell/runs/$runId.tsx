@@ -11,6 +11,7 @@ import {
 } from "@hercule/client-core";
 import { EmptyState } from "@hercule/ui";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
+import { settingsQuery } from "../../../app/queries";
 import {
   controllerQuery,
   resourcesQuery,
@@ -18,11 +19,10 @@ import {
   runSessionsQuery,
   runnerQuery,
   runsQuery,
-  settingsQuery,
   workflowActionsQuery,
   workflowQuery,
   workspaceQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { RunPage, type StepsView } from "./-page";
 
 export const Route = createFileRoute("/_shell/runs/$runId")({

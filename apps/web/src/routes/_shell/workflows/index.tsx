@@ -4,7 +4,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { formatAge } from "@hercule/client-core";
 import { EmptyState, buildButtonClassName, useMinuteClock } from "@hercule/ui";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
-import { startTriggersQuery, workflowsQuery } from "../../../app/queries";
+import { startTriggersQuery, workflowsQuery } from "../../../app/screen-queries";
 import { WorkflowRow } from "./-row";
 
 export const Route = createFileRoute("/_shell/workflows/")({

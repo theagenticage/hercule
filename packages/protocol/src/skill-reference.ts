@@ -28,10 +28,12 @@ export interface SkillReference {
 }
 
 /** A stretch of a text, from `start` up to but not including `end`. */
-interface TextRange {
+export interface MarkdownCodeRange {
   readonly start: number;
   readonly end: number;
 }
+
+type TextRange = MarkdownCodeRange;
 
 /**
  * A `$`, then a name that starts with an ASCII letter or digit and continues
@@ -259,6 +261,14 @@ function trimTrailingSeparators(name: string): string {
  *   quote or list item. An inline code span never reaches across the end of a
  *   paragraph.
  */
+/**
+ * Finds the ranges of Markdown code (fenced blocks, indented blocks, and
+ * inline code spans) in `text`, in document order.
+ */
+export function findMarkdownCodeRanges(text: string): ReadonlyArray<MarkdownCodeRange> {
+  return findCodeRanges(text);
+}
+
 function findCodeRanges(text: string): ReadonlyArray<TextRange> {
   const blocks: Block[] = [];
   // The prose block of the paragraph that the previous line belongs to, if it belongs to one.

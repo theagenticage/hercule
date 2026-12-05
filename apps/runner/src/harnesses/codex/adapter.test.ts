@@ -47,7 +47,7 @@ import {
   MAX_PENDING_BYTES,
   MAX_PENDING_THREADS,
 } from "./threads";
-import { NO_USER_MATERIAL_PATHS, PNG_BYTES, writeTestImage } from "../testing";
+import { NO_USER_MATERIAL, PNG_BYTES, writeTestImage } from "../testing";
 import type { ResolvedSkillReference } from "../../skills/references";
 import {
   computeSubagentAfter,
@@ -87,6 +87,9 @@ import {
 const root = fileURLToPath(new URL("../../../../../", import.meta.url));
 
 afterAll(cleanupHomes);
+
+/** The arguments that stop Codex from writing the shell snapshot that would hold the session's token. */
+const SHELL_SNAPSHOT_OFF = ["-c", "features.shell_snapshot=false"];
 
 /** The arguments that give Codex the key of an account in `OPENAI_API_KEY`. */
 const API_KEY_OVERRIDES = [
@@ -424,6 +427,7 @@ describe("the home directories a session's app-server gets", () => {
       "--strict-config",
       "-c",
       "check_for_update_on_startup=false",
+      ...SHELL_SNAPSHOT_OFF,
     ]);
 
     const codexHome = join(home, "codex");
@@ -520,6 +524,7 @@ describe("the home directories a session's app-server gets", () => {
       "--strict-config",
       "-c",
       "check_for_update_on_startup=false",
+      ...SHELL_SNAPSHOT_OFF,
       "-c",
       "model_auto_compact_token_limit_scope=body_after_prefix",
       "-c",
@@ -527,6 +532,36 @@ describe("the home directories a session's app-server gets", () => {
     ]);
     // Never written into the Harness Home, which every session reads.
     expect(existsSync(join(home, "codex", "config.toml"))).toBe(false);
+    await started;
+  });
+
+  it("compacts at the spec's token limit in Codex's default scope, which still caps it at 90% of the window", async () => {
+    const home = createCodexHome();
+    const { seam, spawns } = buildScriptedSeam();
+    const ctx = buildContext(home);
+
+    const started = Effect.runPromise(
+      makeCodexAdapter(seam).startSession(
+        SESSION,
+        { ...SPEC, autoCompaction: { tokenLimit: 250_000 } },
+        ctx,
+      ),
+    ).then(
+      () => undefined,
+      () => undefined,
+    );
+    await waitUntil("spawned an app-server", () => spawns.length === 1);
+
+    expect(spawns[0]?.command).toEqual([
+      ctx.binary,
+      "app-server",
+      "--strict-config",
+      "-c",
+      "check_for_update_on_startup=false",
+      ...SHELL_SNAPSHOT_OFF,
+      "-c",
+      "model_auto_compact_token_limit=250000",
+    ]);
     await started;
   });
 
@@ -546,7 +581,7 @@ describe("the home directories a session's app-server gets", () => {
     );
 
     const spawn = spawns[0]!;
-    const overrides = spawn.command.slice(5);
+    const overrides = spawn.command.slice(7);
     expect(overrides).toHaveLength(4);
     expect(overrides[1]).toMatch(/^hooks\.PreToolUse=\[\{matcher="Bash\|apply_patch", hooks=/);
     // One trust entry, for this hook's key: the user's own hooks stay as
@@ -575,7 +610,7 @@ describe("the home directories a session's app-server gets", () => {
           editMarks,
         }),
       );
-      const overrides = spawns[0]!.command.slice(5);
+      const overrides = spawns[0]!.command.slice(7);
       return {
         command: JSON.parse(/command=(".*"), timeout=10/.exec(overrides[1]!)![1]!) as string,
         trustedHash: /trusted_hash="(.*)"/.exec(overrides[3]!)![1],
@@ -628,7 +663,7 @@ describe("the home directories a session's app-server gets", () => {
     const ctx: SessionStartContext = {
       ...buildContext(home),
       env: { ...buildContext(home).env, HOME: "/Users/someone" },
-      userMaterial: NO_USER_MATERIAL_PATHS,
+      userMaterial: NO_USER_MATERIAL,
     };
 
     await Effect.runPromise(makeCodexAdapter(seam).startSession(SESSION, SPEC, ctx));
@@ -642,6 +677,22 @@ describe("the home directories a session's app-server gets", () => {
     // Codex reads an `AGENTS.md` in its home for every session of the
     // account, so the user's instructions must never be placed there.
     expect(readdirSync(codexHome)).toEqual([]);
+  });
+
+  it("reports what the user's instructions lost as a warning of the session, after session.started", async () => {
+    const run = createDriving();
+    const warning = "Cut /Users/someone/.codex/AGENTS.md in the Thread's instructions";
+
+    await Effect.runPromise(
+      run.adapter.startSession(SESSION, SPEC, {
+        ...run.ctx,
+        userMaterial: { ...NO_USER_MATERIAL, warnings: [warning] },
+      }),
+    );
+
+    const tags = run.seen.map((event) => event._tag);
+    expect(filterByTag(run.seen, "runtime.warning")).toMatchObject([{ message: warning }]);
+    expect(tags.indexOf("runtime.warning")).toBeGreaterThan(tags.indexOf("session.started"));
   });
 
   it("runs a Thread's commands in the user's real HOME, and no other session's", async () => {
@@ -660,7 +711,7 @@ describe("the home directories a session's app-server gets", () => {
     };
 
     // The quotes in the path are escaped, so the value still parses as TOML.
-    expect((await startWith(NO_USER_MATERIAL_PATHS)).slice(-2)).toEqual([
+    expect((await startWith(NO_USER_MATERIAL)).slice(-2)).toEqual([
       "-c",
       'shell_environment_policy.set.HOME="/Users/some \\"one\\""',
     ]);
@@ -905,7 +956,7 @@ describe("a session that cannot start", () => {
     const refused = await Effect.runPromise(Effect.flip(adapter.startSession(SESSION, SPEC, ctx)));
 
     expect(refused).toBeInstanceOf(HarnessLoginMissing);
-    expect(refused.message).toContain("not logged in");
+    expect(refused.message).toBe("Codex is not signed in on this runner.");
     // The app-server must not be left running for a session that never started.
     expect(spawns).toHaveLength(1);
     expect(spawns[0]?.kills()).toBe(1);
@@ -1249,36 +1300,6 @@ describe("what an input does to a Codex session", () => {
       expect(new Set(input.slice(1).map((item) => item.path)).size).toBe(2);
     });
 
-    it("adds one item for a skill referenced twice", async () => {
-      const review = stageLibrarySkill("review");
-
-      const input = await sendWithSkills([review, { ...review, start: 20, end: 27 }]);
-
-      expect(input).toHaveLength(2);
-    });
-
-    it("leaves out a skill whose SKILL.md is gone, and keeps the text", async () => {
-      const gone = { ...stageLibrarySkill("gone"), folder: join(scratch, "does-not-exist") };
-
-      const input = await sendWithSkills([gone]);
-
-      expect(input).toHaveLength(1);
-    });
-
-    it("leaves out a skill whose SKILL.md resolves outside the skill folder", async () => {
-      const secret = join(scratch, "secret.txt");
-      writeFileSync(secret, "not a skill");
-      const swapped = stageLibrarySkill("swapped");
-      const target = join(realpathSync(swapped.folder), "SKILL.md");
-      rmSync(target);
-      symlinkSync(secret, target);
-
-      const input = await sendWithSkills([swapped]);
-
-      expect(input).toHaveLength(1);
-      expect(JSON.stringify(input)).not.toContain(secret);
-    });
-
     it("records on the user message only the skills it gave Codex an item for", async () => {
       const review = stageLibrarySkill("review");
       const gone = { ...stageLibrarySkill("gone"), folder: join(scratch, "does-not-exist") };
@@ -1301,6 +1322,40 @@ describe("what an input does to a Codex session", () => {
         (event) => event.kind === "user_message",
       );
       expect(reported?.detail).toEqual({ text: "$review $gone", skills: ["review"] });
+    });
+
+    it("warns the user, after the user message, about a skill it gave Codex no item for", async () => {
+      const review = stageLibrarySkill("review");
+      const gone = { ...stageLibrarySkill("gone"), folder: join(scratch, "does-not-exist") };
+      const run = await startTestSession();
+
+      const sent = await Effect.runPromise(
+        run.adapter.sendInput(SESSION, { text: "$review $gone", skillReferences: [review, gone] }),
+      );
+
+      const warnings = filterByTag(run.seen, "runtime.warning");
+      expect(warnings).toEqual([
+        expect.objectContaining({
+          turnId: sent.turnId,
+          message:
+            "Hercule could not give Codex the skill $gone: its SKILL.md is missing, is not a regular file, or leads outside the skill's folder. The message was sent without it. Check the skill's folder, then send the message again.",
+        }),
+      ]);
+      const tags = run.seen.map((event) => event._tag);
+      expect(tags.indexOf("runtime.warning")).toBeGreaterThan(tags.lastIndexOf("item.completed"));
+    });
+
+    it("sends no warning when every skill got an item", async () => {
+      const run = await startTestSession();
+
+      await Effect.runPromise(
+        run.adapter.sendInput(SESSION, {
+          text: "$review",
+          skillReferences: [stageLibrarySkill("review")],
+        }),
+      );
+
+      expect(filterByTag(run.seen, "runtime.warning")).toEqual([]);
     });
 
     it("refuses to steer an input with a skill into a running turn, before it changes anything", async () => {
@@ -2150,21 +2205,14 @@ describe("hercule-as-a-tool on a Codex thread", () => {
 describe("the user's own instructions on a Codex Thread", () => {
   const USER_INSTRUCTIONS = "Always answer in English.\nKeep commits small.";
 
-  /** Writes the user's instructions file into a scratch directory and returns its path. */
-  const writeInstructions = (text: string): string => {
-    const file = join(createCodexHome(), "AGENTS.md");
-    writeFileSync(file, text);
-    return file;
-  };
-
-  /** Returns a context for a Thread whose user's instructions file is `instructionsFile`. */
+  /** Returns a context for a Thread whose user's instructions text is `instructions`. */
   const buildThreadContext = (
     ctx: SessionStartContext,
-    instructionsFile: string,
+    instructions: string,
   ): SessionStartContext => ({
     ...ctx,
     herculeTool: TOOL,
-    userMaterial: { ...NO_USER_MATERIAL_PATHS, instructionsFile },
+    userMaterial: { ...NO_USER_MATERIAL, instructions },
   });
 
   const RESUME: SessionSpec["continue"] = { nativeSessionId: PRIOR, mode: "resume" };
@@ -2200,72 +2248,17 @@ describe("the user's own instructions on a Codex Thread", () => {
   ];
 
   it.each(OPENINGS)(
-    "sends the file's text between the system prompt and the skill on %s",
+    "sends the user's instructions between the system prompt and the skill on %s",
     async (method, spec, instructions) => {
       const { adapter, ctx, requests } = createDriving();
-      const file = writeInstructions(USER_INSTRUCTIONS);
 
-      await Effect.runPromise(adapter.startSession(SESSION, spec, buildThreadContext(ctx, file)));
+      await Effect.runPromise(
+        adapter.startSession(SESSION, spec, buildThreadContext(ctx, USER_INSTRUCTIONS)),
+      );
 
       expect(listSentParams(requests, method)).toEqual([
         expect.objectContaining({ developerInstructions: instructions }),
       ]);
-    },
-  );
-
-  it("reads the file again for each thread it opens, so a resumed thread gets the current text", async () => {
-    const file = writeInstructions("The old text.");
-    const first = createDriving();
-    await Effect.runPromise(
-      first.adapter.startSession(SESSION, SPEC, buildThreadContext(first.ctx, file)),
-    );
-    writeFileSync(file, "The new text.");
-    const second = createDriving();
-
-    await Effect.runPromise(
-      second.adapter.startSession(
-        SESSION,
-        { ...SPEC, continue: RESUME },
-        buildThreadContext(second.ctx, file),
-      ),
-    );
-
-    expect(listSentParams(second.requests, "thread/resume")).toEqual([
-      expect.objectContaining({
-        developerInstructions: `${TOOL.orientation}\n\nThe new text.\n\n${TOOL.skill}`,
-      }),
-    ]);
-  });
-
-  it.each([
-    ["a file that no longer exists", () => join(createCodexHome(), "AGENTS.md"), "ENOENT"],
-    ["a directory", () => createCodexHome(), "it is not a regular file"],
-  ])(
-    "starts the Thread with only the orientation and the skill, and logs a warning, when the instructions are %s",
-    async (_, makePath, reason) => {
-      const { adapter, ctx, requests } = createDriving();
-      const path = makePath();
-      const warnings: Array<string> = [];
-      const collecting = Logger.make<unknown, void>(({ logLevel, message }) => {
-        if (logLevel === "Warn") warnings.push(String(message));
-      });
-
-      await Effect.runPromise(
-        Effect.provide(
-          adapter.startSession(SESSION, SPEC, buildThreadContext(ctx, path)),
-          Logger.layer([collecting]),
-        ),
-      );
-
-      // The user's own files never stop a Thread from starting.
-      expect(listSentParams(requests, "thread/start")).toEqual([
-        expect.objectContaining({
-          developerInstructions: `${TOOL.orientation}\n\n${TOOL.skill}`,
-        }),
-      ]);
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain(`Did not read ${path} into the Thread's instructions: `);
-      expect(warnings[0]).toContain(reason);
     },
   );
 });
@@ -4558,6 +4551,22 @@ describe("a session whose app-server exits", () => {
       )
       .map((event) => event._tag);
     expect(order).toEqual([...Array<string>(12).fill("item.completed"), "session.exited"]);
+  });
+
+  it("stops an app-server whose output cannot be read, and gives the cause as the exit message", async () => {
+    const run = createDriving();
+    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, run.ctx));
+
+    run.spawns[0]!.failRead("A line is longer than 10 characters, the limit for one line.");
+
+    await waitUntil("exited", () => filterByTag(run.seen, "session.exited").length === 1);
+    // Without the stop, the app-server would keep running with nobody reading it.
+    expect(run.spawns[0]!.kills()).toBeGreaterThan(0);
+    const exited = filterByTag(run.seen, "session.exited")[0]!;
+    expect(exited.reason).toBe("process_exit");
+    expect(exited.message).toBe(
+      "reading the app-server's output failed: A line is longer than 10 characters, the limit for one line.",
+    );
   });
 });
 

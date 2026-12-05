@@ -141,6 +141,12 @@ const TABLE = {
   // `session.read` and `run.read`). A caller without them gets `Forbidden`,
   // not a thinner board. A GET only reads, so the row needs no `readOnly`.
   "task.queryBoard": { requires: "task.read", method: "GET", path: "/api/v1/tasks/board" },
+  // No `usableIn`: a report only means something from a session, so a bound action never runs it.
+  "task.reportStage": {
+    requires: "task.update",
+    method: "POST",
+    path: "/api/v1/tasks/report-stage",
+  },
   // Reads whether any live Task has a failed run, so the service also needs
   // `run.query`.
   "task.readAttention": {
@@ -343,6 +349,13 @@ const TABLE = {
     method: "POST",
     path: "/api/v1/external-entities/cards",
   },
+  // Stored record data only, as `readCards`: no signal text, so `task.read`
+  // is the whole grant.
+  "externalEntity.listForTask": {
+    requires: "task.read",
+    method: "GET",
+    path: "/api/v1/tasks/:taskId/external-entities",
+  },
   "externalEntity.search": {
     requires: "task.read",
     method: "GET",
@@ -362,6 +375,16 @@ const TABLE = {
     requires: "task.read",
     method: "GET",
     path: "/api/v1/external-entities/:id/blocks",
+  },
+  "externalEntity.readChanges": {
+    requires: "task.read",
+    method: "GET",
+    path: "/api/v1/external-entities/:id/changes",
+  },
+  "externalEntity.readReviewThreads": {
+    requires: "task.read",
+    method: "GET",
+    path: "/api/v1/external-entities/:id/review-threads",
   },
   "externalEntity.takeOn": {
     requires: "task.update",
@@ -405,6 +428,11 @@ const TABLE = {
     requires: "task.update",
     method: "POST",
     path: "/api/v1/external-entities/restore",
+  },
+  "externalEntity.reportAttention": {
+    requires: "task.read",
+    method: "POST",
+    path: "/api/v1/external-entities/attention",
   },
   "externalEntity.addToWork": {
     requires: "task.update",
@@ -490,6 +518,16 @@ const TABLE = {
     requires: "workspace.read",
     method: "POST",
     path: "/api/v1/workspaces/:id/inspect",
+  },
+  "workspace.readChanges": {
+    requires: "workspace.read",
+    method: "GET",
+    path: "/api/v1/workspaces/:id/changes",
+  },
+  "workspace.readFileDiff": {
+    requires: "workspace.read",
+    method: "GET",
+    path: "/api/v1/workspaces/:id/file-diff",
   },
   "workspace.dispose": {
     requires: "workspace.write",
@@ -1075,6 +1113,35 @@ const TABLE = {
     requires: "session.steer",
     method: "POST",
     path: "/api/v1/sessions/:id/inputs/:inputId/steer",
+  },
+
+  // A session caller also needs `session.read`, and some changes are the
+  // user's or the author's only; the service checks both (spec 13 section
+  // 6.1, `review`).
+  "reviewComment.create": {
+    requires: "review.write",
+    method: "POST",
+    path: "/api/v1/sessions/:id/review-comments",
+  },
+  "reviewComment.query": {
+    requires: "review.read",
+    method: "GET",
+    path: "/api/v1/sessions/:id/review-comments",
+  },
+  "reviewComment.read": {
+    requires: "review.read",
+    method: "GET",
+    path: "/api/v1/review-comments/:id",
+  },
+  "reviewComment.update": {
+    requires: "review.write",
+    method: "PATCH",
+    path: "/api/v1/review-comments/:id",
+  },
+  "reviewComment.delete": {
+    requires: "review.write",
+    method: "DELETE",
+    path: "/api/v1/review-comments/:id",
   },
 
   // An owned sub-resource: the id in the path is the session's, and the grant

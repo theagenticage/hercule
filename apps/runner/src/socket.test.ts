@@ -10,16 +10,20 @@
  * This package must not import controller code, so the stub is `Bun.serve`
  * with an Ed25519 key pair generated here.
  */
+import { makeFolderProblems } from "./folder-problems";
+import { unobservedFolderProblems } from "./folder-problems.testing";
+import { unrecordedFolders } from "./recorded-folders.testing";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { Duration, Effect, Fiber, Logger, PubSub, Schema, Stream } from "effect";
+import { Duration, Effect, Exit, Fiber, Logger, PubSub, Schema, Scope, Stream } from "effect";
 import { locateRunnerFile } from "@hercule/home";
 import {
   AGENT_STEPS_CAPABILITY,
   ATTACHMENTS_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FOLDER_PROBLEMS_CAPABILITY,
   GITHUB_TOKEN_CAPABILITY,
   LOGIN_ENDED_CAPABILITY,
   PROTOCOL_VERSION,
@@ -136,7 +140,7 @@ const waitUntil = async (ready: () => boolean): Promise<void> => {
  * stub's hello, and the runner ignores every request from an unproven peer.
  */
 const waitUntilProven = (stub: Stub): Promise<void> =>
-  waitUntil(() => stub.received.some((frame) => frame._tag === "watermarkReport"));
+  waitUntil(() => stub.received.some((frame) => frame._tag === "metricsReport"));
 
 const decodeRunnerFrame = (raw: unknown): RunnerMessage =>
   Effect.runSync(Schema.decodeUnknownEffect(RunnerToController)(raw));
@@ -382,6 +386,8 @@ const runConnection = (pin: ControllerPin, overrides: Partial<Omit<ConnectOption
         sessions: makeSupervising([]),
         binDir: BIN_DIR,
         herculeTool: HERCULE_TOOL,
+        recordedFolders: unrecordedFolders,
+        folderProblems: unobservedFolderProblems,
         proofDeadline: PATIENT,
         followForwardingPointer: () => Effect.succeed("ignored" as const),
         ...overrides,
@@ -572,6 +578,54 @@ describe("which controller a runner accepts", () => {
     },
   );
 
+  it("reports its folder problems after hello and after each change, when the controller lists the capability", async () => {
+    const stub = await stubController((real) => ({
+      ...real,
+      capabilities: [FOLDER_PROBLEMS_CAPABILITY],
+    }));
+    const scope = Effect.runSync(Scope.make());
+    const folderProblems = await Effect.runPromise(makeFolderProblems().pipe(Scope.provide(scope)));
+    folderProblems.couldNotRemove("/data/scratch/one", new Error("busy"));
+    const pending = runConnection(buildPin(stub), { folderProblems });
+    const reports = () =>
+      stub.received.filter((frame) => frame._tag === "folderProblemsReport") as ReadonlyArray<{
+        readonly problems: ReadonlyArray<{ readonly path: string }>;
+      }>;
+
+    await stub.connected();
+    await waitUntil(() => reports().length === 1);
+    folderProblems.couldNotRemove("/data/scratch/two", new Error("busy"));
+    await waitUntil(() => reports().length === 2);
+    folderProblems.removed("/data/scratch");
+    await waitUntil(() => reports().length === 3);
+
+    expect(reports().map((report) => report.problems.map((problem) => problem.path))).toEqual([
+      ["/data/scratch/one"],
+      ["/data/scratch/one", "/data/scratch/two"],
+      [],
+    ]);
+    stub.hangUp();
+    await pending;
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  });
+
+  it("sends no folder problems to a controller that does not list the capability", async () => {
+    const stub = await stubController((real) => ({ ...real, capabilities: [] }));
+    const scope = Effect.runSync(Scope.make());
+    const folderProblems = await Effect.runPromise(makeFolderProblems().pipe(Scope.provide(scope)));
+    folderProblems.couldNotRemove("/data/scratch/one", new Error("busy"));
+    const pending = runConnection(buildPin(stub), { folderProblems });
+
+    await stub.connected();
+    await waitUntilProven(stub);
+    await delay(50);
+
+    expect(stub.received.some((frame) => frame._tag === "folderProblemsReport")).toBe(false);
+    stub.hangUp();
+    await pending;
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  });
+
   it("sends the metrics as soon as the controller has proved its identity", async () => {
     const stub = await stubController();
 
@@ -585,8 +639,8 @@ describe("which controller a runner accepts", () => {
     // runner whose free disk is unknown. The frame is found by tag, not by
     // position, because the sessions snapshot is sent at the same moment.
     await waitUntilProven(stub);
-    expect(stub.received.find((frame) => frame._tag === "watermarkReport")).toEqual({
-      _tag: "watermarkReport",
+    expect(stub.received.find((frame) => frame._tag === "metricsReport")).toEqual({
+      _tag: "metricsReport",
       metrics: {
         diskFreeBytes: 200 * 1024 ** 3,
         availableMemoryBytes: 1,
@@ -652,10 +706,11 @@ describe("which controller a runner accepts", () => {
         ATTACHMENTS_CAPABILITY,
         REPOSITORY_SKILLS_CAPABILITY,
         DISK_USAGE_CAPABILITY,
+        FOLDER_PROBLEMS_CAPABILITY,
       ]) as unknown,
     });
     // One MCP Servers capability for each adapter that maps the gateway's
-    // entry, which today is Claude Code, Codex and pi, and the retired plain
+    // entry, which today is Antigravity, Claude Code, Codex and pi, and the retired plain
     // `mcpServers` for a controller of the first MCP Gateway build.
     const hello = stub.received[0] as { readonly capabilities: ReadonlyArray<string> };
     expect(hello.capabilities.filter((capability) => capability.startsWith("mcpServers"))).toEqual([
@@ -663,6 +718,7 @@ describe("which controller a runner accepts", () => {
       "mcpServers:claude-code/claude-code",
       "mcpServers:codex/codex",
       "mcpServers:pi/pi",
+      "mcpServers:antigravity/antigravity",
     ]);
 
     stub.hangUp();
@@ -1995,7 +2051,7 @@ it("echoes durable disposal and detach receipts through the socket while preserv
   });
   expect((await Effect.runPromise(manager.provision(derived))).status).toBe("ready");
   const cwd = Effect.runSync(manager.resolve(derived.workspaceId))!.cwd;
-  const sourceBefore = workspaceFixtures.hashContents(source);
+  const sourceBefore = workspaceFixtures.snapshotContents(source);
   const stub = await stubController((hello) => ({
     ...hello,
     capabilities: ["workspaceLifecycle"],
@@ -2018,7 +2074,7 @@ it("echoes durable disposal and detach receipts through the socket while preserv
         (frame) => frame._tag === "workspaceReport" && frame.requestId === "socket-detach-intent",
       ),
     ).toMatchObject({ status: "deleted", workspaceId: attached.workspaceId });
-    expect(workspaceFixtures.hashContents(source)).toBe(sourceBefore);
+    expect(workspaceFixtures.snapshotContents(source)).toBe(sourceBefore);
     expect(Effect.runSync(manager.resolve(derived.workspaceId))?.cwd).toBe(cwd);
     writeFileSync(joinPath(cwd, "README.md"), "remaining derived changes\n");
     stub.say({
@@ -2239,6 +2295,164 @@ describe("when the controller asks for the skills of a workspace", () => {
       await pending;
     }
   });
+});
+
+describe("when the controller asks for a checkout's changes", () => {
+  const WORKSPACE = "0199e0e7-0000-7000-8000-0000000000d1";
+  const CHECKOUT = "0199e0e7-0000-7000-8000-0000000000d2";
+
+  const findAnswer = (stub: Stub, requestId: string) =>
+    stub.received.find(
+      (frame) =>
+        (frame._tag === "workspaceChangesReport" || frame._tag === "workspaceFileDiffReport") &&
+        frame.requestId === requestId,
+    );
+
+  const askChanges = (stub: Stub, requestId: string) =>
+    stub.say({
+      _tag: "workspaceChangesRequest",
+      requestId,
+      workspaceId: WORKSPACE,
+      checkoutId: CHECKOUT,
+      scope: null,
+    });
+
+  const changes = {
+    checkoutId: CHECKOUT,
+    scope: { kind: "uncommitted" },
+    base: null,
+    head: null,
+    files: [],
+    additions: 0,
+    deletions: 0,
+    truncated: false,
+    commits: [],
+  } as const;
+
+  it("runs at most four reads at once, and the fifth when a turn frees up", async () => {
+    let running = 0;
+    let started = 0;
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const stub = await stubController();
+    const pending = runConnection(buildPin(stub), {
+      workspaces: {
+        ...workspaces,
+        readChanges: () =>
+          Effect.acquireUseRelease(
+            Effect.sync(() => {
+              running += 1;
+              started += 1;
+            }),
+            () =>
+              Effect.as(
+                Effect.promise(() => released),
+                changes,
+              ),
+            () =>
+              Effect.sync(() => {
+                running -= 1;
+              }),
+          ),
+      },
+    });
+    try {
+      await waitUntilProven(stub);
+      for (let index = 0; index < 5; index += 1)
+        askChanges(stub, `socket-changes-${String(index)}`);
+      await waitUntil(() => started === 4);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(started).toBe(4);
+      expect(running).toBe(4);
+      release();
+      await waitUntil(() =>
+        Array.from({ length: 5 }, (_, index) =>
+          findAnswer(stub, `socket-changes-${String(index)}`),
+        ).every((answer) => answer !== undefined),
+      );
+      expect(findAnswer(stub, "socket-changes-4")).toEqual({
+        _tag: "workspaceChangesReport",
+        requestId: "socket-changes-4",
+        result: { _tag: "read", changes },
+      });
+    } finally {
+      stub.hangUp();
+      await pending;
+    }
+  });
+
+  it("answers failed with the read's own message", async () => {
+    const stub = await stubController();
+    const pending = runConnection(buildPin(stub), {
+      workspaces: {
+        ...workspaces,
+        readFileDiff: () => Effect.fail(new Error("a.txt did not change in this scope.")),
+      },
+    });
+    try {
+      await waitUntilProven(stub);
+      stub.say({
+        _tag: "workspaceFileDiffRequest",
+        requestId: "socket-file-diff-failed",
+        workspaceId: WORKSPACE,
+        checkoutId: CHECKOUT,
+        scope: null,
+        path: "a.txt",
+      });
+      await waitUntil(() => findAnswer(stub, "socket-file-diff-failed") !== undefined);
+      expect(findAnswer(stub, "socket-file-diff-failed")).toEqual({
+        _tag: "workspaceFileDiffReport",
+        requestId: "socket-file-diff-failed",
+        result: { _tag: "failed", message: "a.txt did not change in this scope." },
+      });
+    } finally {
+      stub.hangUp();
+      await pending;
+    }
+  });
+
+  it("stops a read after 9 seconds and says so, before the controller stops waiting", async () => {
+    let interrupted = false;
+    const stub = await stubController();
+    const pending = runConnection(buildPin(stub), {
+      workspaces: {
+        ...workspaces,
+        readChanges: () =>
+          Effect.never.pipe(
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                interrupted = true;
+              }),
+            ),
+          ),
+      },
+    });
+    try {
+      await waitUntilProven(stub);
+      const asked = Date.now();
+      askChanges(stub, "socket-changes-slow");
+      await vi.waitFor(() => expect(findAnswer(stub, "socket-changes-slow")).toBeDefined(), {
+        timeout: 12_000,
+        interval: 100,
+      });
+      expect(Date.now() - asked).toBeGreaterThanOrEqual(9_000);
+      expect(Date.now() - asked).toBeLessThan(10_000);
+      expect(findAnswer(stub, "socket-changes-slow")).toEqual({
+        _tag: "workspaceChangesReport",
+        requestId: "socket-changes-slow",
+        result: {
+          _tag: "failed",
+          message: "Reading the changes took longer than 9 seconds and was stopped.",
+        },
+      });
+      expect(interrupted).toBe(true);
+    } finally {
+      stub.hangUp();
+      await pending;
+    }
+  }, 15_000);
 });
 
 afterAll(workspaceFixtures.cleanTemporaries);

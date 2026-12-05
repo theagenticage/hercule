@@ -15,6 +15,11 @@
 import {
   ENTITY_CONCERNS,
   EntityRepository,
+  HttpUrl,
+  MAX_CHANGED_FILES_PER_PAGE,
+  MAX_CHANGES_CURSOR_LENGTH,
+  MAX_REVIEW_THREADS,
+  MAX_REVIEW_THREAD_COMMENTS,
   MAX_ENTITY_EVIDENCE_KEY_LENGTH,
   MAX_ENTITY_FACTS,
   MAX_ENTITY_FIELD_TEXT_LENGTH,
@@ -24,6 +29,7 @@ import {
   PluginId,
   splitClauseWord,
 } from "@hercule/plugin-host";
+import { CommitSha, DiffPath, FileDiff } from "@hercule/protocol";
 import { Schema, SchemaGetter } from "effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -50,6 +56,7 @@ import {
   EntityPlace,
   EntityReason,
   EntityStatus,
+  MAX_CARD_CONTEXTS,
   MAX_GRAPH_EDGES,
 } from "./entity-context";
 import {
@@ -303,6 +310,12 @@ export const EntityPeer = Schema.Struct({
   status: Schema.optionalKey(EntityStatus),
   /** True when any observing Connection reported the thing as owned by the user. Always false when `restricted`. */
   yours: Schema.Boolean,
+  /**
+   * Present only for a full record of a work kind that no Connection can read
+   * now (`inaccessible` or `deleted`). It is not restricted: it keeps its last
+   * known facts, and its row says they are last known.
+   */
+  access: Schema.optionalKey(Schema.Literals(["inaccessible", "deleted"])),
   restricted: Schema.Boolean,
   /** The latest change at the source, when there is one. Absent when `restricted`. */
   latestChange: Schema.optionalKey(EntityChange),
@@ -933,6 +946,45 @@ export const EntityCards = Schema.Struct({ cards: atMost(EntityCard, MAX_CONTEXT
 export type EntityCards = Schema.Schema.Type<typeof EntityCards>;
 
 /**
+ * One thing a Task links that a client can open beside a thread: a full work
+ * record, with the entity fields `read` and `readCards` give it, and two
+ * facts of its kind. `lasting` is the kind's, absent when the kind's plugin
+ * is not active. `hasChangeReview` is true exactly when the kind declares
+ * `changeReview` and its plugin is active, so a client opens a pull request
+ * with its files and review threads and an issue with its blocks, and never
+ * branches on a plugin or kind name.
+ */
+export const TaskLinkedEntity = Schema.Struct({
+  id: entityFields.id,
+  ref: entityFields.ref,
+  kind: entityFields.kind,
+  noun: entityFields.noun,
+  identifier: entityFields.identifier,
+  title: entityFields.title,
+  url: entityFields.url,
+  status: entityFields.status,
+  facts: entityFields.facts,
+  pace: entityFields.pace,
+  repository: entityFields.repository,
+  access: entityFields.access,
+  lasting: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 }))),
+  hasChangeReview: Schema.Boolean,
+});
+
+export type TaskLinkedEntity = Schema.Schema.Type<typeof TaskLinkedEntity>;
+
+/**
+ * What `listForTask` returns: the full work records the Task links, in link
+ * order (`linked_at`, then ref), at most `MAX_CARD_CONTEXTS`. A linked place,
+ * a partial record and a restricted thing are left out.
+ */
+export const TaskLinkedEntities = Schema.Struct({
+  items: atMost(TaskLinkedEntity, MAX_CARD_CONTEXTS),
+});
+
+export type TaskLinkedEntities = Schema.Schema.Type<typeof TaskLinkedEntities>;
+
+/**
  * One value of a facet, with how many things in the result hold it. `value`
  * is what a clause sends: the stored text, or the ref of a context record.
  * `label` is what the row shows: the record's title when the value is a
@@ -1199,6 +1251,30 @@ export const InboxMove = Schema.Struct({
 
 export type InboxMove = Schema.Schema.Type<typeof InboxMove>;
 
+/**
+ * What a screen the user is looking at shows: one External Entity, one Task
+ * or one Thread, by its id. A Task may be finished and a Thread archived.
+ */
+export const AttentionTarget = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("entity"), id: Id }),
+  Schema.Struct({ kind: Schema.Literal("task"), id: Id }),
+  Schema.Struct({ kind: Schema.Literal("thread"), id: Id }),
+]);
+
+export type AttentionTarget = Schema.Schema.Type<typeof AttentionTarget>;
+
+/** The input of `reportAttention`. */
+export const EntityAttentionInput = Schema.Struct({ target: AttentionTarget });
+
+export type EntityAttentionInput = Schema.Schema.Type<typeof EntityAttentionInput>;
+
+/**
+ * How often a client reports attention again while the screen stays in view,
+ * in milliseconds. The controller reads a thing again at most every 30
+ * seconds, so a report every 45 seconds keeps it fresh without waste.
+ */
+export const ATTENTION_RENEW_INTERVAL_MS = 45_000;
+
 /** The input of `matchProject`: the things the user is about to start a thread on. */
 export const EntityProjectMatchInput = Schema.Struct({
   ids: atMost(Id, MAX_THREAD_THINGS).check(Schema.isMinLength(1)),
@@ -1306,6 +1382,105 @@ export const EntityBlocks = Schema.Struct({
 });
 
 export type EntityBlocks = Schema.Schema.Type<typeof EntityBlocks>;
+
+/** The query of `externalEntity.readChanges`: the page to read, the first when `cursor` is left out. */
+export const EntityChangesQuery = Schema.Struct({
+  cursor: Schema.optionalKey(bounded(1, MAX_CHANGES_CURSOR_LENGTH)),
+});
+
+export type EntityChangesQuery = Schema.Schema.Type<typeof EntityChangesQuery>;
+
+/**
+ * What `externalEntity.readChanges` returns: one page of a change's files,
+ * read from its source, such as a pull request's.
+ *
+ * - `base` and `head` are the commits the change compares, and `additions`
+ *   and `deletions` count the whole change. Every page carries them, so a
+ *   client that sees `head` move between two pages reads again from the
+ *   first.
+ * - `files` holds at most 100, each with a complete unified patch, or with
+ *   `patch: null` and `patchOmitted` (`binary`, or `tooLarge` when the
+ *   source sent none or it is over 1 MiB of UTF-8).
+ * - `nextCursor` names the next page and is absent on the last.
+ * - `truncated` is true only on the last page, when the source stopped
+ *   listing before the change's end (GitHub lists at most 3,000 files).
+ */
+export const EntityChanges = Schema.Struct({
+  base: CommitSha,
+  head: CommitSha,
+  additions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  deletions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  files: atMost(FileDiff, MAX_CHANGED_FILES_PER_PAGE),
+  nextCursor: Schema.optionalKey(bounded(1, MAX_CHANGES_CURSOR_LENGTH)),
+  truncated: Schema.Boolean,
+});
+
+export type EntityChanges = Schema.Schema.Type<typeof EntityChanges>;
+
+/**
+ * The most bytes of UTF-8 a review thread's `diffHunk`, and one of its
+ * comments' `body`, hold. The controller cuts a longer one at a character
+ * boundary, with `…` where it cut.
+ */
+export const MAX_REVIEW_THREAD_TEXT_BYTES = 64 * 1024;
+
+/** A text of a review thread. Bytes of UTF-8 are never fewer than UTF-16 units, so this bound holds. */
+const ReviewThreadText = Schema.String.check(Schema.isMaxLength(MAX_REVIEW_THREAD_TEXT_BYTES));
+
+/** One comment of a review thread, written at the source by `author`. */
+export const ReviewThreadComment = Schema.Struct({
+  author: EntityPerson,
+  body: ReviewThreadText,
+  createdAt: Timestamp,
+  url: HttpUrl,
+});
+
+export type ReviewThreadComment = Schema.Schema.Type<typeof ReviewThreadComment>;
+
+/** A line of a diff, numbered from 1, or null when there is none. */
+const LineNumberOrNull = Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)));
+
+/**
+ * One review thread of a change, written at its source: comments on lines of
+ * one file. `side` is `old` for the file before the change and `new` for
+ * after it. `line` is the last line it is about, numbered on `side`, and
+ * null when the source marks it outdated or it is about the whole file;
+ * `originalLine` is the line it was written on. `startLine` is the first
+ * line of a thread about several lines, numbered as `line` is, or as
+ * `originalLine` is when `line` is null.
+ * `diffHunk` is the hunk the first comment was written on, from its header
+ * to the commented line; a long one keeps its end. `comments` are oldest
+ * first, 1 to 20.
+ */
+export const ReviewThread = Schema.Struct({
+  id: bounded(1, 256),
+  path: DiffPath,
+  side: Schema.Literals(["old", "new"]),
+  startLine: LineNumberOrNull,
+  line: LineNumberOrNull,
+  originalLine: LineNumberOrNull,
+  resolved: Schema.Boolean,
+  outdated: Schema.Boolean,
+  diffHunk: ReviewThreadText,
+  comments: Schema.Array(ReviewThreadComment).check(
+    Schema.isBetweenLength(1, MAX_REVIEW_THREAD_COMMENTS),
+  ),
+});
+
+export type ReviewThread = Schema.Schema.Type<typeof ReviewThread>;
+
+/**
+ * What `externalEntity.readReviewThreads` returns: the newest review threads
+ * of a change, at most 100, the open ones first, then the resolved ones,
+ * newest first in each. `truncated` is true when the source holds more, or
+ * the reply was cut to fit 4 MiB.
+ */
+export const EntityReviewThreads = Schema.Struct({
+  threads: atMost(ReviewThread, MAX_REVIEW_THREADS),
+  truncated: Schema.Boolean,
+});
+
+export type EntityReviewThreads = Schema.Schema.Type<typeof EntityReviewThreads>;
 
 /** What `takeOn` returns: the active Task, and whether this call made it. */
 export const EntityTakeOnResult = Schema.Struct({ taskId: Id, created: Schema.Boolean });
@@ -1708,6 +1883,16 @@ export const externalEntity = HttpApiGroup.make("externalEntity")
       success: EntityCards,
       error: [Unauthenticated, Forbidden, Validation, Internal],
     }),
+    /**
+     * Returns the full work records the Task links, for a thread's card: see
+     * `TaskLinkedEntities`. Reads stored rows only, never a source. Fails
+     * `NotFound` for an unknown Task.
+     */
+    HttpApiEndpoint.get("listForTask", "/tasks/:taskId/external-entities", {
+      params: { taskId: Id },
+      success: TaskLinkedEntities,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, Internal],
+    }),
     HttpApiEndpoint.get("search", "/external-entities/search", {
       query: EntitySearchQuery,
       success: EntitySearchReply,
@@ -1740,6 +1925,31 @@ export const externalEntity = HttpApiGroup.make("externalEntity")
     HttpApiEndpoint.get("readBlocks", "/external-entities/:id/blocks", {
       params: { id: Id },
       success: EntityBlocks,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
+    }),
+    /**
+     * Reads, from the source, one page of the files of a change, such as a
+     * pull request, with their patches: see `EntityChanges`. Read when asked
+     * and never stored. Fails `NotFound` for an unknown id, a partial record
+     * or a place, and `InvalidState` with the reason `no-change-review` for a
+     * thing whose kind is no change to review, `rate-limited` when the source
+     * asked to wait, or `source-unreadable` when the source could not be read
+     * or answered something the contract does not accept.
+     */
+    HttpApiEndpoint.get("readChanges", "/external-entities/:id/changes", {
+      params: { id: Id },
+      query: EntityChangesQuery,
+      success: EntityChanges,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
+    }),
+    /**
+     * Reads, from the source, the review threads of a change: see
+     * `EntityReviewThreads`. Read when asked and never stored. Fails as
+     * `readChanges` fails.
+     */
+    HttpApiEndpoint.get("readReviewThreads", "/external-entities/:id/review-threads", {
+      params: { id: Id },
+      success: EntityReviewThreads,
       error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
     }),
     /**
@@ -1875,6 +2085,22 @@ export const externalEntity = HttpApiGroup.make("externalEntity")
       payload: EntityLinkInput,
       success: EntityUnlinkResult,
       error: [Unauthenticated, Forbidden, Validation, InvalidState, Internal],
+    }),
+    /**
+     * Says the user is looking at a screen of one External Entity, Task or
+     * Thread now. The controller reads the things on it again at their source
+     * in the background, and the changes reach the screen live: the things
+     * it links, and the pull requests of its Threads' branches. A finished
+     * Task and an archived Thread are read too, which background polls skip.
+     * A thing read less than 30 seconds ago is not read again. Answers at
+     * once, before anything is read. An unknown id reads nothing and is not
+     * an error. A client reports again every `ATTENTION_RENEW_INTERVAL_MS`
+     * while the screen is in view, and stops when it is not. User only.
+     */
+    HttpApiEndpoint.post("reportAttention", "/external-entities/attention", {
+      payload: EntityAttentionInput,
+      success: Schema.Struct({}),
+      error: [Unauthenticated, Forbidden, Validation, Internal],
     }),
   )
   .middleware(Authenticated);

@@ -56,7 +56,12 @@ import type {
   Assistant,
   Connection,
   ConversationMessage,
+  DiffLayout,
+  EntityBlocks,
+  EntityChanges,
+  EntityReviewThreads,
   EventCountsByConnection,
+  FileDiff,
   Harness,
   InboxGroupQuery,
   InboxQuery,
@@ -72,6 +77,7 @@ import type {
   Provider,
   ProviderAccount,
   Resource,
+  ReviewComment,
   Runner,
   Session,
   SignedInUser,
@@ -79,9 +85,12 @@ import type {
   SkillDetail,
   SkillRevisionDiff,
   SkillsPreviewFilter,
+  Subagent,
   Task,
+  TaskLinkedEntity,
   TranscriptRow,
   Workspace,
+  WorkspaceChanges,
 } from "@hercule/contract";
 import { CORE_SAVED_QUERY_IDS } from "@hercule/contract";
 import {
@@ -129,6 +138,7 @@ import {
   providerAccountsQuery,
   providersQuery,
   queuedInputsQuery,
+  reviewCommentsQuery,
   rerunsQuery,
   resourcesQuery,
   runnersQuery,
@@ -146,6 +156,8 @@ import {
   taskAttentionQuery,
   startTasksQuery,
   subagentsQuery,
+  taskLinkedEntitiesQuery,
+  taskQuery,
   threadAndAgentSessionsQuery,
   transcriptQuery,
   triggersQuery,
@@ -179,10 +191,13 @@ import { DoneMovesProvider } from "../app/done-moves";
 import { SessionPresentationProvider } from "../app/session-presentation";
 import { AssistantScreen } from "../screens/assistant/assistant-screen";
 import { DraftScreen } from "../screens/new-thread/draft-screen";
+import { preloadHighlighter } from "@hercule/client-core/syntax";
 import { useKeepRequestDrafts } from "../app/request-drafts";
 import { AgentPage } from "../screens/thread/agent-page";
+import { ThreadSplit } from "../screens/side-pane/thread-split";
 import { Route as SettingsRoute } from "../routes/_connected/_shell/settings/route";
 import { Route as AppearanceSettingsRoute } from "../routes/_connected/_shell/settings/appearance";
+import { Route as ThreadCardSettingsRoute } from "../routes/_connected/_shell/settings/thread-card";
 import { Route as ConnectionsSettingsRoute } from "../routes/_connected/_shell/settings/connections";
 import { Route as ProvidersSettingsRoute } from "../routes/_connected/_shell/settings/providers";
 import { Route as AssistantsSettingsRoute } from "../routes/_connected/_shell/settings/assistants/index";
@@ -293,6 +308,44 @@ export interface ThreadScreenRecords {
    * says "Syncing…". False when left out.
    */
   readonly syncing?: boolean;
+  /** The thread's subagents, oldest first. None when left out, as the Bureau book draws it. */
+  readonly subagents?: ReadonlyArray<Subagent>;
+  /** What the Changes tab of the thread's workspace reads. None when left out. */
+  readonly changes?: ThreadChangesRecords;
+  /** The thread's Task, which its card reads when the session names it. */
+  readonly task?: Task;
+  /** What the thread's Task links, in link order, which its card reads. None when left out. */
+  readonly linkedEntities?: ReadonlyArray<TaskLinkedEntity>;
+  /** The thread's Review Comments, oldest first. None when left out. */
+  readonly reviewComments?: ReadonlyArray<ReviewComment>;
+  /** What the sources of the things the Task links answer, by entity id. None when left out. */
+  readonly entityReads?: ReadonlyMap<string, EntitySourceRecords>;
+}
+
+/**
+ * What a linked thing's source answers the Entity surface and the Changes
+ * overlay, which the specimen's fake controller answers: its blocks, its
+ * change's files (one page) and its review threads, or `rate-limited` for a
+ * source that asked Hercule to wait. A read left out is never answered.
+ */
+export interface EntitySourceRecords {
+  readonly blocks?: EntityBlocks | "rate-limited";
+  readonly changes?: EntityChanges;
+  readonly threads?: EntityReviewThreads;
+}
+
+/**
+ * What a Changes tab reads of one checkout, which the specimen's fake
+ * controller answers: its default scope's file list and each file's diff.
+ * The diff layout is saved in the user's settings.
+ */
+export interface ThreadChangesRecords {
+  readonly workspaceId: string;
+  readonly checkoutId: string;
+  readonly changes: WorkspaceChanges;
+  readonly diffs: ReadonlyArray<FileDiff>;
+  /** The saved `ui.diff.layout`; unset, which draws stacked, when left out. */
+  readonly layout?: DiffLayout;
 }
 
 /** What the draft screen reads of a Draft Thread in a project that joins no workspace. */
@@ -364,6 +417,14 @@ export interface AppearanceSettingsRecords {
   readonly connections: ReadonlyArray<Connection>;
 }
 
+/** What Settings > Thread card reads beyond the plugins of `SidebarRecords`. */
+export interface ThreadCardSettingsRecords {
+  /** The Connections the Settings list reads for its Connections row's dot. */
+  readonly connections: ReadonlyArray<Connection>;
+  /** The saved `ui.threadCard.hiddenKinds`. */
+  readonly hiddenKinds: ReadonlyArray<string>;
+}
+
 /**
  * What Settings > Connections reads: the Connections, the plugins that
  * declare their types and marks, and the events each Connection received.
@@ -401,6 +462,7 @@ interface OpenScreens {
   readonly permissionProfilesSettings?: PermissionProfilesSettingsRecords;
   readonly skillsSettings?: SkillsSettingsRecords;
   readonly appearanceSettings?: AppearanceSettingsRecords;
+  readonly threadCardSettings?: ThreadCardSettingsRecords;
   readonly providersSettings?: ProvidersSettingsRecords;
   readonly workflows?: WorkflowsRecords;
   readonly fleet?: FleetRecords;
@@ -574,6 +636,7 @@ const seedQueryCache = (
     permissionProfilesSettings,
     skillsSettings,
     appearanceSettings,
+    threadCardSettings,
     providersSettings,
     workflows,
     fleet,
@@ -681,6 +744,13 @@ const seedQueryCache = (
   }
   if (appearanceSettings !== undefined) {
     queryClient.setQueryData(connectionsQuery(client).queryKey, appearanceSettings.connections);
+  }
+  if (threadCardSettings !== undefined) {
+    queryClient.setQueryData(connectionsQuery(client).queryKey, threadCardSettings.connections);
+    queryClient.setQueryData(settingsQuery(client).queryKey, {
+      controller: {},
+      user: { timezone: "UTC", "ui.threadCard.hiddenKinds": threadCardSettings.hiddenKinds },
+    });
   }
   if (providersSettings !== undefined) {
     queryClient.setQueryData(
@@ -889,7 +959,11 @@ const seedQueryCache = (
     queryClient.setQueryData(transcriptQuery(client, sessionId).queryKey, opened.transcript);
     queryClient.setQueryData(queuedInputsQuery(client, sessionId).queryKey, opened.queuedInputs);
     // The Bureau book draws a thread with no subagents.
-    queryClient.setQueryData(subagentsQuery(client, sessionId).queryKey, []);
+    queryClient.setQueryData(subagentsQuery(client, sessionId).queryKey, opened.subagents ?? []);
+    queryClient.setQueryData(
+      reviewCommentsQuery(client, sessionId).queryKey,
+      opened.reviewComments ?? [],
+    );
     // The Bureau book draws no skill chip, so the thread has no skills.
     queryClient.setQueryData(sessionSkillsQuery(client, sessionId).queryKey, {
       items: [],
@@ -921,6 +995,20 @@ const seedQueryCache = (
     }
     for (const sender of opened.senders ?? []) {
       queryClient.setQueryData(senderSessionQuery(client, sender.id).queryKey, sender.session);
+    }
+    if (thread?.task !== undefined) {
+      queryClient.setQueryData(taskQuery(client, thread.task.id).queryKey, thread.task);
+      queryClient.setQueryData(
+        taskLinkedEntitiesQuery(client, thread.task.id).queryKey,
+        thread.linkedEntities ?? [],
+      );
+    }
+    const layout = thread?.changes?.layout;
+    if (layout !== undefined) {
+      queryClient.setQueryData(settingsQuery(client).queryKey, {
+        controller: {},
+        user: { "ui.diff.layout": layout },
+      });
     }
   }
 };
@@ -954,13 +1042,18 @@ function NewThreadScreen(): JSX.Element {
 }
 
 /**
- * Renders the thread's page and keeps the thread's Request drafts while it is
- * shown, as the app's thread layout route does. Without it, an answer typed
- * in the dock or the composer is dropped.
+ * Renders the thread's page in the thread's split, with the side pane of its
+ * work beside it while that is open, and keeps the thread's Request drafts
+ * while it is shown, as the app's thread layout route does. Without the
+ * drafts, an answer typed in the dock or the composer is dropped.
  */
 function ThreadSpecimenPage({ sessionId }: { readonly sessionId: string }): JSX.Element {
   useKeepRequestDrafts(sessionId);
-  return <AgentPage sessionId={sessionId} subagentId={undefined} inThreadRoute />;
+  return (
+    <ThreadSplit sessionId={sessionId}>
+      <AgentPage sessionId={sessionId} subagentId={undefined} inThreadRoute />
+    </ThreadSplit>
+  );
 }
 
 /** Renders the page of the assistant the address names, as the app's assistant route does. */
@@ -1080,6 +1173,12 @@ const buildRouter = (
     path: "/appearance",
     getParentRoute: () => settingsRoute,
   } as never);
+  const threadCardSettingsRoute = ThreadCardSettingsRoute.update({
+    id: "/thread-card",
+    path: "/thread-card",
+    getParentRoute: () => settingsRoute,
+    loader: undefined,
+  } as never);
   const connectionsSettingsRoute = ConnectionsSettingsRoute.update({
     id: "/connections",
     path: "/connections",
@@ -1196,6 +1295,7 @@ const buildRouter = (
         runRoute,
         settingsRoute.addChildren([
           appearanceSettingsRoute,
+          threadCardSettingsRoute,
           connectionsSettingsRoute,
           providersSettingsRoute,
           assistantsSettingsRoute,
@@ -1338,6 +1438,14 @@ const assertShellDrawn = (queryClient: QueryClient, screens: OpenScreens, path: 
       "Settings > Skills drew no list and no skill. Check the page's console for the error.",
     );
   }
+  if (
+    screens.threadCardSettings !== undefined &&
+    document.querySelector(".set-sec .toggle") === null
+  ) {
+    throw new Error(
+      "Settings > Thread card drew no switch. Check the page's console for the error.",
+    );
+  }
   if (screens.appearanceSettings !== undefined && document.querySelector(".themes") === null) {
     throw new Error(
       "Settings > Appearance drew no theme cards. Check the page's console for the error.",
@@ -1427,6 +1535,9 @@ async function mountShellSpecimen(
   pathOpenedAfterDrawn?: string,
 ): Promise<void> {
   applySheetAppearance();
+  // The app loads the highlighter on the first code block, and draws the block plain until it
+  // has. A specimen's pixels are compared, so its blocks are drawn coloured in their first render.
+  await preloadHighlighter();
   const created = screens.providersSettings?.createdAccount;
   const catalog = screens.providersSettings?.catalog;
   const answerJson = (body: unknown): Promise<Response> =>
@@ -1528,12 +1639,64 @@ async function mountShellSpecimen(
             ? answerJson(detail)
             : fetchRecords(url, init);
         };
+  // A Changes tab reads its checkout's list each time it opens, and each file's diff, from the
+  // fake controller.
+  const changes = screens.thread?.changes;
+  const fetchWithChanges: FetchLike =
+    changes === undefined
+      ? fetchWithInbox
+      : (url, init) => {
+          const address = new URL(url);
+          const base = `/api/v1/workspaces/${changes.workspaceId}`;
+          if (address.pathname === `${base}/changes`) return answerJson(changes.changes);
+          if (address.pathname === `${base}/file-diff`) {
+            const path = address.searchParams.get("path");
+            const diff = changes.diffs.find((each) => each.path === path);
+            if (diff !== undefined) return answerJson(diff);
+          }
+          return fetchWithInbox(url, init);
+        };
+  // An Entity tab and the Changes overlay read what a linked thing's source shows.
+  const entityReads = screens.thread?.entityReads;
+  const fetchWithEntities: FetchLike =
+    entityReads === undefined
+      ? fetchWithChanges
+      : (url, init) => {
+          const read =
+            /\/api\/v1\/external-entities\/([^/]+)\/(blocks|changes|review-threads)$/.exec(
+              new URL(url).pathname,
+            );
+          const records = read === null ? undefined : entityReads.get(read[1]!);
+          const answer =
+            read === null || records === undefined
+              ? undefined
+              : read[2] === "blocks"
+                ? records.blocks
+                : read[2] === "changes"
+                  ? records.changes
+                  : records.threads;
+          if (answer === "rate-limited") {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  error: {
+                    code: "invalid_state",
+                    message: "Sentry asked to wait 40 seconds before it is read again.",
+                    details: { reason: "rate-limited" },
+                  },
+                }),
+                { status: 409, headers: { "content-type": "application/json" } },
+              ),
+            );
+          }
+          return answer === undefined ? fetchWithChanges(url, init) : answerJson(answer);
+        };
   const cleanupAnswers = screens.fleet?.cleanupAnswers;
   const cleanupSession =
     cleanupAnswers === undefined ? undefined : createCleanupSession(cleanupAnswers);
   const client = createClient({
     baseUrl: CONTROLLER_URL,
-    fetch: (url, init) => cleanupSession?.answer(url, init) ?? fetchWithInbox(url, init),
+    fetch: (url, init) => cleanupSession?.answer(url, init) ?? fetchWithEntities(url, init),
   });
   const queryClient = createQueryClient();
   seedQueryCache(queryClient, client, records, screens);
@@ -1707,6 +1870,21 @@ export async function mountAppearanceSettingsSpecimen(
   settings: AppearanceSettingsRecords,
 ): Promise<void> {
   await mountShellSpecimen(records, "/settings/appearance", { appearanceSettings: settings });
+}
+
+/**
+ * Applies the URL's theme and draws the shell into `#root` from `records`,
+ * with Settings > Thread card open: the main pane shows the app's real
+ * Settings frame and section, which list the kinds of `records`' plugins,
+ * with `settings`' saved hidden kinds. Returns once a switch is in the
+ * document. Fails when the page has no `#root`, draws no sidebar row or no
+ * switch, or tries to read a record the cache does not hold.
+ */
+export async function mountThreadCardSettingsSpecimen(
+  records: SidebarRecords,
+  settings: ThreadCardSettingsRecords,
+): Promise<void> {
+  await mountShellSpecimen(records, "/settings/thread-card", { threadCardSettings: settings });
 }
 
 /**

@@ -7,13 +7,14 @@
 import { describe, expect, it } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Input } from "@hercule/contract";
+import type { Input, ReviewComment } from "@hercule/contract";
 import {
   buildErrorBody,
   FIXTURE_THREAD_IDS,
   SIDEBAR_FIXTURE,
   THREAD_FIXTURES,
 } from "../../app/testing";
+import { reviewCommentsQuery } from "../../app/queries";
 import { QueuedInputs } from "./queued-inputs";
 import { renderThreadPart } from "./testing";
 
@@ -322,5 +323,58 @@ describe("the skills in a queued input", () => {
 
     await screen.findByText("Then review the diff");
     expect(calls.filter((call) => call.path === SKILLS)).toHaveLength(0);
+  });
+});
+
+describe("a queued input's Review Comments", () => {
+  it("shows a chip for each comment the input carries, on a line under its row", async () => {
+    const carried: ReviewComment = {
+      id: "01a23c00-0000-7000-8000-0000000000d1",
+      sessionId: FIXTURE_THREAD_IDS.flaky,
+      anchor: {
+        kind: "workspaceDiff",
+        checkoutId: "01a06d02-7300-7000-8000-0000000000c1",
+        path: "src/webhooks/retry.ts",
+        side: "new",
+        startLine: 12,
+        endLine: 14,
+        excerpt: "retry();\nretry();\nretry();",
+      },
+      body: "Back off between retries.",
+      state: "sent",
+      sentInputId: NEWER.id,
+      sentBy: "user",
+      createdAt: "2026-09-10T09:03:00.000Z",
+      createdBy: "user",
+      updatedAt: "2026-09-10T09:03:58.000Z",
+    };
+    const withComment: Input = {
+      ...NEWER,
+      context: [{ kind: "reviewComment", commentId: carried.id }],
+    };
+    await renderThreadPart(QueuedInputs, {
+      thread: { ...queued, reviewComments: [carried] },
+      handlers: {
+        [`GET ${INPUTS}`]: () => ({ body: { items: [withComment, OLDER] } }),
+      },
+    });
+
+    const chips = await within(readRow(NEWER)).findByRole("group", {
+      name: "Review comments it carries",
+    });
+    expect(chips.textContent).toBe("retry.ts:12–14");
+    expect(within(readRow(OLDER)).queryByRole("group")).toBeNull();
+  });
+
+  it("reads no comments for a row that carries none", async () => {
+    const { queryClient, client } = await renderQueue();
+
+    expect(readRows()).toEqual([OLDER.text, NEWER.text]);
+    expect(
+      queryClient
+        .getQueryCache()
+        .find({ queryKey: reviewCommentsQuery(client, FIXTURE_THREAD_IDS.flaky).queryKey })
+        ?.getObserversCount() ?? 0,
+    ).toBe(0);
   });
 });

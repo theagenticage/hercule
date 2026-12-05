@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import type { RegisteredCheckout } from "../workspaces/registry";
 import {
   buildSessionCheckouts,
   convertEditedFiles,
@@ -45,6 +46,14 @@ const isCaseInsensitive = (root: string): boolean => {
 };
 
 const REPO = "repo-resource";
+
+/** A checkout of `resourceId` at `path`, as the workspace registry records one. */
+const checkoutAt = (resourceId: string, path: string): RegisteredCheckout => ({
+  checkoutId: `${resourceId}-checkout`,
+  resourceId,
+  remote: "github.com/acme/app",
+  path,
+});
 const INNER = "inner-resource";
 
 /** Builds the checkout `repo` under `root`, which holds `src/a.ts`. */
@@ -54,7 +63,7 @@ const buildRepo = (
   const cwd = join(root, "repo");
   mkdirSync(join(cwd, "src"), { recursive: true });
   writeFileSync(join(cwd, "src", "a.ts"), "");
-  return { cwd, checkouts: buildSessionCheckouts([{ resourceId: REPO, path: cwd }]) };
+  return { cwd, checkouts: buildSessionCheckouts([checkoutAt(REPO, cwd)]) };
 };
 
 describe("convertEditedFiles", () => {
@@ -78,7 +87,7 @@ describe("convertEditedFiles", () => {
     const link = join(root, "link");
     symlinkSync(cwd, link);
     // The checkout is registered under the link; the harness wrote the real path.
-    const checkouts = buildSessionCheckouts([{ resourceId: REPO, path: link }]);
+    const checkouts = buildSessionCheckouts([checkoutAt(REPO, link)]);
     expect(listFiles(link, checkouts, [join(cwd, "src", "a.ts")])).toEqual([
       { resourceId: REPO, path: "src/a.ts" },
     ]);
@@ -101,10 +110,7 @@ describe("convertEditedFiles", () => {
     const root = createRoot();
     const { cwd } = buildRepo(root);
     const inner = join(cwd, "src");
-    const checkouts = buildSessionCheckouts([
-      { resourceId: REPO, path: cwd },
-      { resourceId: INNER, path: inner },
-    ]);
+    const checkouts = buildSessionCheckouts([checkoutAt(REPO, cwd), checkoutAt(INNER, inner)]);
     expect(listFiles(cwd, checkouts, ["src/a.ts", "other.ts"])).toEqual([
       { resourceId: INNER, path: "a.ts" },
       { resourceId: REPO, path: "other.ts" },
@@ -116,7 +122,7 @@ describe("convertEditedFiles", () => {
     const { cwd } = buildRepo(root);
     const link = join(root, "link");
     symlinkSync(cwd, link);
-    const checkouts = buildSessionCheckouts([{ resourceId: REPO, path: cwd }]);
+    const checkouts = buildSessionCheckouts([checkoutAt(REPO, cwd)]);
     expect(listFiles(link, checkouts, ["src/gone.ts"])).toEqual([
       { resourceId: REPO, path: "src/gone.ts" },
     ]);
@@ -193,8 +199,8 @@ describe("convertEditedFiles", () => {
     const longLink = join(root, "a-long-link-name-that-is-longer-than-the-real-path");
     symlinkSync(cwd, longLink);
     const checkouts = buildSessionCheckouts([
-      { resourceId: REPO, path: longLink },
-      { resourceId: INNER, path: join(cwd, "src") },
+      checkoutAt(REPO, longLink),
+      checkoutAt(INNER, join(cwd, "src")),
     ]);
     const expected = [{ resourceId: INNER, path: "index.ts" }];
     expect(listFiles(longLink, checkouts, ["src/index.ts"])).toEqual(expected);

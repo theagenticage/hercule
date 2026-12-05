@@ -73,11 +73,16 @@ const reactOnJsdom = {
  * The skill folder reader runs in desktop main (Node) and in the CLI (Bun),
  * whose file system modules differ in details such as the errors a symbolic
  * link gives, so its tests run on both too.
+ *
+ * The syntax highlighter tokenizes with WebAssembly in every browser, and its
+ * speed test held on V8 alone while it lived in the desktop app, so its tests
+ * run on both too.
  */
 const bothEngineTests = [
   "packages/contract/src/groups/workflow-source.test.ts",
   "packages/client-core/src/workflow-source.test.ts",
   "packages/client-core/src/skill-folder.test.ts",
+  "packages/client-core/src/syntax/highlighter.test.ts",
 ];
 
 const binaryTests = [

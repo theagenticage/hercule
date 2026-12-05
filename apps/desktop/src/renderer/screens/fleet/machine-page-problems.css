@@ -1,0 +1,101 @@
+/* A machine's Runner Problems on its page: one block each for the runner that stopped and the
+   folders it could not remove, under the head and above the offline banner. They are drawn in the
+   banner's language (machine-page.css): the fail tint, the title in the fail ink, the words in the
+   muted ink at 12px. What the user reads or copies, such as an error, a path or a command, is a
+   mono block on the page's surface. Every class starts with `machine-page-problem`. */
+
+.machine-page-problems {
+  display: grid;
+  gap: 12px;
+  margin-top: 22px;
+}
+/* The offline banner follows the blocks as one more of them. */
+.machine-page-problems + .machine-page-banner {
+  margin-top: 12px;
+}
+/* After the room line of an online machine, the blocks have the same room above and below, on the
+   4px grid, where the instruments' own margin is 18px. */
+.machine-page-capacity .machine-page-problems {
+  margin-top: 24px;
+}
+.machine-page-problems + .machine-page-instruments-box {
+  margin-top: 24px;
+}
+.machine-page-problem {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border-radius: var(--r-md);
+  background: var(--fail-tint);
+}
+.machine-page-problem-title {
+  margin: 0;
+  color: var(--fail-ink);
+  font-size: inherit;
+  font-weight: var(--w-medium);
+}
+.machine-page-problem p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-12);
+  line-height: 1.55;
+}
+/* A path or command inside a sentence, such as the log in the exit's foot, is drawn as the offline
+   banner draws its command. */
+.machine-page-problem p code {
+  color: var(--ink);
+  font-size: var(--t-11);
+  white-space: nowrap;
+}
+/* The error, a path or a command: mono, on the page's surface, wrapped anywhere so a long one
+   never widens the page, and selectable. */
+.machine-page-problem-code {
+  display: block;
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+  color: var(--ink);
+  font-size: var(--t-11);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.machine-page-problem-folders {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.machine-page-problem-folder {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+/* Two folders are two items: a hairline, as the Fleet list draws between its rows, with the same
+   room above and below it. */
+.machine-page-problem-folder + .machine-page-problem-folder {
+  padding-top: 16px;
+  border-top: 1px solid var(--divider);
+}
+.machine-page-problem-folder > .machine-page-problem-path {
+  color: var(--ink);
+  font-size: var(--t-11);
+  overflow-wrap: anywhere;
+}
+/* The command and the button that copies it, on one line. */
+.machine-page-problem-command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.machine-page-problem-command > .machine-page-problem-code {
+  flex: 1;
+  min-width: 0;
+}
+.machine-page-problem-command > .btn {
+  flex: none;
+  min-width: 88px;
+}

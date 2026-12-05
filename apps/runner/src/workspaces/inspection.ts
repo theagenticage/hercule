@@ -1,6 +1,15 @@
 /** Observes current filesystem and Git facts without changing preparation receipts. */
 import * as Effect from "effect/Effect";
-import { MAX_BRANCHES, type CheckoutReport, type WorkspaceReport } from "@hercule/protocol";
+import * as Option from "effect/Option";
+import {
+  MAX_BRANCHES,
+  type ChangeTotals,
+  type CheckoutReport,
+  type WorkspaceReport,
+} from "@hercule/protocol";
+import { CHANGE_TOTALS_DEADLINE } from "./changes/limits";
+import { readChangeTotals } from "./changes/read";
+import { describeReadFailure } from "./changes/read-only-git";
 import {
   readCurrentBranch,
   readDefaultBranch,
@@ -22,7 +31,9 @@ const inspectCheckout = (
         readCurrentBranch(checkout.path, env),
         listLocalBranches(checkout.path, env),
         readDefaultBranch(checkout.path, env, remoteName),
-        runGit(["-C", checkout.path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { env }),
+        // HEAD as a ref, never peeled: peeling reads an object, and a partial
+        // clone's promisor would run to fetch one it lacks.
+        runGit(["-C", checkout.path, "rev-parse", "--verify", "--quiet", "HEAD"], { env }),
         runGit(
           [
             "-C",
@@ -69,10 +80,43 @@ const inspectCheckout = (
     };
   });
 
-/** Returns current checkout facts and the recorded preparation state, with a fresh observation time. */
+/**
+ * Returns the checkout's Change Totals, or null when they cannot be read
+ * within `CHANGE_TOTALS_DEADLINE`. Never fails: a report is never held up or
+ * failed by its totals.
+ */
+const readTotalsInTime = (
+  storageDir: string,
+  checkout: RegisteredCheckout,
+): Effect.Effect<ChangeTotals | null> =>
+  readChangeTotals(storageDir, checkout).pipe(
+    Effect.timeoutOption(CHANGE_TOTALS_DEADLINE),
+    Effect.map((totals) => Option.getOrNull(totals) ?? null),
+    Effect.catch((error) =>
+      Effect.as(
+        Effect.logDebug(
+          `The Change Totals of ${checkout.path} could not be read: ${describeReadFailure(error)}`,
+        ),
+        null,
+      ),
+    ),
+    Effect.catchCause((cause) =>
+      Effect.as(
+        Effect.logDebug(`The Change Totals of ${checkout.path} could not be read`, cause),
+        null,
+      ),
+    ),
+  );
+
+/**
+ * Returns current checkout facts and the recorded preparation state, with a
+ * fresh observation time. Every checkout's Change Totals are read at the same
+ * time as the facts, each within the same deadline from the start.
+ */
 export const observeWorkspace = (
   entry: RegisteredWorkspace,
   env: GitEnv,
+  storageDir: string,
 ): Effect.Effect<WorkspaceReport, Error> =>
   Effect.gen(function* () {
     const recorded = entry.preparation?.phase === "terminal" ? entry.preparation.report : undefined;
@@ -97,7 +141,17 @@ export const observeWorkspace = (
       ...(entry.ownership === "adopted" ? { path: entry.root } : {}),
       checkouts: available
         ? yield* Effect.all(
-            entry.checkouts.map((checkout) => inspectCheckout(checkout, env)),
+            entry.checkouts.map((checkout) =>
+              Effect.map(
+                Effect.all(
+                  [inspectCheckout(checkout, env), readTotalsInTime(storageDir, checkout)],
+                  {
+                    concurrency: "unbounded",
+                  },
+                ),
+                ([report, changeTotals]) => ({ ...report, changeTotals }),
+              ),
+            ),
             { concurrency: "unbounded" },
           )
         : [],

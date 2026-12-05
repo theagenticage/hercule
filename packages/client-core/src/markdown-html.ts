@@ -51,6 +51,7 @@
  * this module matches the tags across them.
  */
 
+import { parseAppLinkUri } from "./app-link";
 import {
   decodeCharacterReferences,
   extractPlainText,
@@ -830,7 +831,15 @@ const closeParagraph = (element: OpenElement): ElementContent[] =>
  */
 const closeLink = (element: OpenElement): ElementContent[] => {
   const children = convertToInlines(element.content, element.preservesSpace);
-  const href = normalizeAddress(element.attributes.get("href") ?? "");
+  const rawHref = element.attributes.get("href") ?? "";
+  const appLink = parseAppLinkUri(rawHref);
+  if (appLink !== undefined) {
+    if (isBlankRun(children)) return children.map(wrapInline);
+    const plain = extractPlainText(children).trim();
+    const label = plain === "" || plain === rawHref ? undefined : plain;
+    return [wrapInline({ type: "appLink", kind: appLink.kind, target: appLink.target, label })];
+  }
+  const href = normalizeAddress(rawHref);
   if (href === "" || !isSafeAddress(href) || isBlankRun(children)) {
     return children.map(wrapInline);
   }

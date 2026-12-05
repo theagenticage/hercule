@@ -1,13 +1,20 @@
 /**
  * Tests which message counts as the session's first, and so folds its
  * context block, in the three places that ask: the thread's turns, its
- * blocks, and the messages still sending.
+ * blocks, and the messages still sending; and that a review block folds in
+ * every message.
  */
 import { describe, expect, it } from "vitest";
-import { appendPromptContext, type Input, type TranscriptRow } from "@hercule/contract";
+import {
+  appendPromptContext,
+  composePrompt,
+  formatReviewContext,
+  type Input,
+  type TranscriptRow,
+} from "@hercule/contract";
 import type { AgentState } from "./agent-state";
 import { buildThreadBlocks } from "./blocks";
-import { findFirstMessageItemId, splitSendingTexts } from "./first-message";
+import { findFirstMessageItemId, splitSendingTexts, splitSentText } from "./first-message";
 import { buildTurns } from "./turns";
 
 const BLOCK = appendPromptContext("", {
@@ -126,5 +133,43 @@ describe("splitSendingTexts", () => {
       { text: SENT },
       { text: SENT },
     ]);
+  });
+});
+
+describe("a review block", () => {
+  const comment = {
+    id: "01a1317e-d8d3-7402-8971-cfcc37f653cc",
+    path: "src/cart.ts",
+    side: "new",
+    startLine: 11,
+    endLine: 12,
+    excerpt: "  const delivery = deliveryCost(items);\n  return sum + delivery;",
+    body: "Name it deliveryFee.",
+    author: "user",
+  } as const;
+  const review = formatReviewContext("Please fix these.", [comment], () => "0a1b2c3d");
+
+  it("folds in any message, with the words before it", () => {
+    const split = splitSentText(composePrompt("Please fix these.", review), false);
+    expect(split.text).toBe("Please fix these.");
+    expect(split.review?.comments).toEqual([comment]);
+    expect(split).not.toHaveProperty("context");
+  });
+
+  it("folds a message that is only comments, with no words", () => {
+    expect(splitSentText(composePrompt("", review), false)).toMatchObject({ text: "", review: {} });
+  });
+
+  it("keeps a later message's entity block in its words, before the review", () => {
+    const words = `Look into this.\n\n${BLOCK}`;
+    const split = splitSentText(composePrompt(words, review), false);
+    expect(split.text).toBe(words);
+    expect(split).not.toHaveProperty("context");
+    expect(split.review?.comments).toHaveLength(1);
+  });
+
+  it("folds the first message's entity block and its review block both", () => {
+    const split = splitSentText(composePrompt(SENT, review), true);
+    expect(split).toMatchObject({ ...FOLDED, review: { comments: [comment] } });
   });
 });

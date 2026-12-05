@@ -25,12 +25,20 @@ A unit of human intent: a described piece of work someone wants done. Work-type-
 _Avoid_: ticket, issue (reserved for external trackers)
 
 **Stage**:
-Where a Task stands: one of `exploring`, `planned`, `building`, `in-review`, `landed`, `done` or `dropped`. The list is fixed and any stage can follow any other. Only an explicit update moves a Task's stage; the core never does, and a Task Summary never does. A shipped workflow may write the stage when a Fact arrives, and the Task's fence makes a person's drag win until a newer Fact arrives. No shipped workflow sets `done`. A Task's status is a coarse reading of its stage. Done on a Task and Done on a Thread are separate acts: a Task at `done` leaves its Threads as they are, and marking a Thread Done leaves its Task where it is.
+Where a Task stands: one of `exploring`, `planned`, `building`, `in-review`, `landed`, `done` or `dropped`. The list is fixed and any stage can follow any other. Only an explicit update moves a Task's stage; the core never does, and a Task Summary never does. A shipped workflow may write the stage when a Fact arrives, and the Task's fence makes a person's drag win until a newer Fact arrives. Landed means finished from the agents' side and waiting for the user to look; Done is the user's sign-off. No shipped workflow sets `done`. A Task's status is a coarse reading of its stage. Done on a Task and Done on a Thread are separate acts: a Task at `done` leaves its Threads as they are, and marking a Thread Done leaves its Task where it is.
 _Avoid_: step (a workflow's, see Step), status (the coarse reading of the stage, not the stage itself), column (how a board draws a stage), reviewing (the stage is `in-review`)
 
 **Fact (Stage)**:
 A record that a thing a live Task links changed its lifecycle (`open`, `completed` or `abandoned`), or was just linked or first observed with a link. It comes from the External Entity kept true by polls, not from a raw event, so a merge that no event reported is still a Fact. A Fact is a row with an integer id, and that id is its order: never a time. The core writes it, in the transaction of the change, with the Platform Event `task.entityChanged`, and decides nothing about the stage. A workflow acts on it by passing its id to `task.update` as `stageFactId`; the Task's fence refuses a Fact at or below the highest one already accounted for, so a late or repeated Fact never undoes a drag. An unlink voids the Facts of that Task and ref. A Fact is not an outside change shown on a timeline, and not a Runner Fact.
 _Avoid_: event (the Platform Event is what carries a Fact, not the Fact), signal (a **Signal** asks the user for a move), update, change (bare), fence (bare: it is the Task's counter, not the Fact)
+
+**Lead**:
+The Thread that speaks for a Task: the only session whose Stage Report is accepted. Only a Thread can lead; an Agent's session or a run is a helper. A new Thread's Task is led by that Thread, a filed Task by the first Thread to join it, and a fork or a move can pass it on. The user does not choose it.
+_Avoid_: owner, primary, assignee (a Task has none)
+
+**Stage Report**:
+A lead's claim of where its Task stands (`task.reportStage`, `hercule task report`). The weakest way to move a card: a Fact beats it, and a repeat of it never undoes the user's drag. It is counted by the audit entry `task.stageReported`.
+_Avoid_: status update, check-in, progress report
 
 **Provenance**:
 A task's record of what created or touched it: entries pointing at events, runs, external refs, the signals handed off onto it, and the Tasks merged into it. Entries are only appended, and an entry is never edited or removed; the one thing that can happen to one is that a Merge moves it, unchanged, to the surviving Task. What lets a later event about the same thing find its existing task.
@@ -90,7 +98,7 @@ _Avoid_: execution, chat, conversation (reserved for an assistant's exchange in 
 
 **Thread**:
 A session with no Agent behind it, driven by hand. The user starts it, or a session holding the `thread.start` grant starts it for the user. A Thread the user starts takes the user's thread defaults; one a session starts copies the calling session. One exception, for both: a Thread started in a Project whose Model Profile has a default entry starts on that entry when the call names no model ([spec 06 section 17.9](./docs/spec/06-providers.md#179-a-projects-profile-and-how-a-new-thread-starts)). *(Amended 2026-11-20, [#1207](https://github.com/theagenticage/hercule/issues/1207).)* Its list of MCP Servers starts the same way: one the user starts takes the list chosen on its Draft Thread, else its Project's, else the default list in Settings; one a session starts copies the calling session's list ([spec 21](./docs/spec/21-mcp.md)). Nothing outlives it, nothing about it is named or reusable. A Thread always belongs to a Task. The bare word always means this; a Codex thread or a Slack thread is always qualified.
-_Avoid_: interactive session, chat-first session, chat (reserved for a possible non-agentic conversation surface)
+_Avoid_: interactive session, chat-first session, chat (reserved for a possible non-agentic conversation surface); thread for a pull request's discussion of lines (that is a Review Thread)
 
 **Role**:
 A session's one- or two-word name for what it does, such as review, tests or migration. Not a permission. It is given at spawn, or generated with a Thread's title; clients show it in place of the title.
@@ -192,6 +200,14 @@ _Avoid_: send, payload, message (bare)
 An image the controller stores and a transcript references by id. It has one of two owners: an input, when the user attaches the image to a prompt, or a tool result, when an agent's tool returned the image (a `Read` of a screenshot). Its bytes are a file in the Data Root and its metadata a row; an input, a fork, a frame and the stream carry only its id and metadata, never its bytes. An upload no input references is swept after 24 hours; one an input references, and every tool result's image, lives as long as the session. PNG, JPEG, GIF or WebP, at most 10 MiB, at most 10 per input.
 _Avoid_: file, upload (the act, not the thing), blob, tool image or screenshot as a separate concept (it is an Attachment owned by a tool result), image chip (there is no chip; images sit on the composer's shelf); attachment for a checkout registered with `workspace.attach` (that is an adopted checkout)
 
+**Review Comment**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* A comment on lines of a diff, kept by the controller for one session and sent to it with an input. It is anchored to a checkout's diff or to an External Entity's diff, and keeps an excerpt of the lines it is about, so it can be placed again after the lines move. The user or a session writes it; a Review Comment a session wrote is a **Finding**. It may quote an outside Review Thread, which it then names as its origin. It is `open`, `included` (in the user's next message), `sent` (carried by an input) or `dismissed`; only the user includes one.
+_Avoid_: annotation, note (an assistant's memory has notes), PR comment (that is a comment in a Review Thread), comment (bare, when a Post or a Review Thread's comment could be meant)
+
+**Review Thread**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* A discussion of lines in an outside change review, such as the comments on one place of a GitHub pull request, read from the source when asked and never stored. Adding it to a message makes a Review Comment that quotes it.
+_Avoid_: thread (bare: a Thread is a session), conversation, PR thread
+
 ### Actors
 
 **Agent**:
@@ -250,10 +266,10 @@ _Avoid_: chat message, event, input (bare; a Queued Input is the session-side de
 
 **Notice**:
 A conversation message the system writes in one of three forms: "<name> was interrupted: <reason>" when the session exits while a turn runs, or when a turn fails or is stopped while the session lives; "<name> can't be reached: <why>" when a message cannot be delivered and waits, because no session could take it or the crash-loop guard holds that session; and "There was a problem delivering your message to <name>: <reason>" when a message is given up on for good, because its session cannot be resumed or the runner failed it in a way that sending it again would not mend. No other event writes one. It lives in the conversation it explains and is read there. Not a Notification: it is never recorded centrally, never delivered through other channels, and never carries a decision.
-_Avoid_: notification (Hercule's central message to its user), error message, alert, runtime notice (a harness adapter's neutral report, a **Runtime Notice**)
+_Avoid_: notification (Hercule's central message to its user), error message, alert, runtime notice (a neutral report from a harness adapter or the controller, a **Runtime Notice**)
 
 **Runtime Notice**:
-Neutral information a harness adapter reports about a session that is neither a problem nor a failure, such as "Conversation was cleared" or "Recalled 3 memories". It is the `runtime.notice` event. A client draws it as a plain note in the thread, where it happened, and it never opens a turn or ends one. Not a Notice, which is a conversation message the system writes, and not a warning, which tells the user something went wrong or may.
+Neutral information a harness adapter, or the controller, reports about a session that is neither a problem nor a failure, such as "Conversation was cleared", "Recalled 3 memories", or the controller's "Runs in Auto-accept edits, because this harness does not support Auto." when the access-mode fallback applies. It is the `runtime.notice` event. A client draws it as a plain note in the thread, where it happened, and it never opens a turn or ends one. Not a Notice, which is a conversation message the system writes, and not a warning, which tells the user something went wrong or may.
 _Avoid_: notice (bare; a **Notice** is a conversation message), warning, alert
 
 **Idle Unload**:
@@ -313,6 +329,22 @@ _Avoid_: claim (a Subscription is a claim), pin (a run is pinned to a runner), r
 **Checkout**:
 One working copy of a single resource inside a workspace. In v1 only git repos are checkout-able.
 
+**Change Totals**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* How much one checkout has changed, as its runner last reported: the number of changed files, lines added, lines removed, and commits not yet pushed (none when the branch has no upstream). Counted over the checkout's default Diff Scope. It holds no path and no content, and is the only part of a diff the controller keeps.
+_Avoid_: diff stats, diffstat, change summary
+
+**Changed File**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* One file in a diff: its path, its earlier path when it was renamed, how it changed (added, modified, removed or renamed), the lines added and removed, whether it is binary, and a revision that changes whenever its content or mode does. Read when asked, never stored.
+_Avoid_: diff entry, file change (the `file_change` item a harness reports is another thing)
+
+**Diff Scope**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* Which two states of a checkout a diff compares: `branch` (the branch's base against the working tree), `uncommitted` (the last commit against the working tree) or `commit` (one commit against its parent). A checkout's default is `branch` when a base can be found, else `uncommitted`.
+_Avoid_: range, mode, base (the base is one side of a `branch` diff)
+
+**File Diff**:
+*(Added 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390).)* One Changed File with its unified patch, or with the reason the patch is left out: it is binary or too large. Read when asked, never stored.
+_Avoid_: patch (bare: the patch is one part of it), hunk
+
 **`.workspaceinclude`**:
 A file in a repo listing untracked paths, one relative path per line with `#` comments, that a fresh checkout takes from the resource's primary workspace on the same machine. An existing vendor convention Hercule reads, never Hercule configuration stored in a repo; whether it is read at all is a flag on the resource.
 _Avoid_: include file, copy list
@@ -360,7 +392,7 @@ The Queued Input, with the source `discussion`, that the controller sends to tel
 _Avoid_: alert (the Android app's notification), nudge (a live topic's invalidation), ping, notification
 
 **Wiki**:
-The set of Wiki Pages of one repository, which agents keep for the agents after them: lasting knowledge about the repository, one page per subject. It is not a worklog of tickets. The repository's own docs win over it. The Wiki is not a record of its own.
+The set of Wiki Pages of one repository, which agents keep for the agents after them: general lessons about the repository that many agents need on many tasks, one page per subject. It is not a worklog, and no page is about one ticket. The repository's own docs win over it. The Wiki is not a record of its own.
 _Avoid_: knowledge base, memory (an assistant's), docs, worklog
 
 **Wiki Page**:
@@ -403,6 +435,10 @@ _Avoid_: re-probe
 What a runner measures about its machine every minute, because it changes: free disk, available memory, and CPU use (the minute's average and peak). The controller keeps a history of them with the minute's session counts, for the Fleet graphs. The disk limit a runner's free disk is checked against is its **watermark**; the metrics are not.
 _Avoid_: watermark (the old name of the report; now only the disk limit), readings, stats, telemetry
 
+**Runner Problem**:
+*(Added 2026-12-01, [#1116](https://github.com/theagenticage/hercule/issues/1116).)* Something wrong on a runner's machine that Hercule cannot fix by itself and the user can: the controller's local runner stopped, or a runner could not remove a folder. Part of the runner's record (`problems`). The runner reports the folders it could not remove; the controller records its local runner's exits itself. Each clears by itself once the cause is gone: the runner says hello again, or the folder is gone. The desktop app shows it as a red dot and says what it is on the machine's page. Not a Notification and not an audit entry. [Spec 03 §Runner Problems](./docs/spec/03-controller-and-runners.md#9-runner-problems).
+_Avoid_: alert, fault, health, warning
+
 **Promotion**:
 Moving the controller to another machine by migrating its state bundle. A migration, never a live handoff; the old controller ends up sealed.
 _Avoid_: failover, handoff
@@ -422,7 +458,7 @@ The one unit per machine that the OS supervisor keeps running: a launchd LaunchA
 _Avoid_: daemon (that is a runner process), LaunchAgent or systemd unit as the general term, service file, supervisor (that is launchd or systemd)
 
 **Harness**:
-An agent program Hercule runs for a Session or a Text Generation: Claude Code, Codex, pi. Installed on runners; one harness can run the models of several Providers, and one Provider's models can run in several harnesses.
+An agent program Hercule runs for a Session or a Text Generation: ~~Claude Code, Codex, pi~~ *(Amended 2026-11-25, [#1278](https://github.com/theagenticage/hercule/issues/1278).)* Claude Code, Codex, pi, Antigravity. Installed on runners; one harness can run the models of several Providers, and one Provider's models can run in several harnesses.
 _Avoid_: provider (its name before [ADR 0048](./docs/adr/0048-harnesses-and-provider-accounts-are-separate.md)), CLI, agent (that is a configuration)
 
 **Harness Definition**:
@@ -434,7 +470,7 @@ The runner-side code that drives one harness for a Session, and once, non-intera
 _Avoid_: provider adapter (the old name)
 
 **Provider**:
-The company that serves models and bills for them: Anthropic, OpenAI, OpenRouter, Z.ai, OpenCode, MiniMax. A provider plugin declares its Account Kinds, how to read an account's Model Catalog and Account Usage, which harnesses each kind may run in, and its Default Selection. Integrations like GitHub are event sources, not providers.
+The company that serves models and bills for them: ~~Anthropic, OpenAI, OpenRouter, Z.ai, OpenCode, MiniMax~~ *(Amended 2026-11-25, [#1278](https://github.com/theagenticage/hercule/issues/1278).)* Anthropic, OpenAI, Google, OpenRouter, Z.ai, OpenCode, MiniMax. A provider plugin declares its Account Kinds, how to read an account's Model Catalog and Account Usage, which harnesses each kind may run in, and its Default Selection. Integrations like GitHub are event sources, not providers.
 _Avoid_: vendor, model source, backend; provider for a harness (the meaning before [ADR 0048](./docs/adr/0048-harnesses-and-provider-accounts-are-separate.md))
 
 **Account Kind**:
@@ -454,7 +490,7 @@ The models one Provider Account may use, as last read for it, each with the date
 _Avoid_: catalog (bare; that is the plugin catalog), model list
 
 **Default Selection**:
-The models a Provider Account brings into a Model Profile when it joins one: the provider's current models as its catalog source lists them, or none for a provider with hundreds. A model that newly enters it is announced as new.
+The models a Provider Account brings into a Model Profile when it joins one: the provider's current models as its catalog source lists them, or none for a provider with hundreds. A model that newly enters it is announced as new. *(Amended 2026-11-25, [#1278](https://github.com/theagenticage/hercule/issues/1278).)* A provider may also say that only the current models of one maker enter it. Google does, because it resells models of other makers and its menu starts with Google's own ([spec 06 section 17.3](./docs/spec/06-providers.md)).
 _Avoid_: featured models, recommended models
 
 **Model Profile**:
@@ -474,7 +510,7 @@ The session-level permission axis a harness adapter enforces: approval-required,
 _Avoid_: permission mode (vendor term), runtime mode
 
 **Capability Snapshot**:
-What one runner found out about one Provider Account in one harness: whether it is signed in and as whom, and the models it lists. Never obtained by creating or mutating a harness conversation.
+What one runner found out about one Provider Account in one harness: whether it is signed in and as whom, and the models it lists. Never obtained by creating or mutating a harness conversation. *(Amended 2026-11-25, [#1278](https://github.com/theagenticage/hercule/issues/1278).)* One exception may be needed: Antigravity's probe opens a conversation, sends no prompt and closes it, if `agy` lists its models in no other way ([spec 06 section 3.2](./docs/spec/06-providers.md)).
 _Avoid_: provider status
 
 **Text Generation**:
@@ -482,7 +518,7 @@ One model call made on a runner: instructions, one input and an output schema go
 _Avoid_: completion, LLM call, one-shot session, prompt (for the whole call), text gen
 
 **Text Generation Model**:
-The Provider Account and model, and optionally the harness, every Text Generation runs on, set by one controller setting: Automatic (the first account, in the order accounts were added, that can run now and whose provider suggests a small model), one model the user chose, or Off. A chosen model never falls back to another.
+The Provider Account and model, and optionally the harness, every Text Generation runs on, set by one controller setting: Automatic (the first account, in the order accounts were added, that can run now, whose harness makes text generations, and whose provider suggests a small model), one model the user chose, or Off. A chosen model never falls back to another.
 _Avoid_: utility model, small model, cheap model, title model
 
 **Purpose**:

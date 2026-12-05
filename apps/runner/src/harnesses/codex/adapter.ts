@@ -8,7 +8,7 @@
  * local runner is the one session that sees the user's own instructions, and
  * even then nothing is written into the Harness Home's Codex directory.
  */
-import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -22,7 +22,6 @@ import type {
   AccessMode,
   ApprovalDecision,
   ExitReason,
-  LoginMethod,
   ModelSelection,
   ProbeResult,
   HarnessEvent,
@@ -38,7 +37,6 @@ import type {
 import {
   AdapterFailed,
   AnswerNotDelivered,
-  HarnessLoginMissing,
   HarnessNotInstalled,
   HarnessProtocolError,
   SessionNotRunning,
@@ -56,17 +54,18 @@ import type {
   SessionStartContext,
   SessionUsageReport,
   TextGenerationContext,
-  UserMaterial,
 } from "../index";
-import type { ResolvedSkillReference } from "../../skills";
+import { resolveSkillFiles, type FoundSkillFile } from "../../skills";
 import { buildFailedProbe } from "../probe";
 import { buildUserMessage } from "../events";
 import { buildHarnessPrompt, joinInstructions } from "../prompt";
 import { isExecutableNotFound, runProcess, spawnAppServer, stopChild, type Run } from "../process";
+import { keepStderrTail } from "../stderr-tail";
 import { buildSkillSteerRefusedMessage } from "../steer-refused-message";
 import {
   buildAdapterFailed,
   buildAnswerNotDelivered,
+  buildHarnessLoginMissing,
   buildHarnessNotInstalled,
   buildHarnessNotRunnable,
   buildHarnessProtocolError,
@@ -209,12 +208,6 @@ const readTurnStartedReply = readReply(decodeTurnStartedReply, "turn/start");
 const readTurnSteeredReply = readReply(decodeTurnSteeredReply, "turn/steer");
 
 /**
- * How many of the app-server's last non-frame lines are kept, so they can be
- * reported if it fails.
- */
-const MAX_COMPLAINT_LINES = 5;
-
-/**
  * How many notifications with no thread id a session's host keeps while the
  * session is still being registered. Codex sends a few at start-up, such as a
  * config warning, so the bound is far above what a real start sends and only
@@ -249,6 +242,11 @@ interface Host extends AppServer {
   readonly textGeneration: TextGenerationWatch | undefined;
   /** Stops the app-server and completes only once its process has exited (see `stopChild`). */
   readonly stop: Effect.Effect<void>;
+  /**
+   * Why the app-server's output could not be read, once that has happened.
+   * The session's exit gives it as its reason.
+   */
+  readFailure: string | undefined;
   /**
    * Keeps the notifications with no thread id that arrive before the session
    * is registered, so `startSession` can hand them to the session once it is.
@@ -424,11 +422,15 @@ const retryWhileOverloaded = <A>(request: Effect.Effect<A, RpcError>): Effect.Ef
 const UNREACHABLE_TOKEN_LIMIT = "9223372036854775807";
 
 /**
- * Returns the `-c` arguments that turn Codex's automatic compaction off, as
- * far as Codex allows, for a session whose spec sets `autoCompaction: false`.
- * Returns none for every other session, which keeps Codex's default.
+ * Returns the `-c` arguments that carry the spec's `autoCompaction` to Codex.
+ * Returns none when the spec leaves it out, which keeps Codex's default.
  *
- * An assistant's session is rotated by the controller instead of being
+ * `{ tokenLimit }` sets the limit in the default scope, so Codex still caps it
+ * at 90% of the context window: a model whose window is smaller than the limit
+ * compacts at its own 90% rather than past its window.
+ *
+ * `false` turns Codex's automatic compaction off, as far as Codex allows. An
+ * assistant's session is rotated by the controller instead of being
  * compacted (spec 06 section 9.2). The pinned Codex release has no setting
  * that turns automatic compaction off, so this is partial:
  *
@@ -443,15 +445,18 @@ const UNREACHABLE_TOKEN_LIMIT = "9223372036854775807";
  * Harness Home's `config.toml`, because every session of the account reads that
  * file.
  */
-const buildCompactionOverrides = (spec: SessionSpec): ReadonlyArray<string> =>
-  spec.autoCompaction === false
-    ? [
-        "-c",
-        "model_auto_compact_token_limit_scope=body_after_prefix",
-        "-c",
-        `model_auto_compact_token_limit=${UNREACHABLE_TOKEN_LIMIT}`,
-      ]
-    : [];
+const buildCompactionOverrides = (spec: SessionSpec): ReadonlyArray<string> => {
+  if (spec.autoCompaction === undefined) return [];
+  if (spec.autoCompaction === false) {
+    return [
+      "-c",
+      "model_auto_compact_token_limit_scope=body_after_prefix",
+      "-c",
+      `model_auto_compact_token_limit=${UNREACHABLE_TOKEN_LIMIT}`,
+    ];
+  }
+  return ["-c", `model_auto_compact_token_limit=${spec.autoCompaction.tokenLimit}`];
+};
 
 /**
  * The gate of a Codex session (spec 19 section 4.1): the command of a hook
@@ -522,9 +527,12 @@ const buildStartMarkHookOverrides = (ctx: HarnessRunnerContext): ReadonlyArray<s
  * - ssh with the user's `~/.ssh`;
  * - the user's `~/.zshenv`, which zsh reads for every command.
  *
- * They do not get what the user's `~/.zprofile` and `~/.zshrc` set up. Codex
- * runs those once, when it builds its shell snapshot, and it builds the
- * snapshot under its own `HOME`, the empty one.
+ * A session has no shell snapshot (see `startSessionHost`), so Codex starts a
+ * login shell for each command, unless the model asks for none, and that shell
+ * reads the user's `~/.zprofile` under the real `HOME`. A snapshot would have
+ * been built under Codex's own `HOME`, the empty one, and would have left that
+ * setup out. A profile that replaces `PATH` also hides the runner's bin
+ * directory, where `hercule` and the `gh` shim are.
  *
  * TOML takes a JSON string as a basic string, so the path is written with
  * `JSON.stringify`, which also escapes any quote or backslash in it.
@@ -609,91 +617,31 @@ const buildDeveloperInstructions = (
   ]) ?? "";
 
 /**
- * Reads the user's own instructions file. Returns its text, or `undefined`
- * when the session does not see the user's material or the user has no file.
- * Never fails: when the path is not a regular file or cannot be read, it logs
- * a warning with the path and the reason, never the file's text, and returns
- * `undefined`. A Thread never fails to start because of the user's own files
- * (spec 06 section 9.1).
- *
- * The file is read again every time a thread is opened, so a resumed or
- * forked thread gets the current text.
- */
-const readUserInstructions = (
-  material: UserMaterial | undefined,
-): Effect.Effect<string | undefined> => {
-  const path = material?.instructionsFile;
-  if (path === undefined) return Effect.succeed(undefined);
-  return Effect.try({
-    try: () => {
-      if (!statSync(path).isFile()) throw new Error("it is not a regular file");
-      return readFileSync(path, "utf8");
-    },
-    catch: describeError,
-  }).pipe(
-    Effect.catch((reason) =>
-      Effect.as(
-        Effect.logWarning(`Did not read ${path} into the Thread's instructions: ${reason}`),
-        undefined,
-      ),
-    ),
-  );
-};
-
-/** The `skill` items for a turn, and the references they were built from. */
-interface SkillInputs {
-  readonly items: ReadonlyArray<UserInput>;
-  /** One reference per item, in text order. A reference that got no item is not here. */
-  readonly translated: ReadonlyArray<ResolvedSkillReference>;
-}
-
-/**
- * Builds one `skill` item per distinct skill the turn's text references, and
- * returns the references that got an item. Codex ignores a plain `$name` in
- * the text for a name that has an item, so the item decides which skill the
- * name stands for: the library skill `release` or the repository skill
- * `webshop:release`, which Codex also knows as `release`.
+ * Builds one `skill` item per skill file `resolveSkillFiles` found. Codex
+ * ignores a plain `$name` in the text for a name that has an item, so the item
+ * decides which skill the name stands for: the library skill `release` or the
+ * repository skill `webshop:release`, which Codex also knows as `release`.
  *
  * Codex finds the skill by comparing the item's `path` with the SKILL.md path
- * it reported in `skills/list`, without resolving links itself. That path has
- * its symbolic links resolved, so this resolves them too. A skill gets no
- * item, and is not in `translated`, when:
- *
- * - its SKILL.md no longer exists on disk: Codex would drop an item with a
- *   path it does not know anyway;
- * - its SKILL.md now resolves to a file outside the skill folder, such as a
- *   link to another file the user can read: the item would hand that path to
- *   Codex.
- *
- * A skill folder staged as a link is fine, because the check compares
- * against the resolved folder.
+ * it reported in `skills/list`, without resolving links itself. The file
+ * `resolveSkillFiles` returns has its symbolic links resolved, as that path
+ * does. A skill whose SKILL.md is gone, or leads outside the skill folder, has
+ * no item: Codex would drop an item with a path it does not know, and an item
+ * with a path outside the folder would hand that path to Codex.
  */
-const buildSkillInputs = (references: ReadonlyArray<ResolvedSkillReference>): SkillInputs => {
-  const seen = new Set<string>();
-  const items: Array<UserInput> = [];
-  const translated: Array<ResolvedSkillReference> = [];
-  for (const reference of references) {
-    if (seen.has(reference.folder)) continue;
-    seen.add(reference.folder);
-    let path: string;
-    try {
-      path = realpathSync(join(reference.folder, "SKILL.md"));
-      if (path !== join(realpathSync(reference.folder), "SKILL.md")) continue;
-    } catch {
-      continue;
-    }
-    items.push({ type: "skill", name: reference.skillName, path });
-    translated.push(reference);
-  }
-  return { items, translated };
-};
+const buildSkillItems = (found: ReadonlyArray<FoundSkillFile>): ReadonlyArray<UserInput> =>
+  found.map(({ reference, skillFile }): UserInput => ({
+    type: "skill",
+    name: reference.skillName,
+    path: skillFile,
+  }));
 
 /**
  * Builds the items Codex takes as a turn's input: the prompt
  * `buildHarnessPrompt` builds first (the sender header when another agent
  * sent the input, the text, and a line per image naming the file it is saved
  * in), then one `localImage` item per image, then the `skill` items
- * (`buildSkillInputs`). Codex reads each image from that file itself, so its
+ * (`buildSkillItems`). Codex reads each image from that file itself, so its
  * bytes never cross the app-server's pipe. Item order does not matter to
  * Codex: it collects the `skill` items from the whole list.
  */
@@ -783,7 +731,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
     host.kill();
   };
 
-  const exitSession = (held: Held, reason: ExitReason): void => {
+  const exitSession = (held: Held, reason: ExitReason, message?: string): void => {
     // Compared by identity: a stop waits on the harness, and in that time the
     // server may close the thread or the app-server may die, which already
     // ended this session. A second exit would record the same end twice.
@@ -796,6 +744,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
       sessionId: held.binding.sessionId,
       at: now(),
       reason,
+      ...(message === undefined ? {} : { message: truncateMessage(message) }),
     });
     releaseHost(held.host);
   };
@@ -803,7 +752,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
   /** Ends the host's session when its app-server exits on its own. */
   const onHostGone = (host: Host): void => {
     const held = findHostSession(host);
-    if (held !== undefined) exitSession(held, "process_exit");
+    if (held !== undefined) exitSession(held, "process_exit", host.readFailure);
     host.textGeneration?.serverExited();
   };
 
@@ -851,20 +800,10 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
     overrides: ReadonlyArray<string>,
     textGeneration: TextGenerationWatch | undefined,
   ): Host => {
-    const complaints: Array<string> = [];
     const child = seam.appServer(buildAppServerCommand(binary, overrides), env);
-    const rememberComplaint = (line: string): void => {
-      complaints.push(line);
-      if (complaints.length > MAX_COMPLAINT_LINES) complaints.shift();
-    };
-    void (async () => {
-      try {
-        for await (const line of child.stderr) if (line.trim() !== "") rememberComplaint(line);
-      } catch {
-        // A child killed while stderr is being read writes nothing more, and
-        // the lines already kept are still worth reporting.
-      }
-    })();
+    // Kept with the lines the codec warns about, so a failed request can say
+    // what the app-server complained of.
+    const complaints = keepStderrTail(child.stderr);
     const host: Host = {
       rpc: makeRpc(child, {
         // Nothing Codex sends may crash the reader. A request whose handling
@@ -892,13 +831,21 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
           }
         },
         onWarning: (message) => {
-          rememberComplaint(message);
+          complaints.appendLine(message);
           warn(host, message);
+        },
+        // The app-server is stopped, and its exit then ends the session with
+        // the cause as the reason.
+        onReadError: (message) => {
+          host.readFailure = message;
+          complaints.appendLine(message);
+          void Effect.runPromise(host.stop);
         },
       }),
       kill: child.kill,
       stop: stopChild(child),
-      complaint: () => complaints.join("\n"),
+      complaint: () => complaints.lastLines().join("\n"),
+      readFailure: undefined,
       sessionId,
       textGeneration,
       framesBeforeRegistration:
@@ -1013,11 +960,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
         buildStartError(host, "Codex could not tell whether it is logged in", error),
       ),
       (account) =>
-        isLoginMissing(account)
-          ? Effect.fail(
-              new HarnessLoginMissing({ message: "Codex is not logged in on this runner." }),
-            )
-          : Effect.void,
+        isLoginMissing(account) ? Effect.fail(buildHarnessLoginMissing(CODEX_NAME)) : Effect.void,
     );
 
   /**
@@ -1041,6 +984,11 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
         stale.kill();
       }
       const overrides = [
+        // A shell snapshot holds the session's whole environment, `HERCULE_TOKEN`
+        // included, in a file in the Harness Home that a later session of the
+        // account can read. Without it, Codex starts a login shell per command.
+        "-c",
+        "features.shell_snapshot=false",
         ...buildCompactionOverrides(spec),
         ...buildStartMarkHookOverrides(ctx),
         ...buildThreadHomeOverrides(ctx),
@@ -1586,7 +1534,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
   const deliverInput = (
     held: Held,
     input: AdapterTurnInput,
-    skills: SkillInputs,
+    skillItems: ReadonlyArray<UserInput>,
   ): Effect.Effect<SendResult, AdapterError> =>
     Effect.gen(function* () {
       const ticket = held.threads.beginInput();
@@ -1598,18 +1546,16 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
           // does not load the skill, so the chip would show a skill that
           // never ran. Refuse before the input is submitted, so it stays
           // queued and runs normally when this turn ends.
-          if (running !== undefined && skills.translated.length > 0)
+          if (running !== undefined && skillItems.length > 0)
             return yield* Effect.fail(
               new SteerRefused({ message: buildSkillSteerRefusedMessage(CODEX_NAME) }),
             );
           yield* held.threads.submitInput(ticket, running);
           const steered =
-            running === undefined
-              ? undefined
-              : yield* steerTurn(held, input, skills.items, running);
+            running === undefined ? undefined : yield* steerTurn(held, input, skillItems, running);
           if (steered !== undefined) return steered;
           yield* held.threads.submitInput(ticket);
-          return yield* startTurn(held, input, skills.items);
+          return yield* startTurn(held, input, skillItems);
         }),
         () => Effect.sync(() => held.threads.finishInput(ticket)),
       );
@@ -1671,7 +1617,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
         sessions.get(sessionId) === held &&
         held.asyncQuestions.get(question.requestId) === question;
       return Effect.uninterruptible(
-        Effect.matchEffect(deliverInput(held, input, { items: [], translated: [] }), {
+        Effect.matchEffect(deliverInput(held, input, []), {
           onFailure: (failure) => {
             // Only a failure of the connection leaves it unknown whether Codex took the input.
             const maybeDelivered = failure._tag === "HarnessProtocolError";
@@ -1770,7 +1716,6 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
   const buildThreadParams = (
     spec: SessionSpec,
     ctx: SessionStartContext,
-    userInstructions: string | undefined,
     mcpConfig: Record<string, JsonValue> | undefined,
   ): Pick<
     ThreadStartParams,
@@ -1787,7 +1732,11 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
     return {
       cwd: ctx.cwd,
       model: formatModelArgument(ctx.modelArgument, spec.modelSelection.model),
-      developerInstructions: buildDeveloperInstructions(spec, userInstructions, ctx.herculeTool),
+      developerInstructions: buildDeveloperInstructions(
+        spec,
+        ctx.userMaterial?.instructions,
+        ctx.herculeTool,
+      ),
       ...(tier === undefined ? {} : { serviceTier: tier }),
       ...ACCESS_MODES[spec.accessMode],
       // Left out when the thread gets no MCP server.
@@ -1863,7 +1812,6 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
       Effect.gen(function* () {
         const binary = ctx.binary;
         if (binary === undefined) return yield* Effect.fail(buildHarnessNotInstalled(CODEX_NAME));
-        const userInstructions = yield* readUserInstructions(ctx.userMaterial);
         const host = yield* startSessionHost(sessionId, spec, ctx, binary);
         const carried = spec.continue;
         const method =
@@ -1878,7 +1826,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
           servers: ctx.mcpServers,
           accessMode: spec.accessMode,
         });
-        const threadParams = buildThreadParams(spec, ctx, userInstructions, mcp.config);
+        const threadParams = buildThreadParams(spec, ctx, mcp.config);
         const opened = yield* Effect.matchEffect(
           Effect.flatMap(
             carried === undefined
@@ -1960,6 +1908,8 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
         // coming after the session began. Nothing can arrive in between: the
         // registration above and this call run without waiting.
         for (const warning of mcp.warnings) warn(host, warning);
+        // What the user's instructions lost, so the user knows what Codex does not see.
+        for (const warning of ctx.userMaterial?.warnings ?? []) warn(host, warning);
         const dropped = deliverFramesBeforeRegistration(held);
         // The dropped ones belong to no thread, so the session is not told;
         // the runner's log is.
@@ -1977,15 +1927,8 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
     ): Effect.Effect<SendResult, AdapterError> =>
       Effect.gen(function* () {
         const held = yield* getHostedSession(sessionId);
-        const references = input.skillReferences ?? [];
-        const skills = buildSkillInputs(references);
-        const skipped = new Set(references.map((reference) => reference.referenceName));
-        for (const reference of skills.translated) skipped.delete(reference.referenceName);
-        if (skipped.size > 0)
-          yield* Effect.logWarning(
-            `Gave Codex no skill item for ${[...skipped].join(", ")}: its SKILL.md is missing or resolves outside the skill folder.`,
-          );
-        const sent = yield* deliverInput(held, input, skills);
+        const { found, skipped } = resolveSkillFiles(input.skillReferences ?? []);
+        const sent = yield* deliverInput(held, input, buildSkillItems(found));
         for (const event of sessions.get(sessionId) !== held
           ? []
           : buildUserMessage({
@@ -1993,7 +1936,8 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
               turnId: sent.turnId,
               text: input.text,
               attachments: input.attachments,
-              skillReferences: skills.translated,
+              skillReferences: found.map(({ reference }) => reference),
+              skippedSkills: { harnessName: CODEX_NAME, names: skipped },
               senderSessionId: input.senderSessionId,
               steered: sent.delivery === "steered",
               harnessRefs: { threadId: held.binding.nativeSessionId },
@@ -2124,14 +2068,14 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
      * account's own home directories, like a session does, so the credential
      * is saved where the app-server looks for it.
      */
-    login: (ctx: HarnessRunnerContext, binary: string, method: LoginMethod) =>
-      method === "sign-in"
-        ? ({
-            command: [binary, "login", "--device-auth"],
-            env: prepareEnv(ctx),
-            userCode: USER_CODE,
-          } satisfies LoginCommand)
-        : undefined,
+    login: {
+      methods: ["sign-in"],
+      build: (ctx: HarnessRunnerContext, binary: string): LoginCommand => ({
+        command: [binary, "login", "--device-auth"],
+        env: prepareEnv(ctx),
+        userCode: USER_CODE,
+      }),
+    },
 
     install: makeCodexInstall(seam.run),
   };

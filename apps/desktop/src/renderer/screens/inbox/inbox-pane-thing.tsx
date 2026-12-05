@@ -9,6 +9,7 @@ import type {
 import { buildLook, Face } from "../../faces";
 import { TasksIcon } from "../../icons/tasks";
 import { PluginMark } from "../../marks";
+import { CopyLinkButton } from "../copy-link-button";
 import { EntityStatusIcon } from "../desk/status-shape";
 import { CardFactText } from "./card-parts";
 import "./inbox-pane-thing.css";
@@ -97,6 +98,7 @@ function InboxPaneBlockSlot({ blocks }: { readonly blocks: InboxPaneBlocks }): J
  * Every word comes in as a prop; the component decides nothing.
  */
 export function InboxPaneThing({
+  externalRef,
   title,
   identifier,
   meta,
@@ -110,6 +112,7 @@ export function InboxPaneThing({
   onViewTask,
   onGoTo,
 }: {
+  readonly externalRef?: string | undefined;
   readonly title: string;
   readonly identifier?: string | undefined;
   readonly meta: ReadonlyArray<PaneMetaItem>;
@@ -132,6 +135,17 @@ export function InboxPaneThing({
           <>
             {" "}
             <span className="ib-pane-id">{identifier}</span>
+          </>
+        )}
+        {externalRef === undefined ? null : (
+          <>
+            {" "}
+            <CopyLinkButton
+              kind="inbox"
+              target={externalRef}
+              label={identifier ? `${title} (${identifier})` : title}
+              title="Copy Inbox link"
+            />
           </>
         )}
       </h2>
@@ -173,7 +187,10 @@ export function InboxPaneThing({
                   {link.title}
                 </button>
                 <span className="ib-pane-link-id">{link.identifier}</span>
-                <span className="ib-pane-link-claim">{link.claim}</span>
+                <span className="ib-pane-link-claim">
+                  {link.claim}
+                  {link.lastKnownNote}
+                </span>
               </li>
             ))}
           </ul>

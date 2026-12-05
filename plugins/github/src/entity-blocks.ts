@@ -8,7 +8,7 @@ import { Effect, Schema } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import { PluginError, type EntityBlockDraft } from "@hercule/plugin-host";
 import { isFailedConclusion, isPassingConclusion } from "./github-objects";
-import { decodeGithubValue, fetchGraphql, type FeedError } from "./ingest/requests";
+import { decodeGithubValue, fetchGraphql, type FeedError } from "./github-client";
 import { buildChangeBlock, buildChecksBlock, type CheckToShow } from "./signal-kinds";
 import { parseItemRef, splitRepoName, type GithubItem } from "./subject";
 import { cutText } from "./text";

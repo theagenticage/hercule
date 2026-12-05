@@ -27,11 +27,13 @@ import type {
   UsageReading,
 } from "@hercule/protocol";
 import type { AttachmentUploader } from "../attachments";
+import type { RecordedFolders } from "../recorded-folders";
 import type { ResolvedSkillReference } from "../skills";
+import { ANTIGRAVITY, antigravity } from "./antigravity";
 import { CLAUDE_CODE, claudeCode } from "./claude-code";
 import { CODEX, codex } from "./codex";
 import { PI, pi } from "./pi";
-import { makeLogins, type LoginCommand } from "./login";
+import { makeLogins, type LoginCommand, type LoginLeaseResult } from "./login";
 import { spawnLogin } from "./process";
 
 /**
@@ -101,7 +103,13 @@ export interface HarnessRunnerContext {
     readonly claudePluginDir: string;
   };
   /**
-   * The paths of the user's own material this session's harness is given.
+   * How an adapter makes and removes the private folders it keeps for one
+   * harness process. The runner records each folder, so that after a crash it
+   * removes exactly the ones it made (`sweepRecordedFolders`).
+   */
+  readonly recordedFolders: RecordedFolders;
+  /**
+   * The user's own material this session's harness is given.
    * The field being present is what marks the session as one that sees User
    * Material: a Thread on the controller's local runner, whose start frame
    * has the `userMaterial` flag set (spec 06 section 9.1). The field is
@@ -260,9 +268,9 @@ export type AdapterTurnInput = Omit<TurnInput, "attachments"> & {
 };
 
 /**
- * The paths of the user's own material that an adapter passes to its harness
- * for one process. Each path existed on this machine when the runner looked
- * for it; a source that does not exist is left out.
+ * The user's own material that an adapter gives its harness for one process.
+ * A path existed on this machine when the runner looked for it; a source that
+ * does not exist is left out.
  *
  * Every field is empty for a harness that reads the material through links
  * in its Harness Home instead. Claude Code is that harness: it reads the
@@ -275,8 +283,27 @@ export type AdapterTurnInput = Omit<TurnInput, "attachments"> & {
 export interface UserMaterial {
   /** Directories of prompt templates the harness loads explicitly. */
   readonly promptTemplateDirs: ReadonlyArray<string>;
-  /** The user's personal instructions file, or undefined when the user has none. */
+  /**
+   * The text of the user's instruction files, joined by a blank line, for the
+   * harnesses that take their instructions as text (Codex and Antigravity).
+   * Read when the runner provisions the material, so it is as current as the
+   * files at each start, resume and fork. Undefined when the user has none.
+   */
+  readonly instructions: string | undefined;
+  /**
+   * The path of the user's instructions file, for the harness that reads the
+   * file itself (pi). Undefined when the user has none.
+   */
   readonly instructionsFile: string | undefined;
+  /**
+   * A warning for each part of the user's material the runner found but could
+   * not use in full: a file cut at its size limit, a file left out because
+   * the total limit was reached, a file that could not be read. The adapter
+   * of a harness that takes instructions as text or as a file reports each
+   * as a `runtime.warning` after `session.started`, so the user learns what
+   * the agent does not see. Empty when nothing was left out.
+   */
+  readonly warnings: ReadonlyArray<string>;
 }
 
 /**
@@ -308,7 +335,7 @@ export interface InstallOutcome {
 
 export interface HarnessAdapter {
   readonly harnessId: string;
-  /** The name the user knows the harness by: "Claude Code", "Codex" or "pi". */
+  /** The name the user knows the harness by: "Claude Code", "Codex", "pi" or "Antigravity". */
   readonly harnessName: string;
   /** The harness binary's name on `PATH`, used to resolve `binary`. */
   readonly binaryName: string;
@@ -334,17 +361,31 @@ export interface HarnessAdapter {
     env: Readonly<Record<string, string | undefined>>,
   ) => Effect.Effect<InstallOutcome>;
   /**
-   * Returns the command that makes the login `method` for the account in `ctx`,
-   * or `undefined` when this harness has no such login. Takes the binary
-   * separately, because a login needs a machine that already has the harness.
-   * The command may name a scratch folder it made; the caller must then
-   * start the command, which removes the folder when the login ends.
+   * The login of this harness, if it has one. `methods` lists the login
+   * methods it supports: a request for another method is refused before
+   * anything else happens, so it cannot stop a login that is running.
+   * `build` returns the command that makes the login `method` for the account
+   * in `ctx`, and is only called with a method in `methods`. It takes the
+   * binary separately, because a login needs a machine that already has the
+   * harness. The command may name a scratch folder it made; the caller must
+   * then start the command, which removes the folder when the login ends.
    */
-  readonly login?: (
-    ctx: HarnessRunnerContext,
-    binary: string,
-    method: LoginMethod,
-  ) => LoginCommand | undefined;
+  readonly login?: {
+    readonly methods: ReadonlyArray<LoginMethod>;
+    readonly build: (
+      ctx: HarnessRunnerContext,
+      binary: string,
+      method: LoginMethod,
+      loginVariant?: string,
+    ) => LoginCommand;
+  };
+  /**
+   * Set by a harness whose sign-in must not run beside its other processes on
+   * the same Harness Home (see `antigravity/harness-home-leases.ts`). Takes the exclusive
+   * lease on the account's home, or returns why it is refused. The login
+   * releases it once its process has exited, on every path.
+   */
+  readonly acquireLoginLease?: (ctx: HarnessRunnerContext) => LoginLeaseResult;
 
   /**
    * Makes one text generation: a single model call with the spec's
@@ -515,6 +556,7 @@ const ADAPTERS: ReadonlyMap<string, HarnessAdapter> = new Map([
   [CLAUDE_CODE, claudeCode],
   [CODEX, codex],
   [PI, pi],
+  [ANTIGRAVITY, antigravity],
 ]);
 
 /** Every adapter in this build. The session supervisor listens to the events of each. */
@@ -535,7 +577,7 @@ export { PROBE_DEADLINE, buildFailedProbe, limitProbeModels } from "./probe";
 
 export { removeStaleSetupTokenFolders } from "./setup-token-folder";
 
-export { CLAUDE_CODE, CODEX, PI };
+export { ANTIGRAVITY, CLAUDE_CODE, CODEX, PI };
 
 /**
  * Returns the message for a harness that this runner has no adapter for,

@@ -21,7 +21,7 @@ import {
   profilesQuery,
   providerAccountsQuery,
   providersQuery,
-} from "../../../app/queries";
+} from "../../../app/screen-queries";
 import { InPlaceQuestion } from "../../../screens/in-place-question";
 import { SaveStatus } from "../../../screens/save-status";
 import {

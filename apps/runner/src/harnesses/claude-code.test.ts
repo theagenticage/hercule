@@ -3,6 +3,7 @@
  * stubbed. The fixtures were captured from the real CLI, version 2.1.263; they
  * are not invented.
  */
+import { unrecordedFolders } from "../recorded-folders.testing";
 import {
   existsSync,
   mkdirSync,
@@ -90,6 +91,7 @@ const CONTEXT: SessionStartContext = {
   modelArgument: "{model}",
   credentialVariables: [],
   herculeTool: HERCULE_TOOL,
+  recordedFolders: unrecordedFolders,
   attachmentUploader: testing.NO_CONTROLLER_UPLOADER,
 };
 
@@ -547,7 +549,7 @@ describe("the runner's own sign-in variables", () => {
     await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, { ...WORKING, env: AMBIENT }));
     const sessionEnv = run.options[0]?.env ?? {};
 
-    const signIn = claudeCode.login!(context, "/usr/local/bin/claude", "sign-in")!;
+    const signIn = claudeCode.login!.build(context, "/usr/local/bin/claude", "sign-in");
 
     for (const env of [probeEnv, sessionEnv, signIn.env]) {
       for (const name of AMBIENT_NAMES) expect(Object.keys(env)).not.toContain(name);
@@ -592,7 +594,7 @@ const WORKING: SessionStartContext = { ...CONTEXT, cwd: "/var/hercule/runner/scr
  * empty: the runner links the material into the Harness Home instead, and
  * the field being present is what marks the session.
  */
-const THREAD: SessionStartContext = { ...WORKING, userMaterial: testing.NO_USER_MATERIAL_PATHS };
+const THREAD: SessionStartContext = { ...WORKING, userMaterial: testing.NO_USER_MATERIAL };
 
 /** A fake harness for a session. The test sends it messages one at a time. */
 interface Driving {
@@ -1515,7 +1517,7 @@ describe("a Claude Code session", () => {
     expect(run.sent[0]?.message.content).toEqual([
       {
         type: "text",
-        text: `look at this,\n\n[Attached image "screenshot.png" is saved at: ${image.path}]`,
+        text: `look at this, /skills:review it\n\n[Attached image "screenshot.png" is saved at: ${image.path}]`,
       },
       {
         type: "image",
@@ -1525,7 +1527,7 @@ describe("a Claude Code session", () => {
           data: testing.PNG_BYTES.toString("base64"),
         },
       },
-      { type: "text", text: "/skills:review it" },
+      { type: "text", text: "/skills:review" },
     ]);
   });
 
@@ -1634,6 +1636,15 @@ describe("a Claude Code session", () => {
     expect(run.options[0]?.perTaskStopAffordance).toBeUndefined();
   });
 
+  it("asks the harness for a summary of the agent's thinking, without turning thinking on", async () => {
+    const run = createDriving();
+    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
+
+    expect(run.options[0]?.extraArgs).toEqual({ "thinking-display": "summarized" });
+    // The typed option would turn thinking on over the user's own setting.
+    expect(run.options[0]?.thinking).toBeUndefined();
+  });
+
   it("resumes the given native session under its existing id", async () => {
     const run = createDriving();
     const carried = {
@@ -1649,6 +1660,8 @@ describe("a Claude Code session", () => {
     expect(run.options[0]?.resume).toBe(carried.nativeSessionId);
     expect(run.options[0]?.forkSession).toBeUndefined();
     expect(run.options[0]?.sessionId).toBeUndefined();
+    // The resume's own options leave the thinking summary in place.
+    expect(run.options[0]?.extraArgs).toEqual({ "thinking-display": "summarized" });
   });
 
   it("forks the given native session under a new id", async () => {
@@ -3717,15 +3730,32 @@ describe("a session the controller started for an Agent", () => {
     expect(env["DISABLE_AUTO_COMPACT"]).toBe("1");
     // `DISABLE_COMPACT` would also turn off `/compact`, which the user can send.
     expect(Object.keys(env)).not.toContain("DISABLE_COMPACT");
+    expect(Object.keys(env)).not.toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
   });
 
-  it("leaves the CLI's automatic compaction on when the spec does not turn it off", async () => {
+  it("compacts at the spec's token limit, given to the CLI as the full number", async () => {
+    const run = createDriving();
+    await Effect.runPromise(
+      run.adapter.startSession(
+        SESSION,
+        { ...STRUCTURED, autoCompaction: { tokenLimit: 250_000 } },
+        WORKING,
+      ),
+    );
+
+    const env = run.options[0]?.env ?? {};
+    expect(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]).toBe("250000");
+    expect(Object.keys(env)).not.toContain("DISABLE_AUTO_COMPACT");
+  });
+
+  it("leaves the CLI's automatic compaction as it is when the spec says nothing of it", async () => {
     const run = createDriving();
     await Effect.runPromise(run.adapter.startSession(SESSION, STRUCTURED, WORKING));
 
     const keys = Object.keys(run.options[0]?.env ?? {});
     expect(keys).not.toContain("DISABLE_AUTO_COMPACT");
     expect(keys).not.toContain("DISABLE_COMPACT");
+    expect(keys).not.toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
   });
 
   it("disallows every Claude tool in each disallowed tool family", async () => {
@@ -4335,6 +4365,13 @@ describe("a text generation", () => {
       });
     });
 
+    it("asks for no thinking summary, because it does not think", async () => {
+      const { adapter, queries } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
+      await generate(adapter);
+
+      expect(queries[0]!.options.extraArgs).toBeUndefined();
+    });
+
     it("reads one user message, the input", async () => {
       const { adapter, queries } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
       await generate(adapter);
@@ -4456,19 +4493,30 @@ describe("the text Claude gets for the Skill References of an input", () => {
     });
   });
 
-  it("puts the text before a skill in the leading part and the text after it in the command", () => {
+  it("keeps the user's whole text, in order, in the leading part when text comes before the skill", () => {
+    // Claude shows a command's arguments before the message's other text, so
+    // text after the skill must not become arguments: the agent would read the
+    // end of the prompt first and the start after the skill's body.
     expect(buildClaudePromptParts(buildSkillInput("please $review the diff"))).toEqual({
-      leading: "please",
-      command: "/skills:review the diff",
+      leading: "please /skills:review the diff",
+      command: "/skills:review",
     });
   });
 
-  it("replaces every skill but the last in place, and makes the last one the command", () => {
+  it("replaces every skill in place, and makes the last one the command", () => {
     expect(
       buildClaudePromptParts(buildSkillInput("please $review the diff, then $implement")),
     ).toEqual({
-      leading: "please /skills:review the diff, then",
+      leading: "please /skills:review the diff, then /skills:implement",
       command: "/skills:implement",
+    });
+  });
+
+  it("keeps a skill in the middle of a list item where the user wrote it", () => {
+    const text = "What I want:\n- one subagent to $review a good site\n- a simple CMS\n\nEnd.";
+    expect(buildClaudePromptParts(buildSkillInput(text))).toEqual({
+      leading: "What I want:\n- one subagent to /skills:review a good site\n- a simple CMS\n\nEnd.",
+      command: "/skills:review",
     });
   });
 
@@ -4478,36 +4526,54 @@ describe("the text Claude gets for the Skill References of an input", () => {
       command: "/repo-webshop:release now",
     });
     expect(buildClaudePromptParts(buildSkillInput("after $webshop:release do $review"))).toEqual({
-      leading: "after /repo-webshop:release do",
+      leading: "after /repo-webshop:release do /skills:review",
       command: "/skills:review",
     });
   });
 
   it("translates the same skill each time it appears", () => {
     expect(buildClaudePromptParts(buildSkillInput("$review, then $review again"))).toEqual({
-      leading: "/skills:review, then",
-      command: "/skills:review again",
+      leading: "/skills:review, then /skills:review again",
+      command: "/skills:review",
     });
   });
 
   it("leaves a token that names no loaded skill as typed", () => {
     expect(buildClaudePromptParts(buildSkillInput("$nothing, then $review"))).toEqual({
-      leading: "$nothing, then",
+      leading: "$nothing, then /skills:review",
       command: "/skills:review",
     });
   });
 
   it("keeps a colon after the skill in the command's text", () => {
-    expect(buildClaudePromptParts(buildSkillInput("run $review: now"))).toEqual({
-      leading: "run",
+    expect(buildClaudePromptParts(buildSkillInput("$review: now"))).toEqual({
+      leading: "",
       command: "/skills:review : now",
+    });
+    expect(buildClaudePromptParts(buildSkillInput("run $review: now"))).toEqual({
+      leading: "run /skills:review: now",
+      command: "/skills:review",
+    });
+  });
+
+  it("treats whitespace before the skill as nothing before it", () => {
+    expect(buildClaudePromptParts(buildSkillInput("\n $review this"))).toEqual({
+      leading: "",
+      command: "/skills:review this",
+    });
+  });
+
+  it("keeps trailing whitespace of the text as the user wrote it", () => {
+    expect(buildClaudePromptParts(buildSkillInput("please $review this  \n"))).toEqual({
+      leading: "please /skills:review this  \n",
+      command: "/skills:review",
     });
   });
 
   it("keeps the sender header in the leading part, ahead of the text", () => {
     expect(
       buildClaudePromptParts({ ...buildSkillInput("please $review it"), senderSessionId: SENDER }),
-    ).toEqual({ leading: `${HEADER}\n\nplease`, command: "/skills:review it" });
+    ).toEqual({ leading: `${HEADER}\n\nplease /skills:review it`, command: "/skills:review" });
     expect(
       buildClaudePromptParts({ ...buildSkillInput("$review it"), senderSessionId: SENDER }),
     ).toEqual({ leading: HEADER, command: "/skills:review it" });

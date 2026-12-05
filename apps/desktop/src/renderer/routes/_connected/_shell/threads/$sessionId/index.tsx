@@ -1,14 +1,41 @@
 import type { JSX } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { waitForOptionalReads } from "@hercule/client-core";
+import { sessionQuery, taskLinkedEntitiesQuery, taskQuery } from "../../../../../app/queries";
 import { AgentPage } from "../../../../../screens/thread/agent-page";
 
 /**
  * The thread's own page: the transcript of the session's own agent, with the
  * composer at the bottom. The thread's layout route reads everything the
  * page shows before it renders.
+ *
+ * This page's loader reads what the Thread Card draws on top: the session's
+ * Task and what the Task links. A card that holds only them is otherwise
+ * empty until they answer, and when it then shows inline, the transcript and
+ * the composer move aside for it under the reader's eyes. So the loader
+ * waits for them, after the layout's loader, at most `OPTIONAL_READ_WAIT_MS`
+ * like a sender's read: a controller that never answers cannot keep the
+ * thread from opening. When the thread opened from its saved copy, it waits
+ * for no read, as the layout does not, and the card fills in when they
+ * answer. A subagent's page draws no card and reads neither.
  */
 export const Route = createFileRoute("/_connected/_shell/threads/$sessionId/")({
   staticData: { title: "Thread" },
+  loader: async ({
+    context: { controller, queryClient },
+    params: { sessionId },
+    parentMatchPromise,
+  }) => {
+    const { client } = controller;
+    const { loaderData } = await parentMatchPromise;
+    const taskId = queryClient.getQueryData(sessionQuery(client, sessionId).queryKey)?.taskId;
+    if (taskId === undefined) return;
+    const reads = [
+      queryClient.prefetchQuery(taskQuery(client, taskId)),
+      queryClient.prefetchQuery(taskLinkedEntitiesQuery(client, taskId)),
+    ];
+    if (loaderData?.openedFromCopy === false) await waitForOptionalReads(reads);
+  },
   component: ThreadPage,
 });
 

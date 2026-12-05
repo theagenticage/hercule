@@ -1,0 +1,686 @@
+/**
+ * The Thread Card (spec 17 §Change views): the rows `buildThreadCard` builds,
+ * drawn beside the transcript or floating over it. Each row is one line; its
+ * tooltip and accessible description are `describeCardRow`'s sentence.
+ */
+import { useState, type JSX, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useRouteContext } from "@tanstack/react-router";
+import {
+  SUBAGENTS_TAB,
+  nameSubagent,
+  openSidePaneTab,
+  type SidePaneTab,
+} from "@hercule/client-core";
+import {
+  describeCardRow,
+  isWebUrl,
+  listSiblingSubagents,
+  nestSubagents,
+  signalCardRow,
+  type ChangesCardRow,
+  type EntityCardRow,
+  type SiblingCardRow,
+  type ThreadCard as ThreadCardModel,
+  type ThreadCardRow,
+} from "@hercule/client-core/thread-card";
+import type { Subagent } from "@hercule/contract";
+import { subagentsQuery } from "../../app/queries";
+import { useWindowVisible } from "../../app/window-visibility";
+import { BranchIcon } from "../../icons/branch";
+import { ChevronDownIcon } from "../../icons/chevron-down";
+import { ChevronRightIcon } from "../../icons/chevron-right";
+import { CrewIcon } from "../../icons/crew";
+import { DiffIcon } from "../../icons/diff";
+import { ExternalIcon } from "../../icons/external";
+import { LaptopIcon } from "../../icons/laptop";
+import { LinkIcon } from "../../icons/link";
+import { MoreIcon } from "../../icons/more";
+import { TasksIcon } from "../../icons/tasks";
+import { ChangeCounts } from "../changes/change-counts";
+import { CommentBubble } from "../changes/comment-bubble";
+import { EntityStatusIcon } from "../desk/status-shape";
+import { changeSidePaneLayout } from "../side-pane/use-side-pane";
+import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
+import { useLinkedUnfolded } from "./thread-card-state";
+import "./thread-card.css";
+
+/** How far one step of indent moves a row, in px. */
+const INDENT_STEP = 12;
+
+/** The class of a row's press, the part that takes the row's click. */
+const PRESS = "thread-card-press";
+
+/** Renders a row's end: what `signalCardRow` says, in its tone. */
+function Signal({ row }: { readonly row: ThreadCardRow }): JSX.Element | null {
+  const signal = signalCardRow(row);
+  return signal === undefined ? null : (
+    <span className="thread-card-signal" data-tone={signal.tone}>
+      {signal.text}
+    </span>
+  );
+}
+
+/** The small dot of an agent: filled while it works, a ring at rest. */
+function StateDot({ working }: { readonly working: boolean }): JSX.Element {
+  return (
+    <span className="thread-card-dot" data-working={working ? "" : undefined} aria-hidden="true" />
+  );
+}
+
+/** The chevron that unfolds the rows under a row: a target of its own beside the row's press. */
+function Unfold({
+  open,
+  label,
+  onToggle,
+}: {
+  readonly open: boolean;
+  readonly label: string;
+  readonly onToggle: () => void;
+}): JSX.Element {
+  return (
+    <button
+      type="button"
+      className="thread-card-unfold"
+      aria-expanded={open}
+      aria-label={label}
+      title={label}
+      onClick={onToggle}
+    >
+      {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+    </button>
+  );
+}
+
+/**
+ * One line of the card: `press`, the element that takes its click, with
+ * `unfold` beside it when the row unfolds rows of its own, and `out` over
+ * its end, a second target that shows while the pointer is on the row or it
+ * has the focus. `indent` steps it in, for a row inside a fold.
+ */
+function Row({
+  press,
+  unfold,
+  out,
+  indent,
+}: {
+  readonly press: ReactNode;
+  readonly unfold?: ReactNode;
+  readonly out?: ReactNode;
+  readonly indent?: number | undefined;
+}): JSX.Element {
+  const steps = indent ?? 0;
+  return (
+    <div
+      className="thread-card-row"
+      data-indent={steps === 0 ? undefined : ""}
+      data-unfolds={unfold === undefined ? undefined : ""}
+      data-out={out === undefined ? undefined : ""}
+      style={steps === 0 ? undefined : { paddingLeft: steps * INDENT_STEP }}
+    >
+      {press}
+      {unfold}
+      {out}
+    </div>
+  );
+}
+
+/** The label of a row, cut at its end when it is too long. */
+function Label({ children }: { readonly children: ReactNode }): JSX.Element {
+  return <span className="thread-card-label">{children}</span>;
+}
+
+/** What the card does when a row opens a surface, a thread or a page. */
+interface CardActions {
+  readonly workKey: string;
+  /** Called after a row opened something, so a floating card closes. */
+  readonly onOpened: () => void;
+}
+
+/** Opens `tab` in the side pane of the work, then lets the card close. */
+const openTab = ({ workKey, onOpened }: CardActions, tab: SidePaneTab): void => {
+  changeSidePaneLayout(workKey, (layout) => openSidePaneTab(layout, tab));
+  onOpened();
+};
+
+/** The row of a checkout's Changes: opens its Changes tab. */
+function ChangesRow({
+  row,
+  actions,
+}: {
+  readonly row: ChangesCardRow;
+  readonly actions: CardActions;
+}): JSX.Element {
+  return (
+    <Row
+      press={
+        <button
+          type="button"
+          className={PRESS}
+          title={describeCardRow(row)}
+          onClick={() => {
+            openTab(actions, {
+              kind: "changes",
+              workspaceId: row.workspaceId,
+              checkoutId: row.checkoutId,
+            });
+          }}
+        >
+          <DiffIcon size={16} />
+          <Label>{row.repoName === undefined ? "Changes" : `Changes · ${row.repoName}`}</Label>
+          <CommentBubble count={row.waiting} />
+          {row.totals === undefined ? null : (
+            <ChangeCounts additions={row.totals.additions} deletions={row.totals.deletions} />
+          )}
+        </button>
+      }
+    />
+  );
+}
+
+/**
+ * The row of a linked External Entity: its status icon, identifier and title.
+ * It opens the entity's tab in the side pane, beside the thread; the link at
+ * its end, shown while the pointer is on the row, opens it at its source.
+ */
+function EntityRow({
+  row,
+  indent,
+  actions,
+}: {
+  readonly row: EntityCardRow;
+  readonly indent?: number | undefined;
+  readonly actions: CardActions;
+}): JSX.Element {
+  const { entity } = row;
+  return (
+    <Row
+      indent={indent}
+      press={
+        <button
+          type="button"
+          className={PRESS}
+          title={describeCardRow(row)}
+          onClick={() => {
+            openTab(actions, { kind: "entity", entityId: entity.id });
+          }}
+        >
+          {entity.status === undefined ? (
+            <LinkIcon size={16} />
+          ) : (
+            <span className="thread-card-icon">
+              <EntityStatusIcon status={entity.status} size={14} />
+            </span>
+          )}
+          <Label>
+            <span className="thread-card-entity">
+              <span className="thread-card-dim">{entity.identifier}</span>
+              <span className="thread-card-entity-title">{entity.title}</span>
+            </span>
+          </Label>
+          <Signal row={row} />
+        </button>
+      }
+      out={
+        // A plugin's url that is not a web address is never opened.
+        isWebUrl(entity.url) ? (
+          <a
+            className="thread-card-out"
+            href={entity.url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Open ${entity.identifier} at its source`}
+            title={`Open ${entity.identifier} at its source`}
+            onClick={actions.onOpened}
+          >
+            <ExternalIcon size={12} />
+          </a>
+        ) : undefined
+      }
+    />
+  );
+}
+
+/**
+ * How many subagents an agent has, as a mark on its row: the crew glyph and
+ * the number, and a dot in the running colour while one of them works.
+ */
+function SubagentMark({
+  total,
+  running,
+}: {
+  readonly total: number;
+  readonly running: number;
+}): JSX.Element | null {
+  if (total === 0) return null;
+  return (
+    <span className="thread-card-crew" data-working={running > 0 ? "" : undefined}>
+      <CrewIcon size={12} />
+      <span className="thread-card-num">{total}</span>
+      {running > 0 ? <span className="thread-card-crew-dot" /> : null}
+    </span>
+  );
+}
+
+/**
+ * The rows of another thread's subagents, read when the row unfolds: the
+ * running ones first, at most six, then "and N more". Each opens that
+ * subagent's page.
+ */
+function SiblingSubagentRows({
+  sessionId,
+  indent,
+  actions,
+}: {
+  readonly sessionId: string;
+  readonly indent: number;
+  readonly actions: CardActions;
+}): JSX.Element | null {
+  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  // Read again on each unfold: no live topic keeps another thread's subagents current.
+  const subagents = useQuery({
+    ...subagentsQuery(client, sessionId),
+    refetchOnMount: "always",
+    subscribed: useWindowVisible(),
+  }).data;
+  if (subagents === undefined) return null;
+  const { shown, more } = listSiblingSubagents(subagents);
+  return (
+    <>
+      {shown.map((subagent) => (
+        <Row
+          key={subagent.id}
+          indent={indent}
+          press={
+            <Link
+              className={PRESS}
+              to="/threads/$sessionId/subagents/$subagentId"
+              params={{ sessionId, subagentId: subagent.id }}
+              onClick={actions.onOpened}
+            >
+              <StateDot working={subagent.status === "running"} />
+              <Label>{nameSubagent(subagent)}</Label>
+              {subagent.status === "running" ? (
+                <span className="thread-card-signal" data-tone="live">
+                  working
+                </span>
+              ) : null}
+            </Link>
+          }
+        />
+      ))}
+      {more === 0 ? null : <MoreRow indent={indent} text={`and ${String(more)} more`} />}
+    </>
+  );
+}
+
+/** A faint row that says how many rows a list leaves out. */
+function MoreRow({
+  indent,
+  text,
+}: {
+  readonly indent: number;
+  readonly text: string;
+}): JSX.Element {
+  return (
+    <Row indent={indent} press={<span className={`${PRESS} thread-card-more`}>{text}</span>} />
+  );
+}
+
+/**
+ * Another thread of the work: its state at the row's end, its subagents'
+ * mark, and the chevron that unfolds them beneath it. The row opens the
+ * thread.
+ */
+function SiblingRow({
+  row,
+  indent,
+  actions,
+}: {
+  readonly row: SiblingCardRow;
+  readonly indent: number;
+  readonly actions: CardActions;
+}): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const { total, running } = row.subagentCounts;
+  return (
+    <>
+      <Row
+        indent={indent}
+        press={
+          <Link
+            className={PRESS}
+            to="/threads/$sessionId"
+            params={{ sessionId: row.sessionId }}
+            title={describeCardRow(row)}
+            onClick={actions.onOpened}
+          >
+            <StateDot working={row.state === "working"} />
+            <Label>{row.label}</Label>
+            <Signal row={row} />
+            <CommentBubble count={row.findings} />
+            <SubagentMark total={total} running={running} />
+          </Link>
+        }
+        unfold={
+          total === 0 ? undefined : (
+            <Unfold
+              open={open}
+              label={`Subagents of ${row.label}`}
+              onToggle={() => {
+                setOpen(!open);
+              }}
+            />
+          )
+        }
+      />
+      {open ? (
+        <SiblingSubagentRows sessionId={row.sessionId} indent={indent + 1} actions={actions} />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * A row that unfolds the rows under it, with a chevron at its end and,
+ * before it, `end`. Linked keeps whether it is open per work; the others
+ * keep it while they are drawn.
+ */
+function Fold({
+  icon,
+  label,
+  title,
+  end,
+  open,
+  onToggle,
+  children,
+}: {
+  readonly icon: JSX.Element;
+  readonly label: string;
+  readonly title: string;
+  readonly end?: ReactNode;
+  readonly open: boolean;
+  readonly onToggle: () => void;
+  readonly children: ReactNode;
+}): JSX.Element {
+  return (
+    <>
+      <Row
+        press={
+          <button
+            type="button"
+            className={PRESS}
+            aria-expanded={open}
+            title={title}
+            onClick={onToggle}
+          >
+            {icon}
+            <Label>{label}</Label>
+            <span className="thread-card-end">
+              {end}
+              {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+            </span>
+          </button>
+        }
+      />
+      {open ? children : null}
+    </>
+  );
+}
+
+/** The Linked group: one fold, closed at first, kept per work. */
+function LinkedFold({
+  linked,
+  actions,
+}: {
+  readonly linked: NonNullable<ThreadCardModel["linked"]>;
+  readonly actions: CardActions;
+}): JSX.Element {
+  const [open, setOpen] = useLinkedUnfolded(actions.workKey);
+  const { task } = linked;
+  return (
+    <Fold
+      icon={<LinkIcon size={16} />}
+      label="Linked"
+      title={`${String(linked.count)} linked to this work`}
+      end={<span className="thread-card-num">{linked.count}</span>}
+      open={open}
+      onToggle={() => {
+        setOpen(!open);
+      }}
+    >
+      {task === undefined ? null : (
+        <Row
+          indent={1}
+          press={
+            <Link
+              className={PRESS}
+              to="/work"
+              search={{ task: task.taskId }}
+              title={describeCardRow(task)}
+              onClick={actions.onOpened}
+            >
+              <TasksIcon size={16} />
+              <Label>{task.title}</Label>
+              <span className="thread-card-signal" data-tone="quiet">
+                {task.stage}
+              </span>
+            </Link>
+          }
+        />
+      )}
+      {linked.entities.map((row) => (
+        <EntityRow key={row.entity.id} row={row} indent={1} actions={actions} />
+      ))}
+      {linked.more === 0 ? null : <MoreRow indent={1} text={`and ${String(linked.more)} more`} />}
+    </Fold>
+  );
+}
+
+/** The work's other threads past the first five, behind one fold. */
+function FoldedSiblings({
+  agents,
+  actions,
+}: {
+  readonly agents: NonNullable<ThreadCardModel["agents"]>;
+  readonly actions: CardActions;
+}): JSX.Element {
+  const [open, setOpen] = useState(false);
+  return (
+    <Fold
+      icon={<MoreIcon size={16} />}
+      label={agents.foldedLabel ?? ""}
+      title={agents.folded.map(describeCardRow).join(" ")}
+      open={open}
+      onToggle={() => {
+        setOpen(!open);
+      }}
+    >
+      {agents.folded.map((row) => (
+        <SiblingRow key={row.sessionId} row={row} indent={1} actions={actions} />
+      ))}
+    </Fold>
+  );
+}
+
+/** The thread's own subagents, one row each, each under the one that started it. */
+function OwnSubagentRows({
+  sessionId,
+  actions,
+}: {
+  readonly sessionId: string;
+  readonly actions: CardActions;
+}): JSX.Element | null {
+  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  // The thread's loader read them, and the thread's stream keeps them current.
+  const subagents: readonly Subagent[] | undefined = useQuery(
+    subagentsQuery(client, sessionId),
+  ).data;
+  if (subagents === undefined) return null;
+  return (
+    <>
+      {nestSubagents(subagents).map(({ subagent, depth }) => (
+        <Row
+          key={subagent.id}
+          indent={1 + depth}
+          press={
+            <button
+              type="button"
+              className={PRESS}
+              onClick={() => {
+                openTab(actions, SUBAGENTS_TAB);
+              }}
+            >
+              <StateDot working={subagent.status === "running"} />
+              <Label>{nameSubagent(subagent)}</Label>
+              {subagent.status === "running" ? (
+                <span className="thread-card-signal" data-tone="live">
+                  working
+                </span>
+              ) : null}
+            </button>
+          }
+        />
+      ))}
+    </>
+  );
+}
+
+/** The Agents group: the work's other threads by need, then the thread's own subagents. */
+function AgentsGroup({
+  agents,
+  actions,
+}: {
+  readonly agents: NonNullable<ThreadCardModel["agents"]>;
+  readonly actions: CardActions;
+}): JSX.Element {
+  const { subagents } = agents;
+  // Unset until the user presses the chevron, so the rows follow the setting,
+  // which may answer after the card first draws.
+  const [unfolded, setUnfolded] = useState<boolean | undefined>(undefined);
+  const subagentsOpen = unfolded ?? subagents?.startsUnfolded ?? false;
+  return (
+    <section className="thread-card-group">
+      {agents.siblings.map((row) => (
+        <SiblingRow key={row.sessionId} row={row} indent={0} actions={actions} />
+      ))}
+      {agents.foldedLabel === undefined ? null : (
+        <FoldedSiblings agents={agents} actions={actions} />
+      )}
+      {subagents === undefined ? null : (
+        <>
+          <Row
+            press={
+              <button
+                type="button"
+                className={PRESS}
+                title={describeCardRow(subagents)}
+                onClick={() => {
+                  openTab(actions, SUBAGENTS_TAB);
+                }}
+              >
+                <StateDot working={subagents.running > 0} />
+                <Label>
+                  {subagents.total} {subagents.total === 1 ? "subagent" : "subagents"}
+                </Label>
+                <Signal row={subagents} />
+              </button>
+            }
+            unfold={
+              <Unfold
+                open={subagentsOpen}
+                label="This thread's subagents"
+                onToggle={() => {
+                  setUnfolded(!subagentsOpen);
+                }}
+              />
+            }
+          />
+          {subagentsOpen ? (
+            <OwnSubagentRows sessionId={subagents.sessionId} actions={actions} />
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Renders the card `card` of the thread `sessionId`, whose work is `workKey`: its groups
+ * in order, each left out when it has no row. `onOpened` is called when a row
+ * opened a surface, a thread or a page, so a floating card closes; the rows
+ * of the workspace open its details over the card and leave it open.
+ */
+export function ThreadCard({
+  card,
+  sessionId,
+  workKey,
+  onOpened,
+}: {
+  readonly card: ThreadCardModel;
+  /** The thread the card sits beside. */
+  readonly sessionId: string;
+  readonly workKey: string;
+  readonly onOpened: () => void;
+}): JSX.Element {
+  const actions: CardActions = { workKey, onOpened };
+  return (
+    <>
+      {card.where.length === 0 ? null : (
+        <section className="thread-card-group">
+          {card.where.map((row) => (
+            <Row
+              key={row.kind === "runner" ? "runner" : row.checkoutId}
+              press={
+                <WorkspaceDetailsTrigger
+                  workspaceId={row.workspaceId}
+                  className={PRESS}
+                  // Named after what the row shows, and what a press opens, as the composer's
+                  // lip names its own trigger, which the card hides while it sits inline.
+                  label={`${row.kind === "runner" ? row.name : (row.branch ?? "No branch")}, workspace details`}
+                  title={describeCardRow(row)}
+                >
+                  {row.kind === "runner" ? <LaptopIcon size={16} /> : <BranchIcon size={16} />}
+                  <Label>
+                    {row.kind === "runner" ? (
+                      row.name
+                    ) : (
+                      <>
+                        <span className="thread-card-mono">{row.branch ?? "No branch"}</span>
+                        {row.repoName === undefined ? null : (
+                          <span className="thread-card-dim"> · {row.repoName}</span>
+                        )}
+                      </>
+                    )}
+                  </Label>
+                  <Signal row={row} />
+                </WorkspaceDetailsTrigger>
+              }
+            />
+          ))}
+        </section>
+      )}
+      {card.active.length === 0 ? null : (
+        <section className="thread-card-group">
+          {card.active.map((row) =>
+            row.kind === "changes" ? (
+              <ChangesRow key={row.checkoutId} row={row} actions={actions} />
+            ) : (
+              <EntityRow key={row.entity.id} row={row} actions={actions} />
+            ),
+          )}
+        </section>
+      )}
+      {card.linked === undefined ? null : (
+        <section className="thread-card-group">
+          <LinkedFold linked={card.linked} actions={actions} />
+        </section>
+      )}
+      {card.agents === undefined ? null : (
+        // Keyed by the thread, because the split keeps the card while the user moves
+        // between sibling threads: what one thread unfolded never shows on another.
+        <AgentsGroup key={sessionId} agents={card.agents} actions={actions} />
+      )}
+    </>
+  );
+}

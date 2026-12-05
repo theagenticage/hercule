@@ -1,4 +1,7 @@
 import { makeGithubTokenCopies } from "../credentials";
+import { makeFolderProblems, type FolderProblems } from "../folder-problems";
+import { unobservedFolderProblems } from "../folder-problems.testing";
+import { unrecordedFolders } from "../recorded-folders.testing";
 import { makeTestWorkspaces } from "../workspaces/testing";
 /**
  * Tests the supervisor the way a connection uses it: the controller's frames go
@@ -21,10 +24,22 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { Deferred, Duration, Effect, Exit, Fiber, PubSub, Queue, Scope, Stream } from "effect";
+import {
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Logger,
+  PubSub,
+  Queue,
+  Scope,
+  Stream,
+} from "effect";
 import { TestClock } from "effect/testing";
 import type {
   ExitReason,
+  FolderProblem,
   ItemStatus,
   HarnessEvent,
   RequestResolution,
@@ -66,7 +81,7 @@ import {
   buildProvisionFrame,
   cleanTemporaries,
   createId,
-  hashContents,
+  snapshotContents,
   makeRemote,
   runGitOrThrow,
 } from "../workspaces/testing";
@@ -362,6 +377,7 @@ const buildConnection = (
   skillsController = "https://controller.example:4938",
   askController: (sessionToken: string) => Promise<GithubTokenAnswer> = () =>
     Promise.reject(new Error("no controller in this test")),
+  folderProblems: FolderProblems = unobservedFolderProblems,
 ) => {
   const under = mkdtempSync(join(tmpdir(), "hercule-supervisor-"));
   roots.push(under);
@@ -390,6 +406,8 @@ const buildConnection = (
       skill: "# hercule",
       claudePluginDir: join(under, "claude-plugin"),
     },
+    recordedFolders: unrecordedFolders,
+    folderProblems,
     controllerUrl: "https://controller.example:4938",
     baseEnv: { PATH: path },
     findBinary: (name) => `/usr/local/bin/${name}`,
@@ -426,6 +444,27 @@ const buildConnection = (
     workspaceSteps: steps,
   });
   return { supervisor, runner, sent, machine, githubTokenCopies, under, steps, scope };
+};
+
+/**
+ * Makes a tracker of folder problems, and returns it with a function that
+ * reads the problems it last reported to a connection.
+ */
+const watchFolderProblems = async () => {
+  const scope = Effect.runSync(Scope.make());
+  attachments.push(scope);
+  const tracker = await Effect.runPromise(makeFolderProblems().pipe(Scope.provide(scope)));
+  let latest: ReadonlyArray<FolderProblem> = [];
+  Effect.runFork(
+    tracker
+      .reportTo((list) =>
+        Effect.sync(() => {
+          latest = list;
+        }),
+      )
+      .pipe(Scope.provide(scope)),
+  );
+  return { tracker, reported: () => latest.map((problem) => problem.path) };
 };
 
 /**
@@ -943,6 +982,39 @@ describe("the images of an input", () => {
 
     expect(existsSync(dir)).toBe(true);
     expect(fake.contexts).toHaveLength(2);
+  });
+
+  it("report the directory to the tracker when its removal fails, and the next start takes it over", async () => {
+    const fake = createFake();
+    const { tracker, reported } = await watchFolderProblems();
+    const { supervisor, sent, machine } = buildConnection(
+      fake,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      tracker,
+    );
+    const dir = join(machine.attachmentsDir, SESSION);
+
+    try {
+      await runConnected(
+        fake,
+        supervisor,
+        Effect.gen(function* () {
+          yield* supervisor.start(START);
+          chmodSync(machine.attachmentsDir, 0o500);
+          yield* supervisor.stop({ _tag: "sessionStop", sessionId: SESSION });
+          yield* waitUntil("sent the exit", () => listSessionEvents(sent).length === 2);
+          yield* waitUntil("reported the folder", () => reported().includes(dir));
+          // The same id starts again and uses the folder as it is.
+          yield* supervisor.start(START);
+          yield* waitUntil("dropped the problem", () => !reported().includes(dir));
+        }),
+      );
+    } finally {
+      chmodSync(machine.attachmentsDir, 0o700);
+    }
   });
 
   it("refuse the input without reaching the adapter when one cannot be fetched", async () => {
@@ -5059,6 +5131,40 @@ describe("the skills a start names", () => {
     await Effect.runPromise(waitForSessionSkillsFolders(under, []));
   });
 
+  it("reports the session skills folder to the tracker when its removal fails after the session exits", async () => {
+    const fake = createFake();
+    const stub = serve(IMPLEMENT);
+    const { tracker, reported } = await watchFolderProblems();
+    const { supervisor, sent, under } = buildConnection(
+      fake,
+      undefined,
+      undefined,
+      stub.url,
+      undefined,
+      tracker,
+    );
+
+    try {
+      await runConnected(
+        fake,
+        supervisor,
+        Effect.gen(function* () {
+          yield* supervisor.start({
+            ...START,
+            skills: [buildTestLibrarySkillRevision("implement", IMPLEMENT)],
+          });
+          const folder = fake.contexts[0]?.librarySkillsFolder ?? "";
+          // A parent the runner may not write to makes the removal fail.
+          chmodSync(join(under, "session-skills"), 0o500);
+          yield* stopAndAwaitExit(supervisor, sent, SESSION);
+          yield* waitUntil("reported the folder", () => reported().includes(folder));
+        }),
+      );
+    } finally {
+      chmodSync(join(under, "session-skills"), 0o700);
+    }
+  });
+
   it("gives a start that names no skills no folder", async () => {
     const fake = createFake();
     const { supervisor } = buildConnection(fake);
@@ -5424,7 +5530,7 @@ describe("the Git boundary at a workspace root", () => {
     const { supervisor, machine } = buildConnection(fake);
     const { workspaceId, root, checkouts } = await provisionCheckouts(machine, 1);
     const checkout = checkouts[0]!.path;
-    const before = hashContents(checkout);
+    const before = snapshotContents(checkout);
 
     await runConnected(
       fake,
@@ -5433,7 +5539,7 @@ describe("the Git boundary at a workspace root", () => {
     );
 
     expect(fake.contexts[0]?.cwd).toBe(checkout);
-    expect(hashContents(checkout)).toBe(before);
+    expect(snapshotContents(checkout)).toBe(before);
     expect(existsSync(join(root, ".git"))).toBe(false);
   });
 
@@ -5460,5 +5566,74 @@ describe("the Git boundary at a workspace root", () => {
     expect(readRefusalMessage(listInputResults(sent)[0])).not.toContain(root);
     expect(fake.contexts).toEqual([]);
     expect(existsSync(join(root, ".git"))).toBe(false);
+  });
+});
+
+describe("a frame that fails its protocol schema", () => {
+  it("is dropped with a warning that names its tags and holds none of its content", async () => {
+    const fake = createFake();
+    const { runner, machine, githubTokenCopies, steps, scope } = buildConnection(fake);
+    const SECRET = "text only the user may see";
+    const sent: Array<RunnerToController> = [];
+    const supervisor = runner.forConnection({
+      scope,
+      runnerId: RUNNER_ID,
+      machine,
+      githubTokenCopies,
+      workspaceSteps: steps,
+      // The real connection throws from its schema encoder, which is a defect, not a failed write.
+      send: (frame) =>
+        Effect.suspend(() => {
+          if (frame._tag === "sessionEvent" && frame.event._tag === "runtime.warning") {
+            throw new TypeError(`Expected a safe integer, got ${SECRET}`);
+          }
+          return Effect.sync(() => void sent.push(frame));
+        }),
+    });
+    const warnings: Array<string> = [];
+    const logger = Logger.make<unknown, void>((options) => {
+      if (options.logLevel === "Warn") warnings.push(String(options.message));
+    });
+
+    // Not `runConnected`: the logger must be in place when the watch is forked.
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* startWatching(fake);
+          yield* awaitMarker(fake);
+          yield* supervisor.attach({ controllerReadsFilesEdited: true });
+          yield* supervisor.start(START);
+          yield* Effect.sync(() =>
+            fake.emit({
+              _tag: "runtime.warning",
+              eventId: "e-bad",
+              sessionId: SESSION,
+              at,
+              message: SECRET,
+            }),
+          );
+          yield* Effect.sync(() =>
+            fake.emit({
+              _tag: "content.delta",
+              eventId: "e-after",
+              sessionId: SESSION,
+              at,
+              turnId: "t-1",
+              itemId: "i-1",
+              streamKind: "assistant_text",
+              delta: "hello",
+            }),
+          );
+          // The event after the dropped one still arrives: the watch survived.
+          yield* waitUntil("sent the event after the dropped one", () =>
+            listSessionEvents(sent).some((frame) => frame.event._tag === "content.delta"),
+          );
+        }),
+      ).pipe(Effect.provide(Logger.layer([logger]))),
+    );
+
+    expect(warnings).toEqual([
+      "Dropped a sessionEvent frame (runtime.warning) that failed its protocol schema: TypeError",
+    ]);
   });
 });

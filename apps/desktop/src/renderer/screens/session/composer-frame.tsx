@@ -393,7 +393,8 @@ export function ComposerCard({
  *   sits above the pane's bottom edge.
  * - `error` is the line under the row, when the last send or Stop failed.
  * - `notice`, `attachments`, `skills`, `step`, `historyKey`, `onFieldBlur`,
- *   `onComposingChange` and `renderPlus` are the card's, see `ComposerCard`.
+ *   `onComposingChange`, `renderPlus` and `aboveField` are the card's, see
+ *   `ComposerCard`.
  *   While the card's skill list is open, the stack above the card is hidden
  *   (see composer.css), so the list does not cover half of it.
  */
@@ -417,6 +418,7 @@ export function ComposerFrame({
   start,
   note,
   end,
+  aboveField,
   above,
   below,
   shrunk,
@@ -446,6 +448,8 @@ export function ComposerFrame({
   readonly note?: ReactNode;
   /** The controls before Dictate. */
   readonly end?: ReactNode;
+  /** The card's row of chips above the message field, see `ComposerCard`. */
+  readonly aboveField?: ReactNode;
   readonly above?: ReactNode;
   readonly below?: ReactNode;
   readonly shrunk: boolean;
@@ -513,6 +517,7 @@ export function ComposerFrame({
           onFieldBlur={onFieldBlur}
           onComposingChange={onComposingChange}
           renderPlus={renderPlus}
+          aboveField={aboveField}
           start={start}
           note={note}
           end={end}

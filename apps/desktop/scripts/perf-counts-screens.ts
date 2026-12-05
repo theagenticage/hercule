@@ -1,7 +1,8 @@
 /**
  * The screens part of the counts check (scripts/perf-counts.ts): drives the
- * Inbox, Work and Settings > MCP servers on the counts page (src/renderer/specimens/perf-counts.tsx)
- * in one Playwright Chromium, step by step, and returns what each step cost.
+ * Inbox, Work, Settings > MCP servers and a thread's Changes tab on the
+ * counts page (src/renderer/specimens/perf-counts.tsx) in one Playwright
+ * Chromium, step by step, and returns what each step cost.
  *
  * For each step it counts:
  *
@@ -10,7 +11,10 @@
  *   recalculation of the step, read from a trace of the step;
  * - `renders`: the components React rendered, and `rowRenders`, those of the
  *   screen's row or card component alone;
- * - `elements`: the elements in the document once the step has settled.
+ * - `elements`: the elements in the document once the step has settled;
+ * - for the Changes screen only, the longest task of the renderer's main
+ *   thread, a timing the report shows as a note (spec 17 §What change views
+ *   cost: under 50 ms with a 40-file diff open while a turn streams).
  *
  * After the screen opens and has been quiet for a second, it also counts what
  * would keep the page working while idle: the running intervals, the pending
@@ -56,6 +60,13 @@ export interface StepCounts {
   readonly requestList: readonly string[];
   /** The renders of each component in the step, by name, for the report and `steps.json`. */
   readonly renderList: Readonly<Record<string, number>>;
+  /**
+   * The longest task on the renderer's main thread during the step, in
+   * milliseconds, for a screen that times its tasks (`timesTasks`). It is a
+   * timing, which moves with the machine's load, so the report shows it as a
+   * note and the baseline never holds it.
+   */
+  readonly longestTaskMs?: number;
 }
 
 /** What the page keeps pending while idle. */
@@ -73,6 +84,8 @@ export interface ScreenCounts {
 interface ScreenPlan {
   readonly drawn: string;
   readonly rowComponent: string;
+  /** Whether each step after the open also records its longest main-thread task (`StepCounts.longestTaskMs`). */
+  readonly timesTasks?: boolean;
   readonly measureSteps: (driver: StepDriver) => Promise<void>;
 }
 
@@ -140,21 +153,65 @@ async function waitForSettled(page: Page, settled: string, name: string): Promis
 /** One event of a Chromium trace, as far as the check reads it. */
 interface TraceEvent {
   readonly name: string;
-  readonly args?: { readonly elementCount?: unknown };
+  readonly ph?: string;
+  readonly tid?: number;
+  /** A complete event's duration, in microseconds. */
+  readonly dur?: number;
+  readonly args?: { readonly elementCount?: unknown; readonly name?: unknown };
 }
 
-/** Starts a trace of the style recalculations in the page `cdp` is attached to. */
-async function startStyleTrace(cdp: CDPSession): Promise<() => Promise<number>> {
+/** What a step's trace holds: the elements restyled, and the longest main-thread task when timed. */
+interface StepTrace {
+  readonly restyled: number;
+  readonly longestTaskMs: number | undefined;
+}
+
+/**
+ * Returns the duration of the longest task the renderer's main thread ran in
+ * `events`, in milliseconds. Its thread is the one its metadata names
+ * `CrRendererMain`. Fails when the trace names no such thread or holds no
+ * task on it, so a changed trace format cannot read as no task.
+ */
+const findLongestTask = (events: readonly TraceEvent[]): number => {
+  const mainThreads = new Set(
+    events
+      .filter((event) => event.name === "thread_name" && event.args?.name === "CrRendererMain")
+      .map((event) => event.tid),
+  );
+  const durations = events
+    .filter((event) => event.name === "RunTask" && event.ph === "X" && mainThreads.has(event.tid))
+    .map((event) => event.dur ?? 0);
+  if (durations.length === 0) {
+    throw new Error(
+      "The trace holds no task of the renderer's main thread. Chromium's trace format changed; update findLongestTask in scripts/perf-counts-screens.ts.",
+    );
+  }
+  return Math.round(Math.max(...durations) / 100) / 10;
+};
+
+/**
+ * Starts a trace of the style recalculations in the page `cdp` is attached
+ * to, and of its main thread's tasks too when `timesTasks` is true.
+ */
+async function startStyleTrace(
+  cdp: CDPSession,
+  timesTasks: boolean,
+): Promise<() => Promise<StepTrace>> {
   const events: TraceEvent[] = [];
   const collect = (data: { value: ReadonlyArray<object> }) => {
     events.push(...(data.value as TraceEvent[]));
   };
   cdp.on("Tracing.dataCollected", collect);
   await cdp.send("Tracing.start", {
-    traceConfig: { includedCategories: ["devtools.timeline"] },
+    traceConfig: {
+      includedCategories: timesTasks
+        ? ["devtools.timeline", "disabled-by-default-devtools.timeline", "__metadata"]
+        : ["devtools.timeline"],
+    },
     transferMode: "ReportEvents",
   });
-  // Ends the trace and returns the elements restyled, summed over every recalculation.
+  // Ends the trace and returns the elements restyled, summed over every
+  // recalculation, and the longest task when it is timed.
   return async () => {
     const complete = new Promise((resolve) => cdp.once("Tracing.tracingComplete", resolve));
     await cdp.send("Tracing.end");
@@ -173,7 +230,7 @@ async function startStyleTrace(cdp: CDPSession): Promise<() => Promise<number>> 
       }
       restyled += count;
     }
-    return restyled;
+    return { restyled, longestTaskMs: timesTasks ? findLongestTask(events) : undefined };
   };
 }
 
@@ -334,8 +391,55 @@ const MCP: ScreenPlan = {
   },
 };
 
+/** How many pieces of the agent's answer the Changes screen streams, one batch per frame. */
+const CHANGES_STREAM_DELTAS = 240;
+
+/** The text that ends the streamed answer, which the step waits to see in the transcript. */
+const CHANGES_STREAM_END = "and the retries now back off.";
+
+/**
+ * An expression that is true once the Changes tab has drawn its virtual list
+ * of the 40-file diff, with at least one file's lines drawn.
+ */
+const CHANGES_DRAWN = `document.querySelector(".changes-files") !== null && [...document.querySelectorAll(".changes-file-body diffs-container")].some((diff) => diff.shadowRoot?.querySelector("[data-line]") != null)`;
+
+const CHANGES: ScreenPlan = {
+  drawn: `document.querySelector('section[aria-label="Transcript"]') !== null && ${PAGE}.isLive()`,
+  rowComponent: "Transcript",
+  timesTasks: true,
+  measureSteps: async ({ page, measure, measureIdle }) => {
+    // The Changes surface reads and draws the 40 files, tokenizing those near the screen.
+    await measure(
+      "open Changes on a 40-file diff",
+      async () => {
+        await page.click('.header-end button[aria-label="Side pane"]');
+        await page.waitForSelector(".side-pane-chooser");
+        await page.keyboard.press("c");
+      },
+      CHANGES_DRAWN,
+    );
+    await measureIdle("open Changes on a 40-file diff");
+    // The agent writes its answer while the diff is open, a few pieces each frame.
+    await measure(
+      "stream an answer with Changes open",
+      () =>
+        page.evaluate(
+          `(async () => {
+            ${PAGE}.startAnswer();
+            for (let index = 0; index < ${String(CHANGES_STREAM_DELTAS)}; index += 4) {
+              ${PAGE}.pushAnswerText(["the retry ", "waits a little ", "longer each ", "time, "]);
+              await new Promise((resolve) => requestAnimationFrame(resolve));
+            }
+            ${PAGE}.pushAnswerText([${JSON.stringify(CHANGES_STREAM_END)}]);
+          })()`,
+        ),
+      `document.querySelector('section[aria-label="Transcript"]').textContent.includes(${JSON.stringify(CHANGES_STREAM_END)})`,
+    );
+  },
+};
+
 /** The screens the check measures, by the name the page takes in `?screen=`. */
-const SCREENS = { inbox: INBOX, work: WORK, mcp: MCP } as const;
+const SCREENS = { inbox: INBOX, work: WORK, mcp: MCP, changes: CHANGES } as const;
 
 /**
  * Checks that every counter saw the screen open: it sent requests, React
@@ -376,10 +480,11 @@ async function measureScreen(
     const requestsBefore =
       name === "open" ? 0 : await callPage(page, (perf) => perf.listRequests().length);
     if (name !== "open") await callPage(page, (perf) => perf.readProbe());
-    const endTrace = await startStyleTrace(cdp);
+    // The open boots the whole app, whose tasks are not the screen's to answer for.
+    const endTrace = await startStyleTrace(cdp, plan.timesTasks === true && name !== "open");
     await act();
     await waitForSettled(page, settled, name);
-    const restyled = await endTrace();
+    const { restyled, longestTaskMs } = await endTrace();
     const [requestList, probe, elements, unknown] = await Promise.all([
       callPage(page, (perf) => perf.listRequests()),
       callPage(page, (perf) => perf.readProbe()),
@@ -401,6 +506,7 @@ async function measureScreen(
       elements,
       requestList: stepRequests,
       renderList: probe.renders,
+      ...(longestTaskMs === undefined ? {} : { longestTaskMs }),
     };
     if (name === "open") checkCounters(screen, plan, counts);
     steps.push([name, counts]);

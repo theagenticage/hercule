@@ -2,6 +2,7 @@ import type { JSX } from "react";
 import type { MachineHead } from "@hercule/client-core/machine-page";
 import type { FleetTextPart } from "@hercule/client-core/fleet";
 import { FleetText } from "./fleet-text";
+import { CopyLinkButton } from "../copy-link-button";
 import { buildMachineTransitionName } from "./machine-transition";
 import { StatusDot } from "./machine-parts";
 import { MachineIcon } from "./machine-icon";
@@ -53,6 +54,7 @@ export function MachinePageHead({
           ))}
         </p>
       </div>
+      <CopyLinkButton kind="machine" target={runnerId} label={head.name} />
     </header>
   );
 }

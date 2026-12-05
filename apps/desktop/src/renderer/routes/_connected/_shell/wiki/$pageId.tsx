@@ -207,6 +207,7 @@ function OpenWikiPage({
         />
       )}
       <WikiPageLead
+        pageId={pageId}
         headingId={headingId}
         title={page.title}
         summary={page.summary}

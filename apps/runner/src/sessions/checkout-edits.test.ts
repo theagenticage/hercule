@@ -20,8 +20,10 @@ import {
   cloneUserCheckout,
   createTemporaryDir,
   makeRemote,
+  registerTestCheckout,
   runGitOrThrow,
 } from "../workspaces/testing";
+import { buildSessionCheckouts, type SessionCheckout } from "./edited-files";
 import {
   findFileClockProblem,
   listChangesSince,
@@ -37,6 +39,9 @@ const openTestClock = (): FileClock =>
 
 const ENV = buildSubstrateEnv({ PATH: process.env["PATH"], HOME: process.env["HOME"] });
 
+/** The runner storage the listings make their shadow Git directories in. */
+const STORAGE_DIR = createTemporaryDir("hercule-checkout-edits-storage-");
+
 const commit = (dir: string, message: string) => {
   runGitOrThrow(dir, "add", ".");
   runGitOrThrow(dir, "-c", "commit.gpgsign=false", "commit", "-m", message);
@@ -50,21 +55,26 @@ const makeRepository = () => {
   writeFileSync(join(dir, "kept.txt"), "kept\n");
   writeFileSync(join(dir, "dirty.txt"), "dirty\n");
   commit(dir, "first");
-  return { dir, checkout: { resourceId: "r-1", path: dir } };
+  return {
+    dir,
+    checkout: buildSessionCheckouts([registerTestCheckout(dir, { resourceId: "r-1" })])[0]!,
+  };
 };
 
 /**
  * Takes the first state of a checkout. `listChanges` lists what changed since
  * the previous call and moves the state on, as the edit watch does.
  */
-const takeFirstState = async (checkout: { resourceId: string; path: string }) => {
-  const initial = await Effect.runPromise(takeInitialState([checkout], ENV, openTestClock()));
+const takeFirstState = async (checkout: SessionCheckout) => {
+  const initial = await Effect.runPromise(
+    takeInitialState([checkout], ENV, openTestClock(), STORAGE_DIR),
+  );
   if (initial._tag !== "taken") throw new Error(`no state: ${initial.reason}`);
   return { states: initial.checkouts };
 };
 
 const listEdits = async (tracker: { states: ReadonlyArray<CheckoutState> }) => {
-  const listed = await Effect.runPromise(listChangesSince(tracker.states, ENV));
+  const listed = await Effect.runPromise(listChangesSince(tracker.states, ENV, STORAGE_DIR));
   tracker.states = listed.states;
   // Absolute paths read better in a test than a resource id and a relative path.
   const checkouts = new Map(tracker.states.map(({ checkout }) => [checkout.resourceId, checkout]));
@@ -155,7 +165,9 @@ describe("the files that changed since the previous check", () => {
     const { dir } = makeRepository();
     const worktree = join(realpathSync(createTemporaryDir("hercule-worktree-")), "wt");
     runGitOrThrow(dir, "worktree", "add", "-b", "other", worktree);
-    const tracker = await takeFirstState({ resourceId: "r-1", path: worktree });
+    const tracker = await takeFirstState(
+      buildSessionCheckouts([registerTestCheckout(worktree, { resourceId: "r-1" })])[0]!,
+    );
     writeFileSync(join(worktree, "kept.txt"), "changed\n");
     writeFileSync(join(worktree, "added.txt"), "added\n");
     expect(await listEdits(tracker)).toEqual(
@@ -202,7 +214,9 @@ describe("commits that were not made in the checkout", () => {
   const startInClone = async () => {
     const remote = makeRemote();
     const dir = realpathSync(cloneUserCheckout(remote));
-    const tracker = await takeFirstState({ resourceId: "r-1", path: dir });
+    const tracker = await takeFirstState(
+      buildSessionCheckouts([registerTestCheckout(dir, { resourceId: "r-1" })])[0]!,
+    );
     const pushUpstream = (file: string) => {
       writeFileSync(join(remote.work, file), "upstream\n");
       commit(remote.work, `upstream ${file}`);
@@ -264,7 +278,14 @@ describe("the first state of a checkout that cannot be observed", () => {
   it("is unavailable, naming the checkout and git's first error line, outside a repository", async () => {
     const dir = realpathSync(createTemporaryDir("hercule-not-a-repository-"));
     const baseline = await Effect.runPromise(
-      takeInitialState([{ resourceId: "r-1", path: dir }], ENV, openTestClock()),
+      takeInitialState(
+        buildSessionCheckouts([
+          { checkoutId: "c-1", resourceId: "r-1", remote: "file:///unused", path: dir },
+        ]),
+        ENV,
+        openTestClock(),
+        STORAGE_DIR,
+      ),
     );
     expect(baseline._tag).toBe("unavailable");
     const reason = baseline._tag === "unavailable" ? baseline.reason : "";
@@ -279,7 +300,9 @@ describe("the first state of a checkout that cannot be observed", () => {
     for (let index = 0; index <= 10_000; index += 1) {
       writeFileSync(join(dir, "many", `${String(index)}.txt`), "x");
     }
-    const baseline = await Effect.runPromise(takeInitialState([checkout], ENV, openTestClock()));
+    const baseline = await Effect.runPromise(
+      takeInitialState([checkout], ENV, openTestClock(), STORAGE_DIR),
+    );
     expect(baseline).toMatchObject({ _tag: "unavailable" });
     expect(baseline._tag === "unavailable" ? baseline.reason : "").toContain("10000");
   });
@@ -289,7 +312,9 @@ describe("the first state of a checkout that cannot be observed", () => {
     // A clock that counts from zero, far behind every ctime.
     let count = 0n;
     const behind: FileClock = { takeMark: () => (count += 1n) };
-    const baseline = await Effect.runPromise(takeInitialState([checkout], ENV, behind));
+    const baseline = await Effect.runPromise(
+      takeInitialState([checkout], ENV, behind, STORAGE_DIR),
+    );
     expect(baseline._tag).toBe("unavailable");
     const reason = baseline._tag === "unavailable" ? baseline.reason : "";
     expect(reason).toContain(checkout.path);
@@ -333,7 +358,7 @@ describe("the check of a checkout's file clock", () => {
 describe("the ctime of a changed file", () => {
   /** Lists the changes since the tracker's state, with the ctimes, by path relative to the checkout. */
   const listCtimes = async (tracker: { states: ReadonlyArray<CheckoutState> }) => {
-    const listed = await Effect.runPromise(listChangesSince(tracker.states, ENV));
+    const listed = await Effect.runPromise(listChangesSince(tracker.states, ENV, STORAGE_DIR));
     tracker.states = listed.states;
     return new Map(listed.files.map(({ file, ctimeNs }) => [file.path, ctimeNs]));
   };

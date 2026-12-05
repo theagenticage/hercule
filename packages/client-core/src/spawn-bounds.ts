@@ -16,6 +16,7 @@ import {
   type Trigger,
   type WorkflowSummary,
 } from "@hercule/contract";
+import { isPausedWithHeldEvents } from "./paused-trigger";
 import { parseWholeNumber } from "./whole-number";
 
 /** How much of its spawn bound a start trigger used, as both clients' pages show it. */
@@ -65,14 +66,7 @@ export const describeStartTriggerStatus = (
       ? "paused by the breaker"
       : "paused manually";
 
-/**
- * Checks whether a start trigger is paused and holds events. Only then can
- * it be resumed with its held events discarded, and only then does its row
- * on the workflow's page list the oldest of them. An active trigger that
- * still holds events is starting them already, so its row only counts them.
- */
-export const isPausedWithHeldEvents = (trigger: Pick<Trigger, "status" | "heldCount">): boolean =>
-  trigger.status === "paused" && (trigger.heldCount ?? 0) > 0;
+export { isPausedWithHeldEvents };
 
 /**
  * Returns the question asked before a trigger resumes with its `heldCount`

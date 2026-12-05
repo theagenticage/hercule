@@ -8,7 +8,7 @@
  * replace, so every test clears it afterwards.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Project, Resource, Session, Subagent, Workspace } from "@hercule/contract";
 import { renderApp, stubApi, type Call, type Handler } from "../../../../app/testing";
@@ -70,10 +70,16 @@ const openThread = async ({
   return { ...app, api };
 };
 
-/** Opens the pane with the header's toggle, and returns the pane. */
+/**
+ * Opens the pane with the header's toggle, then its Subagents surface from
+ * "Open a surface", and returns the pane.
+ */
 const openPane = async (user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> => {
   await user.click(await screen.findByRole("button", { name: "Show the side pane" }));
-  return screen.findByRole("complementary", { name: "Side pane" });
+  const pane = await screen.findByRole("complementary", { name: "Side pane" });
+  const chooser = within(pane).getByRole("region", { name: "Open a surface" });
+  await user.click(within(chooser).getByRole("button", { name: /Subagents/ }));
+  return pane;
 };
 
 /** Returns the interrupt calls the app sent, by their payload. */
@@ -90,20 +96,65 @@ afterEach(() => {
 });
 
 describe("Side pane: opening and closing", () => {
-  it("is closed until the header's toggle opens it on Subagents", async () => {
+  it(`is closed until the header's toggle opens it on "Open a surface"`, async () => {
     const user = userEvent.setup();
     await openThread();
-    await screen.findByRole("button", { name: "Show the side pane" });
-    expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Show the side pane" }));
 
-    const pane = await openPane(user);
-
-    expect(within(pane).getByRole("tab", { name: "Subagents" }).getAttribute("aria-selected")).toBe(
-      "true",
-    );
+    const pane = await screen.findByRole("complementary", { name: "Side pane" });
+    const chooser = within(pane).getByRole("region", { name: "Open a surface" });
+    expect(within(chooser).getByRole("button", { name: /Subagents/ })).toBeDefined();
+    // The chooser lists what the "+" would, so the "+" is left out while it shows.
+    expect(within(pane).queryByRole("button", { name: "Open a surface" })).toBeNull();
+    expect(within(pane).queryAllByRole("tab")).toHaveLength(0);
     expect(
       screen.getByRole("button", { name: "Hide the side pane" }).getAttribute("aria-pressed"),
     ).toBe("true");
+  });
+
+  it("opens a surface with its key while the chooser shows, but not from a text field", async () => {
+    const user = userEvent.setup();
+    await openThread();
+    await user.click(await screen.findByRole("button", { name: "Show the side pane" }));
+    const pane = await screen.findByRole("complementary", { name: "Side pane" });
+
+    // Typed into the composer, the key stays the composer's.
+    await user.click(await screen.findByRole("textbox"));
+    await user.keyboard("s");
+    expect(within(pane).queryAllByRole("tab")).toHaveLength(0);
+
+    // Held with a modifier, it keeps the browser's meaning.
+    await user.click(document.body);
+    await user.keyboard("{Control>}s{/Control}");
+    expect(within(pane).queryAllByRole("tab")).toHaveLength(0);
+
+    await user.keyboard("s");
+    const tab = await within(pane).findByRole("tab", { name: "Subagents" });
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    // The pane owned the focus, so it moves to the tab the key opened.
+    expect(document.activeElement).toBe(tab);
+  });
+
+  it("opens no surface with its key while a dialog is open over the page, or when the key repeats", async () => {
+    const user = userEvent.setup();
+    await openThread();
+    await user.click(await screen.findByRole("button", { name: "Show the side pane" }));
+    const pane = await screen.findByRole("complementary", { name: "Side pane" });
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.append(dialog);
+    await user.keyboard("s");
+    expect(within(pane).queryAllByRole("tab")).toHaveLength(0);
+    dialog.remove();
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", repeat: true }));
+    });
+    expect(within(pane).queryAllByRole("tab")).toHaveLength(0);
+
+    await user.keyboard("s");
+    expect(await within(pane).findByRole("tab", { name: "Subagents" })).toBeDefined();
   });
 
   it("closes when its last tab closes, and with its own close button", async () => {
@@ -115,6 +166,8 @@ describe("Side pane: opening and closing", () => {
     await waitFor(() => {
       expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
     });
+    // The focus goes back to the toggle that opens the pane again.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Show the side pane" }));
 
     pane = await openPane(user);
     await user.click(within(pane).getByRole("button", { name: "Close the side pane" }));
@@ -134,18 +187,52 @@ describe("Side pane: opening and closing", () => {
     expect(await screen.findByRole("complementary", { name: "Side pane" })).toBeDefined();
   });
 
-  it("opens the Subagents surface again from the + menu", async () => {
+  it("opens the Subagents surface again from the + menu, which its key picks too", async () => {
     const user = userEvent.setup();
     await openThread();
     const pane = await openPane(user);
-    await user.click(within(pane).getByRole("button", { name: "Close Subagents" }));
-    // Closing the last tab closes the pane; the toggle opens it on Subagents again.
-    const reopened = await openPane(user);
 
-    await user.click(within(reopened).getByRole("button", { name: "Open a surface" }));
-    await user.click(await screen.findByRole("menuitem", { name: /Subagents/ }));
+    await user.click(within(pane).getByRole("button", { name: "Open a surface" }));
+    expect(await screen.findByRole("menuitem", { name: /Subagents/ })).toBeDefined();
+    await user.keyboard("s");
 
-    expect(within(reopened).getAllByRole("tab")).toHaveLength(1);
+    await waitFor(() => {
+      expect(screen.queryByRole("menu", { name: "Open a surface" })).toBeNull();
+    });
+    expect(within(pane).getAllByRole("tab")).toHaveLength(1);
+  });
+
+  it("maximizes over the main column, which Esc gives back once the menu above it is closed", async () => {
+    const user = userEvent.setup();
+    await openThread();
+    const pane = await openPane(user);
+    const main = screen.getByRole("main");
+    expect(main.closest("[inert]")).toBeNull();
+
+    await user.click(within(pane).getByRole("button", { name: "Maximize the side pane" }));
+
+    const maximize = within(pane).getByRole("button", { name: "Maximize the side pane" });
+    expect(maximize.getAttribute("aria-pressed")).toBe("true");
+    expect(maximize.getAttribute("title")).toBe("Return to the split");
+    // Covered, the main column stays laid out and the keyboard cannot reach it.
+    expect(main.closest("[inert]")).not.toBeNull();
+    expect(within(pane).queryByRole("separator")).toBeNull();
+
+    // Esc first closes the menu over the pane, and only then leaves the maximized pane.
+    await user.click(within(pane).getByRole("button", { name: "Open a surface" }));
+    await screen.findByRole("menu", { name: "Open a surface" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu", { name: "Open a surface" })).toBeNull();
+    });
+    expect(maximize.getAttribute("aria-pressed")).toBe("true");
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(maximize.getAttribute("aria-pressed")).toBe("false");
+    });
+    expect(main.closest("[inert]")).toBeNull();
+    expect(screen.getByRole("complementary", { name: "Side pane" })).toBe(pane);
   });
 
   it("opens from the tally pill, which then hides it again", async () => {
@@ -320,6 +407,7 @@ const WORKSPACE: Workspace = {
       baseCommit: null,
       startingRevision: null,
       baseBranch: null,
+      changeTotals: null,
     },
   ],
   designatedConnectionId: null,

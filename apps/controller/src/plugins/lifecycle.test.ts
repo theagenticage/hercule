@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Cause, Deferred, Duration, Effect, Fiber, Option, Redacted, Schema } from "effect";
+import { Cause, Deferred, Duration, Effect, Exit, Fiber, Option, Redacted, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
@@ -25,7 +25,7 @@ import { readEventsOfKind } from "../events/testing";
 import { NotificationService } from "../notifications";
 import { Secret, Secrets } from "../secrets";
 import { connectionStateRepository } from "../connections";
-import { DEACTIVATE_TIMEOUT_SECONDS } from "./host";
+import { ACTIVATE_TIMEOUT_SECONDS, DEACTIVATE_TIMEOUT_SECONDS } from "./host";
 import { IngestLoops, PluginHost, Plugins } from "./index";
 import { PromotionState } from "../promotion";
 import { awaitHeldWork } from "../promotion/testing";
@@ -398,6 +398,67 @@ describe("retrying a plugin that is not errored", () => {
 
     expect(failure).toMatchObject({ error: { code: "validation" } });
     expect(alpha.calls).toEqual(["activate", AT_SHUTDOWN]);
+  });
+});
+
+describe("a plugin whose activate does not return", () => {
+  it("is errored after the timeout, the user is told, and the lifecycle lock is free", async () => {
+    const hung = createPluginFixture({ id: "hung", activateHangs: true });
+
+    const { detail, titles, lockFree } = await run(
+      Effect.gen(function* () {
+        const host = yield* PluginHost;
+        const booting = yield* Effect.forkChild(host.boot([hung.plugin]));
+        yield* TestClock.adjust(Duration.seconds(ACTIVATE_TIMEOUT_SECONDS));
+        yield* Fiber.join(booting);
+        const page = yield* Effect.flatMap(NotificationService, (notifications) =>
+          notifications.query({ kind: "core.plugin-error" }),
+        );
+        return {
+          detail: yield* Effect.flatMap(Plugins, (plugins) => plugins.read("hung")),
+          titles: page.items.map((notification) => notification.title),
+          // A lock still held would never let this run: the test clock is not moving.
+          lockFree: yield* host.serialized(Effect.succeed(true)),
+        };
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+
+    expect(detail.status).toEqual({
+      _tag: "errored",
+      message: `activate did not return within ${ACTIVATE_TIMEOUT_SECONDS} seconds`,
+    });
+    expect(titles).toEqual(["Plugin hung could not start"]);
+    expect(lockFree).toBe(true);
+  });
+
+  it("ends a retry whose client hung up while activate was waiting, once the timeout has passed", async () => {
+    const hung = createPluginFixture({ id: "hung", activateHangs: true });
+
+    const { exit, detail } = await run(
+      Effect.gen(function* () {
+        const host = yield* PluginHost;
+        const booting = yield* Effect.forkChild(host.boot([hung.plugin]));
+        yield* TestClock.adjust(Duration.seconds(ACTIVATE_TIMEOUT_SECONDS));
+        yield* Fiber.join(booting);
+
+        const retrying = yield* Effect.forkChild(
+          Effect.flatMap(Plugins, (plugins) => plugins.retry("hung")),
+        );
+        // Let the retry commit and start waiting for `activate`, then hang up.
+        yield* Effect.sleep("0 millis");
+        yield* TestClock.adjust(Duration.seconds(1));
+        const hangingUp = yield* Effect.forkChild(Fiber.interrupt(retrying));
+        yield* TestClock.adjust(Duration.seconds(ACTIVATE_TIMEOUT_SECONDS));
+        yield* Fiber.join(hangingUp);
+        return {
+          exit: yield* Fiber.await(retrying),
+          detail: yield* Effect.flatMap(Plugins, (plugins) => plugins.read("hung")),
+        };
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+
+    expect(Exit.hasInterrupts(exit)).toBe(true);
+    expect(detail.status._tag).toBe("errored");
   });
 });
 

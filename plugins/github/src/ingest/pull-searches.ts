@@ -9,7 +9,8 @@ import { Effect, Schema } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import { REPO_NAME_PATTERN } from "../repo-name";
 import { FoundIssue } from "./feed-objects";
-import { decodeGithubValue, fetchListing, type FeedError } from "./requests";
+import { decodeGithubValue, type FeedError } from "../github-client";
+import { fetchListing } from "./requests";
 
 /** One open pull request a search found. */
 export interface FoundPullRequest {

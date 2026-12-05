@@ -3,19 +3,7 @@
  * frames the controller sends can be read and answered one by one.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  Clock,
-  Deferred,
-  Duration,
-  Effect,
-  Fiber,
-  Layer,
-  Logger,
-  Option,
-  Redacted,
-  Stream,
-} from "effect";
-import { TestClock } from "effect/testing";
+import { Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Redacted, Stream } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -50,6 +38,7 @@ import {
   addAccount,
   addRunner,
   inertMembership,
+  inertProviderAccountObserver,
   addSnapshot,
   ALPHA_HARNESS_ID,
   buildAccountPlugins,
@@ -242,6 +231,7 @@ const run = <A, E>(
           Layer.provideMerge(ModelCatalogsLayer),
           Layer.provideMerge(ProviderAccountRunnersLayer),
           Layer.provideMerge(inertMembership),
+          Layer.provideMerge(inertProviderAccountObserver),
           Layer.provideMerge(Layer.succeed(LocalRunnerId, { read: () => undefined })),
           Layer.provideMerge(HarnessAccountsLayer),
           Layer.provideMerge(SettingsLayer),
@@ -1551,10 +1541,15 @@ describe("a sweep of a runner that just connected", () => {
 });
 
 describe("the announcement of an expiring token", () => {
-  /** Runs `body` while recording what the controller announces. */
+  /**
+   * Runs `body` while recording what the controller announces. `announcedAt`
+   * holds the wall-clock time in milliseconds of each change in `announced`,
+   * at the same index.
+   */
   const runAnnouncing = <A, E>(
     body: (
       announced: ReadonlyArray<Change>,
+      announcedAt: ReadonlyArray<number>,
     ) => Effect.Effect<
       A,
       E,
@@ -1567,15 +1562,19 @@ describe("the announcement of an expiring token", () => {
     providerApi?: HttpClient.HttpClient,
   ) => {
     const announced: Array<Change> = [];
+    const announcedAt: Array<number> = [];
     const listener = {
       publish: (changes: ReadonlyArray<Change>) =>
         Effect.sync(() => {
           announced.push(...changes);
+          announcedAt.push(...changes.map(() => Date.now()));
         }),
     };
     return run(
       [],
-      body(announced).pipe(Effect.provideService(AfterCommit, listener)) as Effect.Effect<
+      body(announced, announcedAt).pipe(
+        Effect.provideService(AfterCommit, listener),
+      ) as Effect.Effect<
         A,
         E,
         | HarnessAccounts
@@ -1602,6 +1601,27 @@ describe("the announcement of an expiring token", () => {
 
   const announcesProvider = (change: Change, accountId: string): boolean =>
     change._tag === "record" && change.topic === "provider" && change.id === accountId;
+
+  /** A timer can fire a millisecond before its wall-clock deadline, so the check allows for that. */
+  const TIMER_EARLINESS_MS = 20;
+
+  /**
+   * Checks that the account was announced on the `provider` topic at or after
+   * `expiresAt`. Announcements made earlier, such as the ones a probe or a
+   * usage read makes while storing its result, do not count, so the answer
+   * does not depend on how long those steps took.
+   */
+  const announcedAfterExpiry = (
+    announced: ReadonlyArray<Change>,
+    announcedAt: ReadonlyArray<number>,
+    accountId: string,
+    expiresAt: number,
+  ): boolean =>
+    announced.some(
+      (change, index) =>
+        announcesProvider(change, accountId) &&
+        announcedAt[index]! >= expiresAt - TIMER_EARLINESS_MS,
+    );
 
   it("announces the account on the provider topic when its token expires, and not before", async () => {
     const outcome = await runAnnouncing((announced) =>
@@ -1660,28 +1680,9 @@ describe("the announcement of an expiring token", () => {
     }
   });
 
-  /**
-   * Waits in real time, whatever the controlled clock says, until `done` is
-   * true, for at most three seconds. The tests below drive the driver with a
-   * `TestClock`, so `Effect.sleep` would wait for the test to move the clock.
-   */
-  const waitUntilInRealTime = (done: () => boolean) =>
-    Effect.promise(async () => {
-      for (let attempt = 0; attempt < 300 && !done(); attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    });
-
-  /** Lets what is ready to run on the driver's fibers run, in real time. */
-  const letDriverRun = Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 30)));
-
   it("plans again when a snapshot is stored, so a token that now expires sooner is announced on time", async () => {
-    // The driver sleeps on a controlled clock, so the expiry cannot pass while
-    // the probe runs, however slow the machine is: it passes when the test moves
-    // the clock.
-    const announcedAfterChange = await runAnnouncing((announced) =>
+    const announcedAfterExpiryOutcome = await runAnnouncing((announced, announcedAt) =>
       Effect.gen(function* () {
-        yield* TestClock.setTime(Date.now());
         const probing = yield* ProviderAccountProbing;
         const account = yield* addAccount({ kind: TOKEN_KIND });
         const sql = yield* SqlClient.SqlClient;
@@ -1696,41 +1697,35 @@ describe("the announcement of an expiring token", () => {
         const runner = yield* addRunner("laptop");
         // The driver plans with no expiry at all: its next wake is the hourly sweep.
         const driver = yield* Effect.forkChild(probing.driving);
-        yield* letDriverRun;
-        const now = yield* Clock.currentTimeMillis;
-        yield* setTokenExpiry(account.id, new Date(now + 250).toISOString());
+        yield* Effect.sleep(Duration.millis(30));
+        // The expiry is worked out after the setup, so a slow setup cannot make it past.
+        const expiresAt = Date.now() + 250;
+        yield* setTokenExpiry(account.id, new Date(expiresAt).toISOString());
         // A sign-in ends in a stored snapshot, which is what makes the driver plan again.
         yield* probing.probe(runner, account.id, ALPHA_HARNESS_ID);
-        yield* letDriverRun;
-        const afterProbe = announced.filter((change) =>
-          announcesProvider(change, account.id),
-        ).length;
-        yield* TestClock.adjust(Duration.millis(250));
-        yield* waitUntilInRealTime(
-          () =>
-            announced.filter((change) => announcesProvider(change, account.id)).length > afterProbe,
-        );
+        // The test waits for an announcement made at or after the expiry instead of counting
+        // from the end of the probe: the driver plans again as soon as the snapshot is stored,
+        // so on a slow probe the announcement lands before the probe returns.
+        yield* waitUntil(() => announcedAfterExpiry(announced, announcedAt, account.id, expiresAt));
         yield* Fiber.interrupt(driver);
-        return (
-          announced.filter((change) => announcesProvider(change, account.id)).length - afterProbe
-        );
-      }).pipe(Effect.provide(TestClock.layer())),
+        return announcedAfterExpiry(announced, announcedAt, account.id, expiresAt);
+      }),
     );
 
-    expect(announcedAfterChange).toBe(1);
+    expect(announcedAfterExpiryOutcome).toBe(true);
   });
 
   it("plans again when a usage read stores an expiry, so the account is announced when the key expires", async () => {
-    // The controlled clock starts at this moment, and the key expires 300 ms later.
-    const start = Date.now();
-    const api = buildFakeProviderApi(
-      () =>
-        new Response(JSON.stringify({ used: 40, expires: new Date(start + 300).toISOString() })),
-    );
-    const announcedAfterRead = await runAnnouncing(
-      (announced) =>
+    // The usage API reports an expiry 300 ms after the read asks, not after the test starts, so
+    // a slow setup cannot make the expiry past before the read stores it.
+    let expiresAt = 0;
+    const api = buildFakeProviderApi(() => {
+      expiresAt = Date.now() + 300;
+      return new Response(JSON.stringify({ used: 40, expires: new Date(expiresAt).toISOString() }));
+    });
+    const announcedOutcome = await runAnnouncing(
+      (announced, announcedAt) =>
         Effect.gen(function* () {
-          yield* TestClock.setTime(start);
           const probing = yield* ProviderAccountProbing;
           const account = yield* addAccount({
             providerId: METERED_PROVIDER_ID,
@@ -1739,27 +1734,20 @@ describe("the announcement of an expiring token", () => {
           yield* storeCredential(account.id, "apiKey", "sk-live");
           // The driver plans with no expiry at all: its next wake is the hourly sweep.
           const driver = yield* Effect.forkChild(probing.driving);
-          yield* letDriverRun;
+          yield* Effect.sleep(Duration.millis(30));
           // No probe runs in this test: the read alone stores the expiry.
           yield* (yield* ProviderAccountService).readUsageWithKey(account.id);
-          yield* letDriverRun;
-          const afterRead = announced.filter((change) =>
-            announcesProvider(change, account.id),
-          ).length;
-          yield* TestClock.adjust(Duration.millis(300));
-          yield* waitUntilInRealTime(
-            () =>
-              announced.filter((change) => announcesProvider(change, account.id)).length >
-              afterRead,
+          // The read announces the account itself, so the test waits for an announcement made
+          // at or after the expiry instead of counting from the end of the read.
+          yield* waitUntil(() =>
+            announcedAfterExpiry(announced, announcedAt, account.id, expiresAt),
           );
           yield* Fiber.interrupt(driver);
-          return (
-            announced.filter((change) => announcesProvider(change, account.id)).length - afterRead
-          );
-        }).pipe(Effect.provide(TestClock.layer())),
+          return announcedAfterExpiry(announced, announcedAt, account.id, expiresAt);
+        }),
       api.client,
     );
 
-    expect(announcedAfterRead).toBe(1);
+    expect(announcedOutcome).toBe(true);
   });
 });

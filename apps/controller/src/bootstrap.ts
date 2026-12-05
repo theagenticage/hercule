@@ -131,10 +131,11 @@ import {
   ProviderAccountServiceLayer,
   ProviderKeyRequestsLayer,
 } from "./provider-accounts";
+import { SessionInputObserverLayer } from "./review-comments";
 import { seed } from "./seed";
 import { makeTelemetryLayer } from "./telemetry";
 import { readSetupComplete } from "./setup";
-import { SessionService, SessionServiceLayer } from "./sessions";
+import { SessionService, SessionServiceLayer, type SessionInputObserver } from "./sessions";
 import { GithubSkillSources, GithubSkillSourcesLayer } from "./skills";
 import { AccountUsage, AccountUsageLayer } from "./usage";
 import { Settings, SettingsLayer, type SettingError } from "./settings";
@@ -291,6 +292,7 @@ export type ControllerServices =
   | ProviderAccountProbing
   | ProviderAccountService
   | SessionService
+  | SessionInputObserver
   | WorkspaceService
   | WorkspaceStepActivity
   | RunServiceReference
@@ -380,6 +382,9 @@ export const bootWith = <A, E>(
           PromotionStateLayer.pipe(
             Layer.provide(Layer.mergeAll(controllerIdentityLayer, AuditLogLayer)),
           ),
+          // The sessions domain declares this port, and every cancel of an
+          // input reaches it, so it sits under everything that cancels one.
+          SessionInputObserverLayer,
         ).pipe(
           Layer.provideMerge(
             secretsLayer.pipe(
@@ -418,6 +423,11 @@ export const bootWith = <A, E>(
       // Probing reads the catalogs that the provider's own API lists, which
       // the provider account service does.
       Layer.provideMerge(ProviderAccountServiceLayer),
+      // Provides the observer ports that validate the stored workflows
+      // again, and `WorkflowValidity` itself. It sits here because the
+      // provider account service above needs its port, and the services
+      // built on this stack need the others.
+      Layer.provideMerge(WorkflowValidityObserversLayer),
       Layer.provideMerge(ProviderAccountProbesLayer),
       Layer.provideMerge(ModelCatalogsLayer),
       Layer.provideMerge(ProviderAccountRunnersLayer),
@@ -460,18 +470,20 @@ export const bootWith = <A, E>(
      * The session service's edit observer reaches `DiscussionInputs` the same
      * way, through `DiscussionInputsReference`.
      *
-     * The plugin and agent services report the changes that can make a
-     * stored workflow invalid through their observer ports, which the
-     * workflows domain's `WorkflowValidity` implements. The workflows domain
-     * depends on both domains, so they are joined here too. The connection
-     * service's observer also validates the stored workflows again after a
-     * delete, and adds a plugin's MCP server for a new Connection through
+     * The plugin, connection, agent and provider account services report the
+     * changes that can make a stored workflow invalid through their observer
+     * ports, which the workflows domain's `WorkflowValidity` implements. The
+     * workflows domain depends on these domains, so they are joined in the
+     * stack below, which exposes the observers to the agent service built
+     * with the operations and `WorkflowValidity` to the boot. The boot step
+     * that installs the shipped workflows needs the workflow service and the
+     * task service, which the HTTP routes build again for themselves.
+     *
+     * The connection service's observer is built here, not in that stack: it
+     * validates the stored workflows again after a delete, and adds a
+     * plugin's MCP server for a new Connection through
      * `McpServerServiceReference`, which the operation layers set once they
-     * have built the MCP Server service. The observers are
-     * merged, so the agent service, built with the operations, finds its own
-     * observer, and the boot finds `WorkflowValidity`. The boot step that
-     * installs the shipped workflows needs the workflow service and the task
-     * service, which the HTTP routes build again for themselves.
+     * have built the MCP Server service.
      */
     const withPlugins = Layer.mergeAll(
       PluginsLayer,
@@ -485,7 +497,6 @@ export const bootWith = <A, E>(
       Layer.provideMerge(
         ConnectionObserverLayer.pipe(Layer.provideMerge(McpServerServiceReferenceLayer)),
       ),
-      Layer.provideMerge(WorkflowValidityObserversLayer),
       Layer.provideMerge(WorkflowServiceWithPortsLayer),
       Layer.provideMerge(TaskServiceWithPortsLayer),
       Layer.provideMerge(HarnessReleasesLayer.pipe(Layer.provide(FetchHttpClient.layer))),

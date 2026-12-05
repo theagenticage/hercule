@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type JSX } from "react";
+import { CopyLinkButton } from "../../../screens/copy-link-button";
 import {
   describeActor,
   formatStamp,
@@ -65,6 +66,9 @@ export function TaskDetail({
   return (
     <Drawer open onClose={onClose} title={task.title}>
       <div className="flex flex-col gap-5">
+        <div className="flex justify-end">
+          <CopyLinkButton kind="task" target={task.id} label={task.title} />
+        </div>
         {failure === undefined ? null : (
           <p className="text-fine text-fail" role="alert">
             {failure}

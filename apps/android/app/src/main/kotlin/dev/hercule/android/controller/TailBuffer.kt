@@ -32,7 +32,8 @@ class TailBuffer {
 
     /**
      * Adds one tap to its item's tail. Only assistant text is kept: reasoning and command
-     * output are not the answer. A tap may arrive before its item's `item.started` row.
+     * output are not the answer. A thread shows reasoning from the stored rows only, once they
+     * land, and never streams it. A tap may arrive before its item's `item.started` row.
      */
     fun appendTap(tap: TapItem) {
         if (tap.streamKind != StreamKind.AssistantText || tap.itemId in skipped) return
