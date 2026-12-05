@@ -54,6 +54,7 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
 import { AgeLabel } from "../screens/age-label";
 import { formatWake } from "../app/snooze-wake";
 import { AgentLabel, StatusSlot } from "../screens/session-status";
+import { openAfterRelease } from "./open-after-release";
 import { buildItemHeight, type SectionKey, type SidebarItemOf } from "./sidebar-items";
 
 /**
@@ -419,7 +420,10 @@ export const ProjectHeader = memo(function ProjectHeader({
           ? undefined
           : (event) => {
               event.preventDefault();
-              onOpenMenu(projectId, event.clientX, event.clientY);
+              const { clientX, clientY } = event;
+              openAfterRelease(event, () => {
+                onOpenMenu(projectId, clientX, clientY);
+              });
             }
       }
     >
@@ -1006,7 +1010,10 @@ export const GroupRow = memo(function GroupRow({
         item.hasMenu
           ? (event) => {
               event.preventDefault();
-              onOpenMenu(row.key, item.openId, event.clientX, event.clientY);
+              const { clientX, clientY } = event;
+              openAfterRelease(event, () => {
+                onOpenMenu(row.key, item.openId, clientX, clientY);
+              });
             }
           : undefined
       }

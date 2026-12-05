@@ -306,6 +306,21 @@ describe("a pending snooze", () => {
     });
   });
 
+  it("opens a row's menu when the right button is released, not while it is down, which would dismiss it", async () => {
+    const { nav } = await start((session) => session, SETTINGS_OPEN);
+    const row = within(nav).getByRole("link", { name: BUN_ROW });
+
+    // Linux and macOS raise the contextmenu on the press, with the button still down.
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 90, buttons: 2 });
+    await settle();
+    expect(document.querySelector(".session-menu")).toBeNull();
+
+    fireEvent.pointerUp(row, { button: 2 });
+    await waitFor(() => {
+      expect(document.querySelector(".session-menu")).not.toBeNull();
+    });
+  });
+
   it("sends an Unsnooze after the Snooze it follows, not before", async () => {
     const held = holdAnswer();
     const { nav, calls } = await start((session) => session, {
