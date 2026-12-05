@@ -54,7 +54,8 @@ export function useSnoozeView(
   useEffect(() => {
     const open = menu.current;
     if (eligible || open === null) return;
-    if (!open.contains(document.activeElement) || document.activeElement === open) {
+    // Focus that is lost (on the page, or on the menu itself) comes back; focus elsewhere is left alone.
+    if (document.activeElement === document.body || document.activeElement === open) {
       open.querySelector<HTMLElement>(FOCUSABLE_MENU_ITEM_SELECTOR)?.focus({ preventScroll: true });
     }
   }, [menu, eligible]);
