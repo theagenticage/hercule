@@ -24,7 +24,7 @@ import {
   orderChangedFiles,
   orderSteppedComments,
   planInclusionToggle,
-  pickReadAheadPaths,
+  pickObservedPaths,
   startsFolded,
   type DiffScopeChoice,
 } from "@hercule/client-core/changes";
@@ -328,13 +328,15 @@ export function ChangesSurface({
     focusedKey: focusTarget ?? commentFocus?.path ?? focusedPath ?? null,
     overscan: FILE_OVERSCAN,
   });
-  // Reads the diffs just outside the drawn files, as queries observed like a drawn file's. An
-  // observer that leaves cancels its read while it is still queued. The drawn files' reads queue
-  // first, because child effects run before this component's.
+  // Reads the diffs just outside the drawn files, as queries observed like a drawn file's, and
+  // keeps the drawn files' queries observed too: a file that moves between the two as the list
+  // scrolls must never be left without an observer, which would cancel its read in flight and
+  // send it again. An observer that leaves cancels its read while it is still queued. The drawn
+  // files' reads queue first, because child effects run before this component's.
   useQueries({
     queries: (virtual.firstDrawnIndex === undefined || virtual.lastDrawnIndex === undefined
       ? []
-      : pickReadAheadPaths(lines, virtual.firstDrawnIndex, virtual.lastDrawnIndex)
+      : pickObservedPaths(lines, virtual.firstDrawnIndex, virtual.lastDrawnIndex)
     ).map((path) => ({
       ...workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, path, "readAhead"),
       notifyOnChangeProps: [],

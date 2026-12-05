@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickReadAheadPaths, type ReadAheadFile } from "./read-ahead";
+import { pickObservedPaths, pickReadAheadPaths, type ReadAheadFile } from "./read-ahead";
 
 const buildFile = (
   name: string,
@@ -35,5 +35,18 @@ describe("pickReadAheadPaths", () => {
     expect(pickReadAheadPaths(list, 1, 1)).toEqual([]);
     // The window of "binary" is "one" and "two" after it, and "folded" before it.
     expect(pickReadAheadPaths(list, 3, 3)).toEqual(["one", "two"]);
+  });
+});
+
+describe("pickObservedPaths", () => {
+  it("holds the drawn files that are read, then the read-ahead window", () => {
+    const list = [
+      buildFile("before"),
+      buildFile("folded", { open: false }),
+      buildFile("drawn"),
+      buildFile("binary", { binary: true }),
+      buildFile("after"),
+    ];
+    expect(pickObservedPaths(list, 1, 3)).toEqual(["drawn", "after", "before"]);
   });
 });

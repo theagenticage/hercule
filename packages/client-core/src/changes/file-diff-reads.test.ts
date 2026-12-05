@@ -332,6 +332,24 @@ describe("createFileDiffBatcher", () => {
     await Promise.all([...busy.slice(0, 2), ahead, drawn]);
   });
 
+  it("reads a file the user asked for at once and alone, as a single read, before the files drawn around it", async () => {
+    const { client, requests, singles } = buildClient();
+    const read = createFileDiffBatcher(client);
+    const never = new AbortController().signal;
+    const drawn = [read(TARGET, "a", never), read(TARGET, "b", never)];
+    // Asked for in the same task, after the drawn calls: no wait for the task's other calls.
+    const asked = read(TARGET, "target", never, "asked");
+    expect(singles.map((single) => single.path)).toEqual(["target"]);
+    expect(requests).toHaveLength(0);
+
+    await gather();
+    expect(requests.map((request) => request.paths)).toEqual([["a", "b"]]);
+    singles[0]!.resolve();
+    requests[0]!.answer(["a", "b"]);
+    expect((await asked).path).toBe("target");
+    await Promise.all(drawn);
+  });
+
   describe("when a request of several paths fails as a whole with invalid_state", () => {
     const changedWhileRead = () => new ApiError("invalid_state", "a.ts changed while it was read.");
 

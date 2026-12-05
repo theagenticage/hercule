@@ -385,7 +385,7 @@ async function measureOpenReopenLayout(
     const before = await countRequests(page);
     await page.evaluate("window.benchmark.begin()");
     await page.evaluate(`window.benchmark.watch("redrawn", "visibleSplit")`);
-    await page.click('.changes-layout button:has-text("Split")');
+    await page.click('.changes-layout button[aria-label="Split"]');
     await waitForMarks(page, ["redrawn"]);
     const { page: reading, requests } = await readStep(page, before);
     const layout = {
@@ -488,7 +488,7 @@ async function recordVideo(
     "window.scrollTo(0, 0); document.querySelector('.changes-files').parentElement.scrollTop = 0",
   );
   await sleep(1000);
-  await page.click('.changes-layout button:has-text("Split")');
+  await page.click('.changes-layout button[aria-label="Split"]');
   await sleep(2500);
   const recorded = await video!.path();
   await context.close();

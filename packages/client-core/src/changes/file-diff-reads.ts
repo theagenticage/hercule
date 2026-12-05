@@ -26,10 +26,11 @@ export type FileDiffClient = {
 };
 
 /**
- * Why a File Diff is read: `drawn` for a file the user can see or has asked
- * for, `readAhead` for one read before it is wanted (`pickReadAheadPaths`).
+ * Why a File Diff is read: `asked` for a file the user jumped to, `drawn` for
+ * a file the surface draws, `readAhead` for one read before it is wanted
+ * (`pickReadAheadPaths`).
  */
-export type FileDiffReadKind = "drawn" | "readAhead";
+export type FileDiffReadKind = "asked" | "drawn" | "readAhead";
 
 /**
  * Reads the File Diff of `path` in `target`, and rejects with `signal`'s
@@ -92,8 +93,13 @@ const buildLaneKey = (target: FileDiffTarget, kind: FileDiffReadKind): string =>
 /**
  * Returns the function that reads File Diffs for `client`, many to a request.
  *
- * Calls for one target (workspace, checkout and scope) and one kind (drawn or
- * read-ahead) that arrive in the same task go out as one
+ * A call of kind `asked` is a file the user jumped to. It goes at once, alone,
+ * as one `workspace.readFileDiff`, ahead of every other kind: the files drawn
+ * around it must neither delay it nor share its answer, or the first frame of
+ * the file waits for the siblings to be drawn too.
+ *
+ * Calls for one target (workspace, checkout and scope) and one other kind
+ * (drawn or read-ahead) that arrive in the same task go out as one
  * `workspace.readFileDiffs` request, in the order they were made, at most
  * `MAX_FILE_DIFFS_PER_READ` paths to a request. A request never holds drawn
  * and read-ahead calls together, so a file the user waits for is never read
@@ -141,13 +147,17 @@ export const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatch
       { signal },
     );
 
+  /** Whether `lane` is read one path to a request: the controller is older, or the user asked for the file. */
+  const readsSingly = (lane: Lane): boolean => readsOneByOne || lane.kind === "asked";
+
   /** Reads `paths` and returns what each came to, for a prefix of them. */
   const readPaths = async (
-    target: FileDiffTarget,
+    lane: Lane,
     paths: readonly string[],
     signal: AbortSignal,
   ): Promise<readonly ReadOutcome[]> => {
-    if (readsOneByOne) {
+    const { target } = lane;
+    if (readsSingly(lane)) {
       return [
         await readSingle(target, paths[0]!, signal).then(
           (file): ReadOutcome => ({ file }),
@@ -195,12 +205,12 @@ export const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatch
   const sendBatch = async (lane: Lane, reads: readonly PendingRead[]): Promise<void> => {
     const batch: SentBatch = { controller: new AbortController(), live: reads.length };
     for (const read of reads) read.batch = batch;
-    const askedAsBatch = !readsOneByOne;
+    const askedAsBatch = !readsSingly(lane);
     const requestedAt = Date.now();
     let outcomes: readonly ReadOutcome[];
     try {
       outcomes = await readPaths(
-        lane.target,
+        lane,
         reads.map((read) => read.path),
         batch.controller.signal,
       );
@@ -237,7 +247,7 @@ export const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatch
    * else the reads that are not.
    */
   const takeReads = (lane: Lane): PendingRead[] => {
-    const alone = readsOneByOne || lane.queue[0]!.alone;
+    const alone = readsSingly(lane) || lane.queue[0]!.alone;
     const limit = alone ? 1 : MAX_FILE_DIFFS_PER_READ;
     const paths = new Set<string>();
     const reads: PendingRead[] = [];
@@ -260,7 +270,7 @@ export const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatch
    * long queue does not keep the others waiting.
    */
   const sendReady = (): void => {
-    for (const kind of ["drawn", "readAhead"] as const) {
+    for (const kind of ["asked", "drawn", "readAhead"] as const) {
       if (
         kind === "readAhead" &&
         [...lanes.values()].some((lane) => lane.kind === "drawn" && lane.timer !== undefined)
@@ -338,6 +348,12 @@ export const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatch
       };
       signal.addEventListener("abort", leave, { once: true });
       ownLane.queue.push(read);
+      // A file the user asked for goes at once, without waiting for the
+      // calls of its task: the files drawn around it must not delay it.
+      if (kind === "asked") {
+        sendReady();
+        return;
+      }
       // The calls of one task are gathered before their request goes. Calls
       // of a later task start a window of their own, whatever is out.
       if (ownLane.timer !== undefined) return;

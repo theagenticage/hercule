@@ -37,3 +37,22 @@ export const pickReadAheadPaths = (
   ];
   return window.filter(({ file, open }) => open && !file.binary).map(({ file }) => file.path);
 };
+
+/**
+ * Returns the paths whose diffs the surface keeps observed besides the cards
+ * of the drawn files `first` to `last`: the read-ahead window, and the drawn
+ * files too, so a file that moves between the drawn range and the window as
+ * the list scrolls is never without an observer. A query without an observer
+ * aborts the read in flight, which would send it again.
+ */
+export const pickObservedPaths = (
+  files: readonly ReadAheadFile[],
+  first: number,
+  last: number,
+): string[] => [
+  ...files
+    .slice(first, last + 1)
+    .filter(({ file, open }) => open && !file.binary)
+    .map(({ file }) => file.path),
+  ...pickReadAheadPaths(files, first, last),
+];
