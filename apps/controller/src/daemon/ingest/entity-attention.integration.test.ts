@@ -199,10 +199,10 @@ const arrangeThread = (input: {
                            ${uuidToString(runner)}, ${AT}, ${AT})`;
         yield* sql`INSERT INTO workspaces (id, runner_id, kind, status, created_at)
                    VALUES (${workspace}, ${runner}, 'ephemeral', 'ready', ${AT})`;
-        yield* sql`INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, branches,
-                                          default_branch, remote_branches, position, created_at)
-                   VALUES (${mintUuid()}, ${workspace}, ${resource}, 'clone', ${input.branch}, '[]',
-                           'main', ${JSON.stringify([input.branch])}, 0, ${AT})`;
+        yield* sql`INSERT INTO checkouts (id, workspace_id, resource_id, form, branch,
+                                          default_branch, branch_on_remote, position, created_at)
+                   VALUES (${mintUuid()}, ${workspace}, ${resource}, 'clone', ${input.branch},
+                           'main', 1, 0, ${AT})`;
         yield* sql`INSERT INTO sessions (id, permission_profile_id, provider_account_id, runner_id,
                                          requested_access_mode, access_mode, spec, title, status,
                                          created_at, last_activity_at, task_id, workspace_id,

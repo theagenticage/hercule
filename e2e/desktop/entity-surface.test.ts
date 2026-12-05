@@ -402,14 +402,16 @@ it("opens a pull request and an issue from the Thread Card, adds a review thread
   const { taskId, workspaceId } = await client.session.read({ params: { id: thread.id } });
   const workspace = await client.workspace.read({ params: { id: workspaceId! } });
   world.branch = workspace.checkouts[0]!.branch!;
+  const observedBefore = workspace.observedAt;
   runner.pushBranches(workspaceId!);
+  // The push reaches the controller as a new observation of the workspace.
   await expect
     .poll(
       async () =>
-        (await client.workspace.read({ params: { id: workspaceId! } })).checkouts[0]!
-          .remoteBranches,
+        (await client.workspace.read({ params: { id: workspaceId! } })).observedAt !==
+        observedBefore,
     )
-    .toEqual([world.branch]);
+    .toBe(true);
   await client.task.linkEntity({ params: { id: taskId! }, payload: { ref: ISSUE_REF } });
   await expect
     .poll(

@@ -15,6 +15,7 @@ import { join, relative } from "node:path";
 import { Database } from "bun:sqlite";
 import { Effect, Layer } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Struct from "effect/Struct";
 import { afterAll, describe, expect, it } from "vitest";
 import { ALL_GRANTS, type Session, type Workspace } from "@hercule/contract";
 import type { SessionStart, WorkspaceProvision } from "@hercule/protocol";
@@ -338,12 +339,13 @@ const withLegacyController = async (
         fixture.before.streams,
       );
       expect(reader.query("SELECT * FROM checkouts ORDER BY id").all()).toEqual(
+        // Migration 143 drops the branch list the old controller stored.
         fixture.before.checkouts.map((row) => ({
-          ...(row as object),
+          ...Struct.omit(row as Record<string, unknown>, ["branches"]),
           starting_revision: null,
           base_commit: null,
           head_commit: null,
-          remote_branches: "[]",
+          branch_on_remote: 0,
           changed_files: null,
           changed_additions: null,
           changed_deletions: null,

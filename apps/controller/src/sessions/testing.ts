@@ -28,6 +28,7 @@ import {
   ControllerToRunner,
   PROTOCOL_VERSION,
   REPOSITORY_SKILLS_CAPABILITY,
+  BRANCH_LIST_CAPABILITY,
   TEXT_GENERATION_CAPABILITY,
   SKILLS_CAPABILITY,
   type ControllerToRunner as ControllerMessage,
@@ -40,6 +41,8 @@ import {
   type HarnessEvent,
   type RepositorySkillsInspect,
   type RepositorySkillsInspection,
+  type BranchListReport,
+  type BranchListRequest,
   type RepositorySkillsPreview,
   type SessionRespondToQuestion,
   type SessionRespondToQuestionResult,
@@ -80,8 +83,9 @@ import { buildRunnerSocketUrl, type RunnerWireFrame } from "../runners/testing";
 /**
  * The capabilities a runner of this build lists at hello: every workspace
  * action the controller's catalog knows, agent steps, the workspace lifecycle,
- * images in inputs, text generation, library skills, repository skills, and
- * deleting the harness files of archived sessions, and measuring disk usage.
+ * images in inputs, text generation, library skills, repository skills,
+ * deleting the harness files of archived sessions, measuring disk usage, and
+ * branch lists.
  */
 export const CURRENT_CAPABILITIES: ReadonlyArray<string> = [
   ...[...WORKSPACE_ACTION_IDS].map(buildWorkspaceActionCapability),
@@ -93,6 +97,7 @@ export const CURRENT_CAPABILITIES: ReadonlyArray<string> = [
   REPOSITORY_SKILLS_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  BRANCH_LIST_CAPABILITY,
 ];
 
 /**
@@ -190,6 +195,14 @@ export interface Wire {
   readonly setRepositorySkillsPreviewAnswer: (
     decide: (request: RepositorySkillsPreview) => RepositorySkillsInspection["outcome"] | undefined,
   ) => void;
+  /**
+   * Sets how this runner answers a request to list the branches of a main
+   * workspace: with the outcome to report, or with `undefined` to leave it
+   * unanswered. Until it is set, every request is left unanswered.
+   */
+  readonly setBranchListAnswer: (
+    decide: (request: BranchListRequest) => BranchListReport["outcome"] | undefined,
+  ) => void;
 }
 
 export const listFrames = <T extends ControllerMessage>(
@@ -249,6 +262,9 @@ const dial = (
     let decideRepositorySkills: (
       request: RepositorySkillsInspect,
     ) => RepositorySkillsInspection["outcome"] | undefined = () => undefined;
+    let decideBranchList: (
+      request: BranchListRequest,
+    ) => BranchListReport["outcome"] | undefined = () => undefined;
     let decideRepositorySkillsPreview: (
       request: RepositorySkillsPreview,
     ) => RepositorySkillsInspection["outcome"] | undefined = () => undefined;
@@ -295,6 +311,17 @@ const dial = (
         if (outcome !== undefined) {
           writeMessage({
             _tag: "repositorySkillsInspection",
+            requestId: frame.requestId,
+            workspaceId: frame.workspaceId,
+            outcome,
+          });
+        }
+      }
+      if (frame._tag === "branchListRequest") {
+        const outcome = decideBranchList(frame);
+        if (outcome !== undefined) {
+          writeMessage({
+            _tag: "branchListReport",
             requestId: frame.requestId,
             workspaceId: frame.workspaceId,
             outcome,
@@ -353,6 +380,9 @@ const dial = (
         },
         setRepositorySkillsPreviewAnswer: (decide) => {
           decideRepositorySkillsPreview = decide;
+        },
+        setBranchListAnswer: (decide) => {
+          decideBranchList = decide;
         },
       });
     };

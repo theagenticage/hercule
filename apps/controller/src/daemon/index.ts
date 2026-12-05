@@ -195,6 +195,8 @@ export {
 export {
   Provisioning,
   ProvisioningLayer,
+  RepositoryBranches,
+  RepositoryBranchesLayer,
   WorkspaceDiffs,
   WorkspaceDiffsLayer,
   WorkspaceSweepInterval,
