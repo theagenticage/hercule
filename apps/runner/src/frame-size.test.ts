@@ -9,6 +9,7 @@ import {
   type RepositorySkillsInspection,
   type WorkspaceChangesReport,
   type WorkspaceFileDiffReport,
+  type WorkspaceFileDiffsReport,
 } from "@hercule/protocol";
 import {
   DIFF_FRAME_BUDGET,
@@ -16,6 +17,7 @@ import {
   fitRepositorySkillsInspection,
   fitWorkspaceChangesReport,
   fitWorkspaceFileDiffReport,
+  fitWorkspaceFileDiffsReport,
   measureFrameBytes,
   takeFileDiffResult,
 } from "./frame-size";
@@ -167,19 +169,27 @@ describe("fitWorkspaceFileDiffReport", () => {
     });
     expect(measureFrameBytes(fitted)).toBeLessThanOrEqual(DIFF_FRAME_BUDGET);
   });
+});
 
-  it("keeps a patch whose single frame is exactly at the budget, which a batch of one would not have room for", () => {
-    const bare = measureFrameBytes(fileReport(""));
-    const report = fileReport("a".repeat(DIFF_FRAME_BUDGET - bare));
-    expect(measureFrameBytes(report)).toBe(DIFF_FRAME_BUDGET);
-    expect(fitWorkspaceFileDiffReport(report)).toBe(report);
-    const result = {
-      _tag: "read",
-      file: { ...changedFile(1), patch: "a".repeat(DIFF_FRAME_BUDGET - bare) },
-    } as const;
-    expect(takeFileDiffResult(result, FILE_DIFFS_ROOM, true)?.result).toMatchObject({
-      file: { patch: null, patchOmitted: "tooLarge" },
-    });
+describe("fitWorkspaceFileDiffsReport", () => {
+  const results = (patch: string): Array<FileDiffResult> => [
+    { _tag: "read", file: { ...changedFile(1), patch } },
+  ];
+  const diffsReport = (list: Array<FileDiffResult>): WorkspaceFileDiffsReport => ({
+    _tag: "workspaceFileDiffsReport",
+    requestId: "request-1",
+    result: { _tag: "read", results: list },
+  });
+
+  it("returns an answer that fits as it is", () => {
+    const report = diffsReport(results("@@ -1 +1 @@\n-a\n+b\n"));
+    expect(fitWorkspaceFileDiffsReport(report)).toBe(report);
+  });
+
+  it("answers failed instead of a frame over the budget", () => {
+    const fitted = fitWorkspaceFileDiffsReport(diffsReport(results("a".repeat(DIFF_FRAME_BUDGET))));
+    expect(fitted.result._tag).toBe("failed");
+    expect(measureFrameBytes(fitted)).toBeLessThanOrEqual(DIFF_FRAME_BUDGET);
   });
 });
 

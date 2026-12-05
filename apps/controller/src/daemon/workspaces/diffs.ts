@@ -3,7 +3,7 @@
  * (`workspace.readChanges`, `workspace.readFileDiff`, `workspace.readFileDiffs`,
  * spec 11 "Changes of a workspace, read on demand"). Each read sends one frame
  * to the workspace's runner and waits at most 10 seconds for the answer; a
- * batch read of an older runner sends one frame per file, all at once.
+ * batch read of an older runner sends one frame, for the first file.
  *
  * Nothing is stored: the runner reads its git each time, and the controller
  * passes the answer on. The wait happens outside any transaction, because a
@@ -60,13 +60,6 @@ const ANSWER_DEADLINE = Duration.seconds(10);
  */
 const MISMATCHED_ANSWER =
   "The workspace's runner answered about another checkout or file than the one asked for. Read the changes again, and update the runner if this repeats.";
-
-/**
- * How many files a batch read asks an older runner for. That runner answers one
- * file per frame and reads four at once, so a larger wave would only queue on
- * it and could pass the 10 seconds. The caller asks again for the rest.
- */
-const OLDER_RUNNER_BATCH = 4;
 
 const RUNNER_OFFLINE =
   "The workspace's runner is offline. Reconnect it, then read the changes again.";
@@ -165,19 +158,19 @@ const make = Effect.gen(function* () {
     });
 
   /**
-   * Sends `frame` to the runner and returns its answer of the expected kind.
-   * Fails with `InvalidState` when the frame was not sent, because the runner
-   * went offline or is on a build that cannot read it since the target was
-   * found, and when no answer came within 10 seconds, because the runner went
-   * offline or took too long.
+   * Sends `frame` to the runner and returns its answer of the expected kind,
+   * or undefined when the frame was not sent: the runner went offline, or
+   * reconnected on a build that cannot read the frame, since the target was
+   * found. Fails with `InvalidState` when no answer came within 10 seconds,
+   * because the runner went offline or took too long.
    */
-  const askRunner = <A extends Answer>(
+  const askRunnerIfSent = <A extends Answer>(
     runnerId: string,
     frame: WorkspaceChangesRequest | WorkspaceFileDiffRequest | WorkspaceFileDiffsRequest,
     isExpected: (answer: Answer) => answer is A,
-  ): Effect.Effect<A, InvalidState> =>
+  ): Effect.Effect<A | undefined, InvalidState> =>
     Effect.flatMap(connections.sendRequest(runnerId, frame, ANSWER_DEADLINE), (outcome) => {
-      if (outcome._tag === "notSent") return Effect.fail(createInvalidStateError(RUNNER_OFFLINE));
+      if (outcome._tag === "notSent") return Effect.succeed(undefined);
       return Option.isSome(outcome.answer) && isExpected(outcome.answer.value)
         ? Effect.succeed(outcome.answer.value)
         : Effect.fail(
@@ -186,6 +179,18 @@ const make = Effect.gen(function* () {
             ),
           );
     });
+
+  /** As `askRunnerIfSent`, and fails with `InvalidState` when the frame was not sent. */
+  const askRunner = <A extends Answer>(
+    runnerId: string,
+    frame: WorkspaceChangesRequest | WorkspaceFileDiffRequest | WorkspaceFileDiffsRequest,
+    isExpected: (answer: Answer) => answer is A,
+  ): Effect.Effect<A, InvalidState> =>
+    Effect.flatMap(askRunnerIfSent(runnerId, frame, isExpected), (answer) =>
+      answer === undefined
+        ? Effect.fail(createInvalidStateError(RUNNER_OFFLINE))
+        : Effect.succeed(answer),
+    );
 
   /**
    * Asks the runner, with one `workspaceFileDiffRequest`, for one file's File
@@ -267,7 +272,7 @@ const make = Effect.gen(function* () {
      * workspace's runner, in one frame when the runner can. Answers the
      * requested paths' results in order, for a non-empty prefix of them: the
      * runner stops when the answer would not fit a frame, and a runner without
-     * the batch frame is asked for the first few only. The caller asks for the
+     * the batch frame is asked for the first path only. The caller asks for the
      * paths after the prefix again. A file that cannot be read alone is a
      * `failed` result, not a failed read. Fails as `readChanges` does.
      */
@@ -276,15 +281,12 @@ const make = Effect.gen(function* () {
     ): Effect.Effect<FileDiffResults, ReadError> =>
       Effect.gen(function* () {
         const target = yield* findReadTarget("workspace.readFileDiffs", input);
-        if (!(yield* connections.holdsCapability(target.runnerId, FILE_DIFFS_CAPABILITY))) {
-          const results = yield* Effect.forEach(
-            input.paths.slice(0, OLDER_RUNNER_BATCH),
-            (path) => readOneFile(target, path),
-            { concurrency: "unbounded" },
-          );
-          return { results };
-        }
-        const answer = yield* askRunner(
+        const readFirstPath = Effect.map(readOneFile(target, input.paths[0]!), (result) => ({
+          results: [result],
+        }));
+        if (!(yield* connections.holdsCapability(target.runnerId, FILE_DIFFS_CAPABILITY)))
+          return yield* readFirstPath;
+        const answer = yield* askRunnerIfSent(
           target.runnerId,
           {
             _tag: "workspaceFileDiffsRequest",
@@ -296,6 +298,12 @@ const make = Effect.gen(function* () {
           },
           (frame) => frame._tag === "workspaceFileDiffsReport",
         );
+        if (answer === undefined) {
+          // The batch frame is refused at send for a runner without the capability,
+          // so a runner that is still connected reconnected on an older build.
+          if (yield* connections.holdsConnection(target.runnerId)) return yield* readFirstPath;
+          return yield* Effect.fail(createInvalidStateError(RUNNER_OFFLINE));
+        }
         if (answer.result._tag === "failed")
           return yield* Effect.fail(createInvalidStateError(answer.result.message));
         const { results } = answer.result;

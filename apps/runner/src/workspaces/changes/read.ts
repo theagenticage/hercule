@@ -503,35 +503,56 @@ const readPatch = (
   });
 
 /**
- * Reads the File Diffs of `paths` in one pass: one snapshot of those paths'
- * content alone, one comparison, then one patch per path, in the order of
- * `paths`. Answers a non-empty prefix of `paths` whose results fit in `room`
- * bytes (`takeFileDiffResult`), and reads no patch past it. A path that did
- * not change in the scope answers `failed` and the others are read.
+ * Reads the File Diff of `path` from a comparison: its listed entry and then
+ * its patch (`readPatch`), or undefined when the comparison does not list it,
+ * because it did not change in the scope.
  */
-const readFileDiffResults = (
+const readPathDiff = (
+  repository: OpenRepository,
+  diff: TreeDiff,
+  path: string,
+): Effect.Effect<FileDiff | undefined, Error> => {
+  const file = diff.files.find((candidate) => candidate.path === path);
+  return file === undefined ? Effect.succeed(undefined) : readPatch(repository, diff, file);
+};
+
+/**
+ * Reads the File Diffs of `paths` in `checkout` under `scope` (the default
+ * scope when null) in one pass: one snapshot of those paths' content alone,
+ * one comparison, then one patch per path, in the order of `paths`. Answers a
+ * non-empty prefix of `paths` whose results fit in a frame
+ * (`takeFileDiffResult`), and runs no patch after the first that does not fit,
+ * which is read and dropped. A path that did not change in the scope, or whose
+ * patch git could not read, answers `failed` and the others are read. `paths`
+ * must not be empty. Fails with a message for the user when the whole read
+ * fails.
+ */
+export const readFileDiffs = (
   storageDir: string,
   checkout: RegisteredCheckout,
   scope: DiffScope | null,
   paths: ReadonlyArray<string>,
-  room: number,
 ): Effect.Effect<ReadonlyArray<FileDiffResult>, Error> =>
   withRepository(storageDir, checkout, (repository) =>
     Effect.gen(function* () {
       const diff = yield* readTreeDiff(repository, checkout, scope, new Set(paths));
-      const filesByPath = new Map(diff.files.map((file) => [file.path, file]));
       const results: Array<FileDiffResult> = [];
-      let roomLeft = room;
+      let roomLeft = FILE_DIFFS_ROOM;
       for (const path of paths) {
-        const file = filesByPath.get(path);
-        const result: FileDiffResult =
-          file === undefined
-            ? {
-                _tag: "failed",
-                path,
-                message: cutToBytes(`${path} did not change in this scope.`, MAX_FAILURE_BYTES),
-              }
-            : { _tag: "read", file: yield* readPatch(repository, diff, file) };
+        const result = yield* readPathDiff(repository, diff, path).pipe(
+          Effect.map((file): FileDiffResult =>
+            file === undefined
+              ? { _tag: "failed", path, message: "It did not change in this scope." }
+              : { _tag: "read", file },
+          ),
+          Effect.catch((error) =>
+            Effect.succeed<FileDiffResult>({
+              _tag: "failed",
+              path,
+              message: cutToBytes(error.message, MAX_FAILURE_BYTES),
+            }),
+          ),
+        );
         const taken = takeFileDiffResult(result, roomLeft, results.length === 0);
         if (taken === undefined) break;
         results.push(taken.result);
@@ -542,26 +563,11 @@ const readFileDiffResults = (
   );
 
 /**
- * Reads the File Diffs of `paths` in `checkout` under `scope` (the default
- * scope when null) in one pass, in the order of `paths`. Answers a non-empty
- * prefix of `paths` that fits in a frame; a path after it has no result and
- * is asked for again. A path that did not change in the scope answers
- * `failed` and the others are read. `paths` must not be empty. Fails with a
- * message for the user when the whole read fails.
- */
-export const readFileDiffs = (
-  storageDir: string,
-  checkout: RegisteredCheckout,
-  scope: DiffScope | null,
-  paths: ReadonlyArray<string>,
-): Effect.Effect<ReadonlyArray<FileDiffResult>, Error> =>
-  readFileDiffResults(storageDir, checkout, scope, paths, FILE_DIFFS_ROOM);
-
-/**
- * Reads the File Diff of `path`: the batch of one. It leaves no patch out
- * for the size of the answer; the single frame is fitted on its own
- * (`fitWorkspaceFileDiffReport`). Fails with a message for the user, also
- * when the path did not change in the scope.
+ * Reads the File Diff of `path` in `checkout` under `scope` (the default
+ * scope when null). Reads the content of `path` alone. The patch is left out
+ * of a binary file, a file whose content was left out, and a patch over
+ * `MAX_PATCH_BYTES`. Fails with a message for the user, also when the path
+ * did not change in the scope.
  */
 export const readFileDiff = (
   storageDir: string,
@@ -569,12 +575,14 @@ export const readFileDiff = (
   scope: DiffScope | null,
   path: string,
 ): Effect.Effect<FileDiff, Error> =>
-  Effect.flatMap(
-    readFileDiffResults(storageDir, checkout, scope, [path], Number.POSITIVE_INFINITY),
-    ([result]) =>
-      result?._tag === "read"
-        ? Effect.succeed(result.file)
-        : Effect.fail(new Error(result?.message ?? `The diff of ${path} was not read.`)),
+  withRepository(storageDir, checkout, (repository) =>
+    Effect.gen(function* () {
+      const diff = yield* readTreeDiff(repository, checkout, scope, new Set([path]));
+      const file = yield* readPathDiff(repository, diff, path);
+      if (file === undefined)
+        return yield* Effect.fail(new Error(`${path} did not change in this scope.`));
+      return file;
+    }),
   );
 
 /**

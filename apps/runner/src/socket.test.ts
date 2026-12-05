@@ -2489,7 +2489,7 @@ describe("when the controller asks for a checkout's changes", () => {
           patch: "@@ -1 +1 @@\n-a\n+b\n",
         },
       },
-      { _tag: "failed", path: "b.txt", message: "b.txt did not change in this scope." },
+      { _tag: "failed", path: "b.txt", message: "It did not change in this scope." },
     ] as const;
     const stub = await stubController();
     const pending = runConnection(buildPin(stub), {

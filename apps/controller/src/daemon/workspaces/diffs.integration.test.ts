@@ -377,46 +377,32 @@ describe("workspace.readFileDiffs", () => {
     });
   });
 
-  it("asks a runner without batches for the first four paths at once and answers those", async () => {
+  it("asks a runner without batches for the first path only and answers it as a prefix of one", async () => {
     await withFleet(
       async (arranged) => {
         const workspace = await makeReadyPrimary(arranged);
-        const names = ["a", "b", "c", "d", "e", "f"];
 
         const response = readFileDiffs(arranged, workspace.id, {
-          paths: names.map((name) => `src/${name}.ts`),
+          paths: ["a", "b", "c"].map((name) => `src/${name}.ts`),
         });
-        // All four frames are out before any is answered: one wave.
-        const requests = await waitForFrames<WorkspaceFileDiffRequest>(
-          arranged.wire,
+        const request = await waitForRequest<WorkspaceFileDiffRequest>(
+          arranged,
           "workspaceFileDiffRequest",
-          4,
+          1,
         );
-        expect(requests.map((request) => request.path)).toEqual(
-          names.slice(0, 4).map((name) => `src/${name}.ts`),
-        );
-        for (const request of requests) {
-          arranged.wire.send({
-            _tag: "workspaceFileDiffReport",
-            requestId: request.requestId,
-            result:
-              request.path === "src/b.ts"
-                ? { _tag: "failed", message: "src/b.ts did not change in this scope." }
-                : { _tag: "read", file: { ...FILE, path: request.path } },
-          });
-        }
+        expect(request.path).toBe("src/a.ts");
+        arranged.wire.send({
+          _tag: "workspaceFileDiffReport",
+          requestId: request.requestId,
+          result: { _tag: "read", file: fileNamed("a") },
+        });
 
         const answered = await response;
         expect(answered.status, await answered.clone().text()).toBe(200);
         expect(await answered.json()).toEqual({
-          results: [
-            { _tag: "read", file: fileNamed("a") },
-            { _tag: "failed", path: "src/b.ts", message: "src/b.ts did not change in this scope." },
-            { _tag: "read", file: fileNamed("c") },
-            { _tag: "read", file: fileNamed("d") },
-          ],
+          results: [{ _tag: "read", file: fileNamed("a") }],
         });
-        expect(countFrames(arranged, "workspaceFileDiffRequest")).toBe(4);
+        expect(countFrames(arranged, "workspaceFileDiffRequest")).toBe(1);
         expect(countFrames(arranged, "workspaceFileDiffsRequest")).toBe(0);
       },
       { capabilities: WITHOUT_FILE_DIFFS },

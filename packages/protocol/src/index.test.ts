@@ -407,7 +407,7 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
         {
           _tag: "failed",
           path: "src/gone.ts",
-          message: "src/gone.ts did not change in this scope.",
+          message: "It did not change in this scope.",
         },
       ],
     },

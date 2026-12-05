@@ -116,7 +116,6 @@ export {
   createInternalError,
   createInvalidStateError,
   createNotFoundError,
-  ROUTE_NOT_FOUND_MESSAGE,
   createUnauthenticatedError,
   createValidationError,
   formatIssue,

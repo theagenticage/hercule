@@ -404,14 +404,21 @@ export type FileDiffResult = Schema.Schema.Type<typeof FileDiffResult>;
 
 /**
  * The answer to a batch: one result per requested path, in request order, for
- * a non-empty prefix of the paths. A path after the prefix was not read
- * because the answer reached its frame budget; the caller asks for it again.
+ * a non-empty prefix of the paths. The paths after the prefix have no result
+ * and the caller asks for them again: the answer's frame may have filled, or an
+ * older runner answers one path.
  */
 export const FileDiffResults = Schema.Struct({
   results: Schema.Array(FileDiffResult).check(Schema.isBetweenLength(1, MAX_FILE_DIFFS_PER_READ)),
 });
 
 export type FileDiffResults = Schema.Schema.Type<typeof FileDiffResults>;
+
+/** The paths of a batch: one to `MAX_FILE_DIFFS_PER_READ`, each named once, in the order the answer lists them. */
+export const FileDiffPaths = Schema.Array(DiffPath).check(
+  Schema.isBetweenLength(1, MAX_FILE_DIFFS_PER_READ),
+  Schema.isUnique({ message: "Each file can be listed once in paths; remove the repeated path." }),
+);
 
 /**
  * Asks the runner for the File Diffs of several paths of one checkout in one
@@ -424,10 +431,7 @@ export const WorkspaceFileDiffsRequest = Schema.Struct({
   workspaceId: StorageId,
   checkoutId: StorageId,
   scope: Schema.NullOr(DiffScope),
-  paths: Schema.Array(DiffPath).check(
-    Schema.isBetweenLength(1, MAX_FILE_DIFFS_PER_READ),
-    Schema.isUnique({ message: "Each path can be named once." }),
-  ),
+  paths: FileDiffPaths,
 });
 
 export type WorkspaceFileDiffsRequest = Schema.Schema.Type<typeof WorkspaceFileDiffsRequest>;
@@ -442,7 +446,7 @@ export const WorkspaceFileDiffsReport = Schema.Struct({
   _tag: Schema.Literal("workspaceFileDiffsReport"),
   requestId: Fact,
   result: Schema.Union([
-    Schema.TaggedStruct("read", { results: FileDiffResults.fields.results }),
+    Schema.TaggedStruct("read", FileDiffResults.fields),
     Schema.Struct({ _tag: Schema.Literal("failed"), message: Message }),
   ]),
 });

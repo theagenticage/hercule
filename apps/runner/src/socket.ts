@@ -77,6 +77,7 @@ import {
   fitRepositorySkillsInspection,
   fitWorkspaceChangesReport,
   fitWorkspaceFileDiffReport,
+  fitWorkspaceFileDiffsReport,
 } from "./frame-size";
 import { refreshFacts } from "./probe";
 import type { ControllerMove } from "./repoint";
@@ -1132,14 +1133,14 @@ export const connect = (
               Effect.forkIn(
                 Effect.flatMap(runDiffRead(options.workspaces.readFileDiffs(message)), (result) =>
                   writeDiffAnswer(
-                    {
+                    fitWorkspaceFileDiffsReport({
                       _tag: "workspaceFileDiffsReport",
                       requestId: message.requestId,
                       result:
                         result._tag === "read"
                           ? { _tag: "read", results: [...result.value] }
                           : result,
-                    },
+                    }),
                     (failure) => ({
                       _tag: "workspaceFileDiffsReport",
                       requestId: message.requestId,

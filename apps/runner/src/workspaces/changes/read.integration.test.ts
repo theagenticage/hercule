@@ -56,7 +56,25 @@ vi.mock("./safe-open", async (importOriginal) => {
   };
 });
 
+/** The paths whose patch git is made to fail on, while recording; every other git command runs for real. */
+const patchFailures = vi.hoisted(() => ({ paths: [] as Array<string> }));
+
+vi.mock("../git", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../git")>();
+  return {
+    ...original,
+    runBoundedGit: (...call: Parameters<typeof original.runBoundedGit>) =>
+      call[0].includes("--patch") &&
+      patchFailures.paths.some((path) => call[0].includes(`:(literal)${path}`))
+        ? Effect.fail(new Error("git could not read the patch."))
+        : original.runBoundedGit(...call),
+  };
+});
+
 afterAll(cleanTemporaries);
+afterEach(() => {
+  patchFailures.paths.length = 0;
+});
 
 /** The runner storage every read makes its shadow Git directory in. */
 const STORAGE_DIR = createTemporaryDir("diff-storage-");
@@ -565,13 +583,56 @@ describe("reading several paths in one pass", () => {
     expect(results[1]).toEqual({
       _tag: "failed",
       path: "README.md",
-      message: "README.md did not change in this scope.",
+      message: "It did not change in this scope.",
     });
     expect(results[0]).toMatchObject({ _tag: "read" });
     expect(results[2]).toMatchObject({ _tag: "read" });
     const patches = results.map((result) => (result._tag === "read" ? result.file.patch : null));
     expect(patches[0]).toContain("+x");
     expect(patches[2]).toContain("+y");
+  });
+
+  it("answers a path whose patch git could not read as failed and still reads the others", async () => {
+    const { path, checkout } = makeManagedWorktree();
+    for (const name of ["a.txt", "b.txt", "c.txt"]) write(path, name, `${name}\n`);
+    patchFailures.paths.push("b.txt");
+
+    const results = await run(
+      readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, ["a.txt", "b.txt", "c.txt"]),
+    );
+
+    expect(results.map((result) => result._tag)).toEqual(["read", "failed", "read"]);
+    expect(results[1]).toEqual({
+      _tag: "failed",
+      path: "b.txt",
+      message: "git could not read the patch.",
+    });
+  });
+
+  // Rename matching runs among the requested added files and every deletion, so
+  // which of two identical new files pairs with the deletion depends on which
+  // files share the read. The listing of the whole scope stays the authority.
+  it("may pair a deletion with a different requested file than a read of each file alone does", async () => {
+    const { path, checkout } = makeManagedWorktree();
+    write(path, "a.txt", "the same content, long enough to match\n");
+    git(path, "add", ".");
+    git(path, "commit", "-m", "add a");
+    rmSync(join(path, "a.txt"));
+    write(path, "b.txt", "the same content, long enough to match\n");
+    write(path, "c.txt", "the same content, long enough to match\n");
+    const changeOf = async (asked: ReadonlyArray<string>) =>
+      (await run(readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, asked))).map((result) =>
+        result._tag === "read"
+          ? [result.file.path, result.file.change, result.file.previousPath]
+          : [result.path, "failed", null],
+      );
+
+    expect(await changeOf(["b.txt", "c.txt"])).toEqual([
+      ["b.txt", "renamed", "a.txt"],
+      ["c.txt", "added", null],
+    ]);
+    expect(await changeOf(["b.txt"])).toEqual([["b.txt", "renamed", "a.txt"]]);
+    expect(await changeOf(["c.txt"])).toEqual([["c.txt", "renamed", "a.txt"]]);
   });
 
   it("answers the prefix of paths whose results fit in a frame", async () => {

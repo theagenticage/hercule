@@ -11,6 +11,7 @@ import {
   type RunnerToController,
   type WorkspaceChangesReport,
   type WorkspaceFileDiffReport,
+  type WorkspaceFileDiffsReport,
 } from "@hercule/protocol";
 
 const BYTES_PER_MIB = 1024 * 1024;
@@ -181,3 +182,15 @@ export const takeFileDiffResult = (
       : result;
   return { result: withoutPatch, room: room - measureJsonBytes(withoutPatch) - 1 };
 };
+
+/**
+ * Returns `report` when it fits in `DIFF_FRAME_BUDGET`, else answers `failed`.
+ * The results were already taken within `FILE_DIFFS_ROOM`, so this is the
+ * last check before a frame the controller would close the socket on.
+ */
+export const fitWorkspaceFileDiffsReport = (
+  report: WorkspaceFileDiffsReport,
+): WorkspaceFileDiffsReport =>
+  report.result._tag === "failed" || measureFrameBytes(report) <= DIFF_FRAME_BUDGET
+    ? report
+    : { ...report, result: { _tag: "failed", message: "The files' diffs are too large to send." } };

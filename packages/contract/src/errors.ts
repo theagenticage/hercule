@@ -349,13 +349,6 @@ export const createValidationError = (
   message = "the request is not valid",
 ): Validation => new Validation({ error: { code: "validation", message, details: { issues } } });
 
-/**
- * The message of the `not_found` the router answers for a path no route owns.
- * A client tells a controller that lacks an operation by it, because a
- * `not_found` about an entity carries another message.
- */
-export const ROUTE_NOT_FOUND_MESSAGE = "no such route";
-
 /** Creates the error for an entity that does not exist. */
 export const createNotFoundError = (message: string): NotFound =>
   new NotFound({ error: { code: "not_found", message } });

@@ -29,6 +29,7 @@ import {
   DiffPath,
   DiffScope,
   FileDiff,
+  FileDiffPaths,
   FileDiffResult,
   FileDiffResults,
   MAX_FILE_DIFFS_PER_READ,
@@ -49,7 +50,6 @@ import {
 import { Id, Timestamp } from "../ids";
 import { page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
-import { atMost } from "../strings";
 
 /**
  * The kinds and forms come from the runner protocol; the API returns them
@@ -343,12 +343,7 @@ export type WorkspaceFileDiffQuery = Schema.Schema.Type<typeof WorkspaceFileDiff
  */
 export const WorkspaceFileDiffsInput = Schema.Struct({
   ...WorkspaceChangesQuery.fields,
-  paths: atMost(DiffPath, MAX_FILE_DIFFS_PER_READ).check(
-    Schema.isMinLength(1),
-    Schema.isUnique({
-      message: "Each file can be listed once in paths; remove the repeated path.",
-    }),
-  ),
+  paths: FileDiffPaths,
 });
 
 export type WorkspaceFileDiffsInput = Schema.Schema.Type<typeof WorkspaceFileDiffsInput>;
@@ -405,10 +400,11 @@ export const workspace = HttpApiGroup.make("workspace")
     }),
     /**
      * Reads the File Diffs of several files of one checkout in one runner
-     * pass. The answer holds the first files asked for, in order, and may stop
-     * short of the last: the files after it were not read, and the caller asks
-     * for them again. A file that did not change in the scope is a `failed`
-     * result of its own and does not fail the read.
+     * pass. The answer is a non-empty prefix of the paths, one result each, in
+     * order; the paths after it have no result and the caller asks for them
+     * again (the frame may have filled, or an older runner answers one path).
+     * A file that did not change in the scope is a `failed` result of its own
+     * and does not fail the read.
      */
     HttpApiEndpoint.post("readFileDiffs", "/workspaces/:id/file-diffs", {
       params: { id: Id },
