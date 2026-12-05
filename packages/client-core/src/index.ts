@@ -935,8 +935,8 @@ export {
 } from "./threads/group-row";
 export { indexRowMembers, type RowMember } from "./threads/row-members";
 export {
+  canSnoozeRow,
   isRowSnoozed,
-  isSessionSnoozed,
   listSnoozeChoices,
   nextSnoozeWakeAt,
   type RowSnooze,

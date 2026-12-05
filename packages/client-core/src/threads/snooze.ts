@@ -1,12 +1,12 @@
 /**
  * What it means to be snoozed: the user hid a Thread, and the hiding has not
  * ended. The controller keeps `snoozedAt` and `snoozedUntil` on the session
- * and clears both when news arrives (a turn ends, a Request opens), but never
+ * and clears all three of its snooze fields when news arrives (a turn ends, a Request opens), but never
  * when `snoozedUntil` passes, so this module reads that end.
  *
- * - A session is snoozed per `isSessionSnoozed`; a row, per `isRowSnoozed`:
- *   every counted member is snoozed (`GroupRow.snooze`), nothing waits on the
- *   user, and the row wakes when its first member does.
+ * - A row is snoozed per `isRowSnoozed`: every counted member is snoozed
+ *   together (`GroupRow.snooze`), nothing waits on the user, and the row is
+ *   not done. Its members share one `snoozedUntil`, so the row wakes then.
  * - `selectSidebar` puts a snoozed row in the Snoozed shelf. Each shelf row
  *   carries its `RowSnooze`, which `buildRowSecondLine` takes to draw the
  *   wake time on line 2.
@@ -18,7 +18,7 @@ import type { GroupRow } from "./group-row";
 
 /** The snooze of a row whose counted sessions are all snoozed. Times are ISO strings. */
 export interface RowSnooze {
-  /** The earliest `snoozedUntil` among the members, or `null` when every member snoozes until news. */
+  /** The `snoozedUntil` the members share (one call set it), or `null` when they snooze until news. */
   readonly until: string | null;
   /** The `snoozedAt` of the members' call. */
   readonly at: string;
@@ -40,30 +40,19 @@ export const describeRowSnooze = (counted: readonly Session[]): RowSnooze | null
   ) {
     return null;
   }
-  const at = first.snoozedAt;
-  const untils = counted.flatMap((session) =>
-    session.snoozedUntil === undefined ? [] : [session.snoozedUntil],
-  );
-  return {
-    until:
-      untils.length === 0 ? null : untils.toSorted((a, b) => Date.parse(a) - Date.parse(b))[0]!,
-    at,
-  };
+  return { until: first.snoozedUntil ?? null, at: first.snoozedAt };
 };
 
 /**
- * Checks whether the session is snoozed at `now` (epoch milliseconds): it has
- * a `snoozedAt`, and its `snoozedUntil` is absent (until news) or later than
- * `now`. A snooze whose end has passed is over, though the controller still
- * stores it.
+ * Checks whether the user may snooze `row`: nothing waits on them, because a
+ * question is never hidden, and the row is not done.
  */
-export const isSessionSnoozed = (session: Session, now: number): boolean =>
-  session.snoozedAt !== undefined &&
-  (session.snoozedUntil === undefined || Date.parse(session.snoozedUntil) > now);
+export const canSnoozeRow = (row: Pick<GroupRow, "ask" | "doneAt">): boolean =>
+  row.ask === null && row.doneAt === null;
 
-/** Checks whether a row has a snooze that holds at `now`, as far as its snooze goes. */
+/** Checks whether a row has a snooze that holds, whatever the clock says of its end. */
 const holdsSnooze = (row: Pick<GroupRow, "snooze" | "ask" | "doneAt">): boolean =>
-  row.snooze !== null && row.ask === null && row.doneAt === null;
+  row.snooze !== null && canSnoozeRow(row);
 
 /**
  * Checks whether `row` is snoozed at `now`: every counted member is snoozed,

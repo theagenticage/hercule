@@ -416,10 +416,27 @@ const buildDoneShelf = (
   };
 };
 
+/** A snoozed group with its snooze, as the shelf orders it. */
+interface SnoozedEntry {
+  readonly row: GroupRow;
+  readonly snooze: RowSnooze;
+}
+
+/**
+ * Orders the shelf: timed snoozes first, the soonest wake first; then those
+ * until news, the latest snoozed first; ties by key.
+ */
+const compareSnoozes = (a: SnoozedEntry, b: SnoozedEntry): number =>
+  Number(a.snooze.until === null) - Number(b.snooze.until === null) ||
+  (a.snooze.until === null
+    ? Date.parse(b.snooze.at) - Date.parse(a.snooze.at)
+    : Date.parse(a.snooze.until) - Date.parse(b.snooze.until!)) ||
+  compareText(a.row.key, b.row.key);
+
 /**
  * Returns the Snoozed shelf, or `null` when it would draw nothing.
  *
- * - `rows` is the snoozed groups.
+ * - `rows` is the snoozed groups (`isRowSnoozed`), so each has a snooze.
  * - `open` is whether the shelf is unfolded. A folded shelf shows only the
  *   open row, so the open session always has a row.
  */
@@ -429,17 +446,10 @@ const buildSnoozedShelf = (
   openRow: GroupRow | undefined,
   showRow: (row: GroupRow) => SidebarRow,
 ): SnoozedShelf | null => {
-  const snoozed = rows.flatMap((row) => (row.snooze === null ? [] : [{ row, snooze: row.snooze }]));
-  if (snoozed.length === 0) return null;
-  // Timed snoozes first, the soonest wake first; the rest, the latest snoozed first.
-  const sorted = snoozed.toSorted(
-    (a, b) =>
-      Number(a.snooze.until === null) - Number(b.snooze.until === null) ||
-      (a.snooze.until === null
-        ? Date.parse(b.snooze.at) - Date.parse(a.snooze.at)
-        : Date.parse(a.snooze.until) - Date.parse(b.snooze.until!)) ||
-      compareText(a.row.key, b.row.key),
-  );
+  if (rows.length === 0) return null;
+  const sorted = rows
+    .map((row): SnoozedEntry => ({ row, snooze: row.snooze! }))
+    .toSorted(compareSnoozes);
   return {
     count: sorted.length,
     open,

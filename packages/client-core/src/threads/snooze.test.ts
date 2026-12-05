@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ANTHROPIC_IDENTITY, buildProviderAccount } from "../providers.testing";
 import type { GroupRow } from "./group-row";
 import { prepareSessionPresentation } from "./session-presentation";
-import { isRowSnoozed, isSessionSnoozed, listSnoozeChoices, nextSnoozeWakeAt } from "./snooze";
+import { canSnoozeRow, isRowSnoozed, listSnoozeChoices, nextSnoozeWakeAt } from "./snooze";
 import {
   MOSS,
   OPS_PROJECT,
@@ -18,51 +18,6 @@ import {
 const CREATED = "2026-09-10T09:00:00.000Z";
 const SNOOZED = "2026-09-10T10:00:00.000Z";
 const NOW = Date.parse("2026-09-10T12:00:00.000Z");
-
-describe("isSessionSnoozed", () => {
-  it("is false for a session that was never snoozed", () => {
-    expect(isSessionSnoozed(buildSession({ id: "s", createdAt: CREATED }), NOW)).toBe(false);
-  });
-
-  it("is true while a snooze until news has no end", () => {
-    expect(
-      isSessionSnoozed(
-        buildSession({ id: "s", createdAt: CREATED, snoozedAt: SNOOZED, snoozeId: "call-1" }),
-        NOW,
-      ),
-    ).toBe(true);
-  });
-
-  it("is true before the end of a snooze until a time", () => {
-    expect(
-      isSessionSnoozed(
-        buildSession({
-          id: "s",
-          createdAt: CREATED,
-          snoozedAt: SNOOZED,
-          snoozeId: "call-1",
-          snoozedUntil: "2026-09-10T12:00:00.001Z",
-        }),
-        NOW,
-      ),
-    ).toBe(true);
-  });
-
-  it("is false from the moment the end is reached, though the controller still stores it", () => {
-    expect(
-      isSessionSnoozed(
-        buildSession({
-          id: "s",
-          createdAt: CREATED,
-          snoozedAt: SNOOZED,
-          snoozeId: "call-1",
-          snoozedUntil: "2026-09-10T12:00:00.000Z",
-        }),
-        NOW,
-      ),
-    ).toBe(false);
-  });
-});
 
 /** Returns the rows of `sessions`, the Threads of workspace "w-1" being one group. */
 const describeRows = (sessions: readonly Session[]): readonly GroupRow[] =>
@@ -102,22 +57,15 @@ describe("GroupRow.snooze", () => {
     expect(row!.snooze).toBeNull();
   });
 
-  it("takes the earliest end, and ignores a Thread marked Done", () => {
+  it("shares the call's end, and ignores a Thread marked Done", () => {
+    const until = "2026-09-10T18:00:00.000Z";
     const [row] = describeRows([
-      grouped("a", {
-        snoozedAt: SNOOZED,
-        snoozeId: "call-1",
-        snoozedUntil: "2026-09-10T20:00:00.000Z",
-      }),
-      grouped("b", {
-        snoozedAt: SNOOZED,
-        snoozeId: "call-1",
-        snoozedUntil: "2026-09-10T18:00:00.000Z",
-      }),
+      grouped("a", { snoozedAt: SNOOZED, snoozeId: "call-1", snoozedUntil: until }),
+      grouped("b", { snoozedAt: SNOOZED, snoozeId: "call-1", snoozedUntil: until }),
       grouped("c", { done: { at: SNOOZED, by: "user" } }),
     ]);
 
-    expect(row!.snooze).toEqual({ until: "2026-09-10T18:00:00.000Z", at: SNOOZED });
+    expect(row!.snooze).toEqual({ until, at: SNOOZED });
   });
 
   it("is null for members snoozed in separate calls, though both are snoozed", () => {
@@ -129,22 +77,13 @@ describe("GroupRow.snooze", () => {
     expect(row!.snooze).toBeNull();
   });
 
-  it("has no end when every member snoozes until news, and an end when only one has it", () => {
-    const [untilNews] = describeRows([
+  it("has no end when the members snooze until news", () => {
+    const [row] = describeRows([
       grouped("a", { snoozedAt: SNOOZED, snoozeId: "call-1" }),
       grouped("b", { snoozedAt: SNOOZED, snoozeId: "call-1" }),
     ]);
-    const [mixed] = describeRows([
-      grouped("a", { snoozedAt: SNOOZED, snoozeId: "call-1" }),
-      grouped("b", {
-        snoozedAt: SNOOZED,
-        snoozeId: "call-1",
-        snoozedUntil: "2026-09-10T18:00:00.000Z",
-      }),
-    ]);
 
-    expect(untilNews!.snooze!.until).toBeNull();
-    expect(mixed!.snooze!.until).toBe("2026-09-10T18:00:00.000Z");
+    expect(row!.snooze!.until).toBeNull();
   });
 });
 
@@ -172,6 +111,12 @@ describe("isRowSnoozed and nextSnoozeWakeAt", () => {
   it("never holds for a row that waits on the user, nor for a done row", () => {
     expect(isRowSnoozed(row({ openRequests: [ask] }), NOW)).toBe(false);
     expect(isRowSnoozed(row({ done: { at: SNOOZED, by: "user" } }), NOW)).toBe(false);
+  });
+
+  it("can be snoozed unless it waits on the user or is done", () => {
+    expect(canSnoozeRow(row({}))).toBe(true);
+    expect(canSnoozeRow(row({ openRequests: [ask] }))).toBe(false);
+    expect(canSnoozeRow(row({ done: { at: SNOOZED, by: "user" } }))).toBe(false);
   });
 
   it("names the earliest end still ahead, and none when no end is ahead", () => {
