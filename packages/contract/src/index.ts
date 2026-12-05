@@ -154,6 +154,7 @@ export { findSnapshotModel, isModelMissingFromHarness } from "./harness-models";
 export { decideAccountKindHarnessSupport } from "./harness-account-kinds";
 
 export {
+  MAX_SEARCH_TEXT_LENGTH,
   MAX_PASSWORD_LENGTH,
   MAX_TIMEZONE_LENGTH,
   MAX_USERNAME_LENGTH,
@@ -665,7 +666,6 @@ export {
   MAX_SUMMARY_LEFT,
   MAX_SUMMARY_LINE,
   MAX_SUMMARY_STANDING,
-  MAX_SEARCH_TEXT_LENGTH,
   MAX_TASK_LABELS,
   MAX_TASK_DESCRIPTION_LENGTH,
   MAX_TASK_TITLE_LENGTH,

@@ -298,6 +298,8 @@ export const buildTaskSummaryCall = (
         archived: undefined,
         activeSince: undefined,
         doneSince: undefined,
+        doneBefore: undefined,
+        match: undefined,
       }),
     );
     const sessionInputs: Array<SessionInput> = [];

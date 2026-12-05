@@ -126,10 +126,12 @@ import {
   announce,
   announceTaskCardChange,
   buildMatchExpression,
+  buildPrefixMatchExpression,
   nowIso,
   buildPageInputFields,
   mintUuid,
   refuseCursor,
+  refuseSortedSearch,
   resolveSortDirection,
   uuidToString,
   withTransaction,
@@ -2190,6 +2192,8 @@ const make = Effect.gen(function* () {
           archived,
           activeSince,
           doneSince,
+          doneBefore,
+          text,
         } = yield* Effect.mapError(decodeQuery(input), createDecodeValidationError);
         const kinds = kind === undefined ? undefined : [kind].flat();
         // A Thread is a session with no Agent behind it. `agentId` filters for
@@ -2232,6 +2236,10 @@ const make = Effect.gen(function* () {
             ]),
           );
         }
+        yield* refuseSortedSearch(text, sort);
+        const match = text === undefined ? undefined : buildPrefixMatchExpression(text);
+        // A text with no word matches nothing, as in task search.
+        if (text !== undefined && match === undefined) return { items: [] };
         const listing = yield* refuseCursor(
           sessions.list({
             limit: limit ?? DEFAULT_PAGE_LIMIT,
@@ -2250,6 +2258,8 @@ const make = Effect.gen(function* () {
             archived,
             activeSince,
             doneSince,
+            doneBefore,
+            match,
           }),
         );
         const composeRecord = yield* recordComposer;

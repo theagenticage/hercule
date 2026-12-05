@@ -16,8 +16,10 @@ import {
   encodeOwnedCursor,
   buildKeyset,
   buildPage,
+  buildRelevanceScope,
   hasSortKeys,
   prepareKeysetListing,
+  refuseSortedSearch,
   resolveSortDirection,
   resolveSortKeys,
   type CursorScope,
@@ -385,6 +387,77 @@ describe("owned-row keyset cursors", () => {
   it("is rejected by the plain keyset decoder", async () => {
     const cursor = encodeOwnedCursor(TRIGGERS, CREATED_AT, ID, "nightly");
     expect(await readFailureTag(decodeCursor(cursor, TRIGGERS, ["string"]))).toBe("CursorError");
+  });
+});
+
+describe("buildRelevanceScope", () => {
+  const manyIds = (count: number) =>
+    Array.from(
+      { length: count },
+      (_, index) => `0192ce07-8c4f-7d66-afec-${String(index).padStart(12, "0")}`,
+    );
+
+  it("keeps the cursor the same size however many ids a filter lists", () => {
+    const small = encodeOffsetCursor(
+      buildRelevanceScope("session.query", '"run"*', { runId: manyIds(2) }),
+      20,
+    );
+    const large = encodeOffsetCursor(
+      buildRelevanceScope("session.query", '"run"*', { runId: manyIds(500) }),
+      20,
+    );
+
+    expect(large).toHaveLength(small.length);
+  });
+
+  it("refuses a cursor from a result set with another filter, another term or another operation", async () => {
+    const scope = buildRelevanceScope("session.query", '"run"*', { archived: false });
+    const cursor = encodeOffsetCursor(scope, 20);
+
+    expect(await Effect.runPromise(decodeOffsetCursor(cursor, scope))).toBe(20);
+    for (const other of [
+      buildRelevanceScope("session.query", '"run"*', { archived: true }),
+      buildRelevanceScope("session.query", '"run"*', {}),
+      buildRelevanceScope("session.query", '"test"*', { archived: false }),
+      buildRelevanceScope("task.query", '"run"*', { archived: false }),
+    ]) {
+      expect(await readFailureTag(decodeOffsetCursor(cursor, other))).toBe("CursorError");
+    }
+  });
+
+  it("scopes a filter nobody listed: any key of the filters counts", async () => {
+    const cursor = encodeOffsetCursor(
+      buildRelevanceScope("session.query", '"run"*', { someFutureFilter: "a" }),
+      20,
+    );
+
+    expect(
+      await readFailureTag(
+        decodeOffsetCursor(
+          cursor,
+          buildRelevanceScope("session.query", '"run"*', { someFutureFilter: "b" }),
+        ),
+      ),
+    ).toBe("CursorError");
+  });
+});
+
+describe("refuseSortedSearch", () => {
+  it("refuses a search with a sort key, naming both fields", async () => {
+    const error = await Effect.runPromise(
+      Effect.flip(refuseSortedSearch("run", [{ field: "createdAt" }])),
+    );
+
+    expect(error.error.details.issues.flatMap((issue) => issue.path).sort()).toEqual([
+      "sort",
+      "text",
+    ]);
+  });
+
+  it("accepts a search with no sort or an empty sort list, and a sort with no search", async () => {
+    await Effect.runPromise(refuseSortedSearch("run", undefined));
+    await Effect.runPromise(refuseSortedSearch("run", []));
+    await Effect.runPromise(refuseSortedSearch(undefined, [{ field: "createdAt" }]));
   });
 });
 

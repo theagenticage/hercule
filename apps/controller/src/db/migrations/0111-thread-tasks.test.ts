@@ -231,6 +231,8 @@ describe("the thread tasks migration", () => {
               archived: undefined,
               activeSince: undefined,
               doneSince: undefined,
+              doneBefore: undefined,
+              match: undefined,
             })
             .pipe(
               Effect.provideService(Statement.CurrentTransformer, (statement) =>

@@ -373,6 +373,8 @@ const make = Effect.gen(function* () {
                 activeSince: undefined,
                 workspaceId: undefined,
                 doneSince: undefined,
+                doneBefore: undefined,
+                match: undefined,
               }),
             );
             const running = live.items[0];
