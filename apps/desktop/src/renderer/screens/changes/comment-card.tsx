@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readErrorMessage, readActorSessionId } from "@hercule/client-core";
 import {
+  canRetryPost,
   describeCommentRange,
   isOwnComment,
   isPublishable,
@@ -177,7 +178,11 @@ export function CommentForm({
  *   a press of which takes it out again;
  * - `sent`: muted, read only, "Sent".
  *
- * The user's own comment, not sent yet, can be edited and deleted. With
+ * The user's own comment, not sent yet, can be edited and deleted; once
+ * posted on GitHub it can be neither, since that would change only
+ * Hercule's copy. One that can be posted offers "Post to GitHub as @login",
+ * or says why no account can post it; a failed post says why, with "Retry
+ * post" only when posting again can work (`canRetryPost`). With
  * `quoted`, as in the file's outdated strip, the card shows the lines the
  * comment quotes, which the diff no longer has. The card takes the focus
  * once drawn when `takeFocus` is true, and calls `onFocusTaken`; a and the
@@ -226,6 +231,52 @@ export function CommentCard({
   }
   const busy = actions.pending || undefined;
   const { publication } = comment;
+  const account = actions.postingAccount;
+  const failure = actions.publishError;
+  // The act, in a row of its own under the body: posting, a retry that can
+  // work, nothing after a failure only the user can fix, why no account can
+  // post in its place (`refusal`, a note), else the act, waiting until the
+  // account is known.
+  let post: JSX.Element | null = null;
+  let refusal: string | undefined;
+  if (!isPublishable(comment)) {
+    // Nothing to post.
+  } else if (actions.publishing) {
+    post = (
+      <button type="button" className="btn btn--quiet btn--sm" aria-disabled>
+        Posting…
+      </button>
+    );
+  } else if (failure !== null) {
+    post = canRetryPost(failure) ? (
+      <button
+        type="button"
+        className="btn btn--quiet btn--sm"
+        aria-disabled={busy}
+        onClick={() => {
+          if (!busy) actions.publish(comment);
+        }}
+      >
+        Retry post
+      </button>
+    ) : null;
+  } else if (account !== undefined && "refusal" in account) {
+    refusal = account.refusal;
+  } else {
+    const waiting = actions.pending || account === undefined || undefined;
+    post = (
+      <button
+        type="button"
+        className="btn btn--quiet btn--sm"
+        aria-disabled={waiting}
+        onClick={() => {
+          if (!waiting) actions.publish(comment);
+        }}
+      >
+        {account === undefined ? "Post to GitHub" : `Post to GitHub as @${account.login}`}
+      </button>
+    );
+  }
   return (
     <div
       ref={cardRef}
@@ -244,22 +295,6 @@ export function CommentCard({
         )}
         {own ? null : <span className="changes-comment-kind">Finding</span>}
         <span className="changes-comment-gap" />
-        {isPublishable(comment) ? (
-          <button
-            type="button"
-            className="btn btn--quiet btn--sm"
-            aria-disabled={busy}
-            onClick={() => {
-              if (!busy) actions.publish(comment);
-            }}
-          >
-            {actions.publishing
-              ? "Posting…"
-              : actions.publishError === null
-                ? "Post to GitHub"
-                : "Retry"}
-          </button>
-        ) : null}
         {publication === undefined ? null : (
           <a
             className="btn btn--quiet btn--sm"
@@ -305,9 +340,9 @@ export function CommentCard({
             Dismiss
           </button>
         ) : null}
-        {own && state !== "sent" ? (
+        {own && state !== "sent" && publication === undefined ? (
           <>
-            {comment.origin === undefined && publication === undefined ? (
+            {comment.origin === undefined ? (
               <button
                 type="button"
                 className="btn btn--quiet btn--sm"
@@ -336,11 +371,13 @@ export function CommentCard({
         <Excerpt excerpt={comment.anchor.excerpt} firstLine={comment.anchor.startLine} />
       ) : null}
       <p className="review-body">{comment.body}</p>
+      {refusal === undefined ? null : <p className="changes-comment-note">{refusal}</p>}
       {(actions.publishError ?? actions.error) === null ? null : (
         <p className="changes-comment-error" role="alert">
           {readErrorMessage(actions.publishError ?? actions.error)}
         </p>
       )}
+      {post === null ? null : <div className="changes-comment-foot">{post}</div>}
     </div>
   );
 }

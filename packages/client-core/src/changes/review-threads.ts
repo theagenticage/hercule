@@ -23,6 +23,7 @@ import {
   checkPublishable,
   isReviewThreadUrl,
 } from "@hercule/contract";
+import { ConnectionError, hasInvalidStateReason } from "../errors";
 import { isSourceRateLimited } from "./entity-reads";
 import { cutExcerpt, cutInMiddle } from "./patch-lines";
 import { placeFileQuotes, type PatchQuote, type PlacedQuotes } from "./review-placement";
@@ -42,9 +43,11 @@ export const formatReviewThreadBody = (thread: Pick<ReviewThread, "comments">): 
 
 /**
  * Returns the first line of `body`, a comment's Markdown, as plain words for
- * a row that shows the start of a thread: HTML comments dropped, a heading's
- * hashes, emphasis marks and inline code's backticks taken off, and a link
- * or image reduced to its text. Empty when the body has no text.
+ * a row that shows the start of a thread: HTML comments and tags dropped, a
+ * heading's hashes and a list's or quote's marker taken off, a link reduced
+ * to its text and an image to its alt text, and inline code's backticks and
+ * emphasis marks taken off, even when the emphasis closes on a later line.
+ * Inline code keeps its own characters. Empty when the body has no text.
  */
 export const extractPlainFirstLine = (body: string): string => {
   const line =
@@ -52,13 +55,27 @@ export const extractPlainFirstLine = (body: string): string => {
       .replace(/<!--[\s\S]*?-->/g, "")
       .split("\n")
       .find((each) => each.trim() !== "") ?? "";
-  return line
-    .replace(/^\s*#{1,6}\s+/, "")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/`+([^`]*)`+/g, "$1")
-    .replace(/(\*{1,3}|~~)([^*~]+)\1/g, "$2")
-    .replace(/\b(_{1,3})([^_]+)\1\b/g, "$2")
-    .trim();
+  return (
+    line
+      .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)*/, "")
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])/g, "$1")
+      .replace(/<(https?:\/\/[^>\s]+)>/g, "$1")
+      .replace(/<\/?[a-z][^>]*>/gi, "")
+      // Odd parts are inline code: only their backticks go.
+      .split(/(`+[^`]*`+)/)
+      .map((part, index) =>
+        index % 2 === 1
+          ? part.replace(/^`+|`+$/g, "")
+          : // A mark touches a word on one side; `2 * 3` and snake_case keep theirs.
+            part
+              .replace(/(?:\*+|~~)(?=\S)|(?<=\S)(?:\*+|~~)/g, "")
+              .replace(/(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu, ""),
+      )
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim()
+  );
 };
 
 /**
@@ -257,6 +274,22 @@ export const decideReviewThreadsRefetch = (error: unknown): number | false => {
  */
 export const isPublishable = (comment: ReviewComment): boolean =>
   "anchor" in checkPublishable(comment);
+
+/**
+ * Checks whether posting a comment again may succeed after it failed with
+ * `error`, so its card offers "Retry post": the controller did not answer
+ * (`ConnectionError`), GitHub could not be read or asked to wait
+ * (`source-unreadable`, `rate-limited`), or did not answer in time
+ * (`publish-timed-out`; the retry looks for the comment before it posts).
+ * Any other failure, such as no account chosen or GitHub refusing the
+ * comment, fails again the same way until the user changes something, so
+ * the card shows only why.
+ */
+export const canRetryPost = (error: unknown): boolean =>
+  error instanceof ConnectionError ||
+  hasInvalidStateReason(error, "source-unreadable") ||
+  hasInvalidStateReason(error, "rate-limited") ||
+  hasInvalidStateReason(error, "publish-timed-out");
 
 /**
  * Returns why `thread` cannot be quoted in a message, in words a card shows

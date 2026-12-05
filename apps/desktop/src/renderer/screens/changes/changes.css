@@ -478,6 +478,18 @@ button.changes-scope:hover {
   color: var(--fail-ink);
   font-size: var(--t-12);
 }
+/* The row under the body that holds "Post to GitHub as @login": the quiet
+   button's label lines up with the body's left edge. */
+.changes-comment-foot {
+  display: flex;
+  margin: 4px 0 -4px -10px;
+}
+/* Why the user's comment cannot be posted, where "Post to GitHub" would be. */
+.changes-comment-note {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
 .changes-form-place {
   color: var(--muted);
   font-size: var(--t-12);
@@ -582,6 +594,19 @@ button.changes-scope:hover {
   flex: none;
   color: var(--muted);
   font-size: var(--t-12);
+}
+/* A folded thread's first line, plain, in the head's type: one line, cut
+   with an ellipsis, so folded threads can be told apart. */
+.changes-thread-preview {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--t-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-excerpt + .changes-thread-preview {
+  margin-top: 6px;
 }
 /* A comment of the thread: a reply sits under a hairline, with its author and time. */
 .changes-thread-comment {

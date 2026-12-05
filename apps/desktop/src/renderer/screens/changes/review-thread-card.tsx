@@ -12,6 +12,7 @@ import { readErrorMessage } from "@hercule/client-core";
 import {
   buildThreadCommentInput,
   explainUnquotable,
+  extractPlainFirstLine,
   readThreadExcerpt,
   readThreadLines,
   planInclusionToggle,
@@ -116,7 +117,9 @@ export function useThreadQuote(
  *   the head) and when it was written, linking to it on the source, and its
  *   body as Markdown, with a suggestion drawn as a suggested change. A
  *   resolved or outdated thread starts folded to its head, which then counts
- *   its comments, and unfolds on its chevron; one the source changes to or
+ *   its comments, over the first line of its text, plain
+ *   (`extractPlainFirstLine`), so two folded threads can be told apart; it
+ *   unfolds on its chevron; one the source changes to or
  *   from resolved or outdated goes back to its default, whatever its fold
  *   was.
  *
@@ -167,6 +170,7 @@ export function ReviewThreadCard({
   const lines = readThreadLines(thread);
   const replaced = readThreadExcerpt(thread);
   const excerpt = quoted ? replaced : undefined;
+  const preview = unfolded ? "" : extractPlainFirstLine(first.body);
 
   let action: JSX.Element;
   if (quote.state === "sent") {
@@ -253,6 +257,7 @@ export function ReviewThreadCard({
             </div>
           ))
         : null}
+      {preview === "" ? null : <p className="changes-thread-preview">{preview}</p>}
       {quote.error === null ? null : (
         <p className="changes-comment-error" role="alert">
           {readErrorMessage(quote.error)}

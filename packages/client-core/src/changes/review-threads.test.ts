@@ -12,9 +12,10 @@ import {
   type ReviewThread,
 } from "@hercule/contract";
 import { describe, expect, it } from "vitest";
-import { ApiError } from "../errors";
+import { ApiError, ConnectionError, RequestError } from "../errors";
 import {
   buildThreadCommentInput,
+  canRetryPost,
   decideReviewThreadsRefetch,
   REVIEW_THREADS_REFETCH_MS,
   REVIEW_THREADS_RETRY_MS,
@@ -268,6 +269,25 @@ describe("extractPlainFirstLine", () => {
     );
     expect(extractPlainFirstLine("<!-- only -->")).toBe("");
   });
+
+  it("drops a list's or quote's marker, HTML tags, and emphasis left open on the first line", () => {
+    expect(extractPlainFirstLine("- **its own error\nkeeps going**")).toBe("its own error");
+    expect(extractPlainFirstLine("> ~~old~~ *new* name")).toBe("old new name");
+    expect(
+      extractPlainFirstLine(
+        "**<sub><sub>![P1 Badge](https://img.shields.io/badge/P1-orange)</sub></sub>  Keep it**",
+      ),
+    ).toBe("P1 Badge Keep it");
+    expect(extractPlainFirstLine("See [![logo](a.png)](https://x.test) or <https://y.test>")).toBe(
+      "See logo or https://y.test",
+    );
+  });
+
+  it("keeps inline code's own characters and a lone asterisk", () => {
+    expect(extractPlainFirstLine("use `a**b` and `_x_`, not 2 * 3")).toBe(
+      "use a**b and _x_, not 2 * 3",
+    );
+  });
 });
 
 describe("listEntityComments", () => {
@@ -496,5 +516,31 @@ describe("decideReviewThreadsRefetch", () => {
     expect(decideReviewThreadsRefetch(limited)).toBe(false);
     expect(decideReviewThreadsRefetch(new Error("gone"))).toBe(REVIEW_THREADS_RETRY_MS);
     expect(REVIEW_THREADS_RETRY_MS).toBeGreaterThan(REVIEW_THREADS_REFETCH_MS);
+  });
+});
+
+describe("canRetryPost", () => {
+  const refused = (reason?: string): ApiError =>
+    new ApiError("invalid_state", "No.", reason === undefined ? undefined : { reason });
+
+  it("offers a retry when the controller did not answer, or GitHub could not or did not yet", () => {
+    const lost = new ConnectionError({
+      operation: "reviewComment.publish",
+      url: "http://127.0.0.1:4937",
+      reason: "the controller did not answer within 5 s",
+      cause: undefined,
+    });
+    expect(canRetryPost(lost)).toBe(true);
+    expect(canRetryPost(refused("source-unreadable"))).toBe(true);
+    expect(canRetryPost(refused("rate-limited"))).toBe(true);
+    expect(canRetryPost(refused("publish-timed-out"))).toBe(true);
+  });
+
+  it("offers none when posting again would fail the same way", () => {
+    expect(canRetryPost(refused())).toBe(false);
+    expect(canRetryPost(refused("no-change-review"))).toBe(false);
+    expect(canRetryPost(new ApiError("validation", "Not postable."))).toBe(false);
+    expect(canRetryPost(new RequestError([], undefined))).toBe(false);
+    expect(canRetryPost(new Error("boom"))).toBe(false);
   });
 });

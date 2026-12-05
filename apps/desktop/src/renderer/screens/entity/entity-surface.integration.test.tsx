@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
+  CHOOSE_A_POSTING_ACCOUNT,
   MAX_REVIEW_COMMENTS_PER_INPUT,
   type EntityChanges,
   type FileDiff,
@@ -28,6 +29,7 @@ import {
   buildErrorBody,
   buildCreatedCommentId,
   buildReviewCommentHandlers,
+  FIXTURE_GITHUB_CONNECTION,
   holdAnswer,
   SIDEBAR_FIXTURE,
   THREAD_FIXTURES,
@@ -260,13 +262,15 @@ describe("Review mode", () => {
     expect(within(placed).getByText("About tax.")).not.toBeNull();
     const strip = screen.getByRole("group", { name: "Outdated review threads" });
     expect(strip.textContent).toContain("1 review thread quotes lines this diff does not hold.");
-    // An outdated thread starts folded to its head, and unfolds on its chevron.
-    expect(within(strip).queryByText("About gone.")).toBeNull();
+    // An outdated thread starts folded to its head and its first line, and unfolds on its chevron.
+    expect(within(strip).getByText("1 comment")).not.toBeNull();
+    expect(within(strip).getByText("About gone.").className).toBe("changes-thread-preview");
     await userEvent.click(within(strip).getByRole("button", { name: "Unfold the thread" }));
-    expect(within(strip).getByText("About gone.")).not.toBeNull();
-    // The resolved thread is placed, folded to its head.
+    expect(within(strip).queryByText("1 comment")).toBeNull();
+    expect(within(strip).getByText("About gone.").className).not.toBe("changes-thread-preview");
+    // The resolved thread is placed, folded to its head and its first line.
     const resolved = document.querySelector<HTMLElement>('[data-thread-id="done"]')!;
-    expect(within(resolved).queryByText("About done.")).toBeNull();
+    expect(within(resolved).getByText("About done.").className).toBe("changes-thread-preview");
     expect(screen.getByRole("img", { name: "2 open review threads" })).not.toBeNull();
     // The head draws what Hercule stores, and the toolbar offers no Viewed.
     expect(screen.getByRole("heading", { name: "#87 Charge the fee" })).not.toBeNull();
@@ -287,11 +291,11 @@ describe("Review mode", () => {
       expect(found).not.toBeNull();
       return found!;
     });
-    expect(within(card).getByText("About tax.")).not.toBeNull();
+    expect(within(card).getByText("About tax.").className).not.toBe("changes-thread-preview");
     resolved = true;
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => {
-      expect(within(card).queryByText("About tax.")).toBeNull();
+      expect(within(card).getByText("About tax.").className).toBe("changes-thread-preview");
     });
     expect(within(card).getByRole("button", { name: "Unfold the thread" })).not.toBeNull();
   });
@@ -441,6 +445,8 @@ describe("Posting a Review Comment to GitHub", () => {
   const COMMIT = "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d";
   const PUBLISH_PATH = "/api/v1/review-comments/01a23c00-0000-7000-8000-0000000000c1/publish";
   const POSTED_URL = "https://github.com/acme/webshop/pull/87#discussion_posted";
+  /** The user's one GitHub account, which posts with no default set. */
+  const ACCOUNT = { "GET /api/v1/connections": { body: { items: [FIXTURE_GITHUB_CONNECTION] } } };
   /** The user's kept comment on the tax line, written against `COMMIT`. */
   const KEPT: ReviewComment = {
     id: "01a23c00-0000-7000-8000-0000000000c1",
@@ -488,6 +494,7 @@ describe("Posting a Review Comment to GitHub", () => {
     let posted = false;
     const heldComments = [{ ...KEPT }];
     const { calls } = await renderEntity(PULL_REQUEST, heldComments, {
+      ...ACCOUNT,
       [`POST ${PUBLISH_PATH}`]: held.handler,
       [`GET ${SOURCE}/review-threads`]: () => ({
         body: { threads: posted ? [TAX, POSTED] : [TAX], truncated: false },
@@ -495,7 +502,9 @@ describe("Posting a Review Comment to GitHub", () => {
     });
 
     const card = await screen.findByRole("group", { name: "Your comment" });
-    await user.click(within(card).getByRole("button", { name: "Post to GitHub" }));
+    await user.click(
+      await within(card).findByRole("button", { name: "Post to GitHub as @rogier" }),
+    );
     const posting = await within(card).findByRole("button", { name: "Posting…" });
     expect(posting.getAttribute("aria-disabled")).toBe("true");
     expect(
@@ -561,17 +570,24 @@ describe("Posting a Review Comment to GitHub", () => {
     ).toBeTruthy();
   });
 
-  it("says why a post failed, offers Retry, and posts again on it", async () => {
+  it("says why a post failed, offers Retry post when posting again can work, and posts again on it", async () => {
     const user = userEvent.setup();
     let attempts = 0;
     const heldComments = [{ ...KEPT }];
     const { calls } = await renderEntity(PULL_REQUEST, heldComments, {
+      ...ACCOUNT,
       [`POST ${PUBLISH_PATH}`]: () => {
         attempts += 1;
         if (attempts === 1) {
           return {
             status: 409,
-            body: { error: { code: "invalid_state", message: "GitHub refused the comment." } },
+            body: {
+              error: {
+                code: "invalid_state",
+                message: "GitHub asked to wait 40 seconds.",
+                details: { reason: "rate-limited" },
+              },
+            },
           };
         }
         heldComments[0] = PUBLISHED;
@@ -580,16 +596,47 @@ describe("Posting a Review Comment to GitHub", () => {
     });
 
     const card = await screen.findByRole("group", { name: "Your comment" });
-    await user.click(within(card).getByRole("button", { name: "Post to GitHub" }));
-    await within(card).findByText("GitHub refused the comment.");
-    await user.click(within(card).getByRole("button", { name: "Retry" }));
+    await user.click(
+      await within(card).findByRole("button", { name: "Post to GitHub as @rogier" }),
+    );
+    await within(card).findByText("GitHub asked to wait 40 seconds.");
+    await user.click(within(card).getByRole("button", { name: "Retry post" }));
     await waitFor(() => {
       expect(readCalls(calls, "POST", PUBLISH_PATH)).toHaveLength(2);
     });
     const link = await within(card).findByRole("link", { name: "On GitHub" });
     expect(link.getAttribute("href")).toBe(POSTED_URL);
+    // Editing or deleting it would change only Hercule's copy, never GitHub's.
     expect(within(card).queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(within(card).queryByText("GitHub refused the comment.")).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(card).queryByText("GitHub asked to wait 40 seconds.")).toBeNull();
+  });
+
+  it("says why a post failed, with no retry, when posting again would fail the same way", async () => {
+    const user = userEvent.setup();
+    await renderEntity(PULL_REQUEST, [{ ...KEPT }], {
+      ...ACCOUNT,
+      [`POST ${PUBLISH_PATH}`]: {
+        status: 409,
+        body: { error: { code: "invalid_state", message: "GitHub refused the comment." } },
+      },
+    });
+
+    const card = await screen.findByRole("group", { name: "Your comment" });
+    await user.click(
+      await within(card).findByRole("button", { name: "Post to GitHub as @rogier" }),
+    );
+    await within(card).findByText("GitHub refused the comment.");
+    expect(within(card).queryByRole("button", { name: /Retry|Post to GitHub/ })).toBeNull();
+  });
+
+  it("says why no account can post the comment, in place of the act", async () => {
+    await renderEntity(PULL_REQUEST, [{ ...KEPT }]);
+
+    const card = await screen.findByRole("group", { name: "Your comment" });
+    await within(card).findByText(CHOOSE_A_POSTING_ACCOUNT);
+    expect(within(card).queryByRole("button", { name: /Post to GitHub/ })).toBeNull();
+    expect(within(card).getByRole("button", { name: "Delete" })).not.toBeNull();
   });
 
   it("offers no Post button on a comment written without a commit", async () => {
@@ -597,10 +644,10 @@ describe("Posting a Review Comment to GitHub", () => {
     if (anchor.kind !== "entityDiff") throw new Error("the fixture is an entityDiff anchor");
     const { kind, entityId, path, side, startLine, endLine, excerpt } = anchor;
     const bare = { kind, entityId, path, side, startLine, endLine, excerpt };
-    await renderEntity(PULL_REQUEST, [{ ...KEPT, anchor: bare }]);
+    await renderEntity(PULL_REQUEST, [{ ...KEPT, anchor: bare }], ACCOUNT);
 
     const card = await screen.findByRole("group", { name: "Your comment" });
-    expect(within(card).queryByRole("button", { name: "Post to GitHub" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: /Post to GitHub/ })).toBeNull();
     expect(within(card).getByRole("button", { name: "Edit" })).not.toBeNull();
   });
 });
@@ -742,7 +789,7 @@ describe("the Changes surface's pull request overlay", () => {
     // The resolved thread shows folded to its head and is not counted; the quoting comment has no card of its own.
     const done = document.querySelector<HTMLElement>('[data-thread-id="done"]');
     expect(done).not.toBeNull();
-    expect(within(done!).queryByText("About done.")).toBeNull();
+    expect(within(done!).getByText("About done.").className).toBe("changes-thread-preview");
     expect(screen.queryByText("marta-vos: About tax.")).toBeNull();
     expect(screen.getByRole("img", { name: "2 open review threads" })).not.toBeNull();
   });
@@ -762,8 +809,13 @@ describe("the Changes surface's pull request overlay", () => {
 describe("Review mode's Review Threads", () => {
   it("lists the open threads, adds all that are not in the message yet, and folds the resolved", async () => {
     const user = userEvent.setup();
-    // The thread about the whole file can be listed, never quoted.
-    const whole = thread("whole", 1, [], { line: null, originalLine: null });
+    // The thread about the whole file can be listed, never quoted. A row shows its text plain.
+    const plain = thread("whole", 1, []);
+    const whole = thread("whole", 1, [], {
+      line: null,
+      originalLine: null,
+      comments: [{ ...plain.comments[0]!, body: "**About** `whole`." }],
+    });
     const twin = buildQuote(QUOTE_ID, "gone", "open");
     const { calls } = await renderEntity(PULL_REQUEST, [twin], {
       [`GET ${SOURCE}/review-threads`]: {
