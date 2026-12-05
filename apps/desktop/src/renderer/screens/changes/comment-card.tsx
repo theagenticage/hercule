@@ -5,7 +5,11 @@
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readErrorMessage, readActorSessionId } from "@hercule/client-core";
-import { describeCommentPlace, isOwnComment } from "@hercule/client-core/changes";
+import {
+  describeCommentRange,
+  isOwnComment,
+  planInclusionToggle,
+} from "@hercule/client-core/changes";
 import type { ReviewComment } from "@hercule/contract";
 import { buildHueStyle } from "../../faces";
 import { CheckIcon } from "../../icons/check";
@@ -15,7 +19,7 @@ import { useReviewCommentActions } from "../review/use-review-comments";
 import { buildSenderLook, SenderChip, SenderChipPlaceholder } from "../session/sender-chip";
 import { useSenderReading } from "../thread/use-sender-reading";
 import { useStableCallback } from "../../app/use-stable-callback";
-import { holdFormOpen } from "./draft-escape";
+import { takeEscapeFirst } from "./draft-escape";
 import { focusCard } from "./focus-card";
 
 /** Keeps a press on a form's button from moving the focus, so the field never blurs before the press acts. */
@@ -56,7 +60,7 @@ function FindingAuthor({ sessionId }: { readonly sessionId: string }): JSX.Eleme
 
 /**
  * Renders the form a comment is written in, under the lines `place` names:
- * the field, then Cancel and Add to message. ⌘↵ saves too, and Esc cancels.
+ * the field, then Cancel and the save button `saveLabel`. ⌘↵ saves too, and Esc cancels.
  * `onSave` is given the text, trimmed; while it runs, the form waits, and
  * when it fails, the form keeps the text and says why. `initial` fills the
  * field, for editing a comment the user wrote. While `waiting`, such as
@@ -84,7 +88,7 @@ export function CommentForm({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   // Esc anywhere in the thread closes the form first, the focus in it or not (draft-escape.ts).
   const cancel = useStableCallback(onCancel);
-  useEffect(() => holdFormOpen(cancel), [cancel]);
+  useEffect(() => takeEscapeFirst(cancel), [cancel]);
   useEffect(() => {
     const field = fieldRef.current!;
     field.focus({ preventScroll: true });
@@ -115,9 +119,7 @@ export function CommentForm({
         cancelOnEscape(event, onCancel);
       }}
     >
-      <p className="changes-comment-head changes-form-place">
-        Comment on <span className="review-place">{place}</span>
-      </p>
+      <p className="changes-comment-head changes-form-place">Comment on {place}</p>
       <textarea
         ref={fieldRef}
         className="changes-form-field"
@@ -140,7 +142,7 @@ export function CommentForm({
         </p>
       )}
       <div className="changes-form-foot">
-        <span className="changes-form-hint">⌘↵ adds it to your next message</span>
+        <span className="changes-form-hint">⌘↵ saves it</span>
         <button
           type="button"
           className="btn btn--quiet btn--sm"
@@ -167,8 +169,8 @@ export function CommentForm({
  * Renders one comment of the thread `sessionId` in the margin, as its state
  * asks:
  *
- * - `open`: a session's finding, or a comment the user took off the next
- *   message. It offers Add to message, and Dismiss on a finding;
+ * - `open`: a session's finding, or a comment the user wrote and keeps on
+ *   the diff, or took off the next message. It offers Add to message, and Dismiss on a finding;
  * - `included`: it goes with the next message, and says "In next message",
  *   a press of which takes it out again;
  * - `sent`: muted, read only, "Sent".
@@ -207,7 +209,7 @@ export function CommentCard({
   if (editing) {
     return (
       <CommentForm
-        place={describeCommentPlace(comment.anchor)}
+        place={describeCommentRange(comment.anchor)}
         initial={comment.body}
         saveLabel="Save"
         onSave={async (body) => {
@@ -254,10 +256,7 @@ export function CommentCard({
             title={state === "included" ? "Take it out of the next message" : undefined}
             onClick={() => {
               if (busy) return;
-              actions.change({
-                comment,
-                update: { state: state === "included" ? "open" : "included" },
-              });
+              actions.change({ comment, ...planInclusionToggle(comment) });
             }}
           >
             {state === "included" ? <CheckIcon size={12} /> : <PlusIcon size={12} />}
@@ -278,16 +277,18 @@ export function CommentCard({
         ) : null}
         {own && state !== "sent" ? (
           <>
-            <button
-              type="button"
-              className="btn btn--quiet btn--sm"
-              aria-disabled={busy}
-              onClick={() => {
-                if (!busy) setEditing(true);
-              }}
-            >
-              Edit
-            </button>
+            {comment.origin === undefined ? (
+              <button
+                type="button"
+                className="btn btn--quiet btn--sm"
+                aria-disabled={busy}
+                onClick={() => {
+                  if (!busy) setEditing(true);
+                }}
+              >
+                Edit
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn--quiet btn--sm"

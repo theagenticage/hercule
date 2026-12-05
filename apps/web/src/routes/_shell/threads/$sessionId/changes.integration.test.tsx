@@ -509,6 +509,34 @@ describe("Changes: Review Comments in the margin", () => {
     expect(within(surface).getByText("Open a thread in this workspace to comment.")).not.toBeNull();
     expect(within(surface).queryByRole("button", { name: "Comment on line 2" })).toBeNull();
   });
+
+  it("deletes the quote of an outside review thread when its card's toggle takes it out, and offers it no Edit", async () => {
+    const user = userEvent.setup();
+    const quote = {
+      ...OUTDATED,
+      origin: {
+        entityId: "01a06d02-7500-7000-8000-000000000002",
+        entityRef: "github:pull_request:acme/shop#12",
+        externalThreadId: "PRRT_1",
+        author: { name: "Ada" },
+        url: "https://github.com/acme/shop/pull/12#discussion_r1",
+      },
+    } as ReviewComment;
+    showChangesTab(WORKSPACE_ID, CHECKOUT_ID);
+    const { api } = await openThread({ comments: [quote] });
+    const surface = await findSurface();
+    const toggle = await within(surface).findByRole("button", { name: "✓ In next message" });
+    expect(within(surface).queryByRole("button", { name: "Edit" })).toBeNull();
+
+    await user.click(toggle);
+
+    await waitFor(() => {
+      expect(readBodies(api.calls, "DELETE", `/api/v1/review-comments/${quote.id}`)).toHaveLength(
+        1,
+      );
+    });
+    expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
+  });
 });
 
 describe("Changes: the comment form", () => {
@@ -532,7 +560,7 @@ describe("Changes: the comment form", () => {
     expect(maximize().getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("saves the lines it quotes with the text, and the comment shows as a chip in the composer", async () => {
+  it("saves the lines it quotes with the text, and keeps the comment out of the composer until it is added", async () => {
     const user = userEvent.setup();
     showChangesTab(WORKSPACE_ID, CHECKOUT_ID);
     const { api } = await openThread();
@@ -560,9 +588,25 @@ describe("Changes: the comment form", () => {
         },
       ]);
     });
+    // Kept on the diff: a card, no chip, no update.
+    expect(await within(surface).findByText("Why two?")).not.toBeNull();
+    expect(screen.queryByRole("group", { name: "Review comments in the next message" })).toBeNull();
+    expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
+
+    await user.click(within(surface).getByRole("button", { name: "+ Add to message" }));
     const chips = await screen.findByRole("group", { name: "Review comments in the next message" });
     expect(chips.textContent).toContain("Review · 1 comment");
     expect(chips.textContent).toContain("cart.ts:2");
+
+    // The chip's x takes it out of the message; the card stays.
+    await user.click(within(chips).getByRole("button", { name: "Take cart.ts:2 off the message" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("group", { name: "Review comments in the next message" }),
+      ).toBeNull();
+    });
+    expect(within(surface).getByText("Why two?")).not.toBeNull();
+    expect(api.calls.some((call) => call.method === "DELETE")).toBe(false);
   });
 
   it("ends a write on a read of its own, not on the list's first read still on its way", async () => {
@@ -585,10 +629,11 @@ describe("Changes: the comment form", () => {
     const surface = await findSurface();
     await user.click(within(surface).getByRole("button", { name: "Comment on line 2" }));
     await user.type(within(surface).getByRole("textbox", { name: "Comment" }), "Why two?");
-    await user.click(within(surface).getByRole("button", { name: "Add to message" }));
+    await user.click(within(surface).getByRole("button", { name: "Comment" }));
 
-    const chips = await screen.findByRole("group", { name: "Review comments in the next message" });
-    expect(chips.textContent).toContain("cart.ts:2");
+    // The list the write ended on holds the comment, though the first read never answered.
+    expect(await within(surface).findByText("Why two?")).not.toBeNull();
+    expect(reads).toBe(2);
   });
 });
 
@@ -646,6 +691,9 @@ describe("Changes: keys", () => {
 });
 
 describe("Changes: the composer's chips", () => {
+  /** The user's comment `OUTDATED` after its chip's x: kept, `open`. */
+  const KEPT: ReviewComment = { ...OUTDATED, state: "open" };
+
   it("sends a message of comments alone, carrying them as its context", async () => {
     const user = userEvent.setup();
     const { api } = await openThread({ comments: [OUTDATED] });
@@ -665,10 +713,10 @@ describe("Changes: the composer's chips", () => {
     const app = await openThread({
       comments: [OUTDATED],
       handlers: {
-        // The controller deletes the comment once the test answers.
-        [`DELETE /api/v1/review-comments/${OUTDATED.id}`]: async () => {
+        // The controller returns the comment to open once the test answers.
+        [`PATCH /api/v1/review-comments/${OUTDATED.id}`]: async () => {
           const answer = await held.handler();
-          app.held.splice(0);
+          app.held.splice(0, 1, KEPT);
           return answer;
         },
       },
@@ -682,7 +730,7 @@ describe("Changes: the composer's chips", () => {
     await waitFor(() => {
       expect(send).toHaveProperty("disabled", true);
     });
-    held.answer({ body: {} });
+    held.answer({ body: KEPT });
     await waitFor(() => {
       expect(
         screen.queryByRole("group", { name: "Review comments in the next message" }),
@@ -691,7 +739,7 @@ describe("Changes: the composer's chips", () => {
     expect(send).toHaveProperty("disabled", false);
   });
 
-  it("takes the user's own comment off by deleting it, and a finding by returning it to the margin", async () => {
+  it("takes a comment off the message by returning it to the margin, the user's own too, and deletes none", async () => {
     const user = userEvent.setup();
     const included = { ...FINDING, state: "included" as const };
     const { api } = await openThread({ comments: [OUTDATED, included] });
@@ -705,13 +753,60 @@ describe("Changes: the composer's chips", () => {
     });
     await user.click(screen.getByRole("button", { name: "Take cart.ts:2 off the message" }));
     await waitFor(() => {
-      expect(
-        api.calls.some(
-          (call) =>
-            call.method === "DELETE" && call.path === `/api/v1/review-comments/${OUTDATED.id}`,
-        ),
-      ).toBe(true);
+      expect(readBodies(api.calls, "PATCH", `/api/v1/review-comments/${OUTDATED.id}`)).toEqual([
+        { state: "open" },
+      ]);
     });
+    expect(api.calls.some((call) => call.method === "DELETE")).toBe(false);
+  });
+
+  it("deletes the quote of an outside review thread when its chip is taken off", async () => {
+    const user = userEvent.setup();
+    const quote = {
+      ...OUTDATED,
+      origin: {
+        entityId: "01a06d02-7500-7000-8000-000000000002",
+        entityRef: "github:pull_request:acme/shop#12",
+        externalThreadId: "PRRT_1",
+        author: { name: "Ada" },
+        url: "https://github.com/acme/shop/pull/12#discussion_r1",
+      },
+    } as ReviewComment;
+    const { api } = await openThread({ comments: [quote] });
+    await screen.findByRole("group", { name: "Review comments in the next message" });
+
+    await user.click(screen.getByRole("button", { name: "Take cart.ts:2 off the message" }));
+
+    await waitFor(() => {
+      expect(readBodies(api.calls, "DELETE", `/api/v1/review-comments/${quote.id}`)).toHaveLength(
+        1,
+      );
+    });
+    expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
+  });
+
+  it("adds the user's kept comments in one press, and draws their chips", async () => {
+    const user = userEvent.setup();
+    const first = { ...OUTDATED, state: "open" as const };
+    const second = buildComment("01a23c00-0000-7000-8000-0000000000f5", {
+      line: 3,
+      excerpt: "const fee = 2;",
+      state: "open",
+    });
+    const { api } = await openThread({ comments: [first, second] });
+
+    await user.click(await screen.findByRole("button", { name: "Add 2 kept comments" }));
+
+    const chips = await screen.findByRole("group", { name: "Review comments in the next message" });
+    await waitFor(() => {
+      expect(chips.textContent).toContain("Review · 2 comments");
+    });
+    expect(
+      api.calls.filter((call) => call.method === "PATCH").map((call) => [call.path, call.body]),
+    ).toEqual(
+      [first, second].map((each) => [`/api/v1/review-comments/${each.id}`, { state: "included" }]),
+    );
+    expect(within(chips).queryByRole("button", { name: /kept comments/ })).toBeNull();
   });
 
   it("says how many to take off past 50, and does not send", async () => {

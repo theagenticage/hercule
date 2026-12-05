@@ -11,6 +11,7 @@ import { ChevronDownIcon } from "../../icons/chevron-down";
 import { WrapIcon } from "../../icons/wrap";
 import { usePopoverMenu } from "../use-popover-menu";
 import { ChangeCounts } from "./change-counts";
+import { LayoutSwitch } from "./layout-switch";
 
 /** What the toolbar knows of the read it shows: its files and lines, once it has some. */
 export interface ToolbarRead {
@@ -94,26 +95,7 @@ export function ChangesToolbar({
       )}
       <span className="changes-toolbar-gap" />
       {staleSince === undefined ? null : <StaleSince at={staleSince} />}
-      <div className="seg changes-layout" role="group" aria-label="Layout">
-        <button
-          type="button"
-          aria-pressed={look.layout === "stacked"}
-          onClick={() => {
-            onPickLayout("stacked");
-          }}
-        >
-          Stacked
-        </button>
-        <button
-          type="button"
-          aria-pressed={look.layout === "split"}
-          onClick={() => {
-            onPickLayout("split");
-          }}
-        >
-          Split
-        </button>
-      </div>
+      <LayoutSwitch layout={look.layout} onPick={onPickLayout} />
       <button
         type="button"
         className={look.wrap ? "icon-btn is-on" : "icon-btn"}
