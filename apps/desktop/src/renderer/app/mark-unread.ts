@@ -19,8 +19,15 @@ import { sessionQuery, threadAndAgentSessionsQuery } from "./queries";
  */
 export const buildSeenScopeId = (sessionId: string): string => `markSeen:${sessionId}`;
 
+/** The key of the mutations that mark session `sessionId` unread, which tells whether one is still on its way. */
+export const buildMarkUnreadKey = (sessionId: string) => ["markUnread", sessionId] as const;
+
 /** What a cached copy of a session held as its `seenThroughAt` when the mark was made; `null` when it was not cached. */
 type WatermarkWhenMarked = { readonly seenThroughAt: string | undefined } | null;
+
+/** Checks whether the point `later` is after the point `earlier`; an absent point is before every point. */
+export const isLater = (later: string | undefined, earlier: string | undefined): boolean =>
+  later !== undefined && (earlier === undefined || Date.parse(later) > Date.parse(earlier));
 
 /** The cached copies of a session: its entry in the list and its own record, when they hold data. */
 const readCachedCopies = (queryClient: QueryClient, client: HerculeClient, id: string) => ({
@@ -41,9 +48,9 @@ const readWatermarksWhenMarked = (queryClient: QueryClient, client: HerculeClien
 /**
  * Retires the pending `change` of session `id`, once the controller answered the
  * mark with `rewind`, as soon as every cached copy of the session shows it: the
- * copy holds `rewind`, or holds something other than it held when the mark was
- * made (a later seen write reached it, and nothing but the rewind moves the point
- * back). A copy that was not cached when the mark was made shows it only by holding
+ * copy holds `rewind`, or holds a later point than it held when the mark was
+ * made (a later seen write reached it; an older copy, which never heard of the mark,
+ * does not count). A copy that was not cached when the mark was made shows it only by holding
  * `rewind`. A manual write of the list for another thread changes neither.
  *
  * The controller's `session.markedUnread` push reads the list and the open record
@@ -71,7 +78,7 @@ const retireWhenCopiesShowMark = (
     return (
       copy === undefined ||
       copy.seenThroughAt === rewind ||
-      (before !== null && copy.seenThroughAt !== before.seenThroughAt)
+      (before !== null && isLater(copy.seenThroughAt, before.seenThroughAt))
     );
   };
   const stopWatching = queryClient.getQueryCache().subscribe((event) => {
@@ -109,6 +116,7 @@ export function useMarkUnread(session: Session): () => void {
   const { id } = session;
   const { mutate } = useMutation({
     scope: { id: buildSeenScopeId(id) },
+    mutationKey: buildMarkUnreadKey(id),
     mutationFn: () => client.session.markUnread({ params: { id } }),
     // `canMarkUnread` holds, so a turn has ended.
     onMutate: () => ({
