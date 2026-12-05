@@ -578,7 +578,11 @@ button.changes-scope:hover {
   color: var(--muted);
 }
 .changes-thread-time {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  /* A 24px target in the head's 26px row, so the row does not grow. */
+  min-height: 24px;
   color: var(--faint);
   font-size: var(--t-12);
   text-decoration: none;
@@ -667,7 +671,8 @@ button.changes-scope:hover {
   color: var(--fail-ink);
 }
 .changes-suggest-line[data-kind="added"] .changes-suggest-sign {
-  color: var(--ok);
+  /* The ok hue alone misses 4.5:1 on its own tint; mixed with the ink it passes in every theme. */
+  color: color-mix(in oklab, var(--ok) 70%, var(--ink));
 }
 .changes-suggest-line code {
   padding: 0;
