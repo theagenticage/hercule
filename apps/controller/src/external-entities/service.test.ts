@@ -1430,11 +1430,11 @@ describe("publishReviewComment", () => {
     );
     expect(errors[0]).toMatchObject({
       code: "invalid_state",
-      message: expect.stringContaining("default GitHub account in Settings"),
+      message: expect.stringContaining("default GitHub account in Settings") as unknown,
     });
     expect(errors[1]).toMatchObject({
       code: "invalid_state",
-      message: expect.stringContaining("line 4 is not part of the diff"),
+      message: expect.stringContaining("line 4 is not part of the diff") as unknown,
     });
     expect(errors[2]).toMatchObject({ details: { reason: "rate-limited" } });
     expect(errors[2]?.message).toContain("30 seconds");

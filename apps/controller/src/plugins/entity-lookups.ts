@@ -134,7 +134,7 @@ export type ReadOutcome<A> = { readonly read: A } | Unreadable;
  *   says why.
  * - `unavailable`: the Connection stopped being eligible, or its config
  *   could not be read, so it was not asked.
- * - `timed-out`: the call ran past the timeout, so the comment may or may
+ * - `timedOut`: the call ran past the timeout, so the comment may or may
  *   not be written.
  */
 export type PublishOutcome =

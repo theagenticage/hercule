@@ -5,10 +5,11 @@
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readErrorMessage, readActorSessionId } from "@hercule/client-core";
-import { describeCommentPlace, isOwnComment } from "@hercule/client-core/changes";
+import { describeCommentPlace, isOwnComment, isPublishable } from "@hercule/client-core/changes";
 import type { ReviewComment } from "@hercule/contract";
 import { buildHueStyle } from "../../faces";
 import { CheckIcon } from "../../icons/check";
+import { ExternalIcon } from "../../icons/external";
 import { PlusIcon } from "../../icons/plus";
 import { Excerpt } from "../review/excerpt";
 import { useReviewCommentActions } from "../review/use-review-comments";
@@ -221,6 +222,7 @@ export function CommentCard({
     );
   }
   const busy = actions.pending || undefined;
+  const { publication } = comment;
   return (
     <div
       ref={cardRef}
@@ -239,6 +241,33 @@ export function CommentCard({
         )}
         {own ? null : <span className="changes-comment-kind">Finding</span>}
         <span className="changes-comment-gap" />
+        {isPublishable(comment) ? (
+          <button
+            type="button"
+            className="btn btn--quiet btn--sm"
+            aria-disabled={busy}
+            onClick={() => {
+              if (!busy) actions.publish(comment);
+            }}
+          >
+            {actions.publishing
+              ? "Posting…"
+              : actions.publishError === null
+                ? "Post to GitHub"
+                : "Retry"}
+          </button>
+        ) : null}
+        {publication === undefined ? null : (
+          <a
+            className="btn btn--quiet btn--sm"
+            href={publication.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            On GitHub
+            <ExternalIcon size={12} />
+          </a>
+        )}
         {state === "sent" ? (
           <span className="changes-comment-tag">Sent</span>
         ) : (
@@ -278,16 +307,18 @@ export function CommentCard({
         ) : null}
         {own && state !== "sent" ? (
           <>
-            <button
-              type="button"
-              className="btn btn--quiet btn--sm"
-              aria-disabled={busy}
-              onClick={() => {
-                if (!busy) setEditing(true);
-              }}
-            >
-              Edit
-            </button>
+            {publication === undefined ? (
+              <button
+                type="button"
+                className="btn btn--quiet btn--sm"
+                aria-disabled={busy}
+                onClick={() => {
+                  if (!busy) setEditing(true);
+                }}
+              >
+                Edit
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn--quiet btn--sm"
@@ -305,9 +336,9 @@ export function CommentCard({
         <Excerpt excerpt={comment.anchor.excerpt} firstLine={comment.anchor.startLine} />
       ) : null}
       <p className="review-body">{comment.body}</p>
-      {actions.error === null ? null : (
+      {(actions.publishError ?? actions.error) === null ? null : (
         <p className="changes-comment-error" role="alert">
-          {readErrorMessage(actions.error)}
+          {readErrorMessage(actions.publishError ?? actions.error)}
         </p>
       )}
     </div>

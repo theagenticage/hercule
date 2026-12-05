@@ -164,6 +164,20 @@ const make = Effect.gen(function* () {
     inFlight.has(id) ? Effect.fail(createConflictError(BEING_POSTED)) : Effect.void;
 
   /**
+   * Marks the comment `id` as being posted, in the same synchronous step that
+   * checks it is not, so two fibers can never both pass. Fails with `Conflict`
+   * when it is.
+   */
+  const claimForPosting = (id: string): Effect.Effect<void, Conflict> =>
+    Effect.suspend(() => {
+      if (inFlight.has(id)) {
+        return Effect.fail(createConflictError(BEING_POSTED));
+      }
+      inFlight.add(id);
+      return Effect.void;
+    });
+
+  /**
    * Checks that a comment can be posted and returns the entity's diff anchor
    * with the commit it was written at. Fails with `InvalidState`, saying what
    * to do.
@@ -465,37 +479,41 @@ const make = Effect.gen(function* () {
         if (actor._tag !== "user") {
           return yield* Effect.fail(createForbiddenError("review.write", ONLY_THE_USER_POSTS));
         }
-        yield* refuseWhilePosting(id);
-        inFlight.add(id);
-        return yield* Effect.ensuring(
-          Effect.gen(function* () {
-            const comment = yield* readOrFail(id);
-            const { anchor, commit } = yield* requirePostable(comment);
-            const { url } = yield* entities.publishReviewComment(actor.userId, anchor.entityId, {
-              commit,
-              path: anchor.path,
-              side: anchor.side,
-              startLine: anchor.startLine,
-              endLine: anchor.endLine,
-              body: comment.body,
-            });
-            return yield* withTransaction(
-              sql,
-              Effect.gen(function* () {
-                const publishedAt = yield* nowIso;
-                yield* comments.markPublished(id, { url, publishedAt });
-                yield* audit.append({
-                  kind: "reviewComment.updated",
-                  actor: buildActorStamp(actor),
-                  record: { topic: "reviewComment", id: comment.sessionId },
-                  payload: { commentId: comment.id, sessionId: comment.sessionId, published: true },
-                  at: publishedAt,
-                });
-                return { ...comment, publication: { url, publishedAt }, updatedAt: publishedAt };
-              }),
-            );
-          }),
-          Effect.sync(() => inFlight.delete(id)),
+        return yield* Effect.acquireUseRelease(
+          claimForPosting(id),
+          () =>
+            Effect.gen(function* () {
+              const comment = yield* readOrFail(id);
+              const { anchor, commit } = yield* requirePostable(comment);
+              const { url } = yield* entities.publishReviewComment(actor.userId, anchor.entityId, {
+                commit,
+                path: anchor.path,
+                side: anchor.side,
+                startLine: anchor.startLine,
+                endLine: anchor.endLine,
+                body: comment.body,
+              });
+              return yield* withTransaction(
+                sql,
+                Effect.gen(function* () {
+                  const publishedAt = yield* nowIso;
+                  yield* comments.markPublished(id, { url, publishedAt });
+                  yield* audit.append({
+                    kind: "reviewComment.updated",
+                    actor: buildActorStamp(actor),
+                    record: { topic: "reviewComment", id: comment.sessionId },
+                    payload: {
+                      commentId: comment.id,
+                      sessionId: comment.sessionId,
+                      published: true,
+                    },
+                    at: publishedAt,
+                  });
+                  return { ...comment, publication: { url, publishedAt }, updatedAt: publishedAt };
+                }),
+              );
+            }),
+          () => Effect.sync(() => inFlight.delete(id)),
         );
       }),
 

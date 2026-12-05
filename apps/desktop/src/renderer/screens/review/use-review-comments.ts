@@ -20,6 +20,7 @@ import type {
 } from "@hercule/contract";
 import { reviewCommentsQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
+import { entityReviewThreadsQuery, readSourceAgain } from "../changes/changes-queries";
 
 /** What a thread holds before its comments are read. */
 const NO_COMMENTS: readonly ReviewComment[] = [];
@@ -104,6 +105,16 @@ export interface ReviewCommentActions {
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
   readonly edit: (comment: ReviewComment, body: string) => Promise<void>;
   /**
+   * Posts the user's `comment` to its pull request on GitHub. When it is
+   * posted, the pull request's review threads are read again, so the GitHub
+   * thread replaces the card.
+   */
+  readonly publish: (comment: ReviewComment) => void;
+  /** Whether this caller's post runs, up to the threads' re-read. */
+  readonly publishing: boolean;
+  /** Why this caller's last post failed, or null. Posting again is safe. */
+  readonly publishError: Error | null;
+  /**
    * Whether any write to the thread's comments runs, this caller's or
    * another's, such as "Add all to message": the caller's buttons wait, so
    * no two writes can include more than one message carries.
@@ -178,6 +189,21 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     },
     onSettled: (_changed, _error, next) => settle(next.comment.sessionId),
   });
+  const publish = useMutation({
+    mutationKey: reviewCommentMutationKey(sessionId),
+    mutationFn: (comment: ReviewComment) =>
+      client.reviewComment.publish({ params: { id: comment.id } }),
+    onSuccess: async (published) => {
+      put(published);
+      const { anchor } = published;
+      if (anchor.kind !== "entityDiff") return;
+      await readSourceAgain(
+        queryClient,
+        entityReviewThreadsQuery(client, anchor.entityId).queryKey,
+      );
+    },
+    onSettled: (_published, _error, comment) => settle(comment.sessionId),
+  });
   return {
     create: async (owner, payload) => {
       await create.mutateAsync({ owner, payload, include: false });
@@ -191,6 +217,11 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     edit: async (comment, body) => {
       await change.mutateAsync({ comment, update: { body } });
     },
+    publish: (comment) => {
+      publish.mutate(comment);
+    },
+    publishing: publish.isPending,
+    publishError: publish.error,
     pending: writing,
     error: create.error ?? change.error,
   };

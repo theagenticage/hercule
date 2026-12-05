@@ -535,7 +535,7 @@ describe("reviewComment.publish", () => {
     );
     expect(result.published).toMatchObject({
       id: result.comment.id,
-      state: "included",
+      state: "open",
       anchor: { commit: COMMIT },
       publication: { url: POSTED_URL },
     });

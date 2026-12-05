@@ -28,6 +28,7 @@ import {
   buildErrorBody,
   buildCreatedCommentId,
   buildReviewCommentHandlers,
+  holdAnswer,
   SIDEBAR_FIXTURE,
   THREAD_FIXTURES,
   stubElementSize,
@@ -374,6 +375,124 @@ describe("Review mode", () => {
     await within(gone).findByRole("button", { name: "In next message" });
     expect(readCalls(calls, "PATCH", `/api/v1/review-comments/${open.id}`)).toHaveLength(1);
     expect(screen.queryByText("marta-vos: About gone.")).toBeNull();
+  });
+});
+
+describe("Posting a Review Comment to GitHub", () => {
+  const COMMIT = "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d";
+  const PUBLISH_PATH = "/api/v1/review-comments/01a23c00-0000-7000-8000-0000000000c1/publish";
+  const POSTED_URL = "https://github.com/acme/webshop/pull/87#discussion_posted";
+  /** The user's kept comment on the tax line, written against `COMMIT`. */
+  const KEPT: ReviewComment = {
+    id: "01a23c00-0000-7000-8000-0000000000c1",
+    sessionId: THREAD.session.id,
+    anchor: {
+      kind: "entityDiff",
+      entityId: PULL_REQUEST.id,
+      path: PATH,
+      side: "new",
+      startLine: 3,
+      endLine: 3,
+      excerpt: "const tax = 3;",
+      commit: COMMIT,
+    },
+    body: "Name this rate.",
+    state: "open",
+    createdAt: "2026-09-10T09:10:00.000Z",
+    createdBy: "user",
+    updatedAt: "2026-09-10T09:10:00.000Z",
+  };
+  const PUBLISHED: ReviewComment = {
+    ...KEPT,
+    publication: { url: POSTED_URL, publishedAt: "2026-09-10T09:30:00.000Z" },
+  };
+  /** The thread GitHub holds once the comment is posted. */
+  const POSTED = thread(
+    "posted",
+    3,
+    [" const total = 0;", "-const fee = 1;", "+const fee = 2;", "+const tax = 3;"],
+    {
+      comments: [
+        {
+          author: { name: "you" },
+          body: "Name this rate.",
+          createdAt: "2026-09-10T09:30:00.000Z",
+          url: POSTED_URL,
+        },
+      ],
+    },
+  );
+
+  it("posts the comment, shows Posting while it runs, and leaves the GitHub thread's card in its place", async () => {
+    const user = userEvent.setup();
+    const held = holdAnswer();
+    let posted = false;
+    const heldComments = [{ ...KEPT }];
+    const { calls } = await renderEntity(PULL_REQUEST, heldComments, {
+      [`POST ${PUBLISH_PATH}`]: held.handler,
+      [`GET ${SOURCE}/review-threads`]: () => ({
+        body: { threads: posted ? [TAX, POSTED] : [TAX], truncated: false },
+      }),
+    });
+
+    const card = await screen.findByRole("group", { name: "Your comment" });
+    await user.click(within(card).getByRole("button", { name: "Post to GitHub" }));
+    const posting = await within(card).findByRole("button", { name: "Posting…" });
+    expect(posting.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      within(card).getByRole("button", { name: "Add to message" }).getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    posted = true;
+    heldComments[0] = PUBLISHED;
+    held.answer({ body: PUBLISHED });
+    await waitFor(() => {
+      expect(document.querySelector('[data-thread-id="posted"]')).not.toBeNull();
+    });
+    expect(screen.queryByRole("group", { name: "Your comment" })).toBeNull();
+    expect(readCalls(calls, "POST", PUBLISH_PATH)).toHaveLength(1);
+  });
+
+  it("says why a post failed, offers Retry, and posts again on it", async () => {
+    const user = userEvent.setup();
+    let attempts = 0;
+    const heldComments = [{ ...KEPT }];
+    const { calls } = await renderEntity(PULL_REQUEST, heldComments, {
+      [`POST ${PUBLISH_PATH}`]: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            status: 409,
+            body: { error: { code: "invalid_state", message: "GitHub refused the comment." } },
+          };
+        }
+        heldComments[0] = PUBLISHED;
+        return { body: PUBLISHED };
+      },
+    });
+
+    const card = await screen.findByRole("group", { name: "Your comment" });
+    await user.click(within(card).getByRole("button", { name: "Post to GitHub" }));
+    await within(card).findByText("GitHub refused the comment.");
+    await user.click(within(card).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(readCalls(calls, "POST", PUBLISH_PATH)).toHaveLength(2);
+    });
+    const link = await within(card).findByRole("link", { name: "On GitHub" });
+    expect(link.getAttribute("href")).toBe(POSTED_URL);
+    expect(within(card).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(card).queryByText("GitHub refused the comment.")).toBeNull();
+  });
+
+  it("offers no Post button on a comment written without a commit", async () => {
+    const { anchor } = KEPT;
+    if (anchor.kind !== "entityDiff") throw new Error("the fixture is an entityDiff anchor");
+    const { commit: _commit, ...bare } = anchor;
+    await renderEntity(PULL_REQUEST, [{ ...KEPT, anchor: bare }]);
+
+    const card = await screen.findByRole("group", { name: "Your comment" });
+    expect(within(card).queryByRole("button", { name: "Post to GitHub" })).toBeNull();
+    expect(within(card).getByRole("button", { name: "Edit" })).not.toBeNull();
   });
 });
 
