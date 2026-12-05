@@ -18,6 +18,7 @@ import {
   listCarriedCommentIds,
   listUnlistedComments,
   orderSteppedComments,
+  planIncludeKept,
   putReviewComment,
   waitsOnUser,
 } from "./review-comments";
@@ -358,5 +359,49 @@ describe("groupCommentsByPath and listUnlistedComments", () => {
       ]),
     );
     expect(listUnlistedComments([a1, b, a2], ["a.ts"])).toEqual([b]);
+  });
+});
+
+describe("planIncludeKept", () => {
+  const open = (id: string, fields: Parameters<typeof comment>[1] = {}) =>
+    comment(id, { state: "open", ...fields });
+  const manyIncluded = (count: number) =>
+    Array.from({ length: count }, (_, index) => comment(`in-${String(index)}`));
+
+  it("adds nothing when nothing is kept", () => {
+    expect(planIncludeKept([])).toEqual({ kept: 0, add: [] });
+  });
+
+  it("adds nothing for one kept comment, which is left to its card", () => {
+    expect(planIncludeKept([open("a")])).toEqual({ kept: 1, add: [] });
+  });
+
+  it("adds every kept comment, in the order given, when they all fit", () => {
+    const [a, b, c] = [open("a"), open("b"), open("c")];
+    expect(planIncludeKept([a, comment("in"), b, c])).toEqual({ kept: 3, add: [a, b, c] });
+  });
+
+  it("adds the oldest that fit beside the included ones", () => {
+    const [a, b, c] = [open("a"), open("b"), open("c")];
+    const plan = planIncludeKept([...manyIncluded(48), a, b, c]);
+    expect(plan.kept).toBe(3);
+    expect(plan.add).toEqual([a, b]);
+  });
+
+  it("adds nothing when the message is full", () => {
+    const plan = planIncludeKept([...manyIncluded(50), open("a"), open("b")]);
+    expect(plan).toEqual({ kept: 2, add: [] });
+  });
+
+  it("leaves a session's finding and a sent comment out", () => {
+    const own = open("a");
+    const other = open("b");
+    const plan = planIncludeKept([
+      own,
+      open("finding", { createdBy: "session:s-9" }),
+      comment("sent", { state: "sent" }),
+      other,
+    ]);
+    expect(plan).toEqual({ kept: 2, add: [own, other] });
   });
 });

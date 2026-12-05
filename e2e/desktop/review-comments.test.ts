@@ -36,7 +36,7 @@ const SAVE_KEY = process.platform === "darwin" ? "Meta+Enter" : "Control+Enter";
 /** Rests the pointer on line `line` of `diff`'s new side, and returns the gutter's "+" it shows. */
 async function hoverLine(diff: Locator, line: number): Promise<Locator> {
   await diff.locator(`[data-line="${String(line)}"][data-line-type^="change-addition"]`).hover();
-  const plus = diff.locator(".changes-line-comment");
+  const plus = diff.locator("[data-utility-button]");
   await plus.waitFor();
   return plus;
 }

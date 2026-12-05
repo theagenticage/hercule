@@ -296,7 +296,7 @@ describe("the Changes surface's Review Comments", () => {
     await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
     const field = screen.getByRole("textbox", { name: "Comment" });
     expect(document.activeElement).toBe(field);
-    expect(screen.getByRole("group", { name: "cart.ts:2" })).not.toBeNull();
+    expect(screen.getByRole("group", { name: "line 2" })).not.toBeNull();
     await user.type(field, "Why two?");
     await user.keyboard("{Meta>}{Enter}{/Meta}");
 

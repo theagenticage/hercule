@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readErrorMessage, readActorSessionId } from "@hercule/client-core";
-import { describeCommentPlace, isOwnComment } from "@hercule/client-core/changes";
+import { describePickedLines, isOwnComment } from "@hercule/client-core/changes";
 import type { ReviewComment } from "@hercule/contract";
 import { buildHueStyle } from "../../faces";
 import { CheckIcon } from "../../icons/check";
@@ -115,9 +115,7 @@ export function CommentForm({
         cancelOnEscape(event, onCancel);
       }}
     >
-      <p className="changes-comment-head changes-form-place">
-        Comment on <span className="review-place">{place}</span>
-      </p>
+      <p className="changes-comment-head changes-form-place">Comment on {place}</p>
       <textarea
         ref={fieldRef}
         className="changes-form-field"
@@ -207,7 +205,7 @@ export function CommentCard({
   if (editing) {
     return (
       <CommentForm
-        place={describeCommentPlace(comment.anchor)}
+        place={describePickedLines(comment.anchor)}
         initial={comment.body}
         saveLabel="Save"
         onSave={async (body) => {

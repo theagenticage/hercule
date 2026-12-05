@@ -1734,6 +1734,81 @@ describe("the Review Comments in the composer", () => {
     });
   });
 
+  describe("Add kept comments", () => {
+    const keep = (id: string, line: number, over: Partial<ReviewComment> = {}) =>
+      buildIncluded(id, line, { state: "open", ...over });
+    const A = keep("01a23c00-0000-7000-8000-0000000000a1", 1);
+    const B = keep("01a23c00-0000-7000-8000-0000000000a2", 2);
+    const C = keep("01a23c00-0000-7000-8000-0000000000a3", 3);
+    const FINDING = keep("01a23c00-0000-7000-8000-0000000000a4", 4, {
+      createdBy: "session:01a06d02-7400-7000-8000-000000000001",
+    });
+
+    it("includes the user's kept comments in one press, and draws their chips", async () => {
+      const user = userEvent.setup();
+      const store = [A, B, C, FINDING];
+      const { calls } = await renderComposer(
+        { ...IDLE, reviewComments: store },
+        {
+          handlers: buildReviewCommentHandlers(IDLE.session.id, store),
+        },
+      );
+
+      // The row stands with the button alone: nothing is included yet.
+      await user.click(await screen.findByRole("button", { name: "Add 3 kept comments" }));
+
+      await waitFor(() => {
+        expect(
+          calls.filter((call) => call.method === "PATCH").map((call) => [call.path, call.body]),
+        ).toEqual(
+          [A, B, C].map((each) => [`/api/v1/review-comments/${each.id}`, { state: "included" }]),
+        );
+      });
+      const chips = await screen.findByRole("group", {
+        name: "Review comments in the next message",
+      });
+      await waitFor(() => {
+        expect(chips.textContent).toContain("Review · 3 comments");
+      });
+      // The finding stays kept in the margin, and no button is left to press.
+      expect(within(chips).queryByRole("button", { name: /kept comments/ })).toBeNull();
+    });
+
+    it("draws no button for one kept comment", async () => {
+      await renderComposer({ ...IDLE, reviewComments: [A, FINDING] });
+
+      expect(screen.queryByRole("button", { name: /kept comment/ })).toBeNull();
+      expect(document.querySelector(".composer-above-field")).toBeNull();
+    });
+
+    it("keeps those that worked and says how many failed", async () => {
+      const user = userEvent.setup();
+      const store = [A, B, C];
+      await renderComposer(
+        { ...IDLE, reviewComments: store },
+        {
+          handlers: {
+            ...buildReviewCommentHandlers(IDLE.session.id, store),
+            [`PATCH /api/v1/review-comments/${B.id}`]: {
+              status: 500,
+              body: buildErrorBody("internal", "Nope."),
+            },
+          },
+        },
+      );
+
+      await user.click(await screen.findByRole("button", { name: "Add 3 kept comments" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe("1 of 3 comments could not be added.");
+      const chips = screen.getByRole("group", { name: "Review comments in the next message" });
+      expect(chips.textContent).toContain("Review · 2 comments");
+      expect(within(chips).getByText("cart.ts:1")).not.toBeNull();
+      expect(within(chips).getByText("cart.ts:3")).not.toBeNull();
+      expect(within(chips).queryByText("cart.ts:2")).toBeNull();
+    });
+  });
+
   it("waits to send while a chip's write is on its way, then sends the chips as they are", async () => {
     const user = userEvent.setup();
     const held = holdAnswer();

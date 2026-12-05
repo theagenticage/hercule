@@ -377,22 +377,9 @@ button.changes-scope:hover {
 /* A diff the user can comment on keeps room between each line's number and
    its code for the gutter's "+" (diff-view.tsx, DIFF_CSS): 3px, the 16px
    button, 3px. A number ends 9px before the gutter's right edge and the code
-   starts 1ch after it, so 6px more room makes the 22px. The library draws
-   the "+" in its gutter, 2px inside that edge; the right margin moves it
-   12px out, 3px after the number. */
+   starts 1ch after it, so 6px more room makes the 22px. */
 .changes-file[data-commenting] diffs-container {
   --diff-utility-room: 6px;
-}
-.changes-line-comment {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  margin: 2px -12px 0 0;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-fg);
-  cursor: pointer;
 }
 
 /* A comment under its lines, and the form one is written in. The library
@@ -439,12 +426,15 @@ button.changes-scope:hover {
 }
 .changes-comment-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 0 8px;
   min-height: 26px;
   margin: 0;
 }
 .changes-comment-you {
+  flex: none;
+  white-space: nowrap;
   font-size: var(--t-12);
   font-weight: var(--w-bold);
 }
@@ -492,9 +482,6 @@ button.changes-scope:hover {
   color: var(--muted);
   font-size: var(--t-12);
   font-weight: var(--w-medium);
-}
-.changes-form-place > .review-place {
-  font-weight: var(--w-regular);
 }
 .changes-form-field {
   display: block;

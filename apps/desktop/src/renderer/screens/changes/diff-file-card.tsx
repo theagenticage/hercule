@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState, type JSX, type ReactNode, type Ref } from "react";
 import {
   cutExcerpt,
-  describeCommentPlace,
+  describePickedLines,
   extractPatchLines,
   placeFileComments,
   placeFileQuotes,
@@ -288,7 +288,7 @@ export function DiffFileCard({
             content: (
               <CommentForm
                 key={`draft-${String(draft.id)}`}
-                place={describeCommentPlace({ path: shown.path, ...draft.lines })}
+                place={describePickedLines(draft.lines)}
                 saveLabel="Comment"
                 waiting={actions.pending}
                 onSave={(body) => saveDraft(draft, body)}
