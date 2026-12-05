@@ -5,12 +5,14 @@ describe("readChecklist", () => {
   it("reads an app link without a label as its address, and one with a label as the label", () => {
     const id = "01a243d5-967b-7405-b34d-376f7a212a47";
     expect(
-      readChecklist(`[](hercule://session/${id}) and [that one](hercule://task/${id})`),
+      readChecklist(
+        `[](hercule://inbox/github:pr:owner/repo%2342%2520a) and [that one](hercule://task/${id})`,
+      ),
     ).toEqual([
       {
         type: "paragraph",
         children: [
-          { type: "text", text: `hercule://session/${id}` },
+          { type: "text", text: "hercule://inbox/github:pr:owner/repo#42%2520a" },
           { type: "text", text: " and " },
           { type: "text", text: "that one" },
         ],
