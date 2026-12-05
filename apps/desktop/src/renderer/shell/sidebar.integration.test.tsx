@@ -204,7 +204,10 @@ describe("the sidebar", () => {
   it("by state, lists Waiting on you, then one Threads list naming each row's project, then a Working shelf that unfolds from its heading", async () => {
     const { nav } = await startSidebar({
       path: `/threads/${FIXTURE_THREAD_IDS.bunPin}`,
-      handlers: { "GET /api/v1/settings": { body: { controller: {}, user: {} } } },
+      handlers: {
+        "GET /api/v1/settings": { body: { controller: {}, user: {} } },
+        "PATCH /api/v1/settings": { body: { controller: {}, user: {} } },
+      },
     });
 
     expect(
@@ -353,19 +356,20 @@ describe("the sidebar", () => {
     expect(router.state.location.pathname).toBe("/");
   });
 
-  it("puts New thread, Search and the Office in one row, each named with its shortcut", async () => {
+  it("puts New thread, Search, the Office and Arrange threads in one row, each named", async () => {
     await startSidebar();
 
     const actions = document.querySelector(".side-actions")!;
     expect(
-      [...actions.children].map((action) => [
-        action.tagName,
-        action.getAttribute("title") ?? action.textContent,
-      ]),
+      // The Arrange threads menu sits in the row too, as a popover that takes no room.
+      [...actions.children]
+        .filter((action) => !action.hasAttribute("popover"))
+        .map((action) => [action.tagName, action.getAttribute("title") ?? action.textContent]),
     ).toEqual([
       ["BUTTON", "New thread ⌘N"],
       ["BUTTON", "Search ⌘K"],
       ["A", "Office ⌘⇧O"],
+      ["BUTTON", "Arrange threads"],
     ]);
   });
 
@@ -860,6 +864,8 @@ describe("the sidebar's Done moves", () => {
     );
     held.answer(controller.markDone([FIXTURE_THREAD_IDS.bunPin]));
 
+    // The pointer goes from the list to the toast, which user-event does not send as a leave.
+    await userEvent.unhover(nav);
     await userEvent.click(within(toast).getByRole("button", { name: "Undo" }));
 
     expect(await within(nav).findByRole("link", { name: "Bump the Bun pin, idle" })).toBeTruthy();
@@ -998,6 +1004,7 @@ describe("the sidebar's Done moves", () => {
     const toast = screen.getByText("Reopened").parentElement!;
     expect(toast.getAttribute("role")).toBe("status");
 
+    await userEvent.unhover(nav);
     await userEvent.click(within(toast).getByRole("button", { name: "Undo" }));
 
     // The shelf is still open, so the Thread is back on it.
@@ -1058,6 +1065,7 @@ describe("the sidebar's Done moves", () => {
       expect(readSentIds(calls, MARK_DONE_PATH)).toEqual([[LEAD, THIRD].sort()]);
       const toast = screen.getByText("Marked 2 done").parentElement!;
 
+      await userEvent.unhover(nav);
       await userEvent.click(within(toast).getByRole("button", { name: "Undo" }));
 
       await waitFor(() => {

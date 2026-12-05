@@ -1,4 +1,14 @@
-import { memo, Suspense, useCallback, useEffect, useId, useMemo, useState, type JSX } from "react";
+import {
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type JSX,
+} from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import {
   DONE_SHELF_LIMIT,
@@ -20,6 +30,7 @@ import { OfficeIcon } from "../icons/office";
 import { SearchIcon } from "../icons/search";
 import { SidebarIcon } from "../icons/sidebar";
 import { ArchiveDialog } from "../screens/archive-dialog";
+import { ArrangeMenu } from "./arrange-menu";
 import { AssistantsSection } from "./assistants-section";
 import { DoneToastHost } from "./done-toast";
 import { FaceSwitch } from "./face-switch";
@@ -29,6 +40,8 @@ import { buildSidebar, listGoMenuItems, type SectionKey } from "./sidebar-items"
 import { SidebarFoot } from "./sidebar-foot";
 import { SidebarList } from "./sidebar-list";
 import { SystemSection } from "./system-section";
+import { useHeldSidebarItems } from "./use-held-sidebar-items";
+import { useSaveSidebarChoice, type SidebarChoice } from "./use-save-sidebar-choice";
 import { toggleSidebar } from "./use-sidebar-layout";
 import { WorkSection } from "./work-section";
 import "./sidebar.css";
@@ -40,9 +53,11 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  * - the top strip, where macOS draws the window's traffic lights, with the
  *   Hide the sidebar button;
  * - the face switch, Threads | Work;
- * - one row of actions: New thread, which calls `onNewThread`, then Search
- *   and the Office as square icon buttons, where the book draws New thread
- *   and Search as two rows and has no Office button;
+ * - one row of actions: New thread, which calls `onNewThread`, then Search,
+ *   the Office and Arrange threads as square icon buttons, where the book
+ *   draws New thread and Search as two rows and has no Office button.
+ *   Arrange threads opens the menu of the grouping and of which rows show
+ *   (`ArrangeMenu`), saved as the user's settings;
  * - the list: Waiting on you, with the threads and the assistants that wait
  *   on the user, then the face's own rows.
  *   - On the threads face, the user's grouping
@@ -66,6 +81,12 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  *   - On the Hercule face, the System section;
  * - the foot: how many sessions are working, waiting and idle, the
  *   signed-in user and the Settings button.
+ *
+ * The list holds still while the pointer is over it, a press began in it or
+ * the keyboard focus is inside it: no row moves, appears or changes place,
+ * though each row keeps its state and marks live, and a row that is gone
+ * leaves (`useHeldSidebarItems`). The user's own actions, such as Done, a
+ * choice in the menu or a fold, show the newest list at once.
  *
  * The face follows the screen (`decideScreenFace`). The switch, and View ›
  * Threads and View › Work in the menu, change it without leaving the
@@ -111,7 +132,7 @@ export const Sidebar = memo(function Sidebar({
   const { username } = useSuspenseQuery(userQuery(client)).data;
   // The user's sidebar choices. The select keeps the same object while they
   // are unchanged, so another setting changing never draws the list again.
-  const { data: savedPreferences } = useSuspenseQuery({
+  const { data: preferences } = useSuspenseQuery({
     ...settingsQuery(client),
     select: (settings) => readSidebarPreferences(settings.user),
   });
@@ -199,12 +220,13 @@ export const Sidebar = memo(function Sidebar({
   const toggleDoneShelf = useCallback(() => {
     setDoneShelfLimit((limit) => (limit === null ? DONE_SHELF_LIMIT : null));
   }, []);
-  // Whether the Working shelf is unfolded. It starts as the user last left it
-  // in the settings; the fold is not saved yet.
-  const [workingOpen, setWorkingOpen] = useState(savedPreferences.workingOpen);
-  const preferences = useMemo(
-    () => ({ ...savedPreferences, workingOpen }),
-    [savedPreferences, workingOpen],
+  // The Working shelf's fold and the menu's choices are saved as settings.
+  const saveChoice = useSaveSidebarChoice();
+  const setWorkingOpen = useCallback(
+    (open: boolean) => {
+      saveChoice({ "ui.sidebar.workingOpen": open });
+    },
+    [saveChoice],
   );
   // The project whose context menu is open, and where the user clicked.
   const [projectMenu, setProjectMenu] = useState<{
@@ -244,38 +266,7 @@ export const Sidebar = memo(function Sidebar({
           };
   if (archivePlan !== null && archivePlan.rows.length === 0) setArchiving(null);
 
-  // The toast reads its store on its own, so showing, fading or dismissing a
-  // toast does not draw the sidebar again.
-  const { markDone, reopen } = useDoneMoves();
-  const listActions = useMemo(
-    () => ({
-      onExpand: expandSection,
-      onCollapse: collapseSection,
-      onMarkDone: markDone,
-      onReopen: reopen,
-      onArchive: archiveRow,
-      onArchiveAll: archiveAll,
-      onToggleDoneShelf: toggleDoneShelf,
-      onWorkingOpenChange: setWorkingOpen,
-      onToggleGroup: toggleGroup,
-      onShowQuiet: showQuiet,
-      onOpenProjectMenu: openProjectMenu,
-    }),
-    [
-      expandSection,
-      collapseSection,
-      markDone,
-      reopen,
-      archiveRow,
-      archiveAll,
-      toggleDoneShelf,
-      toggleGroup,
-      showQuiet,
-      openProjectMenu,
-    ],
-  );
-
-  const { items, openGroupKey } = buildSidebar({
+  const { items: newestItems, openGroupKey } = buildSidebar({
     presentation,
     waiting,
     waitingRunSessions,
@@ -301,7 +292,58 @@ export const Sidebar = memo(function Sidebar({
         : new Map(current).set(openGroupKey, selectedId),
     );
   }, [selectedId, openGroupKey]);
+  // The list holds still while the user points at it, so the Go menu, the
+  // keyboard and the virtual list all read the items it draws.
+  const listRef = useRef<HTMLElement>(null);
+  const { items, commitNext } = useHeldSidebarItems(newestItems, listRef);
   useSendOnChange(listGoMenuItems(items), bridge.goMenu.set, "Could not update the Go menu:");
+
+  // The toast reads its store on its own, so showing, fading or dismissing a
+  // toast does not draw the sidebar again.
+  const { markDone, reopen } = useDoneMoves();
+  // Each action the user takes on the list first asks the held list to draw
+  // the newest items once the action changes them (`useHeldSidebarItems`).
+  const listActions = useMemo(() => {
+    const own =
+      <Args extends readonly unknown[]>(act: (...args: Args) => void) =>
+      (...args: Args): void => {
+        commitNext();
+        act(...args);
+      };
+    return {
+      onExpand: own(expandSection),
+      onCollapse: own(collapseSection),
+      onMarkDone: own(markDone),
+      onReopen: own(reopen),
+      onArchive: archiveRow,
+      onArchiveAll: archiveAll,
+      onToggleDoneShelf: own(toggleDoneShelf),
+      onWorkingOpenChange: own(setWorkingOpen),
+      onToggleGroup: own(toggleGroup),
+      onShowQuiet: own(showQuiet),
+      onOpenProjectMenu: openProjectMenu,
+    };
+  }, [
+    commitNext,
+    expandSection,
+    collapseSection,
+    markDone,
+    reopen,
+    archiveRow,
+    archiveAll,
+    toggleDoneShelf,
+    setWorkingOpen,
+    toggleGroup,
+    showQuiet,
+    openProjectMenu,
+  ]);
+  const chooseArrangement = useCallback(
+    (choice: SidebarChoice) => {
+      commitNext();
+      saveChoice(choice);
+    },
+    [commitNext, saveChoice],
+  );
 
   return (
     <aside className="side">
@@ -337,11 +379,13 @@ export const Sidebar = memo(function Sidebar({
         >
           <OfficeIcon />
         </Link>
+        <ArrangeMenu preferences={preferences} onChoose={chooseArrangement} />
       </div>
       {/* One list for both faces, so a focused row both faces show, such as
           a Waiting on you row, keeps its focus when the face changes. */}
       <SidebarList
         id={listId}
+        scrollRef={listRef}
         label={face === "threads" ? "Threads" : "Work"}
         items={face === "threads" ? items : items.filter((item) => item.section === "waiting")}
         officeOpen={officeOpen}

@@ -23,6 +23,7 @@ import type { OpenRequest, Project, Session, Workspace } from "@hercule/contract
 import type { GoMenuItem } from "../../ipc/contract";
 import {
   buildSidebar,
+  holdSidebarItems,
   listGoMenuItems,
   pickFocusFallback,
   type SectionKey,
@@ -1004,5 +1005,94 @@ describe("pickFocusFallback", () => {
     const threads = [thread("s-a", 1)];
 
     expect(pickFocusFallback("group:session:s-a", buildItems({ threads }), [])).toBeNull();
+  });
+});
+
+describe("holdSidebarItems", () => {
+  const threadKeys = (items: readonly SidebarItem[]): readonly string[] =>
+    listKeys(items.filter((item) => item.kind === "group-row"));
+
+  it("keeps the order it holds when the newest list orders the rows differently", () => {
+    const held = buildItems({
+      threads: [thread("s-a", 1), thread("s-b", 2)],
+      preferences: BY_STATE,
+    });
+    const next = buildItems({
+      threads: [thread("s-a", 3), thread("s-b", 2)],
+      preferences: BY_STATE,
+    });
+    expect(threadKeys(next)).not.toEqual(threadKeys(held));
+
+    expect(threadKeys(holdSidebarItems(held, next))).toEqual(threadKeys(held));
+  });
+
+  it("gives each held item the content the newest list has for its key", () => {
+    const held = buildItems({
+      threads: [thread("s-a", 1), thread("s-b", 2)],
+      preferences: BY_STATE,
+    });
+    const next = buildItems({
+      threads: [thread("s-a", 3, { title: "renamed" }), thread("s-b", 2)],
+      preferences: BY_STATE,
+    });
+
+    const shown = holdSidebarItems(held, next);
+
+    expect(threadKeys(shown)).toEqual([rowOf("s-b"), rowOf("s-a")]);
+    expect(findItem(shown, rowOf("s-a"))).toMatchObject({ row: { title: "renamed" } });
+  });
+
+  it("drops an item the newest list no longer has, and leaves out one it only now has", () => {
+    const held = buildItems({
+      threads: [thread("s-a", 1), thread("s-b", 2)],
+      preferences: BY_STATE,
+    });
+    const next = buildItems({
+      threads: [thread("s-b", 2), thread("s-new", 3)],
+      preferences: BY_STATE,
+    });
+
+    expect(threadKeys(holdSidebarItems(held, next))).toEqual([rowOf("s-b")]);
+  });
+
+  it("keeps a row in the section it was drawn in when its state moves it to another", () => {
+    const held = buildItems({
+      threads: [thread("s-a", 1), thread("s-b", 2, { status: "busy" })],
+      preferences: { ...BY_STATE, workingOpen: true },
+    });
+    const next = buildItems({
+      threads: [thread("s-a", 1), thread("s-b", 2)],
+      preferences: { ...BY_STATE, workingOpen: true },
+    });
+    expect(findItem(next, rowOf("s-b")).section).toBe("threads");
+
+    const shown = holdSidebarItems(held, next);
+
+    expect(listKeys(shown)).toEqual(listKeys(held).filter((key) => key !== "header:working"));
+    expect(findItem(shown, rowOf("s-b"))).toMatchObject({ section: "working", leading: 8 });
+  });
+
+  it("works out the space above each item again once a neighbour leaves", () => {
+    const threads = [thread("s-a", 1), thread("s-b", 2), thread("s-c", 3)];
+    const held = buildItems({ threads, preferences: BY_STATE });
+    const next = buildItems({ threads: threads.slice(0, 2), preferences: BY_STATE });
+
+    const shown = holdSidebarItems(held, next);
+
+    // The first row under a heading sits 1px below it, the next ones 2px apart.
+    expect(shown.map(({ key, leading }) => [key, leading])).toEqual([
+      ["header:threads", 8],
+      [rowOf("s-b"), 1],
+      [rowOf("s-a"), 2],
+    ]);
+  });
+
+  it("keeps the identity of an item that did not change", () => {
+    const held = buildItems({ threads: [thread("s-a", 1)], preferences: BY_STATE });
+    const next = buildItems({ threads: [thread("s-a", 1)], preferences: BY_STATE });
+
+    const shown = holdSidebarItems(held, next);
+
+    expect(shown.map((item, index) => item === next[index])).toEqual(shown.map(() => true));
   });
 });

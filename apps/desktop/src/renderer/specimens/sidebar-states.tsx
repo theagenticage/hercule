@@ -4,7 +4,7 @@
  * Bureau book never draws. `node scripts/capture-sidebar-states.ts` captures
  * every scene in both themes.
  *
- * The page takes its scene from `?scene=1` to `?scene=13`, and its theme from
+ * The page takes its scene from `?scene=1` to `?scene=18`, and its theme from
  * `?theme=whitehaven` or `?theme=orient-express`.
  */
 // The fixed clock comes first: the app's age clock reads the time as soon as
@@ -139,6 +139,22 @@ function pressFaceSegment(face: SidebarFace): void {
   }
 }
 
+/**
+ * Presses the Arrange threads button, as a click would, and waits for its menu
+ * to open. Fails when the sidebar has no such button, or when the menu is
+ * still closed afterwards.
+ */
+function openArrangeMenu(): void {
+  const button = document.querySelector<HTMLElement>('[aria-label="Arrange threads"]');
+  if (button === null) throw new Error("The sidebar has no Arrange threads button.");
+  flushSync(() => {
+    button.click();
+  });
+  if (document.querySelector('[role="menu"][aria-label="Arrange threads"]:popover-open') === null) {
+    throw new Error("The Arrange threads menu is still closed after its button was pressed.");
+  }
+}
+
 const scene = readScene();
 // The capture script reads this to know how many scenes there are to capture.
 document.documentElement.dataset.sceneCount = String(SIDEBAR_SCENES.length);
@@ -148,4 +164,5 @@ if (scene.openDoneShelf) openDoneShelf();
 if (scene.unfoldGroup !== null) unfoldGroup(scene.unfoldGroup);
 pressFaceSegment(scene.face);
 if (scene.showCardOf !== null) await showGroupCard(scene.showCardOf);
+if (scene.openArrangeMenu) openArrangeMenu();
 await markSheetReady();

@@ -7,7 +7,7 @@
  * the details of the group's lead and, for a group of several sessions, of
  * each session (`useThreadHover`).
  */
-import { useCallback, useRef, type JSX, type ReactNode } from "react";
+import { useCallback, type JSX, type ReactNode, type RefObject } from "react";
 import { readLengths, useMeasuredAtTextSize } from "../app/text-size";
 import { VirtualList } from "../screens/virtual-list";
 import {
@@ -179,9 +179,12 @@ const readItemHeights = (): Record<SidebarItemKind, number> => readLengths(ITEM_
  *   Opening or leaving the Office draws every mounted row again, once.
  * - `actions` holds what the rows call when they are pressed
  *   (`SidebarListActions`).
+ * - `scrollRef` is set to the `nav`, so the caller can watch the pointer and
+ *   the focus over the list.
  */
 export function SidebarList({
   id,
+  scrollRef,
   label,
   items,
   officeOpen,
@@ -189,13 +192,14 @@ export function SidebarList({
   children,
 }: {
   readonly id: string;
+  /** Receives the `nav` that scrolls the items. */
+  readonly scrollRef: RefObject<HTMLElement | null>;
   readonly label: string;
   readonly items: readonly SidebarItem[];
   readonly officeOpen: boolean;
   readonly actions: SidebarListActions;
   readonly children?: ReactNode;
 }): JSX.Element {
-  const scrollRef = useRef<HTMLElement>(null);
   const heights = useMeasuredAtTextSize(readItemHeights);
   // Returns the height of `item`, with the space above it, in CSS pixels.
   const computeItemHeight = useCallback(

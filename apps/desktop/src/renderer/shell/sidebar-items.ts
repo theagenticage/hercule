@@ -993,3 +993,42 @@ export const pickFocusFallback = (
   }
   return after[Math.min(Math.max(index, 0), after.length - 1)]?.key ?? null;
 };
+
+/**
+ * Returns the list to draw while the user holds still on the list: the items
+ * of `held`, the list drawn so far, in the same order, each with the content
+ * `next` now has for its key, so a state word, a dot or an unread mark stays
+ * live.
+ *
+ * - An item of `held` that `next` no longer has leaves at once. Its thing is
+ *   gone, or no longer shown, and the list picks the focus fallback.
+ * - An item `next` has and `held` has not waits: it is left out until the
+ *   caller holds no longer and draws `next` as it is.
+ * - A kept item stays in the section it was drawn in, and the space above
+ *   each item is worked out again from its neighbours.
+ *
+ * An item that did not change keeps its identity, so a memoized row does not
+ * draw again.
+ */
+export const holdSidebarItems = (
+  held: readonly SidebarItem[],
+  next: readonly SidebarItem[],
+): readonly SidebarItem[] => {
+  const newest = new Map(next.map((item) => [item.key, item]));
+  const kept: SidebarItem[] = [];
+  for (const drawn of held) {
+    const fresh = newest.get(drawn.key);
+    if (fresh === undefined) continue;
+    const previous = kept.at(-1);
+    const leading =
+      previous?.section !== drawn.section
+        ? SECTION_LEADING
+        : pickLeading(fresh.kind, previous.kind);
+    kept.push(
+      fresh.section === drawn.section && fresh.leading === leading
+        ? fresh
+        : { ...fresh, section: drawn.section, leading },
+    );
+  }
+  return kept;
+};

@@ -118,20 +118,21 @@
 }
 /* New thread stays on one line. Its label is cut with an ellipsis rather
    than wrapped, and in a sidebar too narrow for both the label and the key
-   cap, about 245px or less, the key cap gives way first: the File menu still
-   shows the shortcut. */
+   cap, about 270px or less, the key cap gives way first: the File menu still
+   shows the shortcut. The label, the key cap and three 28px buttons need
+   245px of the row. */
 .side-actions .nav-row > span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-@container (width < 216px) {
+@container (width < 245px) {
   .side-actions .nav-row > kbd {
     display: none;
   }
 }
 .side-actions .icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
 }
 /* The list scrolls under a fixed top and foot. The book hides the scroll bar
    (`scrollbar-width: none`). The app keeps it, drawn as base.css sets every
