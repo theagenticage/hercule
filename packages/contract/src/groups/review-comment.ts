@@ -186,31 +186,56 @@ export const ReviewComment = Schema.Struct({
 
 export type ReviewComment = Schema.Schema.Type<typeof ReviewComment>;
 
+/** What a postable comment points at: an entity's diff, at the commit its lines are numbered against. */
+export type PostableAnchor = Schema.Schema.Type<typeof EntityDiffAnchor> & {
+  readonly commit: string;
+};
+
 /**
- * Returns why `comment` cannot be posted to its entity's source, in words
- * that say what to do, or undefined when it can be. The first rule that
- * fails speaks: it is the user's own; it quotes no outside thread; it is not
- * posted yet; it is `open` or `included`; it is on an entity's diff; and it
- * has the commit its lines are numbered against.
+ * Checks whether `comment` can be posted to its entity's source. Returns its
+ * anchor when it can, or why not, in words that say what to do. The first
+ * rule that fails speaks: it is the user's own; it quotes no outside thread;
+ * it is not posted yet; it is `open` or `included`; it is on an entity's
+ * diff; and it has the commit its lines are numbered against.
  */
-export const explainUnpublishable = (comment: ReviewComment): string | undefined => {
+export const checkPublishable = (
+  comment: ReviewComment,
+): { readonly anchor: PostableAnchor } | { readonly refusal: string } => {
   if (comment.createdBy !== "user") {
-    return "Only a comment you wrote yourself is posted to GitHub, not a session's finding. Write it again as your own comment.";
+    return {
+      refusal:
+        "Only a comment you wrote yourself is posted to GitHub, not a session's finding. Write it again as your own comment.",
+    };
   }
   if (comment.origin !== undefined) {
-    return "This comment quotes a thread from GitHub, so it is already there. Reply on GitHub instead.";
+    return {
+      refusal:
+        "This comment quotes a thread from GitHub, so it is already there. Reply on GitHub instead.",
+    };
   }
-  if (comment.publication !== undefined) return "This Review Comment is already on GitHub.";
+  if (comment.publication !== undefined) {
+    return { refusal: "This Review Comment is already on GitHub." };
+  }
   if (comment.state !== "open" && comment.state !== "included") {
-    return `This Review Comment is ${comment.state}, so it is not posted. Open it again first.`;
+    return {
+      refusal: `This Review Comment is ${comment.state}, so it is not posted. Open it again first.`,
+    };
   }
-  if (comment.anchor.kind !== "entityDiff") {
-    return "Only a comment on a pull request's diff is posted to GitHub. Write it again on the pull request's diff.";
+  const { anchor } = comment;
+  if (anchor.kind !== "entityDiff") {
+    return {
+      refusal:
+        "Only a comment on a pull request's diff is posted to GitHub. Write it again on the pull request's diff.",
+    };
   }
-  if (comment.anchor.commit === undefined) {
-    return "This comment was written without the commit GitHub numbers its lines against. Write it again on the pull request's diff.";
+  const { commit } = anchor;
+  if (commit === undefined) {
+    return {
+      refusal:
+        "This comment was written without the commit GitHub numbers its lines against. Write it again on the pull request's diff.",
+    };
   }
-  return undefined;
+  return { anchor: { ...anchor, commit } };
 };
 
 /** The message of the issue for a comment whose `origin` does not match an `entityDiff` anchor. */

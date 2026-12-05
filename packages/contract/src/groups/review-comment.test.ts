@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { explainUnpublishable, type ReviewComment } from "./review-comment";
+import { checkPublishable, type ReviewComment } from "./review-comment";
 
 const lines = { path: "a.ts", side: "new", startLine: 1, endLine: 2, excerpt: "x" } as const;
 
@@ -19,10 +19,12 @@ const postable: ReviewComment = {
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
-describe("explainUnpublishable", () => {
-  it("accepts an own, open or included comment on an entity diff with a commit", () => {
-    expect(explainUnpublishable(postable)).toBeUndefined();
-    expect(explainUnpublishable({ ...postable, state: "included" })).toBeUndefined();
+describe("checkPublishable", () => {
+  it("returns the anchor of an own, open or included comment on an entity diff with a commit", () => {
+    expect(checkPublishable(postable)).toEqual({ anchor: postable.anchor });
+    expect(checkPublishable({ ...postable, state: "included" })).toEqual({
+      anchor: postable.anchor,
+    });
   });
 
   it.each<[string, ReviewComment, RegExp]>([
@@ -58,6 +60,7 @@ describe("explainUnpublishable", () => {
       /without the commit/,
     ],
   ])("refuses %s comment, saying why", (_name, comment, message) => {
-    expect(explainUnpublishable(comment)).toMatch(message);
+    const check = checkPublishable(comment);
+    expect("refusal" in check ? check.refusal : "posted").toMatch(message);
   });
 });

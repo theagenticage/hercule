@@ -39,7 +39,7 @@ import {
   createNotFoundError,
   createValidationError,
   DEFAULT_PAGE_LIMIT,
-  explainUnpublishable,
+  checkPublishable,
   formatReviewContext,
   MAX_PROMPT_LENGTH,
   ReviewCommentCreateInput,
@@ -50,8 +50,8 @@ import {
   type Id,
   type InvalidState,
   type NotFound,
+  type PostableAnchor,
   type ReviewComment,
-  type ReviewCommentAnchor,
   type ReviewCommentContextReference,
   type ReviewCommentState,
   type Unauthenticated,
@@ -81,9 +81,6 @@ export interface ReviewCommentPage {
 }
 
 type OperationError = Unauthenticated | Forbidden | Validation | NotFound | SqlError;
-
-/** The anchor of a comment on an External Entity's diff. */
-type EntityDiffAnchor = Extract<ReviewCommentAnchor, { readonly kind: "entityDiff" }>;
 
 const NO_SUCH_SESSION = "no such session";
 const NO_SUCH_COMMENT = "no such Review Comment";
@@ -160,7 +157,9 @@ const make = Effect.gen(function* () {
   /**
    * Marks the comment `id` as being posted, in the same synchronous step that
    * checks it is not, so two fibers can never both pass. Fails with `Conflict`
-   * when it is.
+   * when it is. A mutation that passed `refuseWhilePosting` before the claim
+   * commits before the poster's read, because every transaction waits for
+   * the one writer before it; one that begins after sees the claim.
    */
   const claimForPosting = (id: string): Effect.Effect<void, Conflict> =>
     Effect.suspend(() => {
@@ -171,49 +170,13 @@ const make = Effect.gen(function* () {
       return Effect.void;
     });
 
-  /**
-   * Claims the comment `id` for posting and reads it, in one transaction, so
-   * a mutation that began first has committed and is seen, and one that
-   * begins after sees the claim. Fails with `Conflict` when it is claimed.
-   * The claim is held after this returns; the caller releases it.
-   */
-  const claimAndRead = (id: string): Effect.Effect<ReviewComment, NotFound | Conflict | SqlError> =>
-    Effect.suspend(() => {
-      let claimed = false;
-      return withTransaction(
-        sql,
-        Effect.gen(function* () {
-          const comment = yield* readOrFail(id);
-          yield* claimForPosting(id);
-          claimed = true;
-          return comment;
-        }),
-      ).pipe(
-        // A failed commit leaves no comment claimed.
-        Effect.tapError(() => Effect.sync(() => claimed && inFlight.delete(id))),
-      );
-    });
-
-  /**
-   * Checks that a comment can be posted and returns the entity's diff anchor
-   * with the commit it was written at. Fails with `InvalidState`, saying what
-   * to do.
-   */
-  const requirePostable = (
-    comment: ReviewComment,
-  ): Effect.Effect<{ readonly anchor: EntityDiffAnchor; readonly commit: string }, InvalidState> =>
-    Effect.gen(function* () {
-      const refusal = explainUnpublishable(comment);
-      if (refusal !== undefined) return yield* Effect.fail(createInvalidStateError(refusal));
-      const { anchor } = comment;
-      // `explainUnpublishable` ruled both out; this narrows the types.
-      if (anchor.kind !== "entityDiff" || anchor.commit === undefined) {
-        return yield* Effect.die(
-          new Error("A postable comment is on an entity diff with a commit."),
-        );
-      }
-      return { anchor, commit: anchor.commit };
-    });
+  /** Returns the anchor of a postable comment, or fails with `InvalidState`, saying what to do. */
+  const requirePostable = (comment: ReviewComment): Effect.Effect<PostableAnchor, InvalidState> => {
+    const check = checkPublishable(comment);
+    return "refusal" in check
+      ? Effect.fail(createInvalidStateError(check.refusal))
+      : Effect.succeed(check.anchor);
+  };
 
   const readOrFail = (id: string): Effect.Effect<ReviewComment, NotFound | SqlError> =>
     Effect.flatMap(
@@ -495,12 +458,13 @@ const make = Effect.gen(function* () {
           return yield* Effect.fail(createForbiddenError("review.write", ONLY_THE_USER_POSTS));
         }
         return yield* Effect.acquireUseRelease(
-          claimAndRead(id),
-          (comment) =>
+          claimForPosting(id),
+          () =>
             Effect.gen(function* () {
-              const { anchor, commit } = yield* requirePostable(comment);
+              const comment = yield* withTransaction(sql, readOrFail(id));
+              const anchor = yield* requirePostable(comment);
               const { url } = yield* entities.publishReviewComment(actor.userId, anchor.entityId, {
-                commit,
+                commit: anchor.commit,
                 path: anchor.path,
                 side: anchor.side,
                 startLine: anchor.startLine,

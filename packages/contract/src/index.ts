@@ -431,6 +431,7 @@ export {
 } from "./groups/session";
 export {
   EntityDiffAnchor,
+  type PostableAnchor,
   MAX_EXTERNAL_THREAD_ID_LENGTH,
   MAX_REVIEW_COMMENT_BODY_LENGTH,
   MAX_REVIEW_COMMENT_EXCERPT_LENGTH,
@@ -450,7 +451,7 @@ export {
   ReviewCommentStateFilter,
   ReviewCommentUpdateInput,
   WorkspaceDiffAnchor,
-  explainUnpublishable,
+  checkPublishable,
   isReviewThreadUrl,
 } from "./groups/review-comment";
 export {
