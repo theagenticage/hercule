@@ -24,6 +24,7 @@ import {
   listSiblingSubagents,
   nestSubagents,
   signalCardRow,
+  splitSiblings,
   type ChangesCardRow,
   type EntityCardRow,
   type SiblingCardRow,
@@ -530,24 +531,26 @@ function LinkedFold({
 
 /** The work's other threads past the first five, behind one fold. */
 function FoldedSiblings({
-  agents,
+  folded,
+  label,
   actions,
 }: {
-  readonly agents: NonNullable<ThreadCardModel["agents"]>;
+  readonly folded: readonly SiblingCardRow[];
+  readonly label: string;
   readonly actions: CardActions;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   return (
     <Fold
       glyph="more"
-      label={agents.foldedLabel ?? ""}
-      title={agents.folded.map(describeCardRow).join(" ")}
+      label={label}
+      title={folded.map(describeCardRow).join(" ")}
       open={open}
       onToggle={() => {
         setOpen(!open);
       }}
     >
-      {agents.folded.map((row) => (
+      {folded.map((row) => (
         <SiblingRow key={row.sessionId} row={row} indent={1} actions={actions} />
       ))}
     </Fold>
@@ -605,13 +608,14 @@ function AgentsGroup({
   // which may answer after the card first draws.
   const [unfolded, setUnfolded] = useState<boolean | undefined>(undefined);
   const subagentsOpen = unfolded ?? subagents?.startsUnfolded ?? false;
+  const { shown, folded, foldedLabel } = splitSiblings(agents.siblings);
   return (
     <Group>
-      {agents.siblings.map((row) => (
+      {shown.map((row) => (
         <SiblingRow key={row.sessionId} row={row} indent={0} actions={actions} />
       ))}
-      {agents.foldedLabel === undefined ? null : (
-        <FoldedSiblings agents={agents} actions={actions} />
+      {foldedLabel === undefined ? null : (
+        <FoldedSiblings folded={folded} label={foldedLabel} actions={actions} />
       )}
       {subagents === undefined ? null : (
         <>

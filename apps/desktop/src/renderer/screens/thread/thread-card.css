@@ -330,3 +330,102 @@
   background: var(--live);
   box-shadow: none;
 }
+
+/* An agent's row (agent-line-body.tsx): the provider's mark in a 16px box,
+   muted until the row is hovered, with the agent's state as a 6px pip on its
+   corner, ringed in the card's glass so it reads over the mark; the name,
+   which has the room first; its mark, which is cut before the name is; and
+   at the end what is not normal, or else the age. The pip never pulses
+   (spec 17 rule 2). */
+.agent-line-glyph {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  opacity: 0.7;
+}
+.thread-card-press:hover .agent-line-glyph {
+  opacity: 1;
+}
+.agent-line-pip {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--glass-fill);
+}
+.agent-line-pip[data-tone="live"] {
+  background: var(--live);
+}
+.agent-line-pip[data-tone="need"] {
+  background: var(--attention);
+}
+.agent-line-pip[data-tone="fail"] {
+  background: var(--fail);
+}
+.agent-line-text {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.agent-line-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The mark shrinks a thousand times faster than the name. Its gate, a box of
+   no width, and its text of 3ch at least sit in a line that wraps: with less
+   room than 3ch the text drops to a second line, which the mark's height
+   clips, so the mark goes whole rather than showing "r…". */
+.agent-line-mark {
+  display: flex;
+  flex: 0 1000 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  height: 1lh;
+  overflow: clip;
+  color: var(--faint);
+  font-size: var(--t-12);
+}
+.agent-line-gate {
+  flex: none;
+  width: 0;
+}
+.agent-line-mark-text {
+  flex: 1 0 3ch;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-line-tail {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.agent-line-end {
+  color: var(--faint);
+  font-size: var(--t-12);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.agent-line-end[data-tone="need"] {
+  color: var(--attention-ink);
+}
+.agent-line-end[data-tone="fail"] {
+  color: var(--fail-ink);
+}
+.agent-line-end[data-tone="live"] {
+  color: var(--muted);
+}

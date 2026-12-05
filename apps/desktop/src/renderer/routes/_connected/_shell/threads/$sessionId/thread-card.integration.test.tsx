@@ -26,7 +26,7 @@ import {
   stubIntersectionObserver,
   THREAD_FIXTURES,
 } from "../../../../../app/testing";
-import { FIXTURE_WORLD } from "../../../../../app/fake-controller";
+import { FIXTURE_APPROVAL_REQUEST, FIXTURE_WORLD } from "../../../../../app/fake-controller";
 import {
   forgetSidePaneLayouts,
   useSidePaneLayout,
@@ -316,6 +316,107 @@ describe("the Thread Card", () => {
 
     await screen.findByRole("complementary", { name: "Side pane" });
     expect(hide).toHaveBeenCalled();
+  });
+
+  describe("its agent rows", () => {
+    const WAITING = THREAD_FIXTURES.waiting.session;
+    /** A second thread of the work, at rest, in the review role. */
+    const SECOND: Session = {
+      ...WAITING,
+      id: "01a23c00-0000-7000-8000-0000000000b2",
+      title: "Audit the retry policy",
+      role: "review",
+      status: "idle",
+      openRequests: [],
+      openPermissionRequests: [],
+    };
+    const RESTING_WAITING: Session = {
+      ...WAITING,
+      openRequests: [],
+      openPermissionRequests: [],
+    };
+    const withSiblings = (...siblings: Session[]): Session[] => [
+      ...SIDEBAR_FIXTURE.threads.filter((each) => each.id !== WAITING.id),
+      ...siblings,
+    ];
+    const names = (card: HTMLElement): (string | null | undefined)[] =>
+      within(card)
+        .getAllByRole("link", { name: /Write the retry runbook|Audit the retry policy/ })
+        .map((link) => link.querySelector(".agent-line-name")?.textContent);
+
+    it("shows a thread's title, its role and the mark of its provider", async () => {
+      await openApp(`/threads/${SESSION_ID}`, 1400, { threads: withSiblings(WAITING, SECOND) });
+      const card = await screen.findByRole("complementary", { name: "Thread card" });
+
+      const row = within(card).getByRole("link", { name: /Audit the retry policy/ });
+
+      expect(row.querySelector(".agent-line-name")?.textContent).toBe("Audit the retry policy");
+      expect(row.querySelector(".agent-line-mark")?.textContent).toBe("review");
+      expect(row.querySelector(".agent-line-glyph svg")).not.toBeNull();
+      expect(row.querySelector(".agent-line-end")?.textContent).toMatch(/^(now|\d+[mhdw])$/);
+    });
+
+    it("says what a thread waits for at its end, with a pip on its mark", async () => {
+      await openApp(`/threads/${SESSION_ID}`, 1400, { threads: withSiblings(WAITING, SECOND) });
+      const card = await screen.findByRole("complementary", { name: "Thread card" });
+
+      const row = within(card).getByRole("link", { name: /Write the retry runbook/ });
+
+      expect(row.querySelector(".agent-line-end")?.textContent).toBe("Approval");
+      expect(row.querySelector(".agent-line-pip")?.getAttribute("data-tone")).toBe("need");
+    });
+
+    it("keeps the rows in their order while the pointer is over the group, and reorders when it leaves", async () => {
+      const threads = withSiblings(WAITING, SECOND);
+      const { live } = await openApp(`/threads/${SESSION_ID}`, 1400, { threads });
+      const card = await screen.findByRole("complementary", { name: "Thread card" });
+      expect(names(card)).toEqual(["Write the retry runbook", "Audit the retry policy"]);
+      await live.waitForFirstPushes();
+
+      await userEvent.hover(card.querySelector(".thread-card-group:last-child")!);
+      // The first thread comes to rest, and the second one asks.
+      threads[threads.findIndex((each) => each.id === WAITING.id)] = RESTING_WAITING;
+      threads[threads.findIndex((each) => each.id === SECOND.id)] = {
+        ...SECOND,
+        openRequests: [FIXTURE_APPROVAL_REQUEST],
+      };
+      act(() => {
+        live.pushInvalidation("session", [WAITING.id, SECOND.id]);
+      });
+      // What a row says is live: the second thread now asks.
+      await waitFor(() => {
+        expect(
+          within(card)
+            .getByRole("link", { name: /Audit the retry policy/ })
+            .querySelector(".agent-line-end")?.textContent,
+        ).toBe("Approval");
+      });
+      expect(names(card)).toEqual(["Write the retry runbook", "Audit the retry policy"]);
+
+      await userEvent.unhover(card.querySelector(".thread-card-group:last-child")!);
+      await waitFor(() => {
+        expect(names(card)).toEqual(["Audit the retry policy", "Write the retry runbook"]);
+      });
+    });
+
+    it("opens the page of one of the thread's own subagents, not the Subagents tab", async () => {
+      await openApp(`/threads/${SESSION_ID}`, 1400, {
+        handlers: {
+          "GET /api/v1/settings": {
+            body: { controller: {}, user: { "ui.threadCard.subagents": true } },
+          },
+        },
+      });
+      const card = await screen.findByRole("complementary", { name: "Thread card" });
+
+      const row = await within(card).findByRole("link", {
+        name: new RegExp(nameSubagent(FIXTURE_SUBAGENT)),
+      });
+
+      expect(row.getAttribute("href")).toBe(
+        `/threads/${SESSION_ID}/subagents/${FIXTURE_SUBAGENT.id}`,
+      );
+    });
   });
 
   it("keeps a thread's own subagents folded when its sibling unfolded its own", async () => {

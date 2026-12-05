@@ -266,6 +266,9 @@ export interface SiblingCardRow {
 export interface SubagentsCardRow {
   readonly kind: "subagents";
   readonly sessionId: string;
+  /** The account and harness the thread, and so its subagents, run on. */
+  readonly providerAccountId: string;
+  readonly harnessId: string;
   readonly total: number;
   readonly running: number;
   /** Whether its rows start unfolded (`ui.threadCard.subagents`). */
@@ -294,12 +297,8 @@ export interface LinkedGroup {
 
 /** The agents of the work: the other threads, most recently active first, then the thread's own subagents. */
 export interface AgentsGroup {
-  /** At most `SIBLING_ROWS`, most recently active first. */
+  /** Every other thread of the work, most recently active first; `splitSiblings` says which the card shows. */
   readonly siblings: readonly SiblingCardRow[];
-  /** The threads past those, behind one row. */
-  readonly folded: readonly SiblingCardRow[];
-  /** The folded row's label, "3 at rest" when every folded thread rests and "3 more" otherwise; undefined with none folded. */
-  readonly foldedLabel: string | undefined;
   readonly subagents: SubagentsCardRow | undefined;
 }
 
@@ -557,21 +556,53 @@ const buildAgents = (
       : {
           kind: "subagents",
           sessionId: session.id,
+          providerAccountId: session.providerAccountId,
+          harnessId: session.harnessId,
           total,
           running,
           startsUnfolded: settings.subagents,
         };
   if (siblings.length === 0 && subagents === undefined) return undefined;
+  return { siblings, subagents };
+};
+
+/** The threads of an order, split into the rows the card shows and the ones behind its folded row. */
+export interface SplitSiblings {
+  /** At most `SIBLING_ROWS`. */
+  readonly shown: readonly SiblingCardRow[];
+  /** The threads past those, behind one row. */
+  readonly folded: readonly SiblingCardRow[];
+  /** The folded row's label, "3 at rest" when every folded thread rests and "3 more" otherwise; undefined with none folded. */
+  readonly foldedLabel: string | undefined;
+}
+
+/** Splits `siblings`, in the order the card shows them, into its rows and its folded ones. */
+export const splitSiblings = (siblings: readonly SiblingCardRow[]): SplitSiblings => {
   const folded = siblings.slice(SIBLING_ROWS);
   return {
-    siblings: siblings.slice(0, SIBLING_ROWS),
+    shown: siblings.slice(0, SIBLING_ROWS),
     folded,
     foldedLabel:
       folded.length === 0
         ? undefined
         : `${String(folded.length)} ${folded.every((each) => each.state === "resting") ? "at rest" : "more"}`,
-    subagents,
   };
+};
+
+/**
+ * Returns `items` in the order of `heldKeys`: an item whose key is not held
+ * comes after, in its own order, and a held key with no item is dropped. It
+ * keeps a list still while the user's pointer is on it.
+ */
+export const keepOrder = <T>(
+  items: readonly T[],
+  keyOf: (item: T) => string,
+  heldKeys: readonly string[],
+): readonly T[] => {
+  const byKey = new Map(items.map((item) => [keyOf(item), item]));
+  const held = heldKeys.flatMap((key) => byKey.get(key) ?? []);
+  const heldSet = new Set(heldKeys);
+  return [...held, ...items.filter((item) => !heldSet.has(keyOf(item)))];
 };
 
 /**
@@ -730,8 +761,6 @@ export interface AgentLine {
   readonly signal: CardSignal | undefined;
   /** When it came to rest, for an age at the end when there is no signal. */
   readonly restedAt: string | undefined;
-  /** When a running subagent started, for a duration; undefined otherwise. */
-  readonly startedAt: string | undefined;
   /** What it runs on. A subagent has its session's account and harness; its model is its own and never falls back to the session's. */
   readonly model: {
     readonly providerAccountId: string;
@@ -749,7 +778,6 @@ export const buildSiblingLine = (row: SiblingCardRow): AgentLine => ({
   mark: row.mark,
   signal: signalCardRow(row),
   restedAt: row.restedAt ?? undefined,
-  startedAt: undefined,
   model: { providerAccountId: row.providerAccountId, harnessId: row.harnessId, model: row.model },
   activity: undefined,
 });
@@ -774,7 +802,6 @@ export const buildSubagentLine = (
             ? { text: "stopped", tone: "quiet" }
             : undefined,
     restedAt: subagent.endedAt,
-    startedAt: running ? subagent.startedAt : undefined,
     model: {
       providerAccountId: parent.providerAccountId,
       harnessId: parent.harnessId,

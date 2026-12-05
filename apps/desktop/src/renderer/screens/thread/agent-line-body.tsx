@@ -1,0 +1,63 @@
+/**
+ * What one agent row of the Thread Card draws inside its press: the
+ * provider's mark with the agent's state on its corner, the agent's name and
+ * mark, and its end. The row is one line, and the name has the room first.
+ */
+import type { JSX, ReactNode } from "react";
+import type { AgentLine } from "@hercule/client-core/thread-card";
+import { useAgeLabel } from "../../app/age-clock";
+
+/** The age since an agent came to rest, on the app's age clock. */
+function AgentAge({ restedAt }: { readonly restedAt: string }): JSX.Element {
+  const age = useAgeLabel(restedAt, true);
+  return <span className="agent-line-end">{age}</span>;
+}
+
+/**
+ * Renders `line` inside the press that the caller gives. `providerMark` is
+ * the mark of the provider it runs on. `before` is drawn ahead of the end,
+ * such as a thread's findings and its subagents.
+ *
+ * The end says what is not normal (a question, an approval, working,
+ * failed, stopped), and otherwise the age since the agent came to rest.
+ */
+export function AgentLineBody({
+  line,
+  providerMark,
+  before,
+}: {
+  readonly line: AgentLine;
+  readonly providerMark: ReactNode;
+  readonly before?: ReactNode;
+}): JSX.Element {
+  const { signal } = line;
+  return (
+    <>
+      <span className="agent-line-glyph">
+        {providerMark}
+        {signal === undefined || signal.tone === "quiet" ? null : (
+          <span className="agent-line-pip" data-tone={signal.tone} />
+        )}
+      </span>
+      <span className="agent-line-text">
+        <span className="agent-line-name">{line.name}</span>
+        {line.mark === undefined ? null : (
+          <span className="agent-line-mark">
+            <span className="agent-line-gate" />
+            <span className="agent-line-mark-text">{line.mark}</span>
+          </span>
+        )}
+      </span>
+      <span className="agent-line-tail">
+        {before}
+        {signal !== undefined ? (
+          <span className="agent-line-end" data-tone={signal.tone}>
+            {signal.text}
+          </span>
+        ) : line.restedAt === undefined ? null : (
+          <AgentAge restedAt={line.restedAt} />
+        )}
+      </span>
+    </>
+  );
+}

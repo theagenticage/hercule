@@ -14,11 +14,13 @@ import {
   findCheckoutChangeReviews,
   hasThreadCardRoom,
   isWebUrl,
+  keepOrder,
   listSiblingSubagents,
   nestSubagents,
   pickCardSession,
   pickWaitingComments,
   signalCardRow,
+  splitSiblings,
   type CardWorkspace,
   type ThreadCardInputs,
   type ThreadCardSettings,
@@ -281,24 +283,27 @@ describe("buildThreadCard", () => {
     );
 
     const agents = card.agents!;
-    expect(agents.siblings.map((row) => [row.name, row.state])).toEqual([
+    const { shown, folded, foldedLabel } = splitSiblings(agents.siblings);
+    expect(shown.map((row) => [row.name, row.state])).toEqual([
       ["Agent 24", "waiting"],
       ["Agent 25", "waiting"],
       ["Agent 2", "working"],
       ["Agent 3", "working"],
       ["Agent 4", "working"],
     ]);
-    expect(agents.siblings.slice(0, 2).map(signalCardRow)).toEqual([
+    expect(shown.slice(0, 2).map(signalCardRow)).toEqual([
       { text: "Question", tone: "need" },
       { text: "Approval", tone: "need" },
     ]);
-    expect(agents.siblings[2]!.subagentCounts).toEqual({ total: 3, running: 1 });
+    expect(shown[2]!.subagentCounts).toEqual({ total: 3, running: 1 });
     // Three working threads fold with the 16 at rest, so the fold is not all at rest.
-    expect(agents.folded).toHaveLength(19);
-    expect(agents.foldedLabel).toBe("19 more");
+    expect(folded).toHaveLength(19);
+    expect(foldedLabel).toBe("19 more");
     expect(agents.subagents).toEqual({
       kind: "subagents",
       sessionId: "s-1",
+      providerAccountId: THREAD.providerAccountId,
+      harnessId: THREAD.harnessId,
       total: 4,
       running: 2,
       startsUnfolded: true,
@@ -441,7 +446,7 @@ describe("buildThreadCard", () => {
         sessions: sessions.map(pickCardSession),
       }),
     );
-    expect(card.agents!.foldedLabel).toBe("2 at rest");
+    expect(splitSiblings(card.agents!.siblings).foldedLabel).toBe("2 at rest");
   });
 
   it("keeps the work's threads only: the Task's, else the workspace's, never an archived one", () => {
@@ -634,7 +639,6 @@ describe("agent lines", () => {
       mark: "Explore",
       signal: { text: "working", tone: "live" },
       restedAt: undefined,
-      startedAt: "2026-10-05T09:00:00.000Z",
       model: { ...parent, model: "claude-haiku-4-5" },
       activity: "Reading auth.ts",
     });
@@ -655,7 +659,6 @@ describe("agent lines", () => {
     expect(done).toMatchObject({
       signal: undefined,
       restedAt: "2026-10-05T09:05:00.000Z",
-      startedAt: undefined,
       activity: "Found 3 call sites",
       model: { model: undefined },
     });
@@ -670,6 +673,27 @@ describe("agent lines", () => {
     expect(describeAgentLine(failed, "Opus 5.5")).toBe("Explore failed. Runs Opus 5.5.");
     const stopped = buildSubagentLine(buildSubagent({ id: "c", status: "stopped" }), parent);
     expect(stopped.signal).toEqual({ text: "stopped", tone: "quiet" });
+  });
+});
+
+describe("keepOrder", () => {
+  const items = ["a", "b", "c", "d"];
+  const keep = (held: string[]): readonly string[] => keepOrder(items, (item) => item, held);
+
+  it("returns the items in the held order", () => {
+    expect(keep(["c", "a", "d", "b"])).toEqual(["c", "a", "d", "b"]);
+  });
+
+  it("puts an item that was not held after the held ones, in its own order", () => {
+    expect(keep(["c", "a"])).toEqual(["c", "a", "b", "d"]);
+  });
+
+  it("drops a held key that has no item now", () => {
+    expect(keep(["x", "d", "y", "b"])).toEqual(["d", "b", "a", "c"]);
+  });
+
+  it("keeps the order of the items when nothing is held", () => {
+    expect(keep([])).toEqual(items);
   });
 });
 

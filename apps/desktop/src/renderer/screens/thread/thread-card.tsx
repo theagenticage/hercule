@@ -6,21 +6,22 @@
 import { useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouteContext } from "@tanstack/react-router";
+import { SUBAGENTS_TAB, openSidePaneTab, type SidePaneTab } from "@hercule/client-core";
 import {
-  SUBAGENTS_TAB,
-  nameSubagent,
-  openSidePaneTab,
-  type SidePaneTab,
-} from "@hercule/client-core";
-import {
+  buildSiblingLine,
+  buildSubagentLine,
+  describeAgentLine,
   describeCardRow,
   isWebUrl,
   listSiblingSubagents,
   nestSubagents,
   signalCardRow,
+  splitSiblings,
   type ChangesCardRow,
   type EntityCardRow,
+  type NestedSubagent,
   type SiblingCardRow,
+  type SubagentsCardRow,
   type ThreadCard as ThreadCardModel,
   type ThreadCardRow,
 } from "@hercule/client-core/thread-card";
@@ -41,7 +42,10 @@ import { CommentBubble } from "../changes/comment-bubble";
 import { EntityStatusIcon } from "../desk/status-shape";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
+import { AgentLineBody } from "./agent-line-body";
 import { useLinkedUnfolded } from "./thread-card-state";
+import { useAgentLineView } from "./use-agent-line-view";
+import { useHeldOrder, useHold } from "./use-held-order";
 import "./thread-card.css";
 
 /** How far one step of indent moves a row, in px. */
@@ -311,17 +315,55 @@ function SubagentMark({
 }
 
 /**
+ * The row of one subagent, nested `indent` steps: it opens the subagent's page
+ * in `sessionId`, the thread that started it, which runs on `parent`'s
+ * account and harness.
+ */
+function SubagentRow({
+  subagent,
+  sessionId,
+  parent,
+  indent,
+  actions,
+}: {
+  readonly subagent: Subagent;
+  readonly sessionId: string;
+  readonly parent: Pick<SiblingCardRow, "providerAccountId" | "harnessId">;
+  readonly indent: number;
+  readonly actions: CardActions;
+}): JSX.Element {
+  const line = buildSubagentLine(subagent, parent);
+  const { providerMark, modelName } = useAgentLineView(line);
+  return (
+    <Row
+      indent={indent}
+      press={
+        <Link
+          className={PRESS}
+          to="/threads/$sessionId/subagents/$subagentId"
+          params={{ sessionId, subagentId: subagent.id }}
+          title={describeAgentLine(line, modelName)}
+          onClick={actions.onOpened}
+        >
+          <AgentLineBody line={line} providerMark={providerMark} />
+        </Link>
+      }
+    />
+  );
+}
+
+/**
  * The rows of another thread's subagents, which its row read as it unfolded:
  * the running ones first, at most six, then "and N more". Each opens that
  * subagent's page.
  */
 function SiblingSubagentRows({
-  sessionId,
+  parent,
   subagents,
   indent,
   actions,
 }: {
-  readonly sessionId: string;
+  readonly parent: SiblingCardRow;
   readonly subagents: readonly Subagent[];
   readonly indent: number;
   readonly actions: CardActions;
@@ -330,25 +372,13 @@ function SiblingSubagentRows({
   return (
     <>
       {shown.map((subagent) => (
-        <Row
+        <SubagentRow
           key={subagent.id}
+          subagent={subagent}
+          sessionId={parent.sessionId}
+          parent={parent}
           indent={indent}
-          press={
-            <Link
-              className={PRESS}
-              to="/threads/$sessionId/subagents/$subagentId"
-              params={{ sessionId, subagentId: subagent.id }}
-              onClick={actions.onOpened}
-            >
-              <StateDot working={subagent.status === "running"} />
-              <Label>{nameSubagent(subagent)}</Label>
-              {subagent.status === "running" ? (
-                <span className="thread-card-signal" data-tone="live">
-                  working
-                </span>
-              ) : null}
-            </Link>
-          }
+          actions={actions}
         />
       ))}
       {more === 0 ? null : <MoreRow indent={indent} text={`and ${String(more)} more`} />}
@@ -386,6 +416,8 @@ function SiblingRow({
   const [open, setOpen] = useState(false);
   const [pressed, setPressed] = useState(false);
   const { total, running } = row.subagentCounts;
+  const line = buildSiblingLine(row);
+  const { providerMark, modelName } = useAgentLineView(line);
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   const queryClient = useQueryClient();
   const visible = useWindowVisible();
@@ -408,14 +440,19 @@ function SiblingRow({
             className={PRESS}
             to="/threads/$sessionId"
             params={{ sessionId: row.sessionId }}
-            title={describeCardRow(row)}
+            title={`${describeCardRow(row)}${modelName === undefined ? "" : ` Runs ${modelName}.`}`}
             onClick={actions.onOpened}
           >
-            <StateDot working={row.state === "working"} />
-            <Label>{row.name}</Label>
-            <Signal row={row} />
-            <CommentBubble count={row.findings} />
-            <SubagentMark total={total} running={running} />
+            <AgentLineBody
+              line={line}
+              providerMark={providerMark}
+              before={
+                <>
+                  <CommentBubble count={row.findings} />
+                  <SubagentMark total={total} running={running} />
+                </>
+              }
+            />
           </Link>
         }
         unfold={
@@ -437,7 +474,7 @@ function SiblingRow({
       {subagents === undefined ? null : (
         <FoldBody open={open} pressed={pressed}>
           <SiblingSubagentRows
-            sessionId={row.sessionId}
+            parent={row}
             subagents={subagents}
             indent={indent + 1}
             actions={actions}
@@ -552,71 +589,70 @@ function LinkedFold({
 
 /** The work's other threads past the first five, behind one fold. */
 function FoldedSiblings({
-  agents,
+  folded,
+  label,
   actions,
 }: {
-  readonly agents: NonNullable<ThreadCardModel["agents"]>;
+  readonly folded: readonly SiblingCardRow[];
+  readonly label: string;
   readonly actions: CardActions;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   return (
     <Fold
       icon={<MoreIcon size={16} />}
-      label={agents.foldedLabel ?? ""}
-      title={agents.folded.map(describeCardRow).join(" ")}
+      label={label}
+      title={folded.map(describeCardRow).join(" ")}
       open={open}
       onToggle={() => {
         setOpen(!open);
       }}
     >
-      {agents.folded.map((row) => (
+      {folded.map((row) => (
         <SiblingRow key={row.sessionId} row={row} indent={1} actions={actions} />
       ))}
     </Fold>
   );
 }
 
+/** What the thread's own subagents are before they are read. */
+const NO_SUBAGENTS: readonly NestedSubagent[] = [];
+
 /** The thread's own subagents, one row each, each under the one that started it. */
 function OwnSubagentRows({
-  sessionId,
+  parent,
   open,
+  holding,
   actions,
 }: {
-  readonly sessionId: string;
+  readonly parent: SubagentsCardRow;
   /** Whether its fold is open; closed, the rows listen to no push. */
   readonly open: boolean;
+  /** Whether the group holds its rows still. */
+  readonly holding: boolean;
   readonly actions: CardActions;
-}): JSX.Element | null {
+}): JSX.Element {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   // The thread's loader read them, and the thread's stream keeps them current.
   const subagents: readonly Subagent[] | undefined = useQuery({
-    ...subagentsQuery(client, sessionId),
+    ...subagentsQuery(client, parent.sessionId),
     subscribed: open,
   }).data;
-  if (subagents === undefined) return null;
+  const nested = useHeldOrder(
+    subagents === undefined ? NO_SUBAGENTS : nestSubagents(subagents),
+    (each) => each.subagent.id,
+    holding,
+  );
   return (
     <>
-      {nestSubagents(subagents).map(({ subagent, depth }) => (
-        <Row
+      {nested.map(({ subagent, depth }) => (
+        <SubagentRow
           key={subagent.id}
+          subagent={subagent}
+          sessionId={parent.sessionId}
+          parent={parent}
           indent={1 + depth}
-          press={
-            <button
-              type="button"
-              className={PRESS}
-              onClick={() => {
-                openTab(actions, SUBAGENTS_TAB);
-              }}
-            >
-              <StateDot working={subagent.status === "running"} />
-              <Label>{nameSubagent(subagent)}</Label>
-              {subagent.status === "running" ? (
-                <span className="thread-card-signal" data-tone="live">
-                  working
-                </span>
-              ) : null}
-            </button>
-          }
+          actions={actions}
         />
       ))}
     </>
@@ -636,13 +672,19 @@ function AgentsGroup({
   // which may answer after the card first draws.
   const [unfolded, setUnfolded] = useState<boolean | undefined>(undefined);
   const subagentsOpen = unfolded ?? subagents?.startsUnfolded ?? false;
+  // The rows hold still, with the split between shown and folded, while the
+  // pointer is over the group, a press is on it or the keyboard is in it.
+  const { holding, handlers } = useHold();
+  const { shown, folded, foldedLabel } = splitSiblings(
+    useHeldOrder(agents.siblings, (row) => row.sessionId, holding),
+  );
   return (
-    <section className="thread-card-group">
-      {agents.siblings.map((row) => (
+    <section className="thread-card-group" {...handlers}>
+      {shown.map((row) => (
         <SiblingRow key={row.sessionId} row={row} indent={0} actions={actions} />
       ))}
-      {agents.foldedLabel === undefined ? null : (
-        <FoldedSiblings agents={agents} actions={actions} />
+      {foldedLabel === undefined ? null : (
+        <FoldedSiblings folded={folded} label={foldedLabel} actions={actions} />
       )}
       {subagents === undefined ? null : (
         <>
@@ -675,8 +717,9 @@ function AgentsGroup({
           />
           <FoldBody open={subagentsOpen} pressed={unfolded !== undefined}>
             <OwnSubagentRows
-              sessionId={subagents.sessionId}
+              parent={subagents}
               open={subagentsOpen}
+              holding={holding}
               actions={actions}
             />
           </FoldBody>
