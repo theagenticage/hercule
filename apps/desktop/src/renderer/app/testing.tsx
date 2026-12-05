@@ -563,7 +563,9 @@ export const stubElementSize = (width: number, height: number): void => {
  * are not watched, and measure as before.
  */
 export const stubBlockSize = (height: number): void => {
-  const measured = Element.prototype.getBoundingClientRect;
+  // Read before `vi.spyOn` replaces it, or the stub would call itself.
+  const measured = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")
+    ?.value as (this: Element) => DOMRect;
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     return this.hasAttribute("data-index") ? new DOMRect(0, 0, 760, height) : measured.call(this);
   });
@@ -579,7 +581,7 @@ export const stubBlockSize = (height: number): void => {
         queueMicrotask(() => {
           this.callback(
             [{ target, borderBoxSize: [{ blockSize: height }] } as unknown as ResizeObserverEntry],
-            this as unknown as ResizeObserver,
+            this,
           );
         });
       }

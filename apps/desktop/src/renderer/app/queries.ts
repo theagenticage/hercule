@@ -1081,18 +1081,11 @@ const PALETTE_OLDER_THREADS_LIMIT = 20;
 /** How many rows the palette asks for in each of its other server sections. */
 const PALETTE_SECTION_LIMIT = 5;
 
-/**
- * The palette's server sections, and what a failed search of each is called
- * in the line that says it failed and in the log.
- */
-export const PALETTE_SEARCH_NAMES = {
-  olderThreads: "older threads",
-  transcripts: "transcripts",
-  tasks: "tasks",
-  inbox: "the Inbox",
-} as const;
+/** The most words the Inbox's search accepts; a text with more is refused with a validation error. */
+const MAX_INBOX_TEXT_WORDS = 12;
 
-export type PaletteSearchSource = keyof typeof PALETTE_SEARCH_NAMES;
+/** The palette's server sections: the places its searches look in. */
+export type PaletteSearchSource = "olderThreads" | "transcripts" | "tasks" | "inbox";
 
 /**
  * The read of one of the command palette's server sections for `text`: it
@@ -1121,8 +1114,7 @@ const paletteSearchQuery = <Row>(
             try {
               return await read(text, signal);
             } catch (error) {
-              if (!signal.aborted)
-                console.error(`Could not search ${PALETTE_SEARCH_NAMES[source]}:`, error);
+              if (!signal.aborted) console.error(`Could not search ${source}:`, error);
               throw error;
             }
           },
@@ -1192,19 +1184,20 @@ export const paletteTasksQuery = (client: HerculeClient, text: string | undefine
   });
 
 /**
- * Searches the Inbox's "Everything" list by `text` (`externalEntity.queryInbox`),
- * for the palette's "Inbox". Only `first` mode can start a list, so the
- * controller also counts the whole result and its facets, which the palette
- * ignores. Text the Inbox's search refuses, longer than 200 characters, finds
- * nothing.
+ * Searches the Inbox's "Everything" list by `text` (`externalEntity.queryInbox`
+ * in `find` mode), for the palette's "Inbox". `find` reads the matching things
+ * and nothing else: no groups, no total, no facets. Text the Inbox's search
+ * refuses, longer than 200 characters or of
+ * more than 12 words, finds nothing.
  */
 export const paletteInboxQuery = (client: HerculeClient, text: string | undefined) =>
   paletteSearchQuery("inbox", text, async (words, signal) => {
-    if (words.length > MAX_INBOX_TEXT_LENGTH) return [];
+    if (words.length > MAX_INBOX_TEXT_LENGTH || words.split(/\s+/).length > MAX_INBOX_TEXT_WORDS)
+      return [];
     const reply = await client.externalEntity.queryInbox(
       {
         payload: {
-          mode: "first",
+          mode: "find",
           list: { savedQuery: CORE_SAVED_QUERY_IDS.everything },
           text: words,
           limit: PALETTE_SECTION_LIMIT,
@@ -1212,8 +1205,8 @@ export const paletteInboxQuery = (client: HerculeClient, text: string | undefine
       },
       { signal },
     );
-    if (reply.mode !== "first")
-      throw new Error(`The Inbox answered a first read in ${reply.mode} mode.`);
+    if (reply.mode !== "find")
+      throw new Error(`The Inbox answered a find read in ${reply.mode} mode.`);
     return reply.things;
   });
 

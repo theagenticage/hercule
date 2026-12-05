@@ -29,8 +29,8 @@ export function SubagentPage({
   readonly sessionId: string;
   readonly subagentId: string;
   /** The transcript row to open the page at, as `AgentPage` takes it. */
-  readonly position: number | undefined;
-  readonly onJumped: () => void;
+  readonly position?: number | undefined;
+  readonly onJumped?: (() => void) | undefined;
 }): JSX.Element {
   return (
     <AgentPage

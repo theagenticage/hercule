@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { decideScreenFace } from "./sidebar-face";
+import { act, renderHook } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { decideScreenFace, showSidebarFace, useSidebarFace } from "./sidebar-face";
+
+// The address the hook reads, which a test moves as a navigation would.
+const location = { pathname: "/", href: "/" };
+vi.mock("@tanstack/react-router", () => ({ useLocation: () => location }));
+
+const goTo = (pathname: string, search = ""): void => {
+  location.pathname = pathname;
+  location.href = `${pathname}${search}`;
+};
 
 describe("decideScreenFace", () => {
   it.each([
@@ -32,5 +42,69 @@ describe("decideScreenFace", () => {
     ["a section of Settings", "/settings/appearance"],
   ])("keeps the face that was showing on %s", (_, pathname) => {
     expect(decideScreenFace(pathname)).toBeNull();
+  });
+});
+
+describe("useSidebarFace", () => {
+  beforeEach(() => {
+    goTo("/");
+    showSidebarFace("threads");
+  });
+
+  it("shows the face that showSidebarFace was given", () => {
+    const { result } = renderHook(() => useSidebarFace());
+
+    act(() => {
+      showSidebarFace("orchestration");
+    });
+
+    expect(result.current).toBe("orchestration");
+  });
+
+  it("follows the screen when the address changes, and keeps the face on a screen without one", () => {
+    const { result, rerender } = renderHook(() => useSidebarFace());
+
+    goTo("/inbox");
+    rerender();
+    expect(result.current).toBe("orchestration");
+
+    goTo("/office");
+    rerender();
+    expect(result.current).toBe("orchestration");
+
+    goTo("/threads/ses_1");
+    rerender();
+    expect(result.current).toBe("threads");
+  });
+
+  it("shows the screen's face at launch", () => {
+    goTo("/inbox");
+
+    const { result } = renderHook(() => useSidebarFace());
+
+    expect(result.current).toBe("orchestration");
+  });
+
+  it("does not undo the user's choice while the address stays", () => {
+    const { result, rerender } = renderHook(() => useSidebarFace());
+
+    act(() => {
+      showSidebarFace("orchestration");
+    });
+    rerender();
+
+    expect(result.current).toBe("orchestration");
+  });
+
+  it("follows a new Draft Thread, which opens at the same path with other search parameters", () => {
+    const { result, rerender } = renderHook(() => useSidebarFace());
+    act(() => {
+      showSidebarFace("orchestration");
+    });
+
+    goTo("/", "?project=prj_1");
+    rerender();
+
+    expect(result.current).toBe("threads");
   });
 });

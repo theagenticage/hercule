@@ -4,10 +4,16 @@
  * draw itself and to run.
  */
 import { isWaitingOnUser, type GroupMember, type SessionDot } from "@hercule/client-core";
-import type { PaletteItem } from "@hercule/client-core/palette";
+import {
+  buildExcerptMarks,
+  rankPaletteItems,
+  type PaletteItem,
+} from "@hercule/client-core/palette";
 import type { Project, Session } from "@hercule/contract";
 import { pickProjectTint, type ProjectTint } from "../project-tile";
 import type { PaletteCommand } from "./palette-commands";
+import type { PaletteRow } from "./palette-rows";
+import type { ServerSection } from "./use-server-search";
 
 /** A thread, with what its row draws: the mark of its state and when it was last active. */
 export interface ThreadEntry extends PaletteItem {
@@ -111,3 +117,105 @@ export const buildPaletteEntries = ({
     command,
   })),
 ];
+
+/** The most rows "Older threads" shows. */
+const OLDER_THREADS_CAP = 8;
+
+/** The sidebar's rows say nothing of an older thread, which has none, so it draws quiet. */
+const NO_MEMBERS: ReadonlyMap<string, GroupMember> = new Map();
+
+/** A heading of the list, with the rows under it. */
+export interface ListGroup {
+  readonly label: string;
+  readonly rows: readonly PaletteRow[];
+  /** True when the rows answer words other than the ones typed, so they are not to be selected or run by key. */
+  readonly isStale: boolean;
+}
+
+/** What the palette read when it opened, that the rows of the server sections draw from. */
+export interface ServerSnapshot {
+  readonly now: number;
+  readonly projects: readonly Project[];
+  readonly members: ReadonlyMap<string, GroupMember>;
+  readonly opens: ReadonlyMap<string, number>;
+  /** The keys of every entry the palette ranks itself, so a thread it lists is not listed again. */
+  readonly localKeys: ReadonlySet<string>;
+}
+
+/** Returns the group `label` with `rows`, or no group when there are no rows. */
+const buildGroup = (label: string, rows: readonly PaletteRow[], isStale = false): ListGroup[] =>
+  rows.length === 0 ? [] : [{ label, rows, isStale }];
+
+/**
+ * Returns the groups of the list for `sections`, top to bottom, leaving out
+ * the sections with no rows.
+ *
+ * - Older threads are ranked against `query` like the palette's own threads,
+ *   and a thread already in `snapshot.localKeys` is left out.
+ * - A passage's row is keyed by its Thread and its position, because it opens
+ *   that position: another passage of the same Thread is another row.
+ */
+export const buildServerGroups = (
+  sections: readonly ServerSection[],
+  snapshot: ServerSnapshot,
+  query: string,
+): ListGroup[] =>
+  sections.flatMap((section): ListGroup[] => {
+    switch (section.source) {
+      case "olderThreads": {
+        const matches = rankPaletteItems(
+          buildThreadEntries({
+            sessions: section.rows,
+            members: NO_MEMBERS,
+            projects: snapshot.projects,
+            opens: snapshot.opens,
+          }).filter((entry) => !snapshot.localKeys.has(entry.key)),
+          query,
+          snapshot.now,
+        )
+          .flatMap((ranked) => ranked.matches)
+          .slice(0, OLDER_THREADS_CAP);
+        return buildGroup(
+          "Older threads",
+          matches.map((match): PaletteRow => ({ kind: "match", key: match.item.key, match })),
+        );
+      }
+      case "transcripts":
+        return buildGroup(
+          "In transcripts",
+          section.rows.map((passage): PaletteRow => {
+            const member = snapshot.members.get(passage.sessionId);
+            return {
+              kind: "passage",
+              key: `passage:${passage.sessionId}:${String(passage.position)}`,
+              passage,
+              thread: { dot: member?.dot ?? "quiet", done: member?.done ?? false },
+              excerpt: buildExcerptMarks(passage.excerpt, section.text),
+            };
+          }),
+          section.isStale,
+        );
+      case "tasks":
+        return buildGroup(
+          "Tasks",
+          section.rows.map((task): PaletteRow => ({
+            kind: "task",
+            key: `task:${task.id}`,
+            task,
+            projectName:
+              snapshot.projects.find((project) => project.id === task.projectId)?.name ?? null,
+          })),
+          section.isStale,
+        );
+      case "inbox":
+        return buildGroup(
+          "Inbox",
+          section.rows.map((thing): PaletteRow => ({
+            kind: "thing",
+            key: `thing:${thing.ref}`,
+            thing,
+          })),
+          section.isStale,
+        );
+    }
+  });

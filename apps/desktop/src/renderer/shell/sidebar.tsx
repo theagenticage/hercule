@@ -20,7 +20,7 @@ import { AssistantsSection } from "./assistants-section";
 import { DoneToastHost } from "./done-toast";
 import { FaceSwitch } from "./face-switch";
 import { LazyProjectProfileMenu } from "./lazy-project-profile-menu";
-import type { SidebarFace } from "../app/sidebar-face";
+import { showSidebarFace, useSidebarFace } from "../app/sidebar-face";
 import { buildSidebar, listGoMenuItems, type SectionKey } from "./sidebar-items";
 import { SidebarFoot } from "./sidebar-foot";
 import { SidebarList } from "./sidebar-list";
@@ -58,9 +58,9 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  * - the foot: how many sessions are working, waiting and idle, the
  *   signed-in user and the Settings button.
  *
- * The face is the shell's (`useSidebarFace`): it follows the screen, and the
- * switch, View › Threads and View › Work in the menu and the palette change it
- * without leaving the screen. The switch calls `onFaceChange`.
+ * The face (`useSidebarFace`) follows the screen, and the switch, View ›
+ * Threads and View › Work in the menu and the palette change it without
+ * leaving the screen.
  *
  * Search calls `onSearch`, which opens the command palette. The open thread
  * is marked in the list by its
@@ -91,18 +91,15 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  * the Go menu does not list them.
  */
 export const Sidebar = memo(function Sidebar({
-  face,
-  onFaceChange,
   onNewThread,
   onSearch,
 }: {
-  readonly face: SidebarFace;
-  readonly onFaceChange: (face: SidebarFace) => void;
   readonly onNewThread: () => void;
   readonly onSearch: () => void;
 }): JSX.Element {
   const { bridge, controller } = useRouteContext({ from: "/_connected" });
   const { client } = controller;
+  const face = useSidebarFace();
   const presentation = useSessionPresentation();
   const projects = useSuspenseQuery(projectsQuery(client)).data;
   const { username } = useSuspenseQuery(userQuery(client)).data;
@@ -276,7 +273,7 @@ export const Sidebar = memo(function Sidebar({
           <SidebarIcon />
         </button>
       </div>
-      <FaceSwitch face={face} onChange={onFaceChange} listId={listId} />
+      <FaceSwitch face={face} onChange={showSidebarFace} listId={listId} />
       {/* The space between a row's text and its key cap keeps the row's name
           "New thread ⌘N", not "New thread⌘N". A row is a flex box, which
           draws no space between its items, so the layout is the book's. The

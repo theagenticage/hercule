@@ -15,8 +15,13 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { useMatch, useRouteContext } from "@tanstack/react-router";
-import { resolveWorkKey, toggleChangesTab, toggleSidePaneMaximized } from "@hercule/client-core";
+import { useMatch, useRouteContext, useSearch } from "@tanstack/react-router";
+import {
+  resolveWorkKey,
+  toggleChangesTab,
+  toggleSidePaneMaximized,
+  type SidePaneLayout,
+} from "@hercule/client-core";
 import {
   decideThreadCardPlacement,
   hasThreadCardRoom,
@@ -55,6 +60,10 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
   !event.defaultPrevented &&
   document.querySelector(":popover-open, dialog[open]") === null;
 
+/** Returns `layout` in the split, with the side pane's tabs and the tab it shows as they are. */
+const leaveMaximized = (layout: SidePaneLayout): SidePaneLayout =>
+  layout.maximized ? { ...layout, maximized: false } : layout;
+
 /**
  * Renders the split of the thread `sessionId`: `children`, the open agent's
  * page, in the main pane, the side pane of the thread's work beside it
@@ -74,7 +83,10 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
  * While the pane is maximized it takes the whole main area. The main pane
  * stays laid out under it, so the transcript keeps its place, and is inert,
  * so the keyboard cannot reach what it hides. Esc, the menu's Maximize Side
- * Pane (⌘⇧M) and the pane's own button return it to the split. The menu's
+ * Pane (⌘⇧M) and the pane's own button return it to the split, and so does a
+ * page opened at a `position` (see `validateThreadSearch`), because the block
+ * it opens at would otherwise land under the pane. The pane keeps its tabs.
+ * The menu's
  * Toggle Changes (⌘⇧D) shows or hides the Changes of the thread's workspace
  * (`toggleChangesTab`), and does nothing for a thread with no workspace.
  *
@@ -160,12 +172,17 @@ export function ThreadSplit({
     [bridge, controller, queryClient, sessionId, workKey],
   );
 
+  const askedPosition = useSearch({ strict: false, select: (search) => search.position });
+  useEffect(() => {
+    if (askedPosition !== undefined) changeSidePaneLayout(workKey, leaveMaximized);
+  }, [askedPosition, workKey]);
+
   useEffect(() => {
     if (!maximized) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (!leavesMaximize(event)) return;
       event.preventDefault();
-      changeSidePaneLayout(workKey, (current) => ({ ...current, maximized: false }));
+      changeSidePaneLayout(workKey, leaveMaximized);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => {

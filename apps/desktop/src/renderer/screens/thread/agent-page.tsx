@@ -83,8 +83,10 @@ export type DrawSubagentParts = (records: {
  *
  * With a `position`, the transcript opens at the block that draws the
  * transcript row at that position instead of at the bottom, and calls
- * `onJumped` once it has landed there or the reader has scrolled away, so the
- * route can remove the param (see `useMessageList`).
+ * `onJumped` once it has landed there, the reader has scrolled away, or no
+ * block will ever draw the row, so the route can remove the param (see
+ * `useMessageList`). On a subagent's page, the row of the brief is drawn by
+ * the brief card, which is where the page opens and what it marks.
  *
  * Fails with `notFound` when the session has no subagent `subagentId`.
  */
@@ -101,7 +103,7 @@ export function AgentPage({
   readonly inThreadRoute: boolean;
   /** The position of the transcript row to open at. */
   readonly position?: number | undefined;
-  readonly onJumped?: () => void;
+  readonly onJumped?: (() => void) | undefined;
 } & (
   | {
       readonly sessionId: string;
@@ -191,7 +193,11 @@ export function AgentPage({
         attachOpenParagraph={attachOpenParagraph}
         composerStack={shrunk ? null : composerStack}
         onBottomChange={setAtBottom}
-        jump={position === undefined ? undefined : { position, index: positionIndex }}
+        jump={
+          position === undefined || positionIndex === undefined
+            ? undefined
+            : { position, index: positionIndex }
+        }
         onJumped={onJumped}
         renderSpawnLines={(items, onScreen) => (
           <SpawnLines

@@ -930,59 +930,43 @@ export const appendSendingMessages = (
 };
 
 /**
- * Returns the index in `blocks` of the block that draws the transcript row at
- * `position` (the `position` of a `TranscriptRow`, which a transcript search
- * names for a passage it found), or `undefined` when no block does: the row
- * is not in `rows`, such as one a saved copy does not hold yet, or it is not
- * drawn, such as a turn's start or a reasoning item with no text. `blocks` are
- * the blocks `buildThreadBlocks` built from `rows`.
+ * Returns where the block that draws the transcript row at `position` is in
+ * `blocks`, the blocks `buildThreadBlocks` built from `rows`. A transcript
+ * search names a row by its `position` (the `position` of a `TranscriptRow`),
+ * and finds only message rows: a user's message and an agent's text.
  *
- * Rows reach their block as `buildThreadBlocks` placed them, so a row of an
- * item that started elsewhere still lands where its item is drawn:
- *
- * - every row of a message (its start, its text rows, its end) is in the
- *   user or agent block of the message's item, however many text rows the
- *   block merged;
- * - every row of a tool, command or reasoning item is in the work block
- *   whose stretch holds the item;
- * - a request, a warning, a notice, an error and an unsuccessful turn's end
- *   are in the block built from that row.
+ * - the block's index in `blocks`, when `rows` hold the row and a block
+ *   draws its item. Every row of a message (its start, its text rows, its
+ *   end) is in the user or agent block of the message's item, however many
+ *   text rows the block merged, and a row that sits after a message that
+ *   started elsewhere still lands where its item is drawn;
+ * - `"not-loaded"` when `rows` do not hold the row, such as a saved copy that
+ *   has not read this far yet. It can still arrive;
+ * - `"not-drawn"` when `rows` hold the row and no block draws it: a row that
+ *   starts no item, or an item the caller took out of `blocks`, such as the
+ *   brief of a subagent's page. Waiting does not change that.
  */
 export const findBlockIndexAtPosition = (
   rows: readonly TranscriptRow[],
   blocks: readonly ThreadBlock[],
   position: number,
-): number | undefined => {
+): number | "not-loaded" | "not-drawn" => {
   const row = rows.find((each) => each.position === position);
-  if (row === undefined) return undefined;
+  if (row === undefined) return "not-loaded";
   const event = row.event;
-  const holdsItem = (itemId: string) => (block: ThreadBlock) =>
-    block.kind === "work"
-      ? block.items.some((item) => item.itemId === itemId)
-      : (block.kind === "user" || block.kind === "agent") && block.itemId === itemId;
-  const hasKey = (key: string) => (block: ThreadBlock) => block.key === key;
-  const matches = ((): ((block: ThreadBlock) => boolean) | undefined => {
-    switch (event._tag) {
-      case "item.started":
-      case "item.updated":
-      case "item.completed":
-      case "content.delta":
-        return holdsItem(event.itemId);
-      case "request.opened":
-        return hasKey(`waiting:${event.request.requestId}`);
-      case "turn.completed":
-        return hasKey(`ending:${event.turnId}`);
-      case "runtime.notice":
-      case "unknown":
-        return hasKey(`runtime-notice:${String(row.position)}`);
-      case "runtime.warning":
-        return hasKey(`warning:${String(row.position)}`);
-      case "runtime.error":
-        return hasKey(`error:${String(row.position)}`);
-      default:
-        return undefined;
+  switch (event._tag) {
+    case "item.started":
+    case "item.updated":
+    case "item.completed":
+    case "content.delta": {
+      const index = blocks.findIndex((block) =>
+        block.kind === "work"
+          ? block.items.some((item) => item.itemId === event.itemId)
+          : (block.kind === "user" || block.kind === "agent") && block.itemId === event.itemId,
+      );
+      return index === -1 ? "not-drawn" : index;
     }
-  })();
-  const index = matches === undefined ? -1 : blocks.findIndex(matches);
-  return index === -1 ? undefined : index;
+    default:
+      return "not-drawn";
+  }
 };

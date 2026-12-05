@@ -3,9 +3,9 @@
  * following the bottom when a wheel turn would reach it. jsdom lays nothing
  * out, so the test sets the scrolling element's sizes and position itself.
  */
-import type { JSX } from "react";
+import { StrictMode, type JSX } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { stubBlockSize, stubElementSize } from "../../app/testing";
 import { HOLDS_PLACE_PROPS, useMessageList, type MessageJump } from "./message-list";
 
@@ -299,13 +299,18 @@ describe("useMessageList jump", () => {
     vi.restoreAllMocks();
   });
 
-  /** Renders the list with `jump`, and returns what the test needs to rerender and look. */
-  const renderJumpList = (jump: MessageJump | undefined) => {
+  /**
+   * Renders the list with `jump`, and returns what the test needs to
+   * rerender and look. With `strict`, React replays the mount, as it does in
+   * development.
+   */
+  const renderJumpList = (jump: MessageJump | undefined, strict = false) => {
     const onJumped = vi.fn();
     const onBottomChange = vi.fn();
-    const draw = (next: MessageJump | undefined) => (
-      <JumpList jump={next} onJumped={onJumped} onBottomChange={onBottomChange} />
-    );
+    const draw = (next: MessageJump | undefined) => {
+      const list = <JumpList jump={next} onJumped={onJumped} onBottomChange={onBottomChange} />;
+      return strict ? <StrictMode>{list}</StrictMode> : list;
+    };
     const { rerender } = render(draw(jump));
     return {
       list: screen.getByLabelText("List"),
@@ -339,7 +344,7 @@ describe("useMessageList jump", () => {
     stubBlockSize(ESTIMATE);
     const { list, onJumped, onBottomChange, jumpTo } = renderJumpList({
       position: 7,
-      index: undefined,
+      index: "waiting",
     });
     // Still following the bottom, and nothing to land on.
     expect(onBottomChange).not.toHaveBeenCalled();
@@ -358,7 +363,7 @@ describe("useMessageList jump", () => {
     stubBlockSize(ESTIMATE);
     const { list, onJumped, onBottomChange, jumpTo } = renderJumpList({
       position: 7,
-      index: undefined,
+      index: "waiting",
     });
 
     fireEvent.wheel(list, { deltaY: -40 });
@@ -382,5 +387,119 @@ describe("useMessageList jump", () => {
 
     expect(onJumped).toHaveBeenCalledOnce();
     expect(document.querySelector("[data-landed]")).toBeNull();
+  });
+
+  it("lands when React replays the mount of the list", async () => {
+    stubBlockSize(ESTIMATE);
+    const { onJumped } = renderJumpList({ position: 7, index: 10 }, true);
+
+    await waitFor(() => {
+      expect(onJumped).toHaveBeenCalledOnce();
+    });
+    expect(screen.getByText("Block 10").getAttribute("data-landed")).toBe("shown");
+  });
+
+  it("ends a jump to a block the list never holds at once, without a mark, and leaves the view and the bottom alone", () => {
+    stubBlockSize(ESTIMATE);
+    const { list, onJumped, onBottomChange } = renderJumpList({ position: 7, index: "none" });
+
+    expect(onJumped).toHaveBeenCalledOnce();
+    expect(list.scrollTop).toBe(0);
+    expect(onBottomChange).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-landed]")).toBeNull();
+  });
+
+  it("starts anew for another request, and never lands the first on the second's name", async () => {
+    stubBlockSize(ESTIMATE);
+    const { onJumped, jumpTo } = renderJumpList({ position: 7, index: 10 });
+
+    // Another request replaces the first before its block arrives.
+    jumpTo({ position: 8, index: "waiting" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(onJumped).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-landed]")).toBeNull();
+
+    jumpTo({ position: 8, index: 12 });
+    await waitFor(() => {
+      expect(onJumped).toHaveBeenCalledOnce();
+    });
+    expect(screen.getByText("Block 12").getAttribute("data-landed")).toBe("shown");
+    expect(screen.getByText("Block 10").getAttribute("data-landed")).toBeNull();
+  });
+
+  describe("where the view ends", () => {
+    /**
+     * Gives the list a layout: `scrollHeight` of content in a view of
+     * `VIEW`, whose `scrollTop` the browser clamps to what can be scrolled.
+     * A write that moves the view is followed by the scroll event a browser
+     * sends.
+     */
+    const layOut = (list: HTMLElement, scrollHeight: number): void => {
+      let top = 0;
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, get: () => scrollHeight },
+        clientHeight: { configurable: true, get: () => VIEW },
+        scrollTop: {
+          configurable: true,
+          get: () => top,
+          set: (value: number) => {
+            const next = Math.min(Math.max(value, 0), scrollHeight - VIEW);
+            if (next === top) return;
+            top = next;
+            setTimeout(() => {
+              act(() => {
+                list.dispatchEvent(new Event("scroll"));
+              });
+            }, 0);
+          },
+        },
+      });
+    };
+
+    it("does not count the jump's own clamped write at the bottom as the reader arriving there, and follows the bottom once it has landed there", async () => {
+      stubBlockSize(ESTIMATE);
+      const { list, onJumped, onBottomChange, jumpTo } = renderJumpList(undefined);
+      const bottom = CLEARANCE + BLOCKS * ESTIMATE + 360;
+      layOut(list, bottom);
+
+      // The last block's place is below what can be scrolled to, so the write is clamped at the bottom.
+      jumpTo({ position: 7, index: BLOCKS - 1 });
+      fireEvent.scroll(list);
+
+      expect(list.scrollTop).toBe(bottom - VIEW);
+      expect(onBottomChange.mock.calls).toEqual([[false]]);
+      await waitFor(() => {
+        expect(onJumped).toHaveBeenCalledOnce();
+      });
+      expect(onBottomChange.mock.calls).toEqual([[false], [true]]);
+    });
+
+    it("follows the bottom again when the list is too short to scroll, which sends no scroll event", async () => {
+      stubBlockSize(ESTIMATE);
+      const { list, onJumped, onBottomChange, jumpTo } = renderJumpList(undefined);
+      layOut(list, VIEW);
+
+      jumpTo({ position: 7, index: 3 });
+      expect(onBottomChange.mock.calls).toEqual([[false]]);
+      await waitFor(() => {
+        expect(onJumped).toHaveBeenCalledOnce();
+      });
+
+      expect(list.scrollTop).toBe(0);
+      expect(onBottomChange.mock.calls).toEqual([[false], [true]]);
+    });
+
+    it("stays reading when the jump landed above the bottom", async () => {
+      stubBlockSize(ESTIMATE);
+      const { list, onJumped, onBottomChange, jumpTo } = renderJumpList(undefined);
+      layOut(list, CLEARANCE + BLOCKS * ESTIMATE + 360);
+
+      jumpTo({ position: 7, index: 10 });
+      await waitFor(() => {
+        expect(onJumped).toHaveBeenCalledOnce();
+      });
+
+      expect(onBottomChange.mock.calls).toEqual([[false]]);
+    });
   });
 });

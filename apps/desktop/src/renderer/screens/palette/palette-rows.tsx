@@ -42,12 +42,7 @@ export type PaletteRow =
       /** The name of the Task's project, or `null` for a Task with none. */
       readonly projectName: string | null;
     }
-  | {
-      readonly kind: "thing";
-      readonly key: string;
-      readonly thing: InboxThing;
-      readonly plugins: ReadonlyArray<PluginIdentity>;
-    }
+  | { readonly kind: "thing"; readonly key: string; readonly thing: InboxThing }
   | {
       readonly kind: "new-thread";
       readonly key: string;
@@ -142,6 +137,7 @@ export function PaletteOption({
   row,
   selected,
   platform,
+  plugins,
   onSelect,
   onRun,
 }: {
@@ -149,6 +145,8 @@ export function PaletteOption({
   readonly row: PaletteRow;
   readonly selected: boolean;
   readonly platform: DesktopPlatform;
+  /** The plugins, whose marks the Inbox rows draw. */
+  readonly plugins: ReadonlyArray<PluginIdentity>;
   readonly onSelect: (event: PointerEvent<HTMLDivElement>) => void;
   readonly onRun: () => void;
 }): JSX.Element {
@@ -164,7 +162,7 @@ export function PaletteOption({
       onPointerMove={onSelect}
       onClick={onRun}
     >
-      <PaletteRowContent row={row} platform={platform} />
+      <PaletteRowContent row={row} platform={platform} plugins={plugins} />
     </div>
   );
 }
@@ -198,9 +196,11 @@ function PassageRowContent({
 function PaletteRowContent({
   row,
   platform,
+  plugins,
 }: {
   readonly row: PaletteRow;
   readonly platform: DesktopPlatform;
+  readonly plugins: ReadonlyArray<PluginIdentity>;
 }): JSX.Element {
   if (row.kind === "new-thread") {
     return (
@@ -231,7 +231,9 @@ function PaletteRowContent({
           </span>
           <span className="palette-title">{row.task.title}</span>
           {row.projectName === null ? null : (
-            <span className="palette-meta">{row.projectName}</span>
+            <span className="palette-meta palette-meta--project" title={row.projectName}>
+              {row.projectName}
+            </span>
           )}
         </>
       );
@@ -239,7 +241,7 @@ function PaletteRowContent({
       return (
         <>
           <span className="palette-mark">
-            <PluginMark pluginId={row.thing.source} plugins={row.plugins} size={LEAD_SIZE} />
+            <PluginMark pluginId={row.thing.source} plugins={plugins} size={LEAD_SIZE} />
           </span>
           <span className="palette-title">
             <span className="palette-identifier">{row.thing.identifier} </span>

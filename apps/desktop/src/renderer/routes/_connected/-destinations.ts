@@ -18,16 +18,9 @@ import { CORE_SAVED_QUERY_IDS } from "@hercule/contract";
 import type { Destination, WaitingRequest } from "../../../ipc/contract";
 import { runnersQuery, sessionQuery } from "../../app/queries";
 import { useReadSessionPresentation } from "../../app/session-presentation";
+import type { ThreadPassage } from "../../app/thread-search";
 
-/**
- * A passage of a thread's transcript to open the thread at: the `position` of
- * its row, and the `subagentId` when the row is in a subagent's transcript
- * rather than the session's own. A transcript search names one for each hit.
- */
-export interface ThreadPassage {
-  readonly position: number;
-  readonly subagentId?: string | undefined;
-}
+export type { ThreadPassage };
 
 /**
  * Returns what main is sent of an entry of Waiting on you: where its

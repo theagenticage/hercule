@@ -13,7 +13,7 @@ import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../.
 import { useWaiting } from "../../app/waiting";
 import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
 import { THREAD_MESSAGE_ID } from "../../screens/thread/composer";
-import { Shell, toggleSidebar, useSidebarFace } from "../../shell";
+import { Shell, toggleSidebar } from "../../shell";
 import {
   buildWaitingRequest,
   useOpenAppLinkDestination,
@@ -113,7 +113,6 @@ function ShellScreen(): JSX.Element {
   const openDestination = useOpenDestination();
   const openAppLink = useOpenAppLinkDestination();
   const [dialog, setDialog] = useState<ShellDialog | null>(null);
-  const [face, showFace] = useSidebarFace();
 
   // Opens the Draft Thread in `projectId`, or in no project when it is
   // `undefined`, with the focus in its message field. A draft that mounts
@@ -229,7 +228,7 @@ function ShellScreen(): JSX.Element {
 
   return (
     <AppLinkNavigationProvider onOpen={openAppLink}>
-      <Shell face={face} onFaceChange={showFace} onNewThread={openNewThread} onSearch={openPalette}>
+      <Shell onNewThread={openNewThread} onSearch={openPalette}>
         <Outlet />
       </Shell>
       <ShellDialogs
@@ -240,7 +239,6 @@ function ShellScreen(): JSX.Element {
         onStartThread={startThreadWith}
         onOpenThread={openThread}
         onToggleSidebar={toggleSidebar}
-        onShowFace={showFace}
       />
     </AppLinkNavigationProvider>
   );

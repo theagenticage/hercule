@@ -2350,43 +2350,16 @@ describe("findBlockIndexAtPosition", () => {
     expect(findBlockIndexAtPosition(rows, blocks, steered[0]!.position)).toBe(1);
   });
 
-  it("finds the blocks built from a row of their own: a warning, a notice, an error and a failed turn's end", () => {
-    const warning = buildWarning(1, "t1", "The request was retried");
-    const notice = buildRuntimeNotice(2, "t1", "Conversation cleared");
-    const error = buildError(3, "t1", "ContextFull", "The context window is full");
-    const ended = buildTurnCompleted("t1", 4, "failed");
-    const rows = [
-      buildTurnStarted("t1", 0),
-      ...buildUserMessage("t1", "u1", 0, "Go"),
-      warning,
-      notice,
-      error,
-      ended,
-    ];
-    const blocks = buildThreadBlocks(rows, buildSessionAgentState(IDLE));
-    expect(blocks.map((block) => block.kind)).toEqual([
-      "user",
-      "warning",
-      "runtime-notice",
-      "error",
-      "ending",
-    ]);
-
-    expect(
-      [warning, notice, error, ended].map((row) =>
-        findBlockIndexAtPosition(rows, blocks, row.position),
-      ),
-    ).toEqual([1, 2, 3, 4]);
-  });
-
-  it("finds no block for a row nothing draws, or one the rows do not hold", () => {
-    const { rows } = buildRows();
+  it("tells a row the rows do not hold, which can still arrive, from one that no block draws", () => {
+    const { rows, user } = buildRows();
     const blocks = buildThreadBlocks(rows, buildSessionAgentState(IDLE));
 
     // The turn's start and its completion draw nothing.
-    expect(findBlockIndexAtPosition(rows, blocks, rows[0]!.position)).toBeUndefined();
-    expect(findBlockIndexAtPosition(rows, blocks, rows.at(-1)!.position)).toBeUndefined();
+    expect(findBlockIndexAtPosition(rows, blocks, rows[0]!.position)).toBe("not-drawn");
+    expect(findBlockIndexAtPosition(rows, blocks, rows.at(-1)!.position)).toBe("not-drawn");
     // A saved copy that has not read this far yet.
-    expect(findBlockIndexAtPosition(rows, blocks, rows.at(-1)!.position + 100)).toBeUndefined();
+    expect(findBlockIndexAtPosition(rows, blocks, rows.at(-1)!.position + 100)).toBe("not-loaded");
+    // A message whose block the caller took out, such as a subagent's brief.
+    expect(findBlockIndexAtPosition(rows, blocks.slice(1), user[0]!.position)).toBe("not-drawn");
   });
 });

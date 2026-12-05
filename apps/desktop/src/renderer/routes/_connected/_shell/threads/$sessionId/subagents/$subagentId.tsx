@@ -3,7 +3,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import type { Subagent } from "@hercule/contract";
 import { throwScreenNotFound } from "../../../../../../app/last-screen";
 import { subagentsQuery, transcriptQuery } from "../../../../../../app/queries";
-import { validateThreadSearch } from "../../../../../../app/thread-search";
+import { useDropPosition, validateThreadSearch } from "../../../../../../app/thread-search";
 import { SubagentPage } from "../../../../../../screens/subagents/subagent-page";
 import { NotFound } from "../../../../../../screens/not-found";
 
@@ -72,7 +72,7 @@ export const Route = createFileRoute("/_connected/_shell/threads/$sessionId/suba
 function SubagentPageRoute(): JSX.Element {
   const { sessionId, subagentId } = Route.useParams();
   const { position } = Route.useSearch();
-  const navigate = Route.useNavigate();
+  const dropPosition = useDropPosition();
   // Keyed by the session id and the subagent id, for the reason the
   // thread's page gives: the page holds one agent's live tail and scroll
   // position, which must not carry over to another agent.
@@ -82,9 +82,7 @@ function SubagentPageRoute(): JSX.Element {
       sessionId={sessionId}
       subagentId={subagentId}
       position={position}
-      onJumped={() => {
-        void navigate({ search: { position: undefined }, replace: true });
-      }}
+      onJumped={dropPosition}
     />
   );
 }

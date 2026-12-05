@@ -40,6 +40,7 @@ import {
   type Handler,
   type SidebarRecords,
 } from "../app/testing";
+import { showSidebarFace } from "../app/sidebar-face";
 import { acknowledgeInboxArrival } from "../app/inbox-arrival";
 import { buildDraftKey } from "../app/pending-submissions";
 import {
@@ -64,6 +65,8 @@ vi.mock("@hercule/client-core", async (importOriginal) => {
 vi.mock("../office/office-screen", () => ({ OfficeScreen: () => <p>The Office</p> }));
 
 beforeEach(() => {
+  // The face outlives a test, as it outlives a screen in the app.
+  showSidebarFace("threads");
   stubElementSize(272, 800);
 });
 

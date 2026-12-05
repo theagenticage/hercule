@@ -14,6 +14,13 @@ export interface ExcerptMarks {
 /** How many words of the excerpt stay in front of the first mark when the text is clipped. */
 const WORDS_BEFORE_FIRST_MARK = 3;
 
+/**
+ * How many characters of the excerpt may stand in front of the first mark. A
+ * long identifier or address among the words before it would otherwise push
+ * the mark out of the one line a row has.
+ */
+const MAX_CHARS_BEFORE_FIRST_MARK = 40;
+
 /** The cut that tells the reader the text goes on. */
 const ELLIPSIS = "…";
 
@@ -37,10 +44,12 @@ const WORD = /[\p{L}\p{N}]+/gu;
  * - The controller's search and this function may cut words differently, and
  *   with several query words the excerpt need not hold each of them, so an
  *   excerpt may come back with no mark at all.
- * - With a mark, a text that starts more than three words before the first
- *   mark is clipped to start three words before it, with a leading `…`, so a
- *   one-line row shows the match. Without a mark, or when the first mark is
- *   near the start, the excerpt is returned as it is.
+ * - With a mark, the text is clipped to start at most three words and 40
+ *   characters before the first mark, with a leading `…`, so a one-line row
+ *   shows the match. A word is never cut: when the word before the mark is
+ *   itself longer than 40 characters, the text starts at the marked word.
+ *   Without a mark, or when the first mark is near the start, the excerpt is
+ *   returned as it is.
  *
  * Never fails.
  */
@@ -66,8 +75,15 @@ export function buildExcerptMarks(excerpt: string, query: string): ExcerptMarks 
   if (foldedRanges.length === 0) return { text: excerpt, ranges: [] };
 
   const ranges = mapToOriginalRanges(folded, foldedRanges);
-  const firstShownWord = firstMarkedWord - WORDS_BEFORE_FIRST_MARK;
-  if (firstShownWord <= 0) return { text: excerpt, ranges };
+  const firstMarkAt = folded.originalStart[wordStarts[firstMarkedWord]!]!;
+  let firstShownWord = Math.max(0, firstMarkedWord - WORDS_BEFORE_FIRST_MARK);
+  while (
+    firstShownWord < firstMarkedWord &&
+    firstMarkAt - folded.originalStart[wordStarts[firstShownWord]!]! > MAX_CHARS_BEFORE_FIRST_MARK
+  ) {
+    firstShownWord++;
+  }
+  if (firstShownWord === 0) return { text: excerpt, ranges };
 
   const cutAt = folded.originalStart[wordStarts[firstShownWord]!]!;
   const shift = ELLIPSIS.length - cutAt;

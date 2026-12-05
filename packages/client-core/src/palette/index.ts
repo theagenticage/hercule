@@ -12,3 +12,4 @@ export {
   type PaletteMatch,
   type PaletteSection,
 } from "./rank";
+export { hasSearchWordOfLength } from "./search-words";

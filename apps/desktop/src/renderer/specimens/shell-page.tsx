@@ -226,7 +226,7 @@ import {
   writeSavedWorkView,
   type SavedWorkView,
 } from "../screens/work/work-view-storage";
-import { Shell, useSidebarFace } from "../shell";
+import { Shell } from "../shell";
 import { applySheetAppearance, readSheetAppearance } from "./sheet-page";
 import type { DiscussionsRecords } from "./discussions-fixture";
 import type { RunRecords } from "./run-fixture";
@@ -1055,14 +1055,11 @@ const doNothing = (): void => undefined;
 function ShellLayout(): JSX.Element {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   const [dialog, setDialog] = useState<"palette" | "picker" | null>(null);
-  const [face, showFace] = useSidebarFace();
   return (
     <SessionPresentationProvider>
       <DoneMovesProvider client={client}>
         <CleanupProvider client={client}>
           <Shell
-            face={face}
-            onFaceChange={showFace}
             onNewThread={() => {
               setDialog("picker");
             }}
@@ -1080,7 +1077,6 @@ function ShellLayout(): JSX.Element {
                 onOpenDraft={doNothing}
                 onOpenThread={doNothing}
                 onToggleSidebar={doNothing}
-                onShowFace={showFace}
                 onClose={() => {
                   setDialog((current) => (current === "palette" ? null : current));
                 }}
@@ -1640,7 +1636,7 @@ async function mountShellSpecimen(
             ? answerJson({ items: olderThreads })
             : fetchRecordsOnly(url, init);
         };
-  // The palette's other searches: the transcripts, the Tasks with `text`, and the Inbox's first page.
+  // The palette's other searches: the transcripts, the Tasks with `text`, and the Inbox's `find` read.
   const paletteSearch = records.paletteSearch;
   const fetchRecords: FetchLike =
     paletteSearch === undefined
@@ -1656,15 +1652,7 @@ async function mountShellSpecimen(
             init?.method === "POST" &&
             address.pathname === "/api/v1/external-entities/inbox/query"
           )
-            return answerJson({
-              mode: "first",
-              things: paletteSearch.things,
-              groups: [],
-              total: paletteSearch.things.length,
-              order: "newest",
-              facets: [],
-              offerSets: {},
-            });
+            return answerJson({ mode: "find", things: paletteSearch.things, offerSets: {} });
           return fetchWithOlderThreads(url, init);
         };
   const inbox = screens.inbox;

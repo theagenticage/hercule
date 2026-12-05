@@ -2,7 +2,7 @@ import type { JSX } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { waitForOptionalReads } from "@hercule/client-core";
 import { sessionQuery, taskLinkedEntitiesQuery, taskQuery } from "../../../../../app/queries";
-import { validateThreadSearch } from "../../../../../app/thread-search";
+import { useDropPosition, validateThreadSearch } from "../../../../../app/thread-search";
 import { AgentPage } from "../../../../../screens/thread/agent-page";
 
 /**
@@ -50,7 +50,7 @@ export const Route = createFileRoute("/_connected/_shell/threads/$sessionId/")({
 function ThreadPage(): JSX.Element {
   const { sessionId } = Route.useParams();
   const { position } = Route.useSearch();
-  const navigate = Route.useNavigate();
+  const dropPosition = useDropPosition();
   // Keyed by the session id, so another thread starts with fresh state: its
   // own live tail, scroll position and expanded work stretches. The router
   // does not mount the page again when only the param changes.
@@ -62,9 +62,7 @@ function ThreadPage(): JSX.Element {
       inThreadRoute
       marksSeen
       position={position}
-      onJumped={() => {
-        void navigate({ search: { position: undefined }, replace: true });
-      }}
+      onJumped={dropPosition}
     />
   );
 }

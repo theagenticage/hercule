@@ -87,6 +87,11 @@
   color: var(--muted);
   font-size: var(--t-12);
 }
+/* The line is a status region, which stays in the page so a screen reader
+   announces what it comes to say. With nothing to say it takes no room. */
+.palette-empty:empty {
+  padding: 0;
+}
 /* The headings are quieter than the book's `.q-h`, which draws them muted:
    the rows' own text is what the eye should find. */
 .palette-list .q-h {
@@ -178,4 +183,14 @@
   color: var(--faint);
   font-size: var(--t-12);
   white-space: nowrap;
+}
+/* A Task's project may be long, so it gives way to the title and is cut with an
+   ellipsis, as the title is. A flex box cannot draw an ellipsis, so it is a block. */
+.palette-meta--project {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

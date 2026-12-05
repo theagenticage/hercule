@@ -190,6 +190,42 @@ describe("the subagent's page", () => {
   });
 });
 
+describe("the subagent's page opened at a position", () => {
+  /** Returns the position of the row that starts the subagent's brief, the first message of its transcript. */
+  const findBriefPosition = (): number =>
+    THREAD.subagentTranscripts[SUBAGENT_ID]!.find(
+      (row) => row.event._tag === "item.started" && row.event.kind === "user_message",
+    )!.position;
+
+  it("lands on the brief card for a passage of the brief, marks it, and removes the param", async () => {
+    const { router } = await openApp(
+      `/threads/${SESSION_ID}/subagents/${SUBAGENT_ID}?position=${String(findBriefPosition())}`,
+    );
+
+    const card = (await screen.findByRole("button", { name: SUBAGENT_BRIEF })).closest(".tx-item")!;
+    await waitFor(() => {
+      expect(card.getAttribute("data-landed")).toBe("shown");
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    expect(router.state.location.pathname).toBe(`/threads/${SESSION_ID}/subagents/${SUBAGENT_ID}`);
+  });
+
+  it("removes the param and marks nothing for a row no block draws", async () => {
+    // The first row starts the subagent's turn, which draws nothing.
+    const { router } = await openApp(
+      `/threads/${SESSION_ID}/subagents/${SUBAGENT_ID}?position=${String(THREAD.subagentTranscripts[SUBAGENT_ID]![0]!.position)}`,
+    );
+
+    await screen.findByRole("button", { name: SUBAGENT_BRIEF });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    expect(document.querySelector("[data-landed]")).toBeNull();
+  });
+});
+
 describe("the subagent's page opened from the thread's saved copy", () => {
   it("shows the copy, reads only the subagent's newer rows, and subscribes its stream after that", async () => {
     const subagentRows = THREAD.subagentTranscripts[SUBAGENT_ID]!;

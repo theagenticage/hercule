@@ -108,4 +108,34 @@ describe("clipping", () => {
       ["café"],
     );
   });
+
+  it("starts later than three words before the mark when those words are too long to leave it in view", () => {
+    const text =
+      "see ConnectionRefusedErrorHandlerFactoryImplementation and then billing webhooks failed";
+    const clipped = buildExcerptMarks(text, "billing");
+
+    assert.equal(clipped.text, "…and then billing webhooks failed");
+    assert.deepEqual(
+      clipped.ranges.map(([start, end]) => clipped.text.slice(start, end)),
+      ["billing"],
+    );
+  });
+
+  it("clips a mark that is among the first three words when a long word stands before it", () => {
+    const text = "ConnectionRefusedErrorHandlerFactoryImplementationBean billing webhooks";
+    const clipped = buildExcerptMarks(text, "billing");
+
+    assert.equal(clipped.text, "…billing webhooks");
+    assert.deepEqual(
+      clipped.ranges.map(([start, end]) => clipped.text.slice(start, end)),
+      ["billing"],
+    );
+  });
+
+  it("starts at the marked word when the word before it alone is too long", () => {
+    const text = "one two three " + "x".repeat(60) + " billing webhooks";
+    const clipped = buildExcerptMarks(text, "billing");
+
+    assert.equal(clipped.text, "…billing webhooks");
+  });
 });

@@ -34,8 +34,10 @@
  *
  * - A jump (`MessageJump`) opens the list at one block instead of the bottom,
  *   or moves a list that is already open there. While it lasts, the list does
- *   not follow the bottom, and the jump's own writes keep the block at its
- *   place until it is measured; see `useMessageList`.
+ *   not follow the bottom, and the scroll events of the jump's own writes do
+ *   not count as the reader's. The jump's writes keep the block at its place
+ *   until it is measured, and the list then follows again if the view ended at
+ *   the bottom; see `useMessageList`.
  *
  * Other writers of the scroll position exist and are not part of that rule:
  * the virtualizer's initial offset and its retry of a scroll that the
@@ -173,12 +175,24 @@ const SCROLL_KEYS: ReadonlySet<string> = new Set([
 /**
  * A request to open a list at one of its blocks. `position` names the
  * request, so another one for the same list starts anew. `index` is the
- * block's index, or `undefined` while the list does not hold the block yet,
- * such as a saved copy that lacks the row: the jump then starts when it does.
+ * block's index, or:
+ *
+ * - `"waiting"` while the list does not hold the block yet, such as a saved
+ *   copy that lacks the row: the jump then starts when it does;
+ * - `"none"` when the list will never hold it, such as a row no block draws:
+ *   the jump ends at once, without a mark, and the caller drops the request.
  */
 export interface MessageJump {
   readonly position: number;
-  readonly index: number | undefined;
+  readonly index: number | "waiting" | "none";
+}
+
+/** A jump that is placing its block: the request, where its block is, and how many frames it has run. */
+interface JumpRun {
+  readonly position: number;
+  index: number;
+  frames: number;
+  stableFrames: number;
 }
 
 /** What `useMessageList` returns to the list that calls it. */
@@ -240,8 +254,18 @@ export interface MessageList {
  * drop the request. The reader taking the view (a wheel turn, a touch, a
  * scroll key, a press on the scroll bar) ends the jump at once, without a
  * mark, and calls `onJumped` too, so a row that arrives later does not
- * pull the reader back. While a jump lasts the list does not follow the
- * bottom.
+ * pull the reader back. A jump to a block the list will never hold ends the
+ * same way, and so does one that has not landed after `JUMP_MAX_FRAMES`.
+ *
+ * While a jump places its block the list does not follow the bottom, and the
+ * scroll events of the jump's own writes are not the reader's: a write that
+ * the browser clamps near the bottom does not make the list follow. When the
+ * jump ends by landing or giving up, the list follows if the view is at the
+ * bottom, whether or not a scroll event said so: a list too short to scroll
+ * sends none.
+ *
+ * Another request replaces the jump under way, and the jump starts anew when
+ * its block is held.
  *
  * Only a scroll up leaves the bottom. A scroll down that stops short of it
  * is the virtualizer's first scroll to its estimated bottom, whose event
@@ -304,7 +328,7 @@ export const useMessageList = ({
     initialOffset: () => {
       // A jump that already knows its block opens there: the estimated start
       // of the block, which the frames after the first correct.
-      if (jumpIndex !== undefined) {
+      if (typeof jumpIndex === "number") {
         let start = scrollMargin;
         for (let index = 0; index < Math.min(jumpIndex, count); index += 1) {
           start += estimateSize(index);
@@ -460,8 +484,23 @@ export const useMessageList = ({
     };
   }, []);
 
+  // The jump being kept in place, from the first commit that holds its block
+  // until the jump ends, and `settledRef`, the position of the last jump that
+  // is over, so the same request is not started twice while the caller still
+  // holds it.
+  const runRef = useRef<JumpRun>(undefined);
+  const settledRef = useRef<number>(undefined);
+  const frameRef = useRef(0);
+
   const noteScroll = (): void => {
     const scroller = scrollRef.current!;
+    // The jump's own writes move the view, and the browser clamps one near
+    // the bottom. That is not the reader arriving there: the jump reconciles
+    // when it ends.
+    if (runRef.current !== undefined) {
+      lastScrollTopRef.current = scroller.scrollTop;
+      return;
+    }
     const atBottom =
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < FOLLOW_THRESHOLD;
     const following =
@@ -483,19 +522,10 @@ export const useMessageList = ({
     scrollRef.current!.scrollTop += shift;
   };
 
-  // The jump. `targetRef` holds the block the view is being kept at, from the
-  // first commit that has it until the jump is over, and `settledRef` the
-  // position of the last jump that is over, so the same request is not
-  // started twice while the caller still holds it.
-  const targetRef = useRef<{ readonly position: number; readonly index: number }>(undefined);
-  const settledRef = useRef<number>(undefined);
-  const jumpFrameRef = useRef(0);
-  const framesRef = useRef(0);
-  const stableFramesRef = useRef(0);
   const [landed, setLanded] = useState<{ readonly key: string; readonly fading: boolean }>();
 
   /**
-   * Puts the view where the target block starts, from the virtualizer's own
+   * Puts the view where the jump's block starts, from the virtualizer's own
    * measurements as of its last render: the block's start, less where it
    * should stand. Returns true when the block is mounted and the view is
    * there, or cannot go further because the browser clamped the write at an
@@ -503,9 +533,8 @@ export const useMessageList = ({
    * frames `JUMP_STABLE_FRAMES` asks, because the browser reports a mounted
    * block's size before the next frame is drawn.
    */
-  const placeTarget = (): boolean => {
-    const target = targetRef.current;
-    const item = target === undefined ? undefined : virtualizer.measurementsCache[target.index];
+  const placeTarget = (run: JumpRun): boolean => {
+    const item = virtualizer.measurementsCache[run.index];
     if (item === undefined) return false;
     const scroller = scrollRef.current!;
     const height = virtualizer.scrollRect?.height ?? window.innerHeight;
@@ -522,70 +551,141 @@ export const useMessageList = ({
     return inPlace && virtualizer.elementsCache.get(item.key)?.isConnected === true;
   };
 
+  /** Stops the frame loop of the jump, and forgets the frame. */
+  const stopFrame = (): void => {
+    cancelAnimationFrame(frameRef.current);
+    frameRef.current = 0;
+  };
+
+  /** Ends the jump under way, if any, without telling the caller or the list. */
+  const dropRun = (): void => {
+    stopFrame();
+    runRef.current = undefined;
+  };
+
   /**
-   * Ends the jump the caller asks for. A jump that landed marks its block.
-   * Tells the caller, which drops the request.
+   * Makes the list follow the bottom when the view is at the bottom and
+   * stop following when it is not, from where the view is: the scroll events
+   * of a jump's own writes are not counted, so nothing else has noted it.
    */
-  const settleJump = useEffectEvent((didLand: boolean): void => {
+  const followFromView = (): void => {
+    const scroller = scrollRef.current!;
+    lastScrollTopRef.current = scroller.scrollTop;
+    setFollowing(
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < FOLLOW_THRESHOLD,
+    );
+  };
+
+  /**
+   * Ends the jump under way, if any, without telling the caller, because the
+   * request it was for is gone, is another one, or has lost its block. The
+   * list stops holding the view away from the bottom.
+   */
+  const abandonRun = (): void => {
+    if (runRef.current === undefined) return;
+    dropRun();
+    followFromView();
+  };
+
+  /**
+   * Ends the jump the caller asks for, and tells the caller, which drops the
+   * request. `how` says why it ends:
+   *
+   * - `"landed"` marks the block, and `"gave-up"` leaves the view where it
+   *   is;
+   * - `"taken"` is the reader taking the view, whose own scrolling decides
+   *   from here whether the list follows the bottom;
+   * - `"nothing"` is a request for a block that never comes.
+   *
+   * A jump that was placing its block, other than one the reader took, then
+   * makes the list follow the bottom or not from where the view is
+   * (`followFromView`).
+   */
+  const settleJump = useEffectEvent((how: "landed" | "gave-up" | "taken" | "nothing"): void => {
     if (jumpPosition === undefined || settledRef.current === jumpPosition) return;
-    const target = targetRef.current;
+    const run = runRef.current;
     settledRef.current = jumpPosition;
-    targetRef.current = undefined;
-    cancelAnimationFrame(jumpFrameRef.current);
-    if (didLand && target !== undefined) {
-      const item = virtualizer.measurementsCache[target.index];
+    dropRun();
+    if (how === "landed" && run !== undefined) {
+      const item = virtualizer.measurementsCache[run.index];
       if (item !== undefined) setLanded({ key: String(item.key), fading: false });
     }
+    if (run !== undefined && how !== "taken") followFromView();
     onJumped?.();
   });
 
-  // Each frame of a jump puts the target back at its place and counts the
-  // frames it stayed there. Estimated heights above the target turn into
-  // measured ones as the blocks around it mount, which moves it.
-  const stepJump = useEffectEvent((): void => {
-    framesRef.current += 1;
-    stableFramesRef.current = placeTarget() ? stableFramesRef.current + 1 : 0;
-    if (stableFramesRef.current >= JUMP_STABLE_FRAMES) settleJump(true);
-    else if (framesRef.current >= JUMP_MAX_FRAMES) settleJump(false);
-    else
-      jumpFrameRef.current = requestAnimationFrame(() => {
-        stepJump();
-      });
+  /** Asks for the next frame of the jump, unless one is already asked for. */
+  const startFrame = useEffectEvent((): void => {
+    if (frameRef.current !== 0) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = 0;
+      stepJump();
+    });
   });
 
-  // After every commit: starts the jump once the list holds its block, keeps
-  // the view at the block before the commit is painted, and forgets a jump
-  // the caller no longer asks for. There is deliberately no dependency array,
+  // Each frame of a jump puts the block back at its place and counts the
+  // frames it stayed there. Estimated heights above the block turn into
+  // measured ones as the blocks around it mount, which moves it.
+  const stepJump = useEffectEvent((): void => {
+    const run = runRef.current;
+    if (run === undefined) return;
+    run.frames += 1;
+    run.stableFrames = placeTarget(run) ? run.stableFrames + 1 : 0;
+    if (run.stableFrames >= JUMP_STABLE_FRAMES) settleJump("landed");
+    else if (run.frames >= JUMP_MAX_FRAMES) settleJump("gave-up");
+    else startFrame();
+  });
+
+  // After every commit: follows the caller's request. A request that is not
+  // the jump under way replaces it. A request whose block the list holds
+  // starts a jump, keeps its frames running, and puts the view at the block
+  // before the commit is painted. There is deliberately no dependency array,
   // because the virtualizer changes measurements without a prop changing.
+  // Every commit with a jump under way asks for its next frame, so a frame
+  // that something else cancelled, such as React replaying the mount, starts
+  // again.
   useLayoutEffect(() => {
+    if (runRef.current !== undefined && runRef.current.position !== jumpPosition) abandonRun();
     if (jumpPosition === undefined) {
       settledRef.current = undefined;
-      targetRef.current = undefined;
-      cancelAnimationFrame(jumpFrameRef.current);
       return;
     }
-    if (jumpIndex === undefined || settledRef.current === jumpPosition) return;
-    const isNew = targetRef.current?.position !== jumpPosition;
-    targetRef.current = { position: jumpPosition, index: jumpIndex };
-    if (isNew) {
-      framesRef.current = 0;
-      stableFramesRef.current = 0;
+    if (settledRef.current === jumpPosition) return;
+    if (jumpIndex === "none") {
+      settleJump("nothing");
+      return;
+    }
+    if (typeof jumpIndex !== "number") {
+      abandonRun();
+      return;
+    }
+    if (runRef.current === undefined) {
       // The reader at the bottom follows it. The jump takes them away from it.
       setFollowing(false);
-      cancelAnimationFrame(jumpFrameRef.current);
-      jumpFrameRef.current = requestAnimationFrame(() => {
-        stepJump();
-      });
+      runRef.current = { position: jumpPosition, index: jumpIndex, frames: 0, stableFrames: 0 };
+    } else {
+      runRef.current.index = jumpIndex;
     }
-    placeTarget();
+    startFrame();
+    placeTarget(runRef.current);
   });
+
+  // The frame loop does not outlive the list. React runs this cleanup and the
+  // effect above again when it replays the mount, which starts the frames.
+  useLayoutEffect(
+    () => () => {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = 0;
+    },
+    [],
+  );
 
   // The reader taking the view ends the jump, so it never fights them.
   const dropJump = useEffectEvent((event: Event): void => {
     if (event instanceof KeyboardEvent && !SCROLL_KEYS.has(event.key)) return;
     // A press that is not on the scrolling element itself is on a block, not on the scroll bar.
     if (event.type === "pointerdown" && event.target !== scrollRef.current) return;
-    settleJump(false);
+    settleJump("taken");
   });
 
   useEffect(() => {
@@ -594,7 +694,6 @@ export const useMessageList = ({
     for (const type of types) scroller.addEventListener(type, dropJump, { passive: true });
     return () => {
       for (const type of types) scroller.removeEventListener(type, dropJump);
-      cancelAnimationFrame(jumpFrameRef.current);
     };
   }, []);
 
