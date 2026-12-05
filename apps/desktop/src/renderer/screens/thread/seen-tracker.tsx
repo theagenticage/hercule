@@ -8,7 +8,10 @@ import { useRouteContext } from "@tanstack/react-router";
 import { decideMarkSeenThrough } from "@hercule/client-core";
 import { buildMarkUnreadKey, buildSeenScopeId, isLater } from "../../app/mark-unread";
 import { useUnreadLatchId } from "../../app/unread-latch";
-import { applyPendingChanges, usePendingSessionChanges } from "../../app/pending-session-changes";
+import {
+  applyPendingSessionChanges,
+  usePendingSessionChanges,
+} from "../../app/pending-session-changes";
 import { sessionQuery } from "../../app/queries";
 import { isWindowVisible, useWindowVisible } from "../../app/window-visibility";
 
@@ -55,8 +58,8 @@ const isWindowFocused = (): boolean => document.hasFocus();
  * then it writes the latest point. It reads the session as presented, with a
  * mark the controller has not answered yet applied, so a revisit that starts
  * before the answer still writes, behind the mark. What a write changes in
- * the cache is the controller's push of
- * the session, as for every other change of a session.
+ * the cache is the controller's push of the session, as for every other
+ * change of a session.
  */
 export function SeenTracker({ sessionId }: { readonly sessionId: string }): null {
   const { client, pendingSessionChanges, unreadLatch } = useRouteContext({
@@ -71,7 +74,7 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
     ...sessionQuery(client, sessionId),
     // The session as presented: a mark as unread the controller has not answered yet
     // counts, so a visit that starts before it ends still marks the turn seen, behind it.
-    select: (session) => decideMarkSeenThrough(applyPendingChanges([session], pending)[0]!),
+    select: (session) => decideMarkSeenThrough(applyPendingSessionChanges(session, pending)),
     subscribed: visible,
   });
   const lastWritten = useRef<string | null>(null);
@@ -107,7 +110,7 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
       // The window can lose the focus or be hidden just before this fires and
       // before React has run the cleanup below, so ask again.
       if (!isWindowFocused() || !isWindowVisible()) return;
-      if (unreadLatch.isUnreadLatched(sessionId)) return;
+      if (unreadLatch.getSnapshot() === sessionId) return;
       if (lastWritten.current === through) return;
       lastWritten.current = through;
       mutate(through);

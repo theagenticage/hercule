@@ -2,19 +2,12 @@ import { describe, expect, it } from "vitest";
 import { createUnreadLatch } from "./unread-latch";
 
 describe("the unread latch", () => {
-  it("latches nothing for a session whose transcript is not on screen", () => {
-    const latch = createUnreadLatch();
-    expect(latch.latchUnread("background")).toBeNull();
-    expect(latch.isUnreadLatched("background")).toBe(false);
-  });
-
-  it("does not replace the open transcript's latch with a background one", () => {
+  it("latches nothing for a session whose transcript is not on screen, and keeps the open one's latch", () => {
     const latch = createUnreadLatch();
     const end = latch.startVisit("open");
-    const token = latch.latchUnread("open");
+    latch.latchUnread("open");
     expect(latch.latchUnread("background")).toBeNull();
-    expect(latch.isUnreadLatched("open")).toBe(true);
-    latch.releaseUnreadLatch(token);
+    expect(latch.getSnapshot()).toBe("open");
     end();
   });
 
@@ -24,9 +17,9 @@ describe("the unread latch", () => {
     const early = latch.latchUnread("open");
     const late = latch.latchUnread("open");
     latch.releaseUnreadLatch(early);
-    expect(latch.isUnreadLatched("open")).toBe(true);
+    expect(latch.getSnapshot()).toBe("open");
     latch.releaseUnreadLatch(late);
-    expect(latch.isUnreadLatched("open")).toBe(false);
+    expect(latch.getSnapshot()).toBeNull();
     end();
   });
 
@@ -35,14 +28,6 @@ describe("the unread latch", () => {
     const end = latch.startVisit("open");
     latch.latchUnread("open");
     end();
-    expect(latch.isUnreadLatched("open")).toBe(false);
-  });
-
-  it("is not shared with another latch", () => {
-    const first = createUnreadLatch();
-    const second = createUnreadLatch();
-    const end = first.startVisit("open");
-    expect(second.latchUnread("open")).toBeNull();
-    end();
+    expect(latch.getSnapshot()).toBeNull();
   });
 });

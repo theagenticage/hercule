@@ -24,8 +24,6 @@ export interface UnreadLatch {
   readonly latchUnread: (sessionId: string) => symbol | null;
   /** Ends the latch `token` set. Does nothing when a newer latch replaced it, or for `null`. */
   readonly releaseUnreadLatch: (token: symbol | null) => void;
-  /** Checks whether `sessionId` is latched. */
-  readonly isUnreadLatched: (sessionId: string) => boolean;
   /** Returns the id of the latched session, or `null`, as React's `useSyncExternalStore` requires. */
   readonly getSnapshot: () => string | null;
   /** Calls `listener` after every change, until the returned function is called. */
@@ -60,7 +58,6 @@ export const createUnreadLatch = (): UnreadLatch => {
     releaseUnreadLatch: (token) => {
       if (token !== null && latched?.token === token) setLatched(null);
     },
-    isUnreadLatched: (sessionId) => latched?.sessionId === sessionId,
     getSnapshot: () => latched?.sessionId ?? null,
     subscribe: (listener) => {
       listeners.add(listener);
@@ -73,4 +70,4 @@ export const createUnreadLatch = (): UnreadLatch => {
 
 /** Returns the id of the session `latch` holds, or `null`, and draws again when it changes. */
 export const useUnreadLatchId = (latch: UnreadLatch): string | null =>
-  useSyncExternalStore(latch.subscribe, latch.getSnapshot, () => null);
+  useSyncExternalStore(latch.subscribe, latch.getSnapshot);

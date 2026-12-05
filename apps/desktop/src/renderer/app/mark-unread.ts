@@ -22,9 +22,6 @@ export const buildSeenScopeId = (sessionId: string): string => `markSeen:${sessi
 /** The key of the mutations that mark session `sessionId` unread, which tells whether one is still on its way. */
 export const buildMarkUnreadKey = (sessionId: string) => ["markUnread", sessionId] as const;
 
-/** What a cached copy of a session held as its `seenThroughAt` when the mark was made; `null` when it was not cached. */
-type WatermarkWhenMarked = { readonly seenThroughAt: string | undefined } | null;
-
 /** Checks whether the point `later` is after the point `earlier`; an absent point is before every point. */
 export const isLater = (later: string | undefined, earlier: string | undefined): boolean =>
   later !== undefined && (earlier === undefined || Date.parse(later) > Date.parse(earlier));
@@ -36,14 +33,6 @@ const readCachedCopies = (queryClient: QueryClient, client: HerculeClient, id: s
     ?.find((each) => each.id === id),
   record: queryClient.getQueryData(sessionQuery(client, id).queryKey),
 });
-
-/** Reads the `seenThroughAt` of each cached copy of a session, to compare with once the controller answers. */
-const readWatermarksWhenMarked = (queryClient: QueryClient, client: HerculeClient, id: string) => {
-  const { list, record } = readCachedCopies(queryClient, client, id);
-  const read = (copy: Session | undefined): WatermarkWhenMarked =>
-    copy === undefined ? null : { seenThroughAt: copy.seenThroughAt };
-  return { list: read(list), record: read(record) };
-};
 
 /**
  * Retires the pending `change` of session `id`, once the controller answered the
@@ -67,22 +56,19 @@ const retireWhenCopiesShowMark = (
   {
     rewind,
     whenMarked,
-  }: { readonly rewind: string; readonly whenMarked: ReturnType<typeof readWatermarksWhenMarked> },
+  }: { readonly rewind: string; readonly whenMarked: ReturnType<typeof readCachedCopies> },
 ): void => {
   const listKey = threadAndAgentSessionsQuery(client).queryKey;
   const recordKey = sessionQuery(client, id).queryKey;
   const watchedHashes = new Set([hashKey(listKey), hashKey(recordKey)]);
-  const showsMark = (which: "list" | "record"): boolean => {
-    const copy = readCachedCopies(queryClient, client, id)[which];
-    const before = whenMarked[which];
-    return (
-      copy === undefined ||
-      copy.seenThroughAt === rewind ||
-      (before !== null && isLater(copy.seenThroughAt, before.seenThroughAt))
-    );
-  };
+  const showsMark = (copy: Session | undefined, before: Session | undefined): boolean =>
+    copy === undefined ||
+    copy.seenThroughAt === rewind ||
+    (before !== undefined && isLater(copy.seenThroughAt, before.seenThroughAt));
   const stopWatching = queryClient.getQueryCache().subscribe((event) => {
-    if (watchedHashes.has(event.query.queryHash) && showsMark("list") && showsMark("record")) {
+    if (!watchedHashes.has(event.query.queryHash)) return;
+    const copies = readCachedCopies(queryClient, client, id);
+    if (showsMark(copies.list, whenMarked.list) && showsMark(copies.record, whenMarked.record)) {
       stopWatching();
       store.remove(change);
     }
@@ -124,7 +110,7 @@ export function useMarkUnread(session: Session): () => void {
         seenThroughAt: new Date(Date.parse(session.lastTurnEndedAt!) - 1).toISOString(),
       }),
       latch: unreadLatch.latchUnread(id),
-      whenMarked: readWatermarksWhenMarked(queryClient, client, id),
+      whenMarked: readCachedCopies(queryClient, client, id),
     }),
     onSuccess: ({ seenThroughAt: rewind }, _variables, { change, whenMarked }) => {
       // The point the controller wrote can differ from the guess (a turn ended since), and

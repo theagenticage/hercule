@@ -428,9 +428,7 @@
 .side-thread:hover .side-act,
 .side-thread:has(:focus-visible) .side-act {
   opacity: 1;
-  transition:
-    opacity var(--dur-1),
-    background var(--dur-1);
+  transition-property: opacity, background;
 }
 
 /* The state word that starts a row's second line, in the colours of the

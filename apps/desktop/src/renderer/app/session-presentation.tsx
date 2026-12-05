@@ -25,7 +25,11 @@ import {
   type RowMember,
   type SessionPresentation,
 } from "@hercule/client-core";
-import { applyPendingChanges, usePendingSessionChanges } from "./pending-session-changes";
+import {
+  applyPendingChanges,
+  applyPendingSessionChanges,
+  usePendingSessionChanges,
+} from "./pending-session-changes";
 import { recordThreadOpen } from "./recent-threads";
 import { useRelatedReads } from "./related-reads";
 import {
@@ -100,7 +104,7 @@ export function SessionPresentationProvider({
     [listedRead, pending],
   );
   const openSession = useMemo(
-    () => (openRead === null ? null : applyPendingChanges([openRead], pending)[0]!),
+    () => (openRead === null ? null : applyPendingSessionChanges(openRead, pending)),
     [openRead, pending],
   );
   const projects = useSuspenseQuery(projectsQuery(client)).data;

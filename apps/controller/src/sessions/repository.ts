@@ -1595,23 +1595,16 @@ const make = Effect.gen(function* () {
 
     /**
      * Moves the point the user has seen the session through back to
-     * `seenThroughAt`. Returns whether it changed the row: `false` when the
-     * session was already seen through `seenThroughAt` or earlier, or does not
-     * exist. It never moves the point forward.
+     * `seenThroughAt`. It changes nothing when the session was already seen
+     * through `seenThroughAt` or earlier, or does not exist: it never moves the
+     * point forward.
      */
-    rewindSeenThrough: (
-      sessionId: string,
-      seenThroughAt: string,
-    ): Effect.Effect<boolean, SqlError> =>
-      Effect.map(
-        sql<{ readonly id: Uint8Array }>`
-          UPDATE sessions SET seen_through_at = ${seenThroughAt}
-          WHERE id = ${uuidFromString(sessionId)}
-            AND (seen_through_at IS NULL OR seen_through_at > ${seenThroughAt})
-          RETURNING id
-        `,
-        (rows) => rows.length > 0,
-      ),
+    rewindSeenThrough: (sessionId: string, seenThroughAt: string): Effect.Effect<void, SqlError> =>
+      Effect.asVoid(sql`
+        UPDATE sessions SET seen_through_at = ${seenThroughAt}
+        WHERE id = ${uuidFromString(sessionId)}
+          AND (seen_through_at IS NULL OR seen_through_at > ${seenThroughAt})
+      `),
 
     /**
      * Marks the session archived, at `at`, by `actor`. Returns whether it

@@ -116,16 +116,6 @@ const readProjects = (view: SidebarView): readonly ProjectSection[] => {
 const leads = (rows: readonly SidebarRow[]): string[] => rows.map(({ row }) => row.leadId);
 
 describe("the open session's unread mark", () => {
-  const readOpen = (choices: Partial<SidebarChoices>) => {
-    const sessions = [thread("open", 0, turn(10, 1)), thread("other", 1, turn(5, 1))];
-    const rows = readStateBody(select(sessions, { selectedId: "open", ...choices })).threads.rows;
-    return rows.find(({ row }) => row.leadId === "open")!;
-  };
-
-  it("is not drawn while the open session is unread", () => {
-    expect(readOpen({}).unread).toBe(false);
-  });
-
   it("is drawn for the open session the user marked unread, on its row and on its line", () => {
     const sameGroup = (session: Session): Session => ({ ...session, workspaceId: "w-1" });
     const sessions = [

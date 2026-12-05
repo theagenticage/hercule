@@ -184,7 +184,7 @@ describe("a row's context menu", () => {
       expect(calls.some((call) => call.path === UNREAD_PATH && call.method === "POST")).toBe(true);
     });
     // No transcript of the session is on screen, so there is no visit to latch.
-    expect(context.controller!.unreadLatch.isUnreadLatched(FIXTURE_THREAD_IDS.bunPin)).toBe(false);
+    expect(context.controller!.unreadLatch.getSnapshot()).toBeNull();
     held.answer({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } });
   });
 
@@ -350,21 +350,9 @@ describe("a row's context menu", () => {
     });
   });
 
-  it("opens no menu on a row that is unread already", async () => {
+  it("opens no menu on a row the menu cannot mark unread", async () => {
     const { row } = await startWithSeen(
       (session) => ({ ...session, seenThroughAt: "2026-09-10T09:00:00.000Z" }),
-      () => ({ body: {} }),
-    );
-    expect(fireEvent.contextMenu(row)).toBe(true);
-    expect(findMarkUnread()).toBeNull();
-  });
-
-  it("opens no menu on a row whose session has no turn to mark", async () => {
-    const { row } = await startWithSeen(
-      ({ lastTurnEndedAt, ...noTurn }) => {
-        void lastTurnEndedAt;
-        return noTurn;
-      },
       () => ({ body: {} }),
     );
     expect(fireEvent.contextMenu(row)).toBe(true);

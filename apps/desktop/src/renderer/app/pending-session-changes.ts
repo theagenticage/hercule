@@ -85,6 +85,17 @@ export const usePendingSessionChanges = (
   store: PendingSessionChanges,
 ): readonly PendingSessionChange[] => useSyncExternalStore(store.subscribe, store.getSnapshot);
 
+/** Returns `session` with each pending patch of it applied, or `session` itself when none is. */
+export const applyPendingSessionChanges = (
+  session: Session,
+  changes: readonly PendingSessionChange[],
+): Session =>
+  changes.reduce(
+    (patched, change) =>
+      change.sessionId === session.id ? { ...patched, ...change.patch } : patched,
+    session,
+  );
+
 /**
  * Returns `sessions` with each pending patch applied. With no pending change
  * it returns `sessions` itself, and a session with none keeps its identity.
@@ -95,10 +106,4 @@ export const applyPendingChanges = (
 ): readonly Session[] =>
   changes.length === 0
     ? sessions
-    : sessions.map((session) =>
-        changes.reduce(
-          (patched, change) =>
-            change.sessionId === session.id ? { ...patched, ...change.patch } : patched,
-          session,
-        ),
-      );
+    : sessions.map((session) => applyPendingSessionChanges(session, changes));

@@ -465,10 +465,17 @@ export const selectSidebar = (
   presentation: SessionPresentation,
   choices: SidebarChoices,
 ): SidebarView => {
-  const { waiting, selectedId, doneShelfLimit, unfolded, quietShown, lastOpen, preferences } =
-    choices;
+  const {
+    waiting,
+    selectedId,
+    doneShelfLimit,
+    unfolded,
+    quietShown,
+    lastOpen,
+    preferences,
+    unreadLatchId,
+  } = choices;
   const { groupRows, seatedIds } = presentation;
-  const { unreadLatchId } = choices;
   const openRow =
     selectedId === null
       ? undefined
