@@ -6,11 +6,13 @@
 import type { JSX } from "react";
 import {
   countCommentsOverLimit,
+  decideChipRemoval,
   describeCommentLines,
   describeCommentPlace,
   isOwnComment,
   listIncludedComments,
   planIncludeKept,
+  showsReviewRow,
 } from "@hercule/client-core/changes";
 import { openSidePaneTab, readErrorMessage, type SidePaneTab } from "@hercule/client-core";
 import { MAX_REVIEW_COMMENTS_PER_INPUT, type ReviewComment } from "@hercule/contract";
@@ -41,10 +43,12 @@ const describeChip = (comment: ReviewComment): string =>
  *   the comment there. Without a side pane (`workKey` undefined) it opens
  *   nothing, nor does a comment on a checkout's diff of a thread with no
  *   workspace (`workspaceId` undefined);
- * - its × takes the comment off the message: it goes back to `open`, kept
- *   on the diff, also when the user wrote it.
+ * - its × takes the comment off the message (`decideChipRemoval`): the
+ *   user's own words and a session's finding go back to `open`, kept on the
+ *   diff; a quote of an outside review thread is deleted, and adding the
+ *   thread again makes it anew.
  *
- * With two or more of the user's own comments kept (`open`), the row ends in
+ * With two or more of the user's own words kept (`open`, no quote), the row ends in
  * a quiet "Add 3 kept comments" that includes them, the oldest that fit in the
  * message when not all do ("Add 2 of 3 kept comments"); it stands alone when
  * nothing is included yet. A failed write says how many failed, and the rest
@@ -64,8 +68,7 @@ export function ReviewChips({
   const actions = useReviewCommentActions(sessionId);
   const over = countCommentsOverLimit(included);
   const { kept, add } = planIncludeKept(comments);
-  const addable = add.length > 0;
-  if (included.length === 0 && !addable) return null;
+  if (!showsReviewRow(comments)) return null;
   return (
     <div className="review-chips" role="group" aria-label="Review comments in the next message">
       {included.length === 0 ? null : (
@@ -109,7 +112,11 @@ export function ReviewChips({
               aria-disabled={actions.pending || undefined}
               onClick={() => {
                 if (actions.pending) return;
-                actions.change({ comment, update: { state: "open" } });
+                actions.change(
+                  decideChipRemoval(comment) === "delete"
+                    ? { comment, delete: true }
+                    : { comment, update: { state: "open" } },
+                );
               }}
             >
               <CloseIcon size={12} />
@@ -117,7 +124,7 @@ export function ReviewChips({
           </span>
         );
       })}
-      {addable ? (
+      {add.length > 0 ? (
         <button
           type="button"
           className="review-chips-add"

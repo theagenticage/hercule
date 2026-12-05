@@ -10,11 +10,10 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
 import {
-  createQuoteComment,
   describeThreadPlace,
   findThreadComment,
-  includeComment,
   planQuoteAll,
+  writeQuoteStep,
 } from "@hercule/client-core/changes";
 import {
   MAX_REVIEW_COMMENTS_PER_INPUT,
@@ -97,13 +96,7 @@ export function EntityThreads({
     mutationFn: async ({ owner }: { readonly owner: string }) => {
       const held = await queryClient.ensureQueryData(reviewCommentsQuery(client, owner));
       for (const step of planQuoteAll(entity, threads, held).steps) {
-        putIntoComments(
-          queryClient,
-          client,
-          "include" in step
-            ? await includeComment(client, step.include)
-            : await createQuoteComment(client, owner, step.create),
-        );
+        putIntoComments(queryClient, client, await writeQuoteStep(client, owner, step));
       }
     },
     onSettled: (_done, _error, { owner }) => settleComments(queryClient, client, owner),

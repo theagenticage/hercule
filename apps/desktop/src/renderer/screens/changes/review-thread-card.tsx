@@ -95,7 +95,7 @@ export function useThreadQuote(
     toggle: () => {
       if (busy || state === "sent" || state === "none") return;
       // A failure shows in `error`; nothing else waits on the write.
-      if (comment === undefined) actions.createIncluded(sessionId, input!).catch(() => undefined);
+      if (comment === undefined) actions.quote(sessionId, input!).catch(() => undefined);
       else
         actions.change({ comment, update: { state: state === "included" ? "open" : "included" } });
     },

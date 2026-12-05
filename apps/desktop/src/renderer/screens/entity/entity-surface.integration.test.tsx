@@ -1145,6 +1145,10 @@ describe("Review mode's Add all to message", () => {
     });
     // The retry updated the saved comment; it did not create a second one.
     expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(1);
+    // The failure is the latest call's: the retry worked, so the row says nothing of it.
+    await waitFor(() => {
+      expect(within(section).queryByRole("alert")).toBeNull();
+    });
   });
 });
 

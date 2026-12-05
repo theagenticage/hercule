@@ -13,6 +13,7 @@ import {
   type ReviewComment,
   type ReviewCommentContextReference,
 } from "@hercule/contract";
+import type { HerculeClient } from "../client";
 
 /**
  * Returns the comments of `comments` that the Changes surface of the
@@ -30,13 +31,17 @@ export const listCheckoutComments = (
       comment.state !== "dismissed",
   );
 
-/** Checks whether a comment waits on the user: a session's finding, or a comment taken off the next message. */
-export const waitsOnUser = (comment: Pick<ReviewComment, "state">): boolean =>
-  comment.state === "open";
-
 /** Checks whether the user wrote a comment, rather than a session. */
 export const isOwnComment = (comment: Pick<ReviewComment, "createdBy">): boolean =>
   comment.createdBy === "user";
+
+/**
+ * Checks whether a comment waits on the user: a finding, a comment a session
+ * wrote, that is `open`. The user's own `open` comments are kept on the
+ * diff, and nothing waits on the user for them.
+ */
+export const waitsOnUser = (comment: Pick<ReviewComment, "state" | "createdBy">): boolean =>
+  comment.state === "open" && !isOwnComment(comment);
 
 /** Returns a comment's lines in words: `12` for one line, `12–14` for several. */
 export const describeCommentLines = (
@@ -45,6 +50,21 @@ export const describeCommentLines = (
   anchor.startLine === anchor.endLine
     ? String(anchor.startLine)
     : `${String(anchor.startLine)}–${String(anchor.endLine)}`;
+
+/**
+ * Returns what a comment form calls the lines it is for, to follow "Comment
+ * on": `line 44`, or `lines 43 to 48`, with ` (old side)` after it for lines
+ * of the old side.
+ */
+export const describeCommentRange = (
+  lines: Pick<ReviewComment["anchor"], "side" | "startLine" | "endLine">,
+): string => {
+  const which =
+    lines.startLine === lines.endLine
+      ? `line ${String(lines.startLine)}`
+      : `lines ${String(lines.startLine)} to ${String(lines.endLine)}`;
+  return lines.side === "old" ? `${which} (old side)` : which;
+};
 
 /** Returns where a comment is, short: its file's name and its lines, such as `checkout.ts:12–14`. */
 export const describeCommentPlace = (
@@ -165,21 +185,67 @@ export const countCommentsOverLimit = (included: readonly unknown[]): number =>
 
 /**
  * Returns what "Add kept comments" does for the thread's `comments`, oldest
- * first as the thread holds them: `kept`, how many of the user's own `open`
- * comments wait (quotes of outside threads too, never a session's finding),
- * and `add`, the oldest of them that fit in the message beside those already
- * included, up to `MAX_REVIEW_COMMENTS_PER_INPUT`. Nothing is added for fewer
- * than two kept comments: one is left to its card's "Add to message". The
- * button names `add.length` of `kept`.
+ * first as the thread holds them: `kept`, how many of the user's own words
+ * wait, `open` comments the user wrote (never a session's finding, nor a
+ * quote of an outside thread, which its thread's card adds), and `add`, the
+ * oldest of them that fit in the message beside those already included, up to
+ * `MAX_REVIEW_COMMENTS_PER_INPUT`. Nothing is added for fewer than two kept
+ * comments: one is left to its card's "Add to message". The button names
+ * `add.length` of `kept`.
  */
 export const planIncludeKept = (
   comments: readonly ReviewComment[],
 ): { readonly kept: number; readonly add: readonly ReviewComment[] } => {
-  const kept = comments.filter((comment) => comment.state === "open" && isOwnComment(comment));
+  const kept = comments.filter(
+    (comment) => comment.state === "open" && isOwnComment(comment) && comment.origin === undefined,
+  );
   const room = Math.max(
     0,
     MAX_REVIEW_COMMENTS_PER_INPUT -
       comments.filter((comment) => comment.state === "included").length,
   );
   return { kept: kept.length, add: kept.length < 2 ? [] : kept.slice(0, room) };
+};
+
+/**
+ * Checks whether the composer's review row shows for the thread's
+ * `comments`: for a chip, or for "Add kept comments" (`planIncludeKept`)
+ * when nothing is included yet.
+ */
+export const showsReviewRow = (comments: readonly ReviewComment[]): boolean =>
+  listIncludedComments(comments).length > 0 || planIncludeKept(comments).add.length > 0;
+
+/**
+ * Returns what taking a comment's chip off the message does to it: a quote
+ * of an outside review thread (it has an `origin`) is `delete`d, since the
+ * user wrote none of it and adding the thread again makes it anew; the
+ * user's own words and a session's finding go back to `open`, kept on the diff.
+ */
+export const decideChipRemoval = (comment: Pick<ReviewComment, "origin">): "delete" | "open" =>
+  comment.origin === undefined ? "open" : "delete";
+
+/**
+ * Includes `comments` in the user's next message, one write after another. A
+ * write that fails leaves the others to go on. Returns the comments as the
+ * controller answered, and how many writes failed.
+ */
+export const includeKeptComments = async (
+  client: HerculeClient,
+  comments: readonly ReviewComment[],
+): Promise<{ readonly included: readonly ReviewComment[]; readonly failed: number }> => {
+  const included: ReviewComment[] = [];
+  let failed = 0;
+  for (const comment of comments) {
+    try {
+      included.push(
+        await client.reviewComment.update({
+          params: { id: comment.id },
+          payload: { state: "included" },
+        }),
+      );
+    } catch {
+      failed += 1;
+    }
+  }
+  return { included, failed };
 };

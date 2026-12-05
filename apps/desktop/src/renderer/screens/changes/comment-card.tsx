@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readErrorMessage, readActorSessionId } from "@hercule/client-core";
-import { describePickedLines, isOwnComment, isPublishable } from "@hercule/client-core/changes";
+import { describeCommentRange, isOwnComment, isPublishable } from "@hercule/client-core/changes";
 import type { ReviewComment } from "@hercule/contract";
 import { buildHueStyle } from "../../faces";
 import { CheckIcon } from "../../icons/check";
@@ -16,7 +16,7 @@ import { useReviewCommentActions } from "../review/use-review-comments";
 import { buildSenderLook, SenderChip, SenderChipPlaceholder } from "../session/sender-chip";
 import { useSenderReading } from "../thread/use-sender-reading";
 import { useStableCallback } from "../../app/use-stable-callback";
-import { holdFormOpen } from "./draft-escape";
+import { takeEscapeFirst } from "./draft-escape";
 import { focusCard } from "./focus-card";
 
 /** Keeps a press on a form's button from moving the focus, so the field never blurs before the press acts. */
@@ -85,7 +85,7 @@ export function CommentForm({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   // Esc anywhere in the thread closes the form first, the focus in it or not (draft-escape.ts).
   const cancel = useStableCallback(onCancel);
-  useEffect(() => holdFormOpen(cancel), [cancel]);
+  useEffect(() => takeEscapeFirst(cancel), [cancel]);
   useEffect(() => {
     const field = fieldRef.current!;
     field.focus({ preventScroll: true });
@@ -206,7 +206,7 @@ export function CommentCard({
   if (editing) {
     return (
       <CommentForm
-        place={describePickedLines(comment.anchor)}
+        place={describeCommentRange(comment.anchor)}
         initial={comment.body}
         saveLabel="Save"
         onSave={async (body) => {
