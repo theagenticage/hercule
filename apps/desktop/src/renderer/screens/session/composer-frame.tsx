@@ -205,7 +205,7 @@ export function ComposerCard({
   readonly end?: ReactNode;
   readonly fieldRef: Ref<HTMLElement>;
   /** The message field's `id`, for a caller that finds the field by it. */
-  readonly fieldId?: string;
+  readonly fieldId?: string | undefined;
   /** Whether the message field takes the focus when the card mounts. */
   readonly autoFocus?: boolean;
   /** Given when the message field handles Skill References, see `MessageField`. */
@@ -392,7 +392,7 @@ export function ComposerCard({
  *   is what the composer covers of the messages, less the 18px the stack
  *   sits above the pane's bottom edge.
  * - `error` is the line under the row, when the last send or Stop failed.
- * - `notice`, `attachments`, `skills`, `step`, `historyKey`, `onFieldBlur`,
+ * - `notice`, `attachments`, `skills`, `step`, `historyKey`, `fieldId`, `onFieldBlur`,
  *   `onComposingChange`, `renderPlus` and `aboveField` are the card's, see
  *   `ComposerCard`.
  *   While the card's skill list is open, the stack above the card is hidden
@@ -412,6 +412,7 @@ export function ComposerFrame({
   skills,
   step,
   historyKey,
+  fieldId,
   onFieldBlur,
   onComposingChange,
   renderPlus,
@@ -439,6 +440,7 @@ export function ComposerFrame({
   readonly skills?: ComposerSkills | undefined;
   readonly step?: ComposerStep | undefined;
   readonly historyKey?: string | undefined;
+  readonly fieldId?: string | undefined;
   readonly onFieldBlur?: (() => void) | undefined;
   readonly onComposingChange?: ((composing: boolean) => void) | undefined;
   readonly renderPlus?: ((attach: PlusAttach) => ReactNode) | undefined;
@@ -514,6 +516,7 @@ export function ComposerFrame({
           skills={skills}
           step={step}
           historyKey={historyKey}
+          fieldId={fieldId}
           onFieldBlur={onFieldBlur}
           onComposingChange={onComposingChange}
           renderPlus={renderPlus}

@@ -27,7 +27,7 @@ describe("Mark done", () => {
       buildRow(["a", "b"], ["a", "b"]),
       buildRow(["b"], ["a", "b"]),
     );
-    commands.find((command) => command.key === "mark-done")!.run();
+    void commands.find((command) => command.key === "mark-done")!.run();
     expect(markDone).toHaveBeenCalledExactlyOnceWith(["b"]);
   });
 
@@ -36,19 +36,19 @@ describe("Mark done", () => {
       buildRow(["a"], ["a"]),
       buildRow(["a", "c"], ["a", "c"]),
     );
-    commands.find((command) => command.key === "mark-done")!.run();
+    void commands.find((command) => command.key === "mark-done")!.run();
     expect(markDone).toHaveBeenCalledExactlyOnceWith(["a"]);
   });
 
   it("does nothing once every thread of the row is done", () => {
     const { commands, markDone } = buildCommands(buildRow(["a"], ["a"]), buildRow([], ["a"]));
-    commands.find((command) => command.key === "mark-done")!.run();
+    void commands.find((command) => command.key === "mark-done")!.run();
     expect(markDone).not.toHaveBeenCalled();
   });
 
   it("does nothing once the thread has no row", () => {
     const { commands, markDone } = buildCommands(buildRow(["a"], ["a"]), undefined);
-    commands.find((command) => command.key === "mark-done")!.run();
+    void commands.find((command) => command.key === "mark-done")!.run();
     expect(markDone).not.toHaveBeenCalled();
   });
 });
@@ -56,19 +56,19 @@ describe("Mark done", () => {
 describe("Reopen", () => {
   it("reopens every thread of the row while they are all done", () => {
     const { commands, reopen } = buildCommands(buildRow([], ["a", "b"]), buildRow([], ["a", "b"]));
-    commands.find((command) => command.key === "reopen")!.run();
+    void commands.find((command) => command.key === "reopen")!.run();
     expect(reopen).toHaveBeenCalledExactlyOnceWith(["a", "b"]);
   });
 
   it("leaves out a thread that joined the row after the palette opened", () => {
     const { commands, reopen } = buildCommands(buildRow([], ["a"]), buildRow([], ["a", "c"]));
-    commands.find((command) => command.key === "reopen")!.run();
+    void commands.find((command) => command.key === "reopen")!.run();
     expect(reopen).toHaveBeenCalledExactlyOnceWith(["a"]);
   });
 
   it("does nothing once the thread was reopened elsewhere", () => {
     const { commands, reopen } = buildCommands(buildRow([], ["a"]), buildRow(["a"], ["a"]));
-    commands.find((command) => command.key === "reopen")!.run();
+    void commands.find((command) => command.key === "reopen")!.run();
     expect(reopen).not.toHaveBeenCalled();
   });
 });

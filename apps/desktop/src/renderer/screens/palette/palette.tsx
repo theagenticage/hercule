@@ -170,7 +170,9 @@ export function Palette({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
-  const ranRef = useRef(false);
+  // Whether the focus goes back to `opener` when the palette unmounts: it does
+  // for Esc and for a command that leaves the screen as it is.
+  const restoresOpenerRef = useRef(true);
   const listId = useId();
 
   useEffect(() => {
@@ -179,8 +181,9 @@ export function Palette({
     // now: a child's effects run before its parent's.
     inputRef.current?.focus();
     return () => {
-      // A row that ran hands the focus to what it opens, which must keep it.
-      if (!ranRef.current && opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      // A row that opens something hands the focus to it, which must keep it.
+      if (restoresOpenerRef.current && opener instanceof HTMLElement && opener.isConnected)
+        opener.focus();
     };
   }, [opener]);
 
@@ -228,7 +231,7 @@ export function Palette({
   const buildRowId = (index: number): string => `${listId}-${String(index)}`;
 
   const runRow = (row: PaletteRow): void => {
-    ranRef.current = true;
+    restoresOpenerRef.current = false;
     dialogRef.current?.close();
     if (row.kind === "new-thread") {
       onStartThread(row.text);
@@ -242,9 +245,20 @@ export function Palette({
       case "project":
         onOpenDraft(item.projectId);
         return;
-      case "command":
-        item.command.run();
+      case "command": {
+        const { effect, run } = item.command;
+        if (effect === "stays") restoresOpenerRef.current = true;
+        const done = run();
+        if (effect === "leaves") {
+          // Closing the dialog gave the focus back to the element that had it,
+          // which is on the screen the user just left. A screen that opened
+          // and took the focus keeps it.
+          void Promise.resolve(done).then(() => {
+            if (opener instanceof HTMLElement && document.activeElement === opener) opener.blur();
+          });
+        }
         return;
+      }
     }
   };
 
