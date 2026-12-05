@@ -256,6 +256,14 @@ describe("a text generation on pi", () => {
     expect(outcome).toEqual({ outcome: "failed", message: "pi exited before it answered" });
   });
 
+  it("reports a failure without waiting for a stderr a descendant of pi holds open", async () => {
+    const { seam } = buildFakePiSeam({ dies: true, holdsStderr: true });
+
+    const outcome = await Effect.runPromise(generate(makePiAdapter(seam)));
+
+    expect(outcome).toEqual({ outcome: "failed", message: "pi exited before it answered" });
+  });
+
   it("waits past the deadline of a running pi for pi to take the prompt, then returns the answer", async () => {
     const { seam, spawns } = buildFakePiSeam({ answers: { prompt: () => undefined } });
 

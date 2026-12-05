@@ -297,11 +297,65 @@ describe("the issues feed", () => {
     expect(events.map((event) => [event.kind, event.payload])).toEqual([
       ["sentry.issue.left", expect.objectContaining({ reason: "unmatched", reassigned: true })],
       ["sentry.issue.left", expect.objectContaining({ reason: "aged-out", lastSeenDays: 14 })],
-      ["sentry.issue.left", expect.objectContaining({ reason: "deleted" })],
+      ["sentry.issue.left", expect.objectContaining({ reason: "unavailable" })],
     ]);
     expect(events[0]?.payload).toMatchObject({ issue: { id: "1001" } });
-    // The deleted issue is described as the last poll stored it.
+    // An issue the lookup does not return is described as the last poll stored it.
     expect(events[2]?.payload).toMatchObject({ issue: { id: "1003", shortId: "WEBSHOP-1003" } });
+  });
+
+  it("calls an issue deleted only when Sentry says it is being deleted or merged", async () => {
+    const tape = buildTape([
+      buildFakeIssue("1001"),
+      buildFakeIssue("1002"),
+      buildFakeIssue("1003"),
+      buildFakeIssue("1004"),
+      buildFakeIssue("1005"),
+    ]);
+    await tape.poll();
+
+    // Sentry's search leaves all of these out, and the id lookup returns them with their status.
+    findIssue(tape, "1001").status = "pending_deletion";
+    findIssue(tape, "1002").status = "deletion_in_progress";
+    findIssue(tape, "1003").status = "pending_merge";
+    // A status this plugin does not know.
+    findIssue(tape, "1004").status = "something_new";
+    // Absent from the lookup as well: gone, or out of the token's view.
+    tape.world.issues = tape.world.issues.filter((issue) => issue.id !== "1005");
+    const events = await tape.poll();
+
+    expect(
+      events.map((event) => [
+        event.kind,
+        (event.payload as { issue: { id: string } }).issue.id,
+        (event.payload as { reason: string }).reason,
+      ]),
+    ).toEqual([
+      ["sentry.issue.left", "1001", "deleted"],
+      ["sentry.issue.left", "1002", "deleted"],
+      ["sentry.issue.left", "1003", "deleted"],
+      ["sentry.issue.left", "1004", "unavailable"],
+      ["sentry.issue.left", "1005", "unavailable"],
+    ]);
+  });
+
+  it("keeps watching an issue while Sentry reprocesses it", async () => {
+    const tape = buildTape([buildFakeIssue("1001")]);
+    await tape.poll();
+
+    // Sentry's search leaves out a reprocessing issue, the id lookup still returns it.
+    findIssue(tape, "1001").status = "reprocessing";
+    expect(await tape.poll()).toEqual([]);
+
+    // Reprocessing ends: the issue is the same one and announces nothing.
+    findIssue(tape, "1001").status = "unresolved";
+    expect(await tape.poll()).toEqual([]);
+    const watched = tape.harness.state.get("watched") as { issues: Record<string, unknown> };
+    expect(Object.keys(watched.issues)).toEqual(["1001"]);
+
+    // A true departure later is still seen.
+    findIssue(tape, "1001").status = "resolved";
+    expect((await tape.poll()).map((event) => event.kind)).toEqual(["sentry.issue.resolved"]);
   });
 
   it("emits a resolved or archived issue as resolved by someone else", async () => {
