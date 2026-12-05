@@ -21,7 +21,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import type { HerculeClient } from "@hercule/client-core";
-import { decideNextChangesCursor } from "@hercule/client-core/changes";
+import { decideNextChangesCursor, decideReviewThreadsRefetch } from "@hercule/client-core/changes";
 import { entityBlocksKey, entityReviewKey } from "./source-keys";
 
 /**
@@ -75,7 +75,11 @@ export const entityBlocksQuery = (client: HerculeClient, entityId: string) =>
 /**
  * Returns the query that reads the review threads of the entity `entityId`
  * from its source (`externalEntity.readReviewThreads`). Its Entity tab and
- * the Changes surface of the checkout on its branch share it.
+ * the Changes surface of the checkout on its branch share it. While a view
+ * shows it, it reads again every minute, but not in the background
+ * (`decideReviewThreadsRefetch`): not while the last read failed with the
+ * source's rate limit, so only Refresh reads again then, and only every five
+ * minutes after another failure.
  */
 export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string) =>
   queryOptions({
@@ -83,6 +87,8 @@ export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string
     queryFn: ({ signal }) =>
       client.externalEntity.readReviewThreads({ params: { id: entityId } }, { signal }),
     ...ENTITY_READ_OPTIONS,
+    refetchInterval: (query) => decideReviewThreadsRefetch(query.state.error),
+    refetchIntervalInBackground: false,
   });
 
 /**
