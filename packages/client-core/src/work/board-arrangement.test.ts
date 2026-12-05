@@ -369,6 +369,7 @@ describe("arrangeBoard walk", () => {
     expect(arranged.shownCards.map((card) => card.cardId)).toEqual([
       "p-broke",
       "p-a",
+      "p-landed",
       "co",
       "loose",
       "loose-gone",

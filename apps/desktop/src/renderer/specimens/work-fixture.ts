@@ -14,7 +14,7 @@
  * - Storefront: five cards in Exploring, one with a very long title; five in
  *   Planned; two in Building; 18 in In review, one of them with a question
  *   (a raised palm), so the cell shows four cards, that card, and "13 more";
- *   and three in Landed, which draws as "3 landed".
+ *   and three in Landed, which draw as cards like any other.
  * - No project: two cards.
  *
  * Platform and Insights exist as Projects but hold no card, so the board
