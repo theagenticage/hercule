@@ -80,11 +80,12 @@ const isSeatedByCachedRecord = (
  *   thing on the Inbox, newest first, with the thing in its pane, as an
  *   urgent signal's notification asks.
  *
- * The seats are read when the destination is opened, so the function keeps
+ * The function returns when the navigation has settled. The seats are read
+ * when the destination is opened, so the function keeps
  * its identity while the threads change. A session the presentation does not
  * hold is asked from its own cached record and its runner.
  */
-export function useOpenDestination(): (destination: Destination) => void {
+export function useOpenDestination(): (destination: Destination) => Promise<void> {
   const { controller, queryClient } = useRouteContext({ from: "/_connected/_shell" });
   const navigate = useNavigate();
   const readPresentation = useReadSessionPresentation();
@@ -102,24 +103,20 @@ export function useOpenDestination(): (destination: Destination) => void {
             ? seatedIds.has(sessionId)
             : isSeatedByCachedRecord(queryClient, controller.client, sessionId);
           if (officeOpen && seated) {
-            void navigate({ to: "/office", search: { session: sessionId } });
-          } else {
-            void navigate({ to: "/threads/$sessionId", params: { sessionId } });
+            return navigate({ to: "/office", search: { session: sessionId } });
           }
-          return;
+          return navigate({ to: "/threads/$sessionId", params: { sessionId } });
         }
         case "assistant": {
           const { assistantId } = destination;
-          if (officeOpen) void navigate({ to: "/office", search: { assistant: assistantId } });
-          else void navigate({ to: "/assistants/$assistantId", params: { assistantId } });
-          return;
+          if (officeOpen) return navigate({ to: "/office", search: { assistant: assistantId } });
+          return navigate({ to: "/assistants/$assistantId", params: { assistantId } });
         }
         case "entity":
-          void navigate({
+          return navigate({
             to: "/inbox",
             search: { list: CORE_SAVED_QUERY_IDS.everything, thing: destination.ref },
           });
-          return;
       }
     },
     [controller, navigate, officeOpen, queryClient, readPresentation],
@@ -144,17 +141,17 @@ export function useOpenAppLinkDestination(): (link: AppLink) => void {
             sessionQuery(controller.client, link.target).queryKey,
           );
           if (cached?.kind === "assistant" && cached.agentId !== null) {
-            openDestination({ kind: "assistant", assistantId: cached.agentId });
+            void openDestination({ kind: "assistant", assistantId: cached.agentId });
           } else {
-            openDestination({ kind: "thread", sessionId: link.target });
+            void openDestination({ kind: "thread", sessionId: link.target });
           }
           return;
         }
         case "assistant":
-          openDestination({ kind: "assistant", assistantId: link.target });
+          void openDestination({ kind: "assistant", assistantId: link.target });
           return;
         case "inbox":
-          openDestination({ kind: "entity", ref: link.target });
+          void openDestination({ kind: "entity", ref: link.target });
           return;
         case "workflow":
           void navigate({ to: "/workflows/$workflowId", params: { workflowId: link.target } });

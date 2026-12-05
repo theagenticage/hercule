@@ -25,6 +25,7 @@ import {
   type RowMember,
   type SessionPresentation,
 } from "@hercule/client-core";
+import { recordThreadOpen } from "./recent-threads";
 import { useRelatedReads } from "./related-reads";
 import {
   projectsQuery,
@@ -85,7 +86,7 @@ export function SessionPresentationProvider({
 }: {
   readonly children: ReactNode;
 }): JSX.Element {
-  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const { client, url } = useRouteContext({ from: "/_connected" }).controller;
   const listedSessions = useSuspenseQuery(threadAndAgentSessionsQuery(client)).data;
   const openId = useOpenSessionId();
   const openSession =
@@ -109,6 +110,22 @@ export function SessionPresentationProvider({
     [listedSessions, openSession, projects, workspaces, resources, runners, accounts],
   );
   useRelatedReads(presentation.sessions, projects, workspaces);
+
+  // The palette lists the threads opened last first, so each thread the user
+  // opens is recorded here, on its own screen or in the Office's drawer. This
+  // provider already reads the open id, so recording adds no read. Only
+  // threads count: the list is capped, and agent or run sessions opened in the
+  // Office would push real threads out of it.
+  const openKind = presentation.sessions.find((session) => session.id === openId)?.kind;
+  useEffect(() => {
+    if (openId === null || openKind !== "thread") return;
+    // The list is a convenience; a full storage must not break the shell.
+    try {
+      recordThreadOpen(url, openId, Date.now());
+    } catch (error) {
+      console.error("Could not record the thread open", error);
+    }
+  }, [url, openId, openKind]);
   const latest = useRef(presentation);
   useEffect(() => {
     latest.current = presentation;
