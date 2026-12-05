@@ -43,6 +43,9 @@ describe("the line of a card that asks a question", () => {
   });
 });
 
+/** What a working agent said last, as a card carries it. */
+const WORKING = "Tests pass; now wiring the CLI row.";
+
 describe("chooseCardSecondLine", () => {
   const SUMMARY = buildSummary("Three designs, depots worried.");
 
@@ -103,9 +106,60 @@ describe("chooseCardSecondLine", () => {
       { text: "Waiting on the depots", tone: "summary" },
     ],
     [
-      "writing a summary, for a Task with none yet",
-      {},
+      "what the working agent said last, over a summary",
+      { workingSessionId: "session-1", workingMessage: WORKING, summary: SUMMARY },
+      { text: WORKING, tone: "working" },
+    ],
+    [
+      "what the working agent said last, for a Task with no summary yet",
+      { workingSessionId: "session-1", workingMessage: WORKING, summaryDue: true },
+      { text: WORKING, tone: "working" },
+    ],
+    [
+      "what broke, over what the working agent said last",
+      { failure: FAILURE, workingSessionId: "session-1", workingMessage: WORKING },
+      { text: "Review PR failed: the branch changed mid-run.", tone: "failed" },
+    ],
+    [
+      "the question, over what the working agent said last",
+      { openQuestion: QUESTION, workingSessionId: "session-1", workingMessage: WORKING },
+      { text: "Should refunds go back to the original card?", tone: "question" },
+    ],
+    [
+      "a held answer, over what the working agent said last",
+      {
+        heldAnswer: "You said: “Ship it”.",
+        workingSessionId: "session-1",
+        workingMessage: WORKING,
+      },
+      { text: "You said: “Ship it”.", tone: "summary" },
+    ],
+    [
+      "what a blocked card waits on, over what the working agent said last",
+      { ...WAITING, workingSessionId: "session-1", workingMessage: WORKING },
+      { text: "Waits on Plan the rollout and 1 more.", tone: "blocked" },
+    ],
+    [
+      "the summary line again once the work stopped",
+      { summary: SUMMARY },
+      { text: "Three designs, depots worried.", tone: "summary" },
+    ],
+    [
+      "the summary line while a session works that has said nothing yet",
+      { workingSessionId: "session-1", summary: SUMMARY },
+      { text: "Three designs, depots worried.", tone: "summary" },
+    ],
+    [
+      "writing a summary, for a Task with none yet whose summary is due",
+      { summaryDue: true },
       { text: "Writing a summary", tone: "pending" },
+    ],
+    ["nothing, for a Task with no summary and none due", {}, null],
+    [
+      "nothing, for a Task whose summary is due while Text Generation cannot run",
+      { summaryDue: true },
+      null,
+      false,
     ],
     ["nothing, for a summary with a blank line", { summary: buildSummary("  ") }, null],
   ];
@@ -126,9 +180,24 @@ describe("describeCardForReader", () => {
       "Add a refund button, In review, Three designs, depots worried., 3 days ago",
     ],
     [
-      "that a summary is being written, for a Task with none",
-      { stage: "in-review" },
+      "that a summary is being written, for a Task with none whose summary is due",
+      { stage: "in-review", summaryDue: true },
       "Add a refund button, In review, Summary being written, 3 days ago",
+    ],
+    [
+      "no summary words for a Task with none and none due",
+      { stage: "in-review" },
+      "Add a refund button, In review, 3 days ago",
+    ],
+    [
+      "what the working agent said last in place of the summary",
+      {
+        stage: "building",
+        summary: SUMMARY,
+        workingSessionId: "session-1",
+        workingMessage: WORKING,
+      },
+      "Add a refund button, Building, Tests pass; now wiring the CLI row., 3 days ago",
     ],
     [
       "no summary words for a summary with a blank line",
@@ -137,7 +206,7 @@ describe("describeCardForReader", () => {
     ],
     [
       "no summary words for a Task with none when Text Generation cannot run",
-      { stage: "in-review" },
+      { stage: "in-review", summaryDue: true },
       "Add a refund button, In review, 3 days ago",
       false,
     ],

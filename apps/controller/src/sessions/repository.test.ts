@@ -545,6 +545,24 @@ describe("storing a generated role", () => {
   });
 });
 
+describe("storing the latest message", () => {
+  it("says whether the line changed, so a repeated first line changes nothing", async () => {
+    const changes = await run(
+      Effect.gen(function* () {
+        const sessions = yield* sessionRepository;
+        const id = yield* aSession;
+        return [
+          yield* sessions.latestMessageWritten(id, "Tests pass; now wiring the CLI row."),
+          yield* sessions.latestMessageWritten(id, "Tests pass; now wiring the CLI row."),
+          yield* sessions.latestMessageWritten(id, "The CLI row is in."),
+        ];
+      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+    );
+
+    expect(changes).toEqual([true, false, true]);
+  });
+});
+
 describe("the kind of a session", () => {
   /** Lists every session of `kind`, oldest first; with no `kind`, every session. */
   const listKinds = (kind: SessionKind | ReadonlyArray<SessionKind> | undefined) =>

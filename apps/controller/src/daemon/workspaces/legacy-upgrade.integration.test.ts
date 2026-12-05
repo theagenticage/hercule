@@ -287,6 +287,8 @@ const withLegacyController = async (
       //   session had its start claimed under skill tracking, so the column
       //   stays null (an empty list would mean a start was claimed with no skills);
       // - its role: no old session was given one, so it stays null;
+      // - its latest message: the column is filled by the next finished
+      //   message, so it stays null;
       // - whether it has read third-party messages: no old session was
       //   delivered a wrapped line, so it is 0;
       // - its kind: computed from the ids, and no old session has an Agent, so
@@ -330,6 +332,7 @@ const withLegacyController = async (
             tainted: 0,
             kind: "thread",
             last_turn_ended_at: (row as { last_activity_at: string }).last_activity_at,
+            latest_message: null,
           };
         }),
       );

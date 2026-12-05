@@ -196,7 +196,7 @@ import {
 } from "./stream";
 import { subagentRepository } from "./subagent-repository";
 import { sessionTaint } from "../taint";
-import { cutText } from "../text";
+import { cutText, truncateToFirstLine } from "../text";
 import {
   collectSubagentTree,
   computeSubagentsAfter,
@@ -1703,6 +1703,27 @@ const make = Effect.gen(function* () {
         // The session's `subagentCounts` lost its running subagents.
         yield* announceSessionChange(session);
       }
+    });
+
+  /**
+   * Stores the first line of the session's own agent's message `itemId` as
+   * the session's latest message, and announces the card of the session's
+   * Task as a derived change, which clients read at the slow pace. Stores
+   * nothing when the message has no text, or only a blank first line, so a
+   * message of only white space keeps the line before it. A first line equal
+   * to the stored one announces nothing.
+   */
+  const writeLatestMessage = (
+    session: Pick<StoredSession, "id" | "taskId">,
+    turnId: string,
+    itemId: string,
+  ): Effect.Effect<void, SqlError> =>
+    Effect.gen(function* () {
+      const texts = yield* readAssistantTexts(sql, { sessionId: session.id, turnId, itemId });
+      const line = truncateToFirstLine(texts.at(-1)?.text ?? "");
+      if (line === undefined) return;
+      const changed = yield* sessions.latestMessageWritten(session.id, line);
+      if (changed && session.taskId !== null) yield* announceTaskCardChange(session.taskId);
     });
 
   /**
@@ -4373,6 +4394,19 @@ const make = Effect.gen(function* () {
         // session becomes unfinished.
         if (event._tag === "item.completed" && event.editedFiles !== undefined) {
           yield* editObserver.filesEdited(id, event.editedFiles);
+        }
+        // The first line of a message the session's own agent finished is
+        // what its Task's card shows while it works. A subagent's message
+        // never counts, and a streamed token never reaches here: only the
+        // item's end does, once its text is stored above.
+        if (
+          eventChangesSession &&
+          event._tag === "item.completed" &&
+          event.kind === "assistant_message" &&
+          event.status === "completed" &&
+          attributeEvent(event) === undefined
+        ) {
+          yield* writeLatestMessage(session, event.turnId, event.itemId);
         }
         // Only the session's own agent's turn counts, not a subagent's, and
         // only while the session accepts changes. The time is the one the

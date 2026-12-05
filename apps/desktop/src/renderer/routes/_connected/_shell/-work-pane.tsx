@@ -279,7 +279,7 @@ function PresentedTask({
   const standing: SummaryStanding | null =
     detail.data === undefined
       ? null
-      : describeSummaryStanding(summary, new Date(nowMs), textGeneration);
+      : describeSummaryStanding(detail.data.card, new Date(nowMs), textGeneration);
 
   // A read that says the Task is gone wins over the details kept from before:
   // the cache keeps the old data after a failed refetch, and a deleted Task

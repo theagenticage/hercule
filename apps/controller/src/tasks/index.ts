@@ -37,6 +37,7 @@ export {
   SUMMARY_CONCURRENCY,
   SUMMARY_MIN_INTERVAL_SECONDS,
   SUMMARY_QUIET_SECONDS,
+  SUMMARY_WORKING_INTERVAL_SECONDS,
   TaskSummaries,
   TaskSummariesLayer,
   type SummaryDescriber,

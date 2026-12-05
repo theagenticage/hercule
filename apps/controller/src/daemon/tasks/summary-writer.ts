@@ -99,8 +99,10 @@ const writeDueSummaries = Effect.gen(function* () {
  * minute or the next wake.
  *
  * A Task is due 30 seconds after its first change since its last summary, and
- * a Task is tried at most once every 5 minutes, failures included (see
- * `TaskSummaries.writeDue`). With the Text Generation Model Off, or
+ * a Task is tried at most once every 5 minutes, failures included, and at
+ * most once every 15 minutes while its work runs (see
+ * `TaskSummaries.writeDue`). A Task whose work stops is found by the next
+ * look, which comes within the minute. With the Text Generation Model Off, or
  * no runner able to run it, a round does nothing and leaves the Tasks dirty,
  * so the next wake after the setting changes finds the work still there.
  */

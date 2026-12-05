@@ -20,7 +20,7 @@ import * as Statement from "effect/sql/Statement";
 import * as SqlClient from "effect/sql/SqlClient";
 import { MAX_SUMMARY_LINE, type TaskStage } from "@hercule/contract";
 import { CurrentActor, type Actor } from "../actor";
-import { AfterCommit, uuidFromString, withTransaction, type Change } from "../db";
+import { AfterCommit, mintUuid, uuidFromString, withTransaction, type Change } from "../db";
 import { TestDatabase } from "../db/testing";
 import { AuditLogLayer, PlatformEventsLayer } from "../events";
 import { readEventsOfKind } from "../events/testing";
@@ -31,6 +31,7 @@ import {
   SUMMARY_CONCURRENCY,
   SUMMARY_MIN_INTERVAL_SECONDS,
   SUMMARY_QUIET_SECONDS,
+  SUMMARY_WORKING_INTERVAL_SECONDS,
   TaskService,
   TaskServiceLayer,
   TaskSummaries,
@@ -435,6 +436,125 @@ describe("the pacing of the calls", () => {
   });
 });
 
+/** Starts a run on the Task, which keeps the Task working until `endRun`. Returns the run's id. */
+const startRun = (taskId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const id = mintUuid();
+    yield* withTransaction(
+      sql,
+      sql`INSERT INTO runs (id, plan, inputs, origin, status, created_at, task_id)
+          VALUES (${id}, '{}', '{}', '{"kind":"manual","actor":"user"}', 'running',
+                  ${new Date(yield* Clock.currentTimeMillis).toISOString()}, ${uuidFromString(taskId)})`,
+    );
+    return id;
+  });
+
+/** Ends the run `runId` and marks its Task dirty, as the run engine does when a run ends. */
+const endRun = (runId: Uint8Array, taskId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const now = new Date(yield* Clock.currentTimeMillis).toISOString();
+    yield* withTransaction(
+      sql,
+      sql`UPDATE runs SET status = 'completed', finished_at = ${now} WHERE id = ${runId}`,
+    );
+    yield* markDirty(taskId);
+  });
+
+describe("the pacing of a Task that is working", () => {
+  it("makes at most two calls during a 20-minute run of five steps, and one after it", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const model = buildStandInModel();
+        const task = yield* createTask("Add a refund button");
+        const runId = yield* startRun(task.id);
+        // The writer looks every 30 seconds; a step ends every 4 minutes.
+        for (let second = 30; second <= 20 * 60; second += 30) {
+          yield* wait(30);
+          if (second % 240 === 0 && second < 20 * 60) yield* markDirty(task.id);
+          yield* writeDue(model);
+        }
+        const whileRunning = model.asked.length;
+        yield* endRun(runId, task.id);
+        for (let second = 0; second < 15 * 60; second += 30) {
+          yield* wait(30);
+          yield* writeDue(model);
+        }
+        return { whileRunning, after: model.asked.length - whileRunning };
+      }),
+    );
+    expect(result).toEqual({ whileRunning: 2, after: 1 });
+  });
+
+  it("is due again only once the working interval has passed since its last attempt, however often it changes", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const model = buildStandInModel();
+        const task = yield* createTask("Add a refund button");
+        yield* startRun(task.id);
+        yield* makeDue(task.id);
+        yield* writeDue(model);
+        yield* markDirty(task.id);
+        yield* wait(SUMMARY_MIN_INTERVAL_SECONDS);
+        yield* markDirty(task.id);
+        const dueAt = yield* writeDue(model);
+        const early = model.asked.length;
+        yield* wait(SUMMARY_WORKING_INTERVAL_SECONDS - SUMMARY_MIN_INTERVAL_SECONDS);
+        yield* writeDue(model);
+        return { dueAt, early, asked: model.asked.length, row: yield* readRow(task.id) };
+      }),
+    );
+    expect(result.dueAt).toEqual(
+      Option.some(at(SUMMARY_QUIET_SECONDS + SUMMARY_WORKING_INTERVAL_SECONDS)),
+    );
+    expect(result.early).toBe(1);
+    // The changes while it worked did not move its first change, so it was written.
+    expect(result.asked).toBe(2);
+    expect(result.row).toMatchObject({ dirty_at: null, dirty_revision: 3, input_revision: 3 });
+  });
+
+  it("is due as soon as its work stops, without waiting for the working interval", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const model = buildStandInModel();
+        const task = yield* createTask("Add a refund button");
+        const runId = yield* startRun(task.id);
+        yield* makeDue(task.id);
+        yield* writeDue(model);
+        yield* wait(SUMMARY_MIN_INTERVAL_SECONDS);
+        yield* markDirty(task.id);
+        yield* wait(SUMMARY_QUIET_SECONDS);
+        yield* writeDue(model);
+        const whileWorking = model.asked.length;
+        yield* endRun(runId, task.id);
+        yield* writeDue(model);
+        return { whileWorking, asked: model.asked.length };
+      }),
+    );
+    expect(result).toEqual({ whileWorking: 1, asked: 2 });
+  });
+
+  it("is not called with a quiet Task that is due, while its own working interval runs", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const model = buildStandInModel();
+        const working = yield* createTask("Add a refund button");
+        yield* startRun(working.id);
+        yield* makeDue(working.id);
+        yield* writeDue(model);
+        yield* markDirty(working.id);
+        yield* wait(SUMMARY_MIN_INTERVAL_SECONDS);
+        const quiet = yield* createTask("Fix the export");
+        yield* makeDue(quiet.id);
+        yield* writeDue(model);
+        return { asked: model.asked, working: working.id, quiet: quiet.id };
+      }),
+    );
+    expect(result.asked).toEqual([result.working, result.quiet]);
+  });
+});
+
 describe("a stored answer", () => {
   it("makes the row current, and changes nothing else about the Task", async () => {
     const published: Array<Change> = [];
@@ -804,6 +924,7 @@ describe("the reads and writes of the repository", () => {
         limit: 2,
         at: "2026-11-07T10:00:00.000Z",
         quietBefore: "2026-11-07T09:59:30.000Z",
+        workingAttemptBefore: "2026-11-07T09:45:00.000Z",
         nextAttemptAt: "2026-11-07T10:05:00.000Z",
       }),
     );
@@ -812,7 +933,9 @@ describe("the reads and writes of the repository", () => {
   });
 
   it("read the time the first Task is due from the index of dirty rows and scan neither table", async () => {
-    const plan = await planOf((tasks) => tasks.readNextSummaryDueAt(SUMMARY_QUIET_SECONDS));
+    const plan = await planOf((tasks) =>
+      tasks.readNextSummaryDueAt(SUMMARY_QUIET_SECONDS, SUMMARY_WORKING_INTERVAL_SECONDS),
+    );
     expect(plan.join("\n")).toContain("USING INDEX task_summaries_dirty");
     expect(plan.filter((step) => step.startsWith("SCAN") && !step.includes("USING"))).toEqual([]);
   });
