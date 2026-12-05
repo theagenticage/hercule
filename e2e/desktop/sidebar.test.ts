@@ -221,32 +221,53 @@ describe("the sidebar", () => {
   it("by default groups by state: an unread thread tops Threads above an older idle one, a working thread waits on the folded Working shelf, and By project from the Arrange menu brings the project header back and is kept after a reload", async () => {
     const { url, fleet, client, waitForStatus } = await arrangeFleet({ groupByState: true });
     const runner = await fleet.enlistRunner("studio");
-    const [older] = await fleet.spawnThreads(1, { runner });
-    await waitForStatus(older!.id, "busy");
-    runner.completeTurn(older!.id);
-    await waitForStatus(older!.id, "idle");
+    // Thread 1 ends a turn first and stays unread. Thread 2 ends a later turn
+    // and is then opened, so it is read and newer: by recency alone it would
+    // top Thread 1. Thread 3 works throughout.
+    const [unread] = await fleet.spawnThreads(1, { runner });
+    await waitForStatus(unread!.id, "busy");
+    runner.completeTurn(unread!.id);
+    await waitForStatus(unread!.id, "idle");
+    const [newerRead] = await fleet.spawnThreads(1, { runner });
+    await waitForStatus(newerRead!.id, "busy");
+    runner.completeTurn(newerRead!.id);
+    await waitForStatus(newerRead!.id, "idle");
     const [working] = await fleet.spawnThreads(1, { runner });
     await waitForStatus(working!.id, "busy");
     const { page } = await openSignedIn(url);
 
-    // Opening Thread 1 marks it seen. Thread 2 then ends a turn while Thread 1
-    // is open, so it is unread. The pointer leaves the list, which holds the
-    // order of its rows while the pointer is on it.
-    await page.getByRole("link", { name: /^Thread 1, idle/ }).click();
+    await page.getByRole("link", { name: /^Thread 2, idle, unread/ }).click();
+    await page.locator('section[aria-label="Transcript"]').waitFor();
+    // The transcript counts as seen after a short dwell, so wait for the
+    // controller to hold a mark that reaches the end of its latest turn.
+    await expect
+      .poll(async () => {
+        const { seenThroughAt, lastTurnEndedAt } = await client.session.read({
+          params: { id: newerRead!.id },
+        });
+        return (
+          seenThroughAt !== undefined &&
+          lastTurnEndedAt !== undefined &&
+          Date.parse(seenThroughAt) >= Date.parse(lastTurnEndedAt)
+        );
+      })
+      .toBe(true);
+    // Leave Thread 2: a selected row hides its dot, which would hide a failure
+    // to mark it seen. The pointer leaves the list, which holds the order of
+    // its rows while the pointer is on it.
+    await page.locator(".side-foot").getByRole("link", { name: "Settings" }).click();
+    await page.locator(".bar .title", { hasText: "Appearance" }).waitFor();
     await page.mouse.move(1_000, 600);
-    const [newer] = await fleet.spawnThreads(1, { runner });
-    await waitForStatus(newer!.id, "busy");
-    runner.completeTurn(newer!.id);
-    await waitForStatus(newer!.id, "idle");
 
     const readSections = async () =>
       (await readSidebarItems(page))
         .filter((item) => /^(Threads|Working \d+|Thread \d)/.test(item))
         .map((item) => item.split(" | ")[0]);
-    // Thread 3 works, so it is on the folded shelf, not in Threads.
+    // Thread 3 works, so it is on the folded shelf, not in Threads. Thread 1 is
+    // unread and older than Thread 2, which is read, so it tops Threads.
     await expect
       .poll(readSections)
-      .toEqual(["Threads", "Thread 3, idle, unread", "Thread 1, idle", "Working 1"]);
+      .toEqual(["Threads", "Thread 1, idle, unread", "Thread 2, idle", "Working 1"]);
     expect(await readSidebarItems(page)).not.toContainEqual(expect.stringMatching(/^project /));
 
     // By project orders a project's rows unread, then the rest, then working.
@@ -255,7 +276,7 @@ describe("the sidebar", () => {
     await expect.poll(() => readSidebarItems(page)).toContainEqual("project No project");
     await expect
       .poll(readSections)
-      .toEqual(["Thread 3, idle, unread", "Thread 1, idle", "Thread 2, working"]);
+      .toEqual(["Thread 1, idle, unread", "Thread 2, idle", "Thread 3, working"]);
     await expect
       .poll(async () => (await client.settings.read()).user["ui.sidebar.grouping"])
       .toBe("project");
