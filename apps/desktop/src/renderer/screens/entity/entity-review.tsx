@@ -37,7 +37,6 @@ import { CommentCard } from "../changes/comment-card";
 import { DiffFileCard, estimateDiffRows, type FileThread } from "../changes/diff-file-card";
 import { FileRows } from "../changes/file-rows";
 import { ReviewThreadCard } from "../changes/review-thread-card";
-import { CHANGES_SCROLLER_ATTRIBUTE } from "../changes/use-file-diffs";
 import { useDiffLayout } from "../changes/use-diff-layout";
 import { useEntityPush } from "../changes/use-entity-push";
 import { takeReviewCommentReveal, useWantedReviewComment } from "../review/reveal-comment";
@@ -556,7 +555,6 @@ export function EntityReview({
             className="changes-scroll"
             tabIndex={0}
             aria-label="The change's diffs"
-            {...{ [CHANGES_SCROLLER_ATTRIBUTE]: "" }}
           >
             {body}
           </div>
