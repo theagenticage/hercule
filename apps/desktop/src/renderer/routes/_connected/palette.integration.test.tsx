@@ -3,7 +3,7 @@
  * closes it, what it lists with no query and for a query, how the keys move
  * through it, and what its rows do.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
@@ -130,6 +130,30 @@ const readSearches = (calls: readonly Call[]): Call[] =>
   calls.filter((call) => call.path === SESSIONS_PATH && call.search.includes("text="));
 
 describe("the command palette", () => {
+  // A browser's `close()` gives the focus back to the element that had it
+  // before `showModal()`, which the test setup's stub does not.
+  // oxlint-disable-next-line typescript/unbound-method
+  const showModal = HTMLDialogElement.prototype.showModal;
+  // oxlint-disable-next-line typescript/unbound-method
+  const close = HTMLDialogElement.prototype.close;
+  beforeEach(() => {
+    const restores = new WeakMap<HTMLDialogElement, Element | null>();
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+      restores.set(this, document.activeElement);
+      Reflect.apply(showModal, this, []);
+    };
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      const wasOpen = this.open;
+      Reflect.apply(close, this, []);
+      const before = restores.get(this);
+      if (wasOpen && before instanceof HTMLElement) before.focus();
+    };
+  });
+  afterEach(() => {
+    HTMLDialogElement.prototype.showModal = showModal;
+    HTMLDialogElement.prototype.close = close;
+  });
+
   it("opens from the sidebar's Search with the focus in its input", async () => {
     const { search } = await openApp();
 
@@ -317,6 +341,49 @@ describe("the command palette", () => {
       expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
     });
     expect(dialog.isConnected).toBe(false);
+    expect(document.activeElement).toBe(search);
+  });
+
+  it("puts the focus in the message field of the thread a row opens", async () => {
+    const { search, router } = await openApp({
+      handlers: buildThreadHandlers(THREAD_FIXTURES.finished),
+    });
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard("bun pin{Enter}");
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.bunPin}`);
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(document.getElementById("thread-message"));
+    });
+    expect(dialog.isConnected).toBe(false);
+  });
+
+  it("leaves no stale element focused after a row that opens another screen", async () => {
+    const { search, router } = await openApp();
+    await openPalette(search);
+
+    await userEvent.keyboard(">inbox{Enter}");
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/inbox");
+    });
+    await waitFor(() => {
+      expect(document.activeElement).not.toBe(search);
+    });
+  });
+
+  it("gives the focus back to Search after a row that leaves the screen as it is", async () => {
+    const { search } = await openApp();
+    await openPalette(search);
+
+    await userEvent.keyboard(">sidebar{Enter}");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    });
     expect(document.activeElement).toBe(search);
   });
 

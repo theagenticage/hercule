@@ -38,7 +38,17 @@ export interface PaletteCommand {
   readonly suggested?: boolean;
   /** The row's icon, when one is obvious. */
   readonly Icon?: (props: IconProps) => JSX.Element;
-  readonly run: () => void;
+  /**
+   * Where the focus goes once the command has run:
+   * - `stays`: the command leaves the screen as it is, so the focus goes back
+   *   to the element that had it before the palette opened, as Esc does;
+   * - `leaves`: the command opens another screen, which takes the focus if it
+   *   wants it, and the element left behind loses it. `run` returns when the
+   *   screen has opened;
+   * - `opens-dialog`: another dialog opens and takes the focus.
+   */
+  readonly effect: "stays" | "leaves" | "opens-dialog";
+  readonly run: () => Promise<void> | void;
 }
 
 /** What the commands act on. */
@@ -87,9 +97,8 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
     key,
     title,
     ...extra,
-    run: () => {
-      void navigate({ to });
-    },
+    effect: "leaves",
+    run: () => navigate({ to }),
   });
   return [
     ...(openThread === null
@@ -101,6 +110,7 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
                 title: "Mark done",
                 suggested: true,
                 Icon: CheckIcon,
+                effect: "stays" as const,
                 run: () => {
                   // Only threads the palette showed, so a sibling added since never joins.
                   const live = openThread.readRow();
@@ -116,6 +126,7 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
                 title: "Reopen",
                 suggested: true,
                 Icon: UndoIcon,
+                effect: "stays" as const,
                 run: () => {
                   const live = openThread.readRow();
                   const ids =
@@ -132,6 +143,7 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
       shortcut: "newThread",
       suggested: true,
       Icon: ComposeIcon,
+      effect: "opens-dialog",
       run: context.openNewThread,
     },
     go("go-inbox", "Go to Inbox", "/inbox", {
@@ -161,15 +173,15 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
       title: `Settings: ${label}`,
       keywords: ["preferences"],
       Icon,
-      run: () => {
-        void navigate({ to });
-      },
+      effect: "leaves",
+      run: () => navigate({ to }),
     })),
     ...THEMES.map((theme): PaletteCommand => ({
       key: `theme:${theme}`,
       title: `Theme: ${THEME_NAMES[theme]}`,
       keywords: ["theme", "appearance", "colour"],
       Icon: PaletteIcon,
+      effect: "stays",
       run: () => {
         context.saveTheme(theme);
       },
@@ -180,6 +192,7 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
       keywords: ["hide show"],
       shortcut: "toggleSidebar",
       Icon: SidebarIcon,
+      effect: "stays",
       run: context.toggleSidebar,
     },
   ];

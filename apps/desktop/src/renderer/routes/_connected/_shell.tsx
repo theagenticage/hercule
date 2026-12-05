@@ -12,6 +12,7 @@ import { SessionPresentationProvider } from "../../app/session-presentation";
 import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../../app/queries";
 import { useWaiting } from "../../app/waiting";
 import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
+import { THREAD_MESSAGE_ID } from "../../screens/thread/composer";
 import { Shell, toggleSidebar } from "../../shell";
 import {
   buildWaitingRequest,
@@ -146,7 +147,11 @@ function ShellScreen(): JSX.Element {
   }, []);
   const openThread = useCallback(
     (sessionId: string) => {
-      openDestination({ kind: "thread", sessionId });
+      // The palette's thread row puts the focus in the thread's message
+      // field, which the sidebar row it was pressed from would keep.
+      void openDestination({ kind: "thread", sessionId }).then(() => {
+        document.getElementById(THREAD_MESSAGE_ID)?.focus();
+      });
     },
     [openDestination],
   );
@@ -215,7 +220,7 @@ function ShellScreen(): JSX.Element {
     () =>
       bridge.destination.onOpen((destination) => {
         setDialog(null);
-        openDestination(destination);
+        void openDestination(destination);
       }),
     [bridge, openDestination],
   );
