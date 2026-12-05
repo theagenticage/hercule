@@ -129,7 +129,7 @@ export interface ViewedControl {
  * is binary, because a file read on its own can pair a rename the list did
  * not. With `takeFocus`, the fold button takes the focus once drawn, and
  * `onFocusTaken` is called. `sectionRef` is the file's element, for a caller
- * that reads its diff when it comes near the screen.
+ * that asks whether an animation in it is playing.
  *
  * `comments` are the comments of the thread `sessionId` on this file. Once
  * its diff is read, each sits under the lines its excerpt matches
@@ -152,6 +152,8 @@ export interface ViewedControl {
  */
 export function DiffFileCard({
   sectionRef,
+  arriving,
+  onArrivalEnd,
   file,
   diff,
   failure,
@@ -173,6 +175,10 @@ export function DiffFileCard({
   focusThreadId,
 }: {
   readonly sectionRef?: Ref<HTMLElement>;
+  /** Whether its diff just arrived on screen, so the body settles in once. */
+  readonly arriving?: boolean | undefined;
+  /** Called when an animation in the body ends, to clear `arriving`. */
+  readonly onArrivalEnd?: (() => void) | undefined;
   readonly file: ChangedFile;
   readonly diff: FileDiff | undefined;
   readonly failure: string | undefined;
@@ -427,7 +433,11 @@ export function DiffFileCard({
         )}
       </header>
       {open ? (
-        <div className="changes-file-body">
+        <div
+          className="changes-file-body"
+          data-arriving={arriving === true ? "" : undefined}
+          onAnimationEnd={onArrivalEnd}
+        >
           {placed === undefined || placed.outdated.length === 0 ? null : (
             <div className="changes-outdated" role="group" aria-label="Outdated comments">
               <p className="changes-outdated-head">

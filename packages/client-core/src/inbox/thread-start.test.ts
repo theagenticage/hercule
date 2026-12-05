@@ -156,7 +156,7 @@ describe("buildThreadStartView: the reason line", () => {
       ),
     ).toBe("webshop, which you chose.");
     expect(reasonText(startView({ kind: "loading" }, { chosenProject: null }).reason)).toBe(
-      "No project: the agent works without code or a checkout, with your own profile, and asks before it edits anything.",
+      "No project: the agent works without code or a checkout, with your own profile, and with Approval required.",
     );
   });
 
@@ -181,7 +181,7 @@ describe("buildThreadStartView: the reason line", () => {
     expect(view.lookupFailed).toBe(true);
   });
 
-  it("says it asks before editing only while the access is still the default", () => {
+  it("names Approval required only while the access is still the default", () => {
     const view = startView(
       { kind: "loading" },
       { chosenProject: null, picks: { accessMode: "full-access" } },

@@ -585,6 +585,7 @@ const writeBoard = (count: number) =>
             modelSelection: { model: "clever", options: {} },
             parentSessionId: undefined,
             createdBy: "user",
+            seenThroughAt: undefined,
             at: AT,
           });
           yield* sql`

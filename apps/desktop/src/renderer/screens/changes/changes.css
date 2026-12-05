@@ -596,3 +596,16 @@ button.changes-scope:hover {
   color: var(--faint);
   font-size: var(--t-12);
 }
+
+/* The diff, arriving where the user is looking, settles in once instead of
+   popping in place of its "Reading" note: opacity only, no movement. */
+@media (prefers-reduced-motion: no-preference) {
+  .changes-file-body[data-arriving] {
+    animation: changes-diff-arrive var(--dur-1) var(--ease-out);
+  }
+}
+@keyframes changes-diff-arrive {
+  from {
+    opacity: 0;
+  }
+}

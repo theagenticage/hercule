@@ -289,9 +289,25 @@ const waitForPromptDelivered = (
  * Starts a loop run's first iteration and runs its turn to `done: false`,
  * holding every input the runner is sent from then on. Returns the session
  * and the frame of the second iteration's prompt, which is a `sessionInput`
- * the runner has not answered. Unlike the prompt a start carries, it is
- * waited for only until the input deadline.
+ * the runner has not answered.
  */
+/** The input deadline of the tests that keep a step's prompt unanswered past it. */
+const SHORT_INPUT_DEADLINE = Duration.millis(200);
+
+/**
+ * Waits until the controller's caller has long stopped waiting for the
+ * runner's answer to a step's prompt, and returns the prompt, which is still
+ * on the wire: `queued` with `sentAt` set.
+ */
+const waitPastInputDeadline = async (
+  arranged: Arranged,
+  sessionId: string,
+  promptId: string,
+): Promise<Input | undefined> => {
+  await new Promise((resolve) => setTimeout(resolve, Duration.toMillis(SHORT_INPUT_DEADLINE) * 4));
+  return (await listInputs(arranged, sessionId)).find((one) => one.id === promptId);
+};
+
 const holdSecondPrompt = async (
   arranged: Arranged,
   player: SessionPlayer,
@@ -1355,7 +1371,7 @@ describe("agent steps over the runner socket", () => {
   );
 
   it(
-    "marks a step's prompt sent when the runner does not answer it in time, never sends it again, and asks the runner for the step's result on the same connection",
+    "keeps a step's prompt the runner has not answered on the wire past the deadline, and marks it sent, never to be sent again, once the connection drops",
     async () => {
       await withAgentStepFleet(
         async (arranged) => {
@@ -1368,26 +1384,27 @@ describe("agent steps over the runner socket", () => {
           const key = buildStepKey(runId, 2);
           // The runner takes the prompt and never answers it.
           const { sessionId, sent } = await holdSecondPrompt(arranged, player, runId);
+          // The controller still waits for the answer, so it asks nothing yet.
+          const onTheWire = await waitPastInputDeadline(arranged, sessionId, sent.requestId);
+          expect(onTheWire?.status).toBe("queued");
+          expect(onTheWire?.sentAt).not.toBeNull();
+          expect(wire.frames.filter((frame) => asksForResult(frame, key))).toEqual([]);
+
+          // The answer is lost with the connection, so whether the runner
+          // took the prompt is unknown: it is never sent again.
+          wire.close();
+          await waitForRunnerGone(arranged);
           await waitForPromptSent(arranged, sessionId, sent.requestId);
 
-          // The request goes out after the prompt on the same connection, so
-          // the runner handles it only once it has handled the prompt, and
-          // answers it with the result of the turn the prompt started.
-          const request = await waitForFrame(wire, "asked for the step's result", (frame) =>
+          // The runner is asked for the step's result once it is back, and
+          // the prompt is not sent again.
+          const back = await arranged.reconnect();
+          await waitForFrame(back, "asked for the step's result", (frame) =>
             asksForResult(frame, key),
           );
-          expect(request).toMatchObject({ sessionId, workspaceId: null });
-          expect(wire.frames.indexOf(request)).toBeGreaterThan(wire.frames.indexOf(sent));
-          player.runTurn(wire, sessionId, key, completeWith({ done: true }));
-          const ended = await waitForRunEnded(arranged, runId, "completed");
-          expect(findStepRecords(ended, IMPLEMENT)[1]).toMatchObject({
-            status: "completed",
-            output: { done: true },
-          });
-          expect(countStepInputs([wire], key)).toBe(1);
-          expect(wire.frames.filter((frame) => asksForResult(frame, key))).toHaveLength(1);
+          expect(countStepInputs([wire, back], key)).toBe(1);
         },
-        { inputDeadline: Duration.millis(200), eventRoutingInterval: Duration.millis(50) },
+        { inputDeadline: SHORT_INPUT_DEADLINE, eventRoutingInterval: Duration.millis(50) },
       );
     },
     WAIT_DEADLINE_MS * 2,
@@ -1412,7 +1429,7 @@ describe("agent steps over the runner socket", () => {
           // controller waits.
           const { sessionId, sent } = await holdSecondPrompt(arranged, player, runId);
           if (turnStartsFirst) player.startTurn(wire, sessionId, key);
-          await waitForPromptSent(arranged, sessionId, sent.requestId);
+          await waitPastInputDeadline(arranged, sessionId, sent.requestId);
           wire.release("opened");
 
           // The runner took the prompt after all, so the prompt is delivered.
@@ -1428,8 +1445,6 @@ describe("agent steps over the runner socket", () => {
             (one) => one.status === "busy",
           );
           if (!turnStartsFirst) player.startTurn(wire, sessionId, key);
-          // The runner answers the request the deadline sent with the
-          // result of the step's turn, once that turn ends.
           player.sendResult(wire, key, completeWith({ done: true }));
           player.endTurn(wire, sessionId, key);
 
@@ -1439,16 +1454,17 @@ describe("agent steps over the runner socket", () => {
             output: { done: true },
           });
           expect(countStepInputs([wire], key)).toBe(1);
-          expect(wire.frames.filter((frame) => asksForResult(frame, key))).toHaveLength(1);
+          // The answer settled the prompt, so the runner was never asked for the step's result.
+          expect(wire.frames.filter((frame) => asksForResult(frame, key))).toEqual([]);
         },
-        { inputDeadline: Duration.millis(200), eventRoutingInterval: Duration.millis(50) },
+        { inputDeadline: SHORT_INPUT_DEADLINE, eventRoutingInterval: Duration.millis(50) },
       );
     },
     WAIT_DEADLINE_MS * 2,
   );
 
   it(
-    "fails a step whose prompt the runner refuses after the deadline on the runner's interrupted answer, and asks for its result only once",
+    "puts a step's prompt the runner refuses after the deadline back to waiting, sends it again, and completes the step",
     async () => {
       await withAgentStepFleet(
         async (arranged) => {
@@ -1461,46 +1477,29 @@ describe("agent steps over the runner socket", () => {
           const key = buildStepKey(runId, 2);
           // The runner refuses the prompt, but later than the controller waits.
           const { sessionId, sent } = await holdSecondPrompt(arranged, player, runId);
-          const prompt = await waitForPromptSent(arranged, sessionId, sent.requestId);
-          // The deadline asks for the step's result.
-          await waitForFrame(wire, "asked for the step's result", (frame) =>
-            asksForResult(frame, key),
-          );
-
+          await waitPastInputDeadline(arranged, sessionId, sent.requestId);
+          wire.answering(() => "opened");
           wire.send({
             _tag: "sessionInputResult",
             requestId: sent.requestId,
             ok: false,
             error: new AdapterFailed({ message: "the harness is not ready for input" }),
           });
-          // The runner handles the request after the prompt it refused, and
-          // ran no turn for that prompt, so it answers with `interrupted`.
-          player.sendResult(wire, key, {
-            status: "failed",
-            code: "interrupted",
-            message: "The runner does not know this step.",
-          });
 
-          const ended = await waitForRunEnded(arranged, runId, "failed");
-          expect(ended).toMatchObject({ failureReason: "session-failed", failedStepId: IMPLEMENT });
-          expect(findStepRecords(ended, IMPLEMENT)[1]).toMatchObject({
-            status: "failed",
-            error: { code: "interrupted", message: "The runner does not know this step." },
-          });
-          // The failed run stops the session. Session traffic is applied in
-          // order, so once the exit is applied, the refusal before it is too.
-          await waitForFrame(wire, "stopped the run's session", (frame) =>
-            stopsSession(frame, sessionId),
+          // The refusal proves the runner did not run the prompt, so it is
+          // sent again, and its turn completes the step.
+          await waitUntil("sent the prompt again", () =>
+            countStepInputs([wire], key) === 2 ? true : undefined,
           );
-          player.report(wire, sessionId, { _tag: "session.exited", reason: "stopped" });
-          await waitForSessionTo(arranged, sessionId, "exited", (one) => one.status === "exited");
-          // The refusal came after the prompt was given up on, so the prompt
-          // stays `sent`, is never sent again, and asks for nothing more.
-          expect((await listInputs(arranged, sessionId))[1]).toEqual(prompt);
-          expect(countStepInputs([wire], key)).toBe(1);
-          expect(wire.frames.filter((frame) => asksForResult(frame, key))).toHaveLength(1);
+          player.runTurn(wire, sessionId, key, completeWith({ done: true }));
+          const ended = await waitForRunEnded(arranged, runId, "completed");
+          expect(findStepRecords(ended, IMPLEMENT)[1]).toMatchObject({
+            status: "completed",
+            output: { done: true },
+          });
+          expect(wire.frames.filter((frame) => asksForResult(frame, key))).toEqual([]);
         },
-        { inputDeadline: Duration.millis(200), eventRoutingInterval: Duration.millis(50) },
+        { inputDeadline: SHORT_INPUT_DEADLINE, eventRoutingInterval: Duration.millis(50) },
       );
     },
     WAIT_DEADLINE_MS * 2,

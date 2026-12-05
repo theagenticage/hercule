@@ -134,6 +134,7 @@ const arrange = Effect.gen(function* () {
           modelSelection: { model: "clever", options: {} },
           parentSessionId: undefined,
           createdBy: "user",
+          seenThroughAt: undefined,
           at: NOW,
         });
       }

@@ -167,6 +167,29 @@ describe("buildRunLead", () => {
     assert.isUndefined(lead.failure);
   });
 
+  it("says only what is missing for a run no machine could take, because its step never ran", () => {
+    const message = "No runner can run git.commit; update a runner to this version.";
+    const failed: Run = {
+      ...RUN_FIELDS,
+      status: "failed",
+      failureReason: "no-runner",
+      failedStepId: "build",
+      startedAt: START,
+      finishedAt: START,
+      steps: [
+        {
+          stepId: "build",
+          iteration: 1,
+          status: "failed",
+          startedAt: START,
+          finishedAt: START,
+          error: { code: "no_runner", message },
+        },
+      ],
+    };
+    assert.strictEqual(buildRunLead(failed, []).failure, message);
+  });
+
   it("is starting while pending, and while running with no step started yet", () => {
     const pending: Run = { ...RUN_FIELDS, status: "pending", steps: [] };
     assert.strictEqual(buildRunLead(pending, []).mark, "starting");

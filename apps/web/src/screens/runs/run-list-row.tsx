@@ -1,6 +1,11 @@
 import type { JSX } from "react";
 import { Link } from "@tanstack/react-router";
-import { describeRunOrigin, formatAge, shouldRunRecede } from "@hercule/client-core";
+import {
+  describeRunOrigin,
+  findNamedFailedStep,
+  formatAge,
+  shouldRunRecede,
+} from "@hercule/client-core";
 import type { RunSummary } from "@hercule/contract";
 import { WORK_STATE_HUES, WorkStateMark, cn } from "@hercule/ui";
 import { FailureText } from "./step-parts";
@@ -38,10 +43,7 @@ export function RunListRow({
         <span className="min-w-0 flex-1 truncate font-emph text-ink">{run.workflowName}</span>
         <span className="w-[200px] shrink-0 truncate text-meta">
           {run.status !== "failed" ? null : (
-            <FailureText
-              reason={run.failureReason}
-              stepId={run.failureReason === "validation-error" ? undefined : run.failedStepId}
-            />
+            <FailureText reason={run.failureReason} stepId={findNamedFailedStep(run)} />
           )}
         </span>
         <span
