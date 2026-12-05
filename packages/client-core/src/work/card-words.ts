@@ -1,7 +1,8 @@
 /**
  * The words a card carries: the stage names, the line that says a run failed,
- * the second line a card shows (what broke, what a Thread asks, or the
- * Task's summary), and the name a screen reader reads for a card.
+ * the second line a card shows (what broke, what a Thread asks, what its
+ * agent said last while it works, or the Task's summary), and the name a
+ * screen reader reads for a card.
  */
 import type { WorkCard } from "@hercule/contract";
 import { describeDeskAge } from "../desk/age";
@@ -39,7 +40,7 @@ export const BLANK_QUESTION_WORDS = "Has a question";
 const describeCardQuestion = (question: NonNullable<WorkCard["openQuestion"]>): string =>
   question.text.trim() === "" ? BLANK_QUESTION_WORDS : question.text;
 
-/** The words a card, and the details pane's note, show while the Task has no summary yet. */
+/** The words a card, and the details pane's note, show while the Task's first summary is coming. */
 export const PENDING_SUMMARY_WORDS = "Writing a summary";
 
 /** What a screen reader reads for a card whose summary is not written yet. */
@@ -61,28 +62,32 @@ export type ShownWorkCard = WorkCard & {
  * - `failed`: what broke.
  * - `question`: what a Thread asks.
  * - `blocked`: what the card waits on.
+ * - `working`: the first line of what the card's working agent said last.
  * - `summary`: the Task's summary line, or the words of the answer given to
  *   its question while that answer is held.
- * - `pending`: no summary has been written yet, and one is being written.
+ * - `pending`: no summary has been written yet, and one is coming.
  */
 export interface CardSecondLine {
   readonly text: string;
-  readonly tone: "failed" | "question" | "blocked" | "summary" | "pending";
+  readonly tone: "failed" | "question" | "blocked" | "working" | "summary" | "pending";
 }
 
 /**
  * Returns the second line of `card`, or `null` when the card has none. What
  * broke takes the line first, then what a Thread asks, then the answer the
  * user gave that is still held (`You said: “Ship it”.`), then what a blocked
- * card waits on (`Waits on Add a refund button.`), then the summary line,
- * then "Writing a summary" for a Task that has no summary yet. A summary draws
- * the same whether it is stale or not, and it is never shown beside a failure,
- * a question or a blocker.
+ * card waits on (`Waits on Add a refund button.`), then, while a session of
+ * the Task works, the first line of what its agent said last
+ * (`workingMessage`), then the summary line, then "Writing a summary" for a
+ * Task whose first summary is coming. A summary draws the same whether it is
+ * stale or not, and it is never shown beside a failure, a question, a
+ * blocker or a working agent's line. When the work stops, the card has no
+ * `workingMessage` and the summary line comes back.
  *
- * `canWriteSummaries` says whether Text Generation can run. When it cannot, no
- * summary is coming, so a card with none has no second line rather than
- * promising one. A card has no second line either when its summary has a
- * blank line.
+ * A summary is coming only when the Task's summary is due (`summaryDue`) and
+ * `canWriteSummaries`, which says whether Text Generation can run. Otherwise
+ * a card with no summary has no second line rather than promising one. A
+ * card has no second line either when its summary has a blank line.
  */
 export const chooseCardSecondLine = (
   card: ShownWorkCard,
@@ -97,8 +102,11 @@ export const chooseCardSecondLine = (
   if (card.heldAnswer !== undefined) return { text: card.heldAnswer, tone: "summary" };
   const blockers = describeCardBlockers(card);
   if (blockers !== null) return { text: `${blockers.words}.`, tone: "blocked" };
+  if (card.workingMessage !== undefined) return { text: card.workingMessage, tone: "working" };
   if (card.summary === undefined) {
-    return canWriteSummaries ? { text: PENDING_SUMMARY_WORDS, tone: "pending" } : null;
+    return canWriteSummaries && card.summaryDue
+      ? { text: PENDING_SUMMARY_WORDS, tone: "pending" }
+      : null;
   }
   const line = card.summary.line.trim();
   return line === "" ? null : { text: line, tone: "summary" };
@@ -106,11 +114,12 @@ export const chooseCardSecondLine = (
 
 /**
  * Returns the name a screen reader reads for a card, in this order: the
- * title, what broke, what it asks, what it waits on, the stage, the summary,
- * the age. What broke comes before what it asks because a failure outranks
- * everything else on a card. The summary is read only where the card shows it:
- * not beside a failure, a question or a blocker. A Task with no summary yet reads "Summary being
- * written", unless `canWriteSummaries` is false (see `chooseCardSecondLine`).
+ * title, what broke, what it asks, what it waits on, the stage, what its
+ * working agent said last or else the summary, the age. What broke comes
+ * before what it asks because a failure outranks everything else on a card.
+ * The agent's line and the summary are read only where the card shows them:
+ * not beside a failure, a question or a blocker. A Task whose first summary
+ * is coming reads "Summary being written" (see `chooseCardSecondLine`).
  * `now` is a parameter so a test can fix it.
  */
 export const describeCardForReader = (
@@ -125,7 +134,7 @@ export const describeCardForReader = (
   const summary =
     secondLine?.tone === "pending"
       ? [PENDING_SUMMARY_READING]
-      : secondLine?.tone === "summary"
+      : secondLine?.tone === "summary" || secondLine?.tone === "working"
         ? [secondLine.text]
         : [];
   return [

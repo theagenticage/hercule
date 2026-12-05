@@ -799,7 +799,9 @@ describe("announcing the Tasks on the other end of an edge when a Task is edited
   /**
    * Builds the chain Downstream waits on Middle waits on Upstream, plus a
    * Task with no edges, applies `patch` to Middle, and returns the Tasks and
-   * the derived announcements the edit made (not those of building the chain).
+   * the derived announcements the edit made for other Tasks (not those of
+   * building the chain). Middle's own derived announcement, from its summary
+   * turning due, is not about its neighbours, so it is left out.
    */
   const editMiddle = async (patch: { readonly title?: string; readonly priority?: "high" }) => {
     const { listener, announced } = buildAnnouncementRecorder();
@@ -821,7 +823,7 @@ describe("announcing the Tasks on the other end of an edge when a Task is edited
           middle,
           downstream,
           stranger,
-          derived: derivedIds(announced.slice(announcedBefore)),
+          derived: derivedIds(announced.slice(announcedBefore)).filter((id) => id !== middle.id),
         };
       }).pipe(Effect.provide(listener)),
     );

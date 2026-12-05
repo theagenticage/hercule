@@ -12,6 +12,7 @@ import {
   TaskUpdateInput,
   BOARD_STAGES,
   task,
+  WorkCard,
 } from "./task";
 
 const decodeOutcome = <S extends Schema.Codec<unknown, unknown, never, never>>(
@@ -185,5 +186,32 @@ describe("the input of task.reportStage", () => {
     );
     expect(exit._tag).toBe("Failure");
     expect(String(exit)).toContain("Drop is the user's decision");
+  });
+});
+
+describe("a Work card from a controller built before summaryDue", () => {
+  const OLDER_CONTROLLER_CARD = {
+    id: "0199e0e7-1111-7000-8000-000000000001",
+    title: "Add a refund button",
+    stage: "building",
+    priority: "normal",
+    boardRank: "a0",
+    threadCount: 1,
+    createdAt: "2026-11-01T09:00:00.000Z",
+    stageChangedAt: "2026-11-01T09:00:00.000Z",
+    lastActivityAt: "2026-11-01T09:00:00.000Z",
+    entityMarks: [],
+    contextRefs: [],
+    blockedBy: [],
+    blockedByCount: 0,
+  };
+  const decode = (input: unknown) => Effect.runSync(Schema.decodeUnknownEffect(WorkCard)(input));
+
+  it("reads as having no summary coming", () => {
+    expect(decode(OLDER_CONTROLLER_CARD).summaryDue).toBe(false);
+  });
+
+  it("reads the value a newer controller sends", () => {
+    expect(decode({ ...OLDER_CONTROLLER_CARD, summaryDue: true }).summaryDue).toBe(true);
   });
 });

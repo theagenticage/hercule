@@ -8,12 +8,16 @@
  *
  * - Depot ops: one card in each of four stages, so the lane is one row tall
  *   and the next lanes start high in the window. A colleague types behind the
- *   card in Building, and the card in In review failed, so its second line
- *   says which workflow failed and why.
+ *   card in Building, whose second line is the first line of what it said
+ *   last, and the card in In review failed, so its second line says which
+ *   workflow failed and why.
  * - Field app: folded, so it draws as one line of dots.
  * - Storefront: five cards in Exploring, one with a very long title; five in
  *   Planned; two in Building; 18 in In review, one of them with a question
- *   (a raised palm), so the cell shows four cards, that card, and "13 more";
+ *   (a raised palm), so the cell shows four cards, that card, and "13 more".
+ *   One card there changed lately, so its first summary is coming ("Writing
+ *   a summary"); the other cards without a summary have not changed since
+ *   summaries began, so they show their title alone;
  *   and three in Landed, which draw as cards like any other.
  * - No project: two cards.
  *
@@ -155,6 +159,8 @@ const PLACED: ReadonlyArray<Placed> = [
   depot("planned", "Scan a returned crate at the depot door", 4),
   depot("building", "Return labels at the depot", 0.1, {
     workingSessionId: TYPING_THREAD,
+    workingMessage:
+      "Label printer answers again; now wiring the scan at the depot door so a returned crate prints its label.",
     openSessionId: TYPING_THREAD,
   }),
   depot("in-review", "Start the refund when the depot confirms", 0.2, {
@@ -182,7 +188,7 @@ const PLACED: ReadonlyArray<Placed> = [
   shop("building", "Serve smaller product photos", 29),
   shop("building", "Renew the payment gateway certificate", 2),
   shop("in-review", "Delivery slot page feels slow at noon", 5),
-  shop("in-review", "Golden tests for price rules", 1),
+  shop("in-review", "Golden tests for price rules", 1, { summaryDue: true }),
   shop("in-review", "Keyboard focus in the basket drawer", 0.5),
   shop("in-review", "Make the checkout load faster on phones", 2),
   shop("in-review", "Restore a basket after sign-in", 5, {
