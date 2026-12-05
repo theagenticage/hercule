@@ -23,6 +23,7 @@ import {
   listUnlistedComments,
   orderChangedFiles,
   orderSteppedComments,
+  pickReadAheadPaths,
   startsFolded,
   type DiffScopeChoice,
 } from "@hercule/client-core/changes";
@@ -44,6 +45,7 @@ import {
   entityReviewThreadsQuery,
   readSourceAgain,
   workspaceChangesQuery,
+  workspaceFileDiffQuery,
 } from "./changes-queries";
 import { DiffFile, estimateDiffRows } from "./diff-file";
 import type { FileThread } from "./diff-file-card";
@@ -51,7 +53,6 @@ import { ReviewThreadCard } from "./review-thread-card";
 import { useEntityPush } from "./use-entity-push";
 import { readDiffKey, type DiffKeyAction } from "./diff-keys";
 import { FileRows } from "./file-rows";
-import { useReadAhead } from "./use-read-ahead";
 import { useVirtualLines } from "../use-virtual-lines";
 import { useChangesRefresh } from "./use-changes-refresh";
 import { useDiffLayout } from "./use-diff-layout";
@@ -139,7 +140,7 @@ const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement
  * It reads the file list when it opens and again 2 seconds after the thread
  * edits a file, and the diff of each unfolded file the list draws, and of the
  * next few files just outside what it draws, so a scroll rarely meets a file
- * whose diff is not read yet (`useReadAhead`). A
+ * whose diff is not read yet (`pickReadAheadPaths`). A
  * read in the background that fails never replaces what is shown: the last
  * list and diffs stay, marked as not current, and the next edit tries again.
  * Only a Refresh the user pressed shows why it failed. A workspace that is
@@ -330,15 +331,18 @@ export function ChangesSurface({
     focusedKey: focusTarget ?? commentFocus?.path ?? focusedPath ?? null,
     overscan: FILE_OVERSCAN,
   });
-  useReadAhead({
-    client,
-    workspaceId,
-    checkoutId,
-    scope,
-    files: lines,
-    firstDrawn: virtual.firstDrawnIndex,
-    lastDrawn: virtual.lastDrawnIndex,
-    visible,
+  // Reads the diffs just outside the drawn files, as queries observed like a drawn file's. An
+  // observer that leaves cancels its read while it is still queued. The drawn files' reads queue
+  // first, because child effects run before this component's.
+  useQueries({
+    queries: (virtual.firstDrawnIndex === undefined || virtual.lastDrawnIndex === undefined
+      ? []
+      : pickReadAheadPaths(lines, virtual.firstDrawnIndex, virtual.lastDrawnIndex)
+    ).map((path) => ({
+      ...workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, path),
+      notifyOnChangeProps: [],
+    })),
+    subscribed: visible,
   });
 
   /** Unfolds the file of `comment`, scrolls to it, and focuses the comment's card once drawn. */

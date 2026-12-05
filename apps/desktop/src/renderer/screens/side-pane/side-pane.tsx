@@ -46,7 +46,7 @@ import { useResizablePane } from "../desk/use-resizable-pane";
 import { SubagentsSurface } from "../subagents/subagents-surface";
 import { SurfaceChooser, findSurfaceForKey } from "./surface-chooser";
 import { renderTabIcon } from "./surface-icons";
-import { createSurfaceLoader, useSurfaceLoader } from "./surface-loader";
+import { createSurfaceLoader } from "./surface-loader";
 import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
 import "../thread/menus.css";
 import "./side-pane.css";
@@ -63,7 +63,7 @@ declare module "react" {
  * with the diff's highlighter, so a diff is coloured in its first paint and
  * neither is in the first screen's chunk (spec 17 §What change views cost).
  */
-const changesLoader = createSurfaceLoader(async () => {
+const useChangesSurface = createSurfaceLoader(async () => {
   const module = await import("../changes/changes-surface");
   await module.preloadDiffHighlighter();
   return module;
@@ -74,7 +74,7 @@ const changesLoader = createSurfaceLoader(async () => {
  * not in the first screen's chunk. Its Review mode loads the diff and its
  * highlighter on its own, so Reference mode never loads them.
  */
-const entityLoader = createSurfaceLoader(() => import("../entity/entity-surface"));
+const useEntitySurface = createSurfaceLoader(() => import("../entity/entity-surface"));
 
 /** What a thread with no Task, or whose Task's links are not read yet, links. */
 const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
@@ -353,7 +353,7 @@ function ChangesPane(props: {
   readonly checkoutId: string;
   readonly sessionId: string;
 }): JSX.Element | null {
-  const loaded = useSurfaceLoader(changesLoader);
+  const loaded = useChangesSurface();
   if (loaded === undefined) return null;
   return (
     <Suspense fallback={null}>
@@ -368,7 +368,7 @@ function EntityPane(props: {
   readonly linked: LinkedEntityRead;
   readonly sessionId: string;
 }): JSX.Element | null {
-  const loaded = useSurfaceLoader(entityLoader);
+  const loaded = useEntitySurface();
   if (loaded === undefined) return null;
   return (
     <Suspense fallback={null}>

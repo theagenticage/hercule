@@ -17,13 +17,18 @@ import type { DiffLook } from "./diff-view";
 export { estimateDiffRows } from "./diff-file-card";
 
 /**
+ * Where the settling in of a file's diff stands: "waiting" for the diff to
+ * arrive, "playing" from its arrival on screen until its animation ends, and
+ * "settled" for good after that, or at once when it never plays.
+ */
+type Arrival = "waiting" | "playing" | "settled";
+
+/**
  * Renders the Changed File `file` of the checkout `checkoutId` under
  * `scope`, as the list read at `listReadAt` (milliseconds since the epoch)
- * lists it, with `DiffFileCard`. `onScreen` says whether the file is in the
- * visible part of the list; a diff that arrives then settles in. The list
- * draws only the files in and near its view, so a drawn file that is
- * unfolded reads its diff (`useReadAhead` reads those just outside); "Not
- * current" says when the last read of it failed.
+ * lists it, with `DiffFileCard`. The list draws only the files in and near
+ * its view, so a drawn file that is unfolded reads its diff (the surface reads
+ * those just outside); "Not current" says when the last read of it failed.
  *
  * Its Viewed mark is kept under the revision of the diff it shows
  * (`isViewedAt`, `onToggleViewed`), so a mark never stands for a newer
@@ -120,27 +125,25 @@ export function DiffFile({
   // The arrival is kept until its animation has ended, as a workflow row keeps its change
   // (`useRowChange`).
   const sectionRef = useRef<HTMLElement>(null);
-  const [arrivalDecided, setArrivalDecided] = useState(held !== undefined);
-  const [arriving, setArriving] = useState(false);
-  if (!arrivalDecided && diff.data !== undefined) {
-    setArrivalDecided(true);
-    if (onScreen && !isMotionReduced()) setArriving(true);
+  const [arrival, setArrival] = useState<Arrival>(held === undefined ? "waiting" : "settled");
+  if (arrival === "waiting" && diff.data !== undefined) {
+    setArrival(onScreen && !isMotionReduced() ? "playing" : "settled");
   }
   // Folding the file draws its body anew, which must not play the arrival again.
-  if (!open && arriving) setArriving(false);
+  if (arrival === "playing" && !open) setArrival("settled");
   useLayoutEffect(() => {
-    // An arrival that starts no animation is cleared as soon as it is drawn, or it would play later.
-    if (arriving && !isAnimationPlaying(sectionRef.current!)) setArriving(false);
-  }, [arriving]);
+    // An arrival that starts no animation is settled as soon as it is drawn, or it would play later.
+    if (arrival === "playing" && !isAnimationPlaying(sectionRef.current!)) setArrival("settled");
+  }, [arrival]);
 
   // A diff shown from before the list's revision cannot be marked as seen at it.
   const locked = open && behind;
   return (
     <DiffFileCard
       sectionRef={sectionRef}
-      arriving={arriving}
-      onArrivalEnd={(event) => {
-        if (!isAnimationPlaying(event.currentTarget)) setArriving(false);
+      arriving={arrival === "playing"}
+      onArrivalEnd={() => {
+        if (!isAnimationPlaying(sectionRef.current!)) setArrival("settled");
       }}
       file={file}
       diff={diff.data}

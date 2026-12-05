@@ -26,12 +26,12 @@ import { buildFixtureChanges, buildFixtureDiff } from "./changes-fixture";
 export const CHANGES_PERF_THREAD = FIXTURE_THREADS.flaky;
 
 /** The one file of about 3,000 changed lines: generated API types, as a code generator rewrites them. */
-export const LARGE_FILE_PATH = "src/platform/generated/api-types.ts";
+const LARGE_FILE_PATH = "src/platform/generated/api-types.ts";
 
 /** The renamed, the added and the removed file. */
-export const RENAMED_FILE_PATH = "src/platform/order-totals.ts";
-export const ADDED_FILE_PATH = "src/billing/refund-policy.ts";
-export const REMOVED_FILE_PATH = "src/orders/legacy-cart.ts";
+const RENAMED_FILE_PATH = "src/platform/order-totals.ts";
+const ADDED_FILE_PATH = "src/billing/refund-policy.ts";
+const REMOVED_FILE_PATH = "src/orders/legacy-cart.ts";
 
 /** How long the stubbed runner takes to answer each of the two reads, in milliseconds. */
 export interface ChangesPerfDelays {
@@ -455,24 +455,13 @@ const writeGeneratedTypeHunk = (random: Random, fieldCount: number): HunkLines =
   ];
 };
 
+/** Writes one hunk of rewritten generated types, with a seeded number of fields. */
+const writeLargeFileHunk: HunkWriter = (random) =>
+  writeGeneratedTypeHunk(random, 12 + Math.floor(random() * 19));
+
 /** Builds the large file's hunks: `changedLines` changed lines of rewritten generated types. */
-const buildLargeFileHunks = (random: Random, changedLines: number) => {
-  const hunks: { oldStart: number; newStart: number; lines: HunkLines }[] = [];
-  let oldLine = 1;
-  let newLine = 1;
-  let changed = 0;
-  while (changed < changedLines) {
-    const lines = writeGeneratedTypeHunk(random, 12 + Math.floor(random() * 19));
-    const gap = MIN_GAP + Math.floor(random() * GAP_SPREAD);
-    oldLine += gap;
-    newLine += gap;
-    hunks.push({ oldStart: oldLine, newStart: newLine, lines });
-    oldLine += lines.filter((line) => !line.startsWith("+")).length;
-    newLine += lines.filter((line) => !line.startsWith("-")).length;
-    changed += lines.filter((line) => line.startsWith("+") || line.startsWith("-")).length;
-  }
-  return hunks;
-};
+const buildLargeFileHunks = (random: Random, changedLines: number) =>
+  buildHunks(random, [writeLargeFileHunk], changedLines);
 
 /** Returns the lines of a whole TypeScript module about `noun`, with no marker in front. */
 const writeModule = (noun: string): string[] => {

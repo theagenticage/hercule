@@ -16,8 +16,19 @@ import "./fixed-clock";
 import { DEFAULT_APPEARANCE } from "../../ipc/appearance";
 import { BOOT_HANDLERS, buildSidebarHandlers, SIDEBAR_FIXTURE } from "../app/fake-controller";
 import { buildChangesPerfWorld, CHANGES_PERF_THREAD } from "./changes-perf-world";
-import { CHANGES_PERF_QUERY, type ChangesPerfPage } from "./changes-perf-page";
 import { mountProductionApp } from "./production-page";
+
+/**
+ * What the page offers the benchmark, as `window.changesPerf`. The benchmark
+ * (scripts/perf-changes.ts) reads it as a string in the page, so nothing
+ * imports this type.
+ */
+interface ChangesPerfPage {
+  /** The requests the app sent, oldest first, as `METHOD /path`. */
+  readonly listRequests: () => readonly string[];
+  /** Checks whether no read or write is running. */
+  readonly isIdle: () => boolean;
+}
 
 declare global {
   interface Window {
@@ -41,8 +52,8 @@ const { calls, context } = await mountProductionApp({
     ...BOOT_HANDLERS,
     ...buildSidebarHandlers(SIDEBAR_FIXTURE),
     ...buildChangesPerfWorld({
-      listMs: readDelay(CHANGES_PERF_QUERY.listMs),
-      fileMs: readDelay(CHANGES_PERF_QUERY.fileMs),
+      listMs: readDelay("listMs"),
+      fileMs: readDelay("fileMs"),
     }),
   },
   path: `/threads/${CHANGES_PERF_THREAD.id}`,

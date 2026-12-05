@@ -5,14 +5,7 @@ const buildFile = (
   name: string,
   { open = true, binary = false }: { open?: boolean; binary?: boolean } = {},
 ): ReadAheadFile => ({
-  file: {
-    path: name,
-    previousPath: null,
-    change: "modified",
-    additions: 1,
-    deletions: 1,
-    binary,
-  },
+  file: { path: name, binary },
   open,
 });
 
@@ -27,11 +20,6 @@ describe("pickReadAheadPaths", () => {
     expect(pickReadAheadPaths(files, 0, 8)).toEqual(["f9"]);
     expect(pickReadAheadPaths(files, 1, 9)).toEqual(["f0"]);
     expect(pickReadAheadPaths(files, 0, 9)).toEqual([]);
-  });
-
-  it("takes nothing further than the window, however long the list", () => {
-    const long = Array.from({ length: 1000 }, (_, index) => buildFile(`f${String(index)}`));
-    expect(pickReadAheadPaths(long, 500, 510)).toEqual(["f511", "f512", "f499"]);
   });
 
   it("gives a folded file and a binary file a place of the window, and reads neither", () => {

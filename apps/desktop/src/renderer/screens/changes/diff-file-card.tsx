@@ -6,15 +6,7 @@
  * with it, so a checkout's file read from the runner and a pull request's
  * file read from its source draw alike.
  */
-import {
-  useEffect,
-  useRef,
-  useState,
-  type AnimationEvent,
-  type JSX,
-  type ReactNode,
-  type Ref,
-} from "react";
+import { useEffect, useRef, useState, type JSX, type ReactNode, type Ref } from "react";
 import {
   cutExcerpt,
   describeCommentPlace,
@@ -136,7 +128,7 @@ export interface ViewedControl {
  * is binary, because a file read on its own can pair a rename the list did
  * not. With `takeFocus`, the fold button takes the focus once drawn, and
  * `onFocusTaken` is called. `sectionRef` is the file's element, for a caller
- * that reads its diff when it comes near the screen.
+ * that asks whether an animation in it is playing.
  *
  * `comments` are the comments of the thread `sessionId` on this file. Once
  * its diff is read, each sits under the lines its excerpt matches
@@ -185,7 +177,7 @@ export function DiffFileCard({
   /** Whether its diff just arrived on screen, so the body settles in once. */
   readonly arriving?: boolean | undefined;
   /** Called when an animation in the body ends, to clear `arriving`. */
-  readonly onArrivalEnd?: ((event: AnimationEvent<Element>) => void) | undefined;
+  readonly onArrivalEnd?: (() => void) | undefined;
   readonly file: ChangedFile;
   readonly diff: FileDiff | undefined;
   readonly failure: string | undefined;

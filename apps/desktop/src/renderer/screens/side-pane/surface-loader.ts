@@ -17,54 +17,37 @@ type LoadState<T> =
   | { readonly status: "failed"; readonly error: unknown };
 
 /**
- * One load of a surface's code, shared by every tab that shows the surface:
- * its state, a way to watch the state, and the call that starts the load.
- * Make one with `createSurfaceLoader`, read it with `useSurfaceLoader`.
+ * Returns a hook that gives the value `load` loads, or undefined while it
+ * loads, and starts the load on the first mount. `load` is called once, the
+ * first time any component using the hook mounts, and every tab that shows
+ * the surface shares its result. A load that failed throws its error from
+ * the hook, so the nearest error boundary shows it, as a failed `React.lazy`
+ * does. The load is never tried again, so a failed load stays failed until
+ * the app reloads.
  */
-export interface SurfaceLoader<T> {
-  readonly subscribe: (listener: () => void) => () => void;
-  readonly read: () => LoadState<T> | undefined;
-  /** Starts the load the first time it is called; later calls do nothing. */
-  readonly start: () => void;
-}
-
-/** Returns a loader that calls `load` once, the first time something wants its value. */
-export function createSurfaceLoader<T>(load: () => Promise<T>): SurfaceLoader<T> {
+export function createSurfaceLoader<T>(load: () => Promise<T>): () => T | undefined {
   let state: LoadState<T> | undefined;
-  let started = false;
+  let promise: Promise<void> | undefined;
   const listeners = new Set<() => void>();
   const settle = (next: LoadState<T>): void => {
     state = next;
     for (const listener of listeners) listener();
   };
-  return {
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    read: () => state,
-    start: () => {
-      if (started) return;
-      started = true;
-      load().then(
-        (value) => settle({ status: "loaded", value }),
-        (error: unknown) => settle({ status: "failed", error }),
-      );
-    },
+  const subscribe = (listener: () => void): (() => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
   };
-}
-
-/**
- * Returns what `loader` loaded, or undefined while it loads, and starts the
- * load on the first mount. A load that failed throws its error, so the
- * nearest error boundary shows it, as a failed `React.lazy` does. The load is
- * never tried again, so a failed load stays failed until the app reloads.
- */
-export function useSurfaceLoader<T>(loader: SurfaceLoader<T>): T | undefined {
-  const state = useSyncExternalStore(loader.subscribe, loader.read);
-  useEffect(() => {
-    loader.start();
-  }, [loader]);
-  if (state?.status === "failed") throw state.error;
-  return state?.value;
+  const read = (): LoadState<T> | undefined => state;
+  const start = (): void => {
+    promise ??= load().then(
+      (value) => settle({ status: "loaded", value }),
+      (error: unknown) => settle({ status: "failed", error }),
+    );
+  };
+  return function useSurface() {
+    const current = useSyncExternalStore(subscribe, read);
+    useEffect(start, []);
+    if (current?.status === "failed") throw current.error;
+    return current?.value;
+  };
 }

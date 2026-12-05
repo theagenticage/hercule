@@ -94,23 +94,18 @@ const findArrivingBody = (container: HTMLElement): HTMLElement | null =>
   container.querySelector<HTMLElement>(".changes-file-body[data-arriving]");
 
 describe("DiffFile arrival", () => {
-  it("marks a diff that arrives on screen, and clears the mark when its animation ends", async () => {
+  it("marks a diff that arrives on screen, until its last animation ends", async () => {
     read.diff.mockResolvedValue(buildDiff());
     const { container } = render(buildElement(new QueryClient()));
     await screen.findByTestId("diff");
     const body = findArrivingBody(container)!;
     expect(body).not.toBeNull();
+    // An animation ends while another is still playing in the file.
+    fireEvent.animationEnd(body);
+    expect(findArrivingBody(container)).not.toBeNull();
     setAnimationPlaying(false);
     fireEvent.animationEnd(body);
     expect(findArrivingBody(container)).toBeNull();
-  });
-
-  it("keeps the mark while another animation in the file is still playing", async () => {
-    read.diff.mockResolvedValue(buildDiff());
-    const { container } = render(buildElement(new QueryClient()));
-    await screen.findByTestId("diff");
-    fireEvent.animationEnd(findArrivingBody(container)!);
-    expect(findArrivingBody(container)).not.toBeNull();
   });
 
   it("clears the mark at once when the body starts no animation", async () => {

@@ -16,30 +16,9 @@
  *   redrawn in split, the longest task meanwhile, and the file diff reads it
  *   causes;
  * - **scroll**: the list scrolled from top to bottom at about 4,000 px/s:
- *   long tasks (over 50 ms), dropped frames (over 25 ms between frames), and
- *   how much the list's height moved while it scrolled, and how far content
- *   the user looks at moved by itself (the visible shift, below);
- * - **settle**: the list opened, scrolled to about its middle in one jump, then
- *   held still for `SETTLE_MS` while the diffs of that place arrive: the
- *   visible shift, and how much the list's height moved;
+ *   long tasks (over 50 ms) and dropped frames (over 25 ms between frames);
  * - **second file**: a file far down picked from the compact file list, to
  *   its diff drawn.
- *
- * The **visible shift** is what a reader sees move without moving it. A diff
- * arriving in view pushes down what is below it, so the probe watches several
- * places, not one: on every animation frame of the scroll and settle parts,
- * the page takes the element under each of the points at `SHIFT_PROBE_FRACTIONS`
- * of the scroller's height (any element inside the scroller: a file header, a
- * line, a card), and its top edge. When the same element is under the same
- * point in the previous frame, it should have moved by exactly what the scroll
- * did (the `scrollTop` change); the rest is a shift. `shiftPx` is that rest,
- * summed over the points and the frames, and `shiftFrames` counts the
- * point-frames where it was over `SHIFT_FRAME_PX`; `shiftComparedFrames` is
- * how many point-frames could be compared at all, so a shift of 0 can be told
- * from a probe that saw nothing. A point-frame whose element differs from the
- * last frame's (the point crossed into another element, or the element was
- * replaced) is skipped. `scrollHeight` jumps do not show this: the height can
- * change far from what is on screen.
  *
  * The page's stubbed runner answers after `--listMs` and `--fileMs`
  * milliseconds (both 0 by default), the stand-in for a real runner's latency.
@@ -60,11 +39,7 @@
  * - `--listMs <n>`, `--fileMs <n>`: the stubbed runner's delays;
  * - `--out <file>`: the JSON file (default `out/perf-changes/<label>.json`);
  * - `--video <dir>`: also records one run at a human pace, as `<label>.webm`
- *   in `dir`: open, scroll, switch to split;
- * - `--trace <dir>`: writes a Chromium performance trace of the first run's
- *   opening and of its scroll, as `<label>-open.json` and `<label>-scroll.json`
- *   in `dir` (open them in DevTools or Perfetto). Tracing slows the page, so
- *   the times of a traced run are not the benchmark's.
+ *   in `dir`: open, scroll, switch to split.
  *
  * Chromium on a Linux machine without its system libraries needs
  * `LD_LIBRARY_PATH` set: see the docstring of scripts/capture-ui.ts.
@@ -76,8 +51,7 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
-import type { Browser, BrowserContext, Page } from "playwright";
-import { CHANGES_PERF_QUERY } from "../src/renderer/specimens/changes-perf-page.ts";
+import type { BrowserContext, Page } from "playwright";
 import { startSpecimenServer } from "./sheet-server.ts";
 import { launchCaptureBrowser } from "./ui-capture.ts";
 
@@ -101,21 +75,8 @@ const DROPPED_FRAME_MS = 25;
 /** The row of the compact file list the second-file part picks: far down the 60 files. */
 const FAR_FILE_ROW = 50;
 
-/** How long the settle part holds still after its jump, in milliseconds. */
-const SETTLE_MS = 2000;
-
-/** The visible shift is measured under points at these fractions of the scroller's height. */
-const SHIFT_PROBE_FRACTIONS = [0.25, 0.5, 0.75];
-
-/** A frame whose visible shift is over this, in pixels, counts in `shiftFrames`. */
-const SHIFT_FRAME_PX = 2;
-
 /** How long any wait for the page may take, in milliseconds. */
 const WAIT_TIMEOUT_MS = 60_000;
-
-/** Where `--trace` writes, or undefined without it. Each named step is traced once, in the first run. */
-let traceTarget: { browser: Browser; directory: string; label: string } | undefined;
-const tracedSteps = new Set<string>();
 
 /**
  * The uncaught errors the page threw so far. A handler cannot throw them
@@ -131,31 +92,6 @@ function failOnPageErrors(): void {
   throw new Error(`The page threw ${String(pageErrors.length)} uncaught error(s):\n${messages}`);
 }
 
-/** The Chromium trace categories a trace records: the timeline, V8's calls, and the CPU profile. */
-const TRACE_CATEGORIES = [
-  "devtools.timeline",
-  "disabled-by-default-devtools.timeline",
-  "v8.execute",
-  "blink.user_timing",
-  "disabled-by-default-v8.cpu_profiler",
-];
-
-/** Runs `step`, recorded to `<label>-<name>.json` the first time when `--trace` is on. */
-async function traced<T>(page: Page, name: string, step: () => Promise<T>): Promise<T> {
-  if (traceTarget === undefined || tracedSteps.has(name)) return step();
-  tracedSteps.add(name);
-  const { browser, directory, label } = traceTarget;
-  await browser.startTracing(page, {
-    path: join(directory, `${label}-${name}.json`),
-    categories: TRACE_CATEGORIES,
-  });
-  try {
-    return await step();
-  } finally {
-    await browser.stopTracing();
-  }
-}
-
 /** The measurements one part of a run takes, by name. */
 type Reading = Record<string, number>;
 
@@ -167,8 +103,7 @@ type RunReadings = Record<string, Reading>;
  * build step touches it, and installs `window.benchmark` before the app
  * loads:
  *
- * - `begin(trackShift)` clears the last reading and starts the frame loop;
- *   with `trackShift` each frame also measures the visible shift;
+ * - `begin()` clears the last reading and starts the frame loop;
  * - `watch(name, kind, path)` records the time `name` first holds, from the
  *   last press: `kind` is `firstDrawn` (some diff line is drawn),
  *   `visibleDrawn` (every diff in the viewport is drawn), `visibleSplit`
@@ -176,7 +111,6 @@ type RunReadings = Record<string, Reading>;
  *   drawn and in the viewport);
  * - `scroll(speed)` scrolls the list to its bottom and resolves when it is
  *   there;
- * - `jumpToMiddle()` scrolls the list to about its middle in one step;
  * - `end()` stops the frame loop and returns the reading.
  *
  * The press is the last `click` or `keydown`, as the browser stamps it.
@@ -192,13 +126,7 @@ const INSTRUMENT = `(() => {
   let watchers = [];
   let marks = {};
   let gaps = [];
-  let heights = [];
   let running = false;
-  let trackShift = false;
-  let shiftTotal = 0;
-  let shiftFrames = 0;
-  let shiftCompared = 0;
-  let lastProbes = [];
   const findScroller = () => {
     let node = document.querySelector(".changes-files");
     while (node && !(["auto", "scroll"].includes(getComputedStyle(node).overflowY))) node = node.parentElement;
@@ -230,39 +158,18 @@ const INSTRUMENT = `(() => {
     const file = files.find((each) => each.dataset.filePath === path);
     return file !== undefined && isDrawn(file);
   };
-  const measureShift = (scroller) => {
-    const view = scroller.getBoundingClientRect();
-    const probes = ${JSON.stringify(SHIFT_PROBE_FRACTIONS)}.map((fraction, index) => {
-      const hit = document.elementFromPoint(view.left + view.width / 2, view.top + view.height * fraction);
-      const element = hit !== null && scroller.contains(hit) ? hit : null;
-      const probe = { element, top: element?.getBoundingClientRect().top ?? 0, scrollTop: scroller.scrollTop };
-      const last = lastProbes[index];
-      if (element !== null && last?.element === element) {
-        const shift = Math.abs(probe.top - last.top + (probe.scrollTop - last.scrollTop));
-        shiftCompared += 1;
-        shiftTotal += shift;
-        if (shift > ${String(SHIFT_FRAME_PX)}) shiftFrames += 1;
-      }
-      return probe;
-    });
-    lastProbes = probes;
-  };
   const frame = (now) => {
     if (!running) return;
     if (frame.last !== undefined) gaps.push(now - frame.last);
     frame.last = now;
-    const scroller = findScroller();
-    if (scroller) heights.push(scroller.scrollHeight);
-    if (scroller && trackShift) measureShift(scroller);
     for (const watcher of watchers) {
       if (marks[watcher.name] === undefined && holds(watcher.kind, watcher.path)) marks[watcher.name] = now - pressAt;
     }
     requestAnimationFrame(frame);
   };
   window.benchmark = {
-    begin(track = false) {
-      longTasks = []; watchers = []; marks = {}; gaps = []; heights = [];
-      trackShift = track; shiftTotal = 0; shiftFrames = 0; shiftCompared = 0; lastProbes = [];
+    begin() {
+      longTasks = []; watchers = []; marks = {}; gaps = [];
       frame.last = undefined; running = true;
       requestAnimationFrame(frame);
     },
@@ -281,26 +188,9 @@ const INSTRUMENT = `(() => {
         requestAnimationFrame(step);
       });
     },
-    jumpToMiddle() {
-      const scroller = findScroller();
-      scroller.scrollTop = (scroller.scrollHeight - scroller.clientHeight) / 2;
-    },
     end() {
       running = false;
-      const jumps = heights.slice(1).map((height, index) => Math.abs(height - heights[index]));
-      return {
-        marks,
-        shiftTotal,
-        shiftFrames,
-        shiftCompared,
-        longTasks: longTasks.map((task) => task.duration),
-        gaps,
-        heightChangeTotal: jumps.reduce((sum, jump) => sum + jump, 0),
-        heightJumps: jumps.filter((jump) => jump > 50).length,
-        largestHeightJump: Math.max(0, ...jumps),
-        firstHeight: heights[0] ?? 0,
-        lastHeight: heights.at(-1) ?? 0,
-      };
+      return { marks, longTasks: longTasks.map((task) => task.duration), gaps };
     },
     warm: async () => {
       const surface = await import("/screens/changes/changes-surface.tsx");
@@ -314,14 +204,6 @@ interface PageReading {
   readonly marks: Record<string, number>;
   readonly longTasks: readonly number[];
   readonly gaps: readonly number[];
-  readonly shiftTotal: number;
-  readonly shiftFrames: number;
-  readonly shiftCompared: number;
-  readonly heightChangeTotal: number;
-  readonly heightJumps: number;
-  readonly largestHeightJump: number;
-  readonly firstHeight: number;
-  readonly lastHeight: number;
 }
 
 /** Returns the median of `values`, rounded to 0.1. NaN when there are none. */
@@ -400,8 +282,8 @@ async function openThread(
     pageErrors.push(error);
   });
   const query = new URLSearchParams({
-    [CHANGES_PERF_QUERY.listMs]: String(delays.listMs),
-    [CHANGES_PERF_QUERY.fileMs]: String(delays.fileMs),
+    listMs: String(delays.listMs),
+    fileMs: String(delays.fileMs),
   });
   await page.goto(`${url}?${query.toString()}`);
   await page.waitForSelector('.header-end button[aria-label="Side pane"]', {
@@ -474,7 +356,7 @@ async function measureOpenReopenLayout(
 ): Promise<RunReadings> {
   const page = await openThread(context, url, delays);
   try {
-    const open = await traced(page, "open", () => timeOpening(page));
+    const open = await timeOpening(page);
     await page.click(".side-pane-tab-close");
     await page.waitForSelector(".changes-files", { state: "detached" });
     await sleep(300);
@@ -507,25 +389,15 @@ async function measureScroll(
   try {
     await timeOpening(page);
     const before = await countRequests(page);
-    const { page: reading, requests } = await traced(page, "scroll", async () => {
-      await page.evaluate("window.benchmark.begin(true)");
-      await page.evaluate(`window.benchmark.scroll(${String(SCROLL_SPEED)})`);
-      return readStep(page, before);
-    });
+    await page.evaluate("window.benchmark.begin()");
+    await page.evaluate(`window.benchmark.scroll(${String(SCROLL_SPEED)})`);
+    const { page: reading, requests } = await readStep(page, before);
     return {
       scroll: {
         longTasks: reading.longTasks.filter((duration) => duration > LONG_TASK_MS).length,
         longestTaskMs: findLongest(reading.longTasks),
         droppedFrames: reading.gaps.filter((gap) => gap > DROPPED_FRAME_MS).length,
         longestFrameGapMs: findLongest(reading.gaps),
-        heightChangePx: reading.heightChangeTotal,
-        heightJumps: reading.heightJumps,
-        largestHeightJumpPx: reading.largestHeightJump,
-        startHeightPx: reading.firstHeight,
-        endHeightPx: reading.lastHeight,
-        shiftPx: Math.round(reading.shiftTotal * 10) / 10,
-        shiftFrames: reading.shiftFrames,
-        shiftComparedFrames: reading.shiftCompared,
         readFileDiffs: requests.diffs,
       },
     };
@@ -534,39 +406,7 @@ async function measureScroll(
   }
 }
 
-/**
- * Part three of a run: open the list, jump to about its middle, and hold still
- * for `SETTLE_MS` while the diffs of that place arrive.
- */
-async function measureSettle(
-  context: BrowserContext,
-  url: string,
-  delays: { listMs: number; fileMs: number },
-): Promise<RunReadings> {
-  const page = await openThread(context, url, delays);
-  try {
-    await timeOpening(page);
-    const before = await countRequests(page);
-    await page.evaluate("window.benchmark.begin(true)");
-    await page.evaluate("window.benchmark.jumpToMiddle()");
-    await sleep(SETTLE_MS);
-    const { page: reading, requests } = await readStep(page, before);
-    return {
-      settle: {
-        shiftPx: Math.round(reading.shiftTotal * 10) / 10,
-        shiftFrames: reading.shiftFrames,
-        shiftComparedFrames: reading.shiftCompared,
-        heightChangePx: reading.heightChangeTotal,
-        longestTaskMs: findLongest(reading.longTasks),
-        readFileDiffs: requests.diffs,
-      },
-    };
-  } finally {
-    await page.close();
-  }
-}
-
-/** Part four of a run: pick a file far down in the compact file list, and time its diff. */
+/** Part three of a run: pick a file far down in the compact file list, and time its diff. */
 async function measureSecondFile(
   context: BrowserContext,
   url: string,
@@ -655,18 +495,12 @@ async function main(): Promise<void> {
       fileMs: { type: "string", default: "0" },
       out: { type: "string" },
       video: { type: "string" },
-      trace: { type: "string" },
     },
   });
   const runs = Number(values.runs);
   const delays = { listMs: Number(values.listMs), fileMs: Number(values.fileMs) };
-  if (
-    !Number.isInteger(runs) ||
-    runs < 1 ||
-    !Number.isFinite(delays.listMs) ||
-    !Number.isFinite(delays.fileMs)
-  ) {
-    throw new Error("--runs must be a whole number of at least 1, --listMs and --fileMs numbers.");
+  if (!Number.isInteger(runs) || runs < 1) {
+    throw new Error("--runs must be a whole number of at least 1.");
   }
   const label = values.label;
   const outFile = resolve(values.out ?? join(packageDir, "out", "perf-changes", `${label}.json`));
@@ -683,11 +517,6 @@ async function main(): Promise<void> {
     await warmContext.close();
     failOnPageErrors();
 
-    if (values.trace !== undefined) {
-      const directory = resolve(values.trace);
-      await mkdir(directory, { recursive: true });
-      traceTarget = { browser, directory, label };
-    }
     const perRun: RunReadings[] = [];
     for (let run = 0; run < runs; run++) {
       const context = await newContext();
@@ -695,7 +524,6 @@ async function main(): Promise<void> {
         const readings = {
           ...(await measureOpenReopenLayout(context, url, delays)),
           ...(await measureScroll(context, url, delays)),
-          ...(await measureSettle(context, url, delays)),
           ...(await measureSecondFile(context, url, delays)),
         };
         perRun.push(readings);

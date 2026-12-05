@@ -14,7 +14,7 @@ const READ_AHEAD_BEFORE = 1;
 
 /** A file of the list, as the read-ahead sees it. */
 export interface ReadAheadFile {
-  readonly file: ChangedFile;
+  readonly file: Pick<ChangedFile, "path" | "binary">;
   readonly open: boolean;
 }
 
@@ -33,7 +33,7 @@ export const pickReadAheadPaths = (
 ): string[] => {
   const window = [
     ...files.slice(last + 1, last + 1 + READ_AHEAD_AFTER),
-    ...files.slice(Math.max(first - READ_AHEAD_BEFORE, 0), Math.max(first, 0)),
+    ...files.slice(Math.max(first - READ_AHEAD_BEFORE, 0), first),
   ];
   return window.filter(({ file, open }) => open && !file.binary).map(({ file }) => file.path);
 };

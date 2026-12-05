@@ -109,7 +109,7 @@ const openChanges = async (
   diffs: () => readonly FileDiff[],
   runners = SIDEBAR_FIXTURE.runners,
   more: Readonly<Record<string, Handler>> = {},
-  holdDiffsUntil: Promise<void> | undefined = undefined,
+  { holdDiffsUntil }: { readonly holdDiffsUntil?: Promise<void> } = {},
 ) => {
   const calls = stubApi({
     ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, runners, accounts: [FIXTURE_ACCOUNT] }),
@@ -425,18 +425,23 @@ describe("the Changes surface's focus in a long list", () => {
   const findFold = (path: string): HTMLElement | null =>
     document.querySelector<HTMLElement>(`[data-file-path="${path}"] .changes-file-fold`);
 
+  /** Returns the paths of the files the list draws, and the index in `MANY` of the last of them. */
+  const readDrawn = (): { readonly drawn: string[]; readonly last: number } => {
+    const drawn = [...document.querySelectorAll<HTMLElement>("[data-file-path]")].map(
+      (each) => each.dataset.filePath!,
+    );
+    return { drawn, last: MANY.findIndex((each) => each.path === drawn.at(-1)) };
+  };
+
   it("draws only the files in view and a few past it, and reads those and the next two ahead", async () => {
     const { calls } = await openChanges(
       () => ({ body: buildChanges(MANY) }),
       () => MANY,
     );
     await screen.findAllByTestId("patch");
-    const drawn = [...document.querySelectorAll<HTMLElement>("[data-file-path]")].map(
-      (each) => each.dataset.filePath!,
-    );
+    const { drawn, last } = readDrawn();
     // Not the 18 files the default overscan would draw.
     expect(drawn.length).toBeLessThanOrEqual(8);
-    const last = MANY.findIndex((each) => each.path === drawn.at(-1));
     const expected = MANY.slice(0, last + 3).map((each) => each.path);
     await waitFor(() => {
       expect(listReads(calls, FILE_DIFF_PATH).toSorted()).toEqual(expected);
@@ -460,7 +465,7 @@ describe("the Changes surface's focus in a long list", () => {
       () => MANY,
       SIDEBAR_FIXTURE.runners,
       {},
-      held,
+      { holdDiffsUntil: held },
     );
     await waitFor(() => {
       expect(listReads(opened.calls, FILE_DIFF_PATH)).toHaveLength(4);
@@ -469,11 +474,7 @@ describe("the Changes surface's focus in a long list", () => {
     expect(listReads(opened.calls, FILE_DIFF_PATH)).toEqual(
       MANY.slice(0, 4).map((each) => each.path),
     );
-    const drawn = [...document.querySelectorAll<HTMLElement>("[data-file-path]")].map(
-      (each) => each.dataset.filePath!,
-    );
-    const lastDrawn = MANY.findIndex((each) => each.path === drawn.at(-1));
-    const waiting = MANY.slice(4, lastDrawn + 3).map((each) => each.path);
+    const waiting = MANY.slice(4, readDrawn().last + 3).map((each) => each.path);
     // At least one drawn file and both files read ahead wait in the queue.
     expect(waiting.length).toBeGreaterThanOrEqual(3);
     return { ...opened, waiting, answerReads };
