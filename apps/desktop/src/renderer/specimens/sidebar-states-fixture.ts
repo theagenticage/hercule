@@ -924,12 +924,14 @@ const SCENE_19_THREADS: ReadonlyArray<Session> = SCENE_14_THREADS.map((session) 
           ? {}
           : { seenThroughAt: session.lastTurnEndedAt }),
         snoozedAt,
+        snoozeId: "snooze-1",
         snoozedUntil: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 18).toISOString(),
       };
     case THREAD_IDS.proxy502:
       return {
         ...session,
         snoozedAt,
+        snoozeId: "snooze-2",
         snoozedUntil: new Date(
           now.getFullYear(),
           now.getMonth(),
@@ -938,7 +940,7 @@ const SCENE_19_THREADS: ReadonlyArray<Session> = SCENE_14_THREADS.map((session) 
         ).toISOString(),
       };
     case "s-rotate-secrets":
-      return { ...session, snoozedAt: buildTimeBefore(30) };
+      return { ...session, snoozedAt: buildTimeBefore(30), snoozeId: "snooze-3" };
     default:
       return session;
   }

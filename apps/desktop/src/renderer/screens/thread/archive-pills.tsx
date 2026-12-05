@@ -67,8 +67,8 @@ export function ThreadMorePill({
     useSessionPresentation().sessions.find((each) => each.id === session.id) ?? session;
   const markUnread = useMarkUnread(presented);
   const { snooze, unsnooze } = useSnooze(row);
-  const view = useSnoozeView(menuProps.ref);
   const canSnooze = row.ask === null && row.doneAt === null;
+  const view = useSnoozeView(menuProps.ref, canSnooze);
   // The time the menu last opened at, which decides whether the row counts as snoozed.
   const [openedAt, setOpenedAt] = useState(Date.now);
   const snoozed = isRowSnoozed(row, openedAt);
@@ -93,7 +93,7 @@ export function ThreadMorePill({
           else view.reset();
         }}
       >
-        {view.snoozing && canSnooze ? (
+        {view.snoozing ? (
           <SnoozeChoices
             buildItemProps={buildItemProps}
             onBack={view.showItems}

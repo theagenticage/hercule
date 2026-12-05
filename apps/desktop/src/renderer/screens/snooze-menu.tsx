@@ -4,7 +4,7 @@
  * the choices with a Back row over them, as the Filter menu opens a facet's
  * values (`MenuBack`).
  */
-import { useState, type JSX, type RefObject } from "react";
+import { useEffect, useState, type JSX, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { listSnoozeChoices, type SnoozeChoice } from "@hercule/client-core";
 import { formatWake } from "../app/snooze-wake";
@@ -14,6 +14,8 @@ import { ClockIcon } from "../icons/clock";
 import { FOCUSABLE_MENU_ITEM_SELECTOR } from "./move-menu-focus";
 import type { PopoverMenu } from "./use-popover-menu";
 import "./snooze-menu.css";
+
+const MINUTE = 60_000;
 
 /** What each way to snooze is called, by `SnoozeChoice.id`. */
 const CHOICE_NAMES: Readonly<Record<SnoozeChoice["id"], string>> = {
@@ -31,14 +33,30 @@ const CHOICE_NAMES: Readonly<Record<SnoozeChoice["id"], string>> = {
  * when it closes so it opens on its items again. A switch puts the focus on
  * what the user can act on: the first choice, or the "Snooze" item the user
  * came from. `menu` is the menu's `menuProps.ref`.
+ *
+ * `eligible` says whether the target can still be snoozed. When it turns
+ * false the view goes back to the items for good, so the choices do not come
+ * back when it turns true again, and the focus moves to an item that is
+ * still there if the choice it was on is gone.
  */
-export function useSnoozeView(menu: RefObject<HTMLDivElement | null>): {
+export function useSnoozeView(
+  menu: RefObject<HTMLDivElement | null>,
+  eligible: boolean,
+): {
   readonly snoozing: boolean;
   readonly showChoices: () => void;
   readonly showItems: () => void;
   readonly reset: () => void;
 } {
   const [snoozing, setSnoozing] = useState(false);
+  if (!eligible && snoozing) setSnoozing(false);
+  useEffect(() => {
+    const open = menu.current;
+    if (eligible || open === null) return;
+    if (!open.contains(document.activeElement) || document.activeElement === open) {
+      open.querySelector<HTMLElement>(FOCUSABLE_MENU_ITEM_SELECTOR)?.focus({ preventScroll: true });
+    }
+  }, [menu, eligible]);
   const show = (choices: boolean, focusSelector: string): void => {
     flushSync(() => {
       setSnoozing(choices);
@@ -77,12 +95,12 @@ export function SnoozeItem({
 }
 
 /**
- * Renders the choices (`listSnoozeChoices`) under
- * a Back row that calls `onBack`. A choice shows when it wakes the row, in
- * the faint ink, except "Until there's news", which has no time. Pressing one
- * calls `onPick` with when the snooze ends, `null` for until news, worked
- * out at the press; a choice that is no longer offered then (the evening has
- * passed) draws the current list instead.
+ * Renders the choices (`listSnoozeChoices`) under a Back row that calls
+ * `onBack`. A choice shows when it wakes the row, in the faint ink, except
+ * "Until there's news", which has no time. The list is worked out again at
+ * every minute boundary while it is shown, so a time read here is a time that
+ * holds, and pressing a choice calls `onPick` with exactly the `until` it
+ * shows, `null` for until news.
  */
 export function SnoozeChoices({
   buildItemProps,
@@ -93,11 +111,22 @@ export function SnoozeChoices({
   readonly onBack: () => void;
   readonly onPick: (until: Date | null) => void;
 }): JSX.Element {
-  const [shown, setShown] = useState(() => {
-    const now = new Date();
-    return { now, choices: listSnoozeChoices(now) };
+  const [{ now, choices }, setShown] = useState(() => {
+    const at = new Date();
+    return { now: at, choices: listSnoozeChoices(at) };
   });
-  const { now, choices } = shown;
+  useEffect(() => {
+    const timer = setTimeout(
+      () => {
+        const at = new Date();
+        setShown({ now: at, choices: listSnoozeChoices(at) });
+      },
+      MINUTE - (now.getTime() % MINUTE),
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [now]);
   return (
     <>
       <button {...buildItemProps("back")} type="button" className="snooze-back" onClick={onBack}>
@@ -110,12 +139,7 @@ export function SnoozeChoices({
           {...buildItemProps(`snooze:${choice.id}`)}
           type="button"
           onClick={() => {
-            // The target is worked out now: the menu may have been open past midnight.
-            const at = new Date();
-            const current = listSnoozeChoices(at);
-            const same = current.find(({ id }) => id === choice.id);
-            if (same === undefined) setShown({ now: at, choices: current });
-            else onPick(same.until);
+            onPick(choice.until);
           }}
         >
           <span className="snooze-name">{CHOICE_NAMES[choice.id]}</span>

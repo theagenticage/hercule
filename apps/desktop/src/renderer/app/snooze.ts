@@ -12,20 +12,31 @@ import { useDoneMoves } from "./done-moves";
 import { ageClock, NEVER } from "./age-clock";
 import { sessionQuery, threadAndAgentSessionsQuery } from "./queries";
 
-/** What a snooze changes on a session: the two fields, `undefined` for none. */
+/** What a snooze changes on a session: the three fields, `undefined` for none. */
 interface SnoozeFields {
   readonly snoozedAt: string | undefined;
+  readonly snoozeId: string | undefined;
   readonly snoozedUntil: string | undefined;
 }
 
 /** Returns `session` with `fields`: a field that is `undefined` is left off. */
-const withSnooze = (session: Session, { snoozedAt, snoozedUntil }: SnoozeFields): Session => {
-  const { snoozedAt: droppedAt, snoozedUntil: droppedUntil, ...rest } = session;
+const withSnooze = (
+  session: Session,
+  { snoozedAt, snoozeId, snoozedUntil }: SnoozeFields,
+): Session => {
+  const {
+    snoozedAt: droppedAt,
+    snoozeId: droppedId,
+    snoozedUntil: droppedUntil,
+    ...rest
+  } = session;
   void droppedAt;
+  void droppedId;
   void droppedUntil;
   return {
     ...rest,
     ...(snoozedAt === undefined ? {} : { snoozedAt }),
+    ...(snoozeId === undefined ? {} : { snoozeId }),
     ...(snoozedUntil === undefined ? {} : { snoozedUntil }),
   };
 };
@@ -72,9 +83,11 @@ export function useSnooze(row: GroupRow): {
       );
       const fields: SnoozeFields =
         request === "end"
-          ? { snoozedAt: undefined, snoozedUntil: undefined }
+          ? { snoozedAt: undefined, snoozeId: undefined, snoozedUntil: undefined }
           : {
               snoozedAt: new Date().toISOString(),
+              // One shared id, so the row reads as snoozed together; the push brings the controller's.
+              snoozeId: `pending-${crypto.randomUUID()}`,
               snoozedUntil: request.until?.toISOString(),
             };
       const apply = (session: Session): Session => withSnooze(session, fields);
@@ -83,7 +96,11 @@ export function useSnooze(row: GroupRow): {
       queryClient.setQueryData(listKey, (sessions) =>
         sessions?.map((each) => {
           if (!sessionIds.includes(each.id)) return each;
-          before.set(each.id, { snoozedAt: each.snoozedAt, snoozedUntil: each.snoozedUntil });
+          before.set(each.id, {
+            snoozedAt: each.snoozedAt,
+            snoozeId: each.snoozeId,
+            snoozedUntil: each.snoozedUntil,
+          });
           return apply(each);
         }),
       );
@@ -91,7 +108,11 @@ export function useSnooze(row: GroupRow): {
         queryClient.setQueryData(recordKeys[index]!, (cached) => {
           if (cached === undefined) return undefined;
           if (!before.has(id)) {
-            before.set(id, { snoozedAt: cached.snoozedAt, snoozedUntil: cached.snoozedUntil });
+            before.set(id, {
+              snoozedAt: cached.snoozedAt,
+              snoozeId: cached.snoozeId,
+              snoozedUntil: cached.snoozedUntil,
+            });
           }
           return apply(cached);
         });
@@ -103,7 +124,8 @@ export function useSnooze(row: GroupRow): {
       const undo = (each: Session): Session => {
         const was = context?.before.get(each.id);
         if (context === undefined || was === undefined) return each;
-        return each.snoozedAt === context.fields.snoozedAt &&
+        return each.snoozeId === context.fields.snoozeId &&
+          each.snoozedAt === context.fields.snoozedAt &&
           each.snoozedUntil === context.fields.snoozedUntil
           ? withSnooze(each, was)
           : each;

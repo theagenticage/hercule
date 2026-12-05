@@ -132,6 +132,7 @@ describe("snoozing from a row's context menu", () => {
     const { calls, nav } = await start((session) => ({
       ...session,
       snoozedAt: "2026-09-10T09:00:00.000Z",
+      snoozeId: "call-1",
     }));
 
     await userEvent.click(within(nav).getByRole("button", { name: "Snoozed 1" }));
@@ -145,7 +146,7 @@ describe("snoozing from a row's context menu", () => {
 
   it("shows the unfolded shelf's row with its wake and project, and Unsnooze brings it back", async () => {
     const { calls, nav } = await start(
-      (session) => ({ ...session, snoozedAt: "2026-09-10T09:00:00.000Z" }),
+      (session) => ({ ...session, snoozedAt: "2026-09-10T09:00:00.000Z", snoozeId: "call-1" }),
       {
         [`GET ${SETTINGS_PATH}`]: () => ({
           body: { controller: {}, user: { "ui.sidebar.snoozedOpen": true } },
@@ -243,6 +244,18 @@ describe("the choices follow the row", () => {
     });
     expect(document.querySelector(".session-menu [data-item='mark-unread']")).not.toBeNull();
     expect(document.querySelector(".session-menu [data-item='snooze']")).toBeNull();
+    // The focus moved to an item that is still there.
+    expect(document.querySelector(".session-menu")!.contains(document.activeElement)).toBe(true);
+
+    act(() => {
+      setRequests(context, []);
+    });
+
+    // The Request is gone: the items are back, and the choices stay closed.
+    await waitFor(() => {
+      expect(document.querySelector(".session-menu [data-item='snooze']")).not.toBeNull();
+    });
+    expect(document.querySelector("[data-item='snooze:news']")).toBeNull();
   });
 
   it("clears the menu request when no item remains, so it does not come back", async () => {
@@ -268,7 +281,7 @@ describe("the choices follow the row", () => {
 });
 
 describe("the choices are worked out when pressed", () => {
-  it("snoozes to tomorrow's 09:00 of the day the press happens on, not of the day the menu opened", async () => {
+  it("shows and sends tomorrow's 09:00 of the day it is after midnight, not of the day the menu opened", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     vi.setSystemTime(new Date(2026, 11, 2, 23, 59, 30));
     const { calls, nav } = await start((session) => session);
@@ -287,30 +300,60 @@ describe("the choices are worked out when pressed", () => {
     });
   });
 
-  it("draws the current list instead of acting when the pressed choice is no longer offered", async () => {
+  it("shows a time that holds: the label and the time sent agree after minutes pass", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 11, 2, 16, 0, 30));
+    const { calls, nav } = await start((session) => session);
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("snooze");
+
+    for (let minute = 0; minute < 50; minute += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+    }
+    const shown = document.querySelector("[data-item='snooze:hour'] small")!.textContent;
+    // Opened at 16:00, the label would read 17:00; 50 minutes on it reads 17:50.
+    expect(shown).toMatch(/^17:5\d$/);
+    await pressItem("snooze:hour");
+
+    await waitFor(() => {
+      expect(readBodies(calls, SNOOZE_PATH)).toHaveLength(1);
+    });
+    const [{ until }] = readBodies(calls, SNOOZE_PATH) as [{ until: string }];
+    const sent = new Date(until);
+    expect(`${String(sent.getHours())}:${String(sent.getMinutes()).padStart(2, "0")}`).toBe(shown);
+  });
+
+  it("drops a choice that stops being offered while the menu is open", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     vi.setSystemTime(new Date(2026, 11, 2, 16, 30));
-    const { calls, nav } = await start((session) => session);
+    const { nav } = await start((session) => session);
     await openRowMenu(nav, BUN_ROW);
     await pressItem("snooze");
     expect(document.querySelector("[data-item='snooze:evening']")).not.toBeNull();
 
-    // Past 17:00 the evening is under an hour away.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(45 * 60_000);
-    });
-    await pressItem("snooze:evening");
+    // From 17:00 the evening is under an hour away.
+    for (let minute = 0; minute < 45; minute += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+    }
 
     expect(document.querySelector("[data-item='snooze:evening']")).toBeNull();
     expect(document.querySelector("[data-item='snooze:tomorrow']")).not.toBeNull();
-    expect(readBodies(calls, SNOOZE_PATH)).toEqual([]);
   });
 });
 
 describe("a snoozed busy row", () => {
   it("describes the row with its wake time", async () => {
     const { nav } = await start(
-      (session) => ({ ...session, status: "busy", snoozedAt: "2026-09-10T09:00:00.000Z" }),
+      (session) => ({
+        ...session,
+        status: "busy",
+        snoozedAt: "2026-09-10T09:00:00.000Z",
+        snoozeId: "call-1",
+      }),
       SETTINGS_OPEN,
     );
     const row = await within(nav).findByRole("link", { name: BUN_ROW });
@@ -329,6 +372,7 @@ describe("a snooze that ends", () => {
     const { nav } = await start((session) => ({
       ...session,
       snoozedAt: new Date().toISOString(),
+      snoozeId: "call-1",
       snoozedUntil: until,
     }));
     expect(within(nav).getByRole("button", { name: "Snoozed 1" })).toBeTruthy();
