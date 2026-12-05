@@ -35,11 +35,12 @@ export interface PendingSessionChanges {
   /** Calls `listener` after every change, until the returned function is called. */
   readonly subscribe: (listener: () => void) => () => void;
   /**
-   * Adds `patch` to `sessionId` and returns the token that removes it. A
-   * pending change of the same session over the same fields is replaced, so
+   * Adds `patch` to each of `sessionIds` and returns the one token that
+   * removes them all, so a call that changes several sessions ends together.
+   * A pending change of the same session over the same fields is replaced, so
    * two changes of different fields (unread, snooze) never remove each other.
    */
-  readonly add: (sessionId: string, patch: SessionPatch) => symbol;
+  readonly add: (sessionIds: string | readonly string[], patch: SessionPatch) => symbol;
   /** Removes the change `token` owns. Does nothing when it was replaced or is gone. */
   readonly remove: (token: symbol) => void;
 }
@@ -63,14 +64,15 @@ export const createPendingSessionChanges = (): PendingSessionChanges => {
         listeners.delete(listener);
       };
     },
-    add: (sessionId, patch) => {
-      const token = Symbol(sessionId);
+    add: (sessionIds, patch) => {
+      const ids = typeof sessionIds === "string" ? [sessionIds] : sessionIds;
+      const token = Symbol(ids.join(","));
       const fields = buildFieldsKey(patch);
       set([
         ...changes.filter(
-          (each) => each.sessionId !== sessionId || buildFieldsKey(each.patch) !== fields,
+          (each) => !ids.includes(each.sessionId) || buildFieldsKey(each.patch) !== fields,
         ),
-        { sessionId, token, patch },
+        ...ids.map((sessionId) => ({ sessionId, token, patch })),
       ]);
       return token;
     },

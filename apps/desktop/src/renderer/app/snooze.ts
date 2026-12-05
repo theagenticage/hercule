@@ -4,89 +4,15 @@
  * the thread's More menu, and the clock that wakes a snoozed row.
  */
 import { useEffect, useState } from "react";
-import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
-import {
-  nextSnoozeWakeAt,
-  readErrorMessage,
-  type GroupRow,
-  type HerculeClient,
-} from "@hercule/client-core";
-import type { Session } from "@hercule/contract";
+import { nextSnoozeWakeAt, readErrorMessage, type GroupRow } from "@hercule/client-core";
 import { useDoneMoves } from "./done-moves";
 import { ageClock, NEVER } from "./age-clock";
-import {
-  isLater,
-  readCachedCopies,
-  retireWhenCopiesShow,
-  type CachedCopies,
-} from "./cached-session-copies";
-import type { PendingSessionChanges, SessionPatch } from "./pending-session-changes";
+import { retireAfterOrderedRead } from "./retire-after-read";
 
 /** What the snooze a user asks for is: `"end"` to end it, else when it ends, `null` until news. */
 type SnoozeRequest = { readonly until: Date | null } | "end";
-
-/** What a pending snooze remembers of a member: its pending change, and the end of its latest turn when it was made. */
-interface PendingMember {
-  readonly change: symbol;
-  readonly turnEndedAt: string | null;
-}
-
-/**
- * Checks whether a cached copy of a session shows news the controller wakes a
- * snoozed session on: a turn ended since the snooze was made (`turnEndedAt` is
- * the end of its latest turn then), or a Request is open.
- */
-const showsNews = (turnEndedAt: string | null, copy: Session): boolean =>
-  copy.openRequests.length > 0 ||
-  (copy.lastTurnEndedAt !== undefined &&
-    (turnEndedAt === null || Date.parse(copy.lastTurnEndedAt) > Date.parse(turnEndedAt)));
-
-/**
- * Checks whether a cached copy of a session has heard of the request: for an
- * unsnooze, it holds no snooze; for a snooze, it holds the controller's
- * `snoozedAt` of the call or a later one, not older, since a later snooze of
- * the session has heard of this one too.
- */
-const hasHeard = (request: SnoozeRequest, acknowledgedAt: string, copy: Session): boolean =>
-  request === "end"
-    ? copy.snoozedAt === undefined
-    : copy.snoozedAt === acknowledgedAt || isLater(copy.snoozedAt, acknowledgedAt);
-
-/**
- * Retires the pending change of each member once every cached copy of it has
- * heard of the request (`hasHeard`), or the copy is gone, so a read that
- * started before the write, and still shows the old state, keeps the change
- * on screen. For a snooze, news on any member of the call (`showsNews`)
- * retires the change of all of them: the controller ends the snooze of every
- * session of the call on one member's news, so a sibling that shows no snooze
- * and no news of its own has still been woken.
- */
-const retireWhenAcknowledged = (
-  queryClient: QueryClient,
-  store: PendingSessionChanges,
-  client: HerculeClient,
-  members: ReadonlyMap<string, PendingMember>,
-  request: SnoozeRequest,
-  acknowledgedAt: string,
-): void => {
-  const present = (copies: CachedCopies): Session[] =>
-    [copies.list, copies.record].filter((copy) => copy !== undefined);
-  retireWhenCopiesShow(
-    queryClient,
-    store,
-    client,
-    new Map([...members].map(([id, member]) => [id, member.change])),
-    (_id, copies) =>
-      (request !== "end" &&
-        [...members].some(([memberId, member]) =>
-          present(readCachedCopies(queryClient, client, memberId)).some((copy) =>
-            showsNews(member.turnEndedAt, copy),
-          ),
-        )) ||
-      present(copies).every((copy) => hasHeard(request, acknowledgedAt, copy)),
-  );
-};
 
 /**
  * Returns the two functions that snooze and unsnooze `row`: every counted
@@ -96,10 +22,10 @@ const retireWhenAcknowledged = (
  * The change shows at once, as a pending change of each member over what the
  * controller last sent (`PendingSessionChanges`): the three snooze fields,
  * with one shared `snoozeId` so the row reads as snoozed together. An
- * unsnooze patches them to absent. It stays until the controller has answered
- * and every cached copy of the member has heard of it
- * (`retireWhenAcknowledged`). When the call fails, the change ends and the
- * sidebar's toast says why.
+ * unsnooze patches them to absent. The members' changes are one (one token),
+ * so they end together once the controller has answered and the caches have
+ * been read again (`retireAfterOrderedRead`). When the call fails, the change
+ * ends and the sidebar's toast says why.
  */
 export function useSnooze(row: GroupRow): {
   readonly snooze: (until: Date | null) => void;
@@ -115,17 +41,16 @@ export function useSnooze(row: GroupRow): {
     scope: { id: `snooze:${row.key}` },
     mutationFn: (request: SnoozeRequest) =>
       request === "end"
-        ? client.session.unsnooze({ payload: { sessionIds } }).then(() => null)
-        : client.session
-            .snooze({
-              payload: {
-                sessionIds,
-                ...(request.until === null ? {} : { until: request.until.toISOString() }),
-              },
-            })
-            .then(({ snoozedAt }) => snoozedAt),
-    onMutate: (request) => {
-      const patch: SessionPatch =
+        ? client.session.unsnooze({ payload: { sessionIds } })
+        : client.session.snooze({
+            payload: {
+              sessionIds,
+              ...(request.until === null ? {} : { until: request.until.toISOString() }),
+            },
+          }),
+    onMutate: (request) =>
+      pendingSessionChanges.add(
+        sessionIds,
         request === "end"
           ? { snoozedAt: undefined, snoozeId: undefined, snoozedUntil: undefined }
           : {
@@ -133,29 +58,13 @@ export function useSnooze(row: GroupRow): {
               // One shared id, so the row reads as snoozed together; the controller's replaces it.
               snoozeId: `pending-${crypto.randomUUID()}`,
               snoozedUntil: request.until?.toISOString(),
-            };
-      return new Map<string, PendingMember>(
-        counted.map((member) => [
-          member.sessionId,
-          {
-            change: pendingSessionChanges.add(member.sessionId, patch),
-            turnEndedAt: member.turnEndedAt,
-          },
-        ]),
-      );
+            },
+      ),
+    onSuccess: (_answer, _request, token) => {
+      void retireAfterOrderedRead(queryClient, pendingSessionChanges, client, sessionIds, token);
     },
-    onSuccess: (snoozedAt, request, members) => {
-      retireWhenAcknowledged(
-        queryClient,
-        pendingSessionChanges,
-        client,
-        members,
-        request,
-        snoozedAt ?? "",
-      );
-    },
-    onError: (error, request, members) => {
-      for (const { change } of members?.values() ?? []) pendingSessionChanges.remove(change);
+    onError: (error, request, token) => {
+      if (token !== undefined) pendingSessionChanges.remove(token);
       toasts.showFailure(
         `Couldn't ${request === "end" ? "unsnooze" : "snooze"}: ${readErrorMessage(error)}`,
         null,

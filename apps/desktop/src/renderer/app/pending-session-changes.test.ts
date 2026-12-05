@@ -32,6 +32,14 @@ describe("the pending session changes", () => {
     expect(store.getSnapshot()).toHaveLength(0);
   });
 
+  it("gives one token to a change of several sessions, which removes them all", () => {
+    const store = createPendingSessionChanges();
+    const token = store.add(["a", "b"], { title: "x" });
+    expect(store.getSnapshot().map((each) => each.sessionId)).toEqual(["a", "b"]);
+    store.remove(token);
+    expect(store.getSnapshot()).toHaveLength(0);
+  });
+
   it("keeps changes of other fields of the same session apart", () => {
     const store = createPendingSessionChanges();
     store.add("a", { seenThroughAt: "1" });
