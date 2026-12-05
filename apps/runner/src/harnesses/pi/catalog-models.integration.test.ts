@@ -123,7 +123,7 @@ describe.skipIf(binary === undefined)("a real pi on OpenRouter models it does no
 
       await Effect.runPromise(pi.startSession(sessionId, buildSpec(FIRST_ID), ctx));
       await Effect.runPromise(pi.sendInput(sessionId, { text: "Reply with OK" }));
-      await waitUntil("finished the first turn", () => completedTurns() === 1, BUDGET_MS / 2);
+      await waitUntil("finished the first turn", () => completedTurns() === 1);
       expect(listRequestedModels(upstream)).toEqual([FIRST_ID]);
 
       await Effect.runPromise(
@@ -132,7 +132,7 @@ describe.skipIf(binary === undefined)("a real pi on OpenRouter models it does no
           modelSelection: { model: SECOND_ID, options: { thinking: "low" } },
         }),
       );
-      await waitUntil("finished the second turn", () => completedTurns() === 2, BUDGET_MS / 2);
+      await waitUntil("finished the second turn", () => completedTurns() === 2);
       expect(listRequestedModels(upstream)).toEqual([FIRST_ID, SECOND_ID]);
 
       await Effect.runPromise(pi.stopSession(sessionId, "stopped"));
@@ -160,7 +160,7 @@ describe.skipIf(binary === undefined)("a real pi on OpenRouter models it does no
 
       await Effect.runPromise(pi.startSession(sessionId, buildSpec(SHIPPED_ID), ctx));
       await Effect.runPromise(pi.sendInput(sessionId, { text: "Reply with OK" }));
-      await waitUntil("finished the first turn", () => completedTurns() === 1, BUDGET_MS / 2);
+      await waitUntil("finished the first turn", () => completedTurns() === 1);
 
       // The shipped model is not in the file, so pi keeps its own definition
       // of it, with the thinking levels and compatibility settings. The home's
@@ -176,7 +176,7 @@ describe.skipIf(binary === undefined)("a real pi on OpenRouter models it does no
           modelSelection: { model: FIRST_ID, options: { thinking: "low" } },
         }),
       );
-      await waitUntil("finished the second turn", () => completedTurns() === 2, BUDGET_MS / 2);
+      await waitUntil("finished the second turn", () => completedTurns() === 2);
       expect(listRequestedModels(upstream)).toEqual([SHIPPED_ID, FIRST_ID]);
 
       await Effect.runPromise(pi.stopSession(sessionId, "stopped"));
@@ -195,7 +195,7 @@ describe.skipIf(binary === undefined)("a real pi on OpenRouter models it does no
       // The session's private folder goes with its pi.
       // A real pi process has to exit first, which takes longer than the default
       // wait when the whole suite runs at once.
-      await waitUntil("removed the first folder", () => !existsSync(folders[0]!), BUDGET_MS / 2);
+      await waitUntil("removed the first folder", () => !existsSync(folders[0]!));
 
       const second = crypto.randomUUID();
       await Effect.runPromise(
