@@ -27,6 +27,7 @@
     "./mcp-servers/testing": "./src/mcp-servers/testing.ts",
     "./metrics-history": "./src/fleet/metrics-history.ts",
     "./node-details": "./src/node-details.ts",
+    "./palette": "./src/palette/index.ts",
     "./project-groups": "./src/project-groups.ts",
     "./run-marks": "./src/run-marks.ts",
     "./run-sessions": "./src/run-sessions.ts",
