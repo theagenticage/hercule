@@ -50,7 +50,7 @@ export const buildFileDiffsHandler =
         results: paths.map((path) => {
           const file = find(path);
           return file === undefined
-            ? { _tag: "failed", path, message: `${path} did not change in this scope.` }
+            ? { _tag: "failed", path, message: "It did not change in this scope." }
             : { _tag: "read", file };
         }),
       },

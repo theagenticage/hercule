@@ -339,7 +339,7 @@ export function ChangesSurface({
       ? []
       : pickReadAheadPaths(lines, virtual.firstDrawnIndex, virtual.lastDrawnIndex)
     ).map((path) => ({
-      ...workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, path),
+      ...workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, path, "readAhead"),
       notifyOnChangeProps: [],
     })),
     subscribed: visible,

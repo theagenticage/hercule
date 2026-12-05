@@ -1656,7 +1656,7 @@ async function mountShellSpecimen(
                 results: paths.map((path) => {
                   const file = changes.diffs.find((each) => each.path === path);
                   return file === undefined
-                    ? { _tag: "failed", path, message: `${path} did not change in this scope.` }
+                    ? { _tag: "failed", path, message: "It did not change in this scope." }
                     : { _tag: "read", file };
                 }),
               });

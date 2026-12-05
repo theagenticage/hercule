@@ -2,7 +2,9 @@
  * Reads a Changed File's diff only once the file is unfolded and near the part
  * of the list on screen (spec 14 §Change views on the thread surface). A list
  * of 500 files draws 500 headers, but reads only the diffs the user scrolls
- * towards, at most 4 at a time (`workspaceFileDiffQuery`).
+ * towards. Reads asked for together go to the controller as one request,
+ * and at most 4 requests are out at a time across the app
+ * (`workspaceFileDiffQuery`).
  *
  * One IntersectionObserver per scroller watches every file of its list.
  */

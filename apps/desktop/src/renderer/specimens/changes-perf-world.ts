@@ -650,7 +650,7 @@ export function buildChangesPerfWorld({
           results: paths.map((path) => {
             const diff = CHANGES_PERF_DIFFS.find((each) => each.path === path);
             return diff === undefined
-              ? { _tag: "failed", path, message: `${path} did not change in this scope.` }
+              ? { _tag: "failed", path, message: "It did not change in this scope." }
               : { _tag: "read", file: diff };
           }),
         },

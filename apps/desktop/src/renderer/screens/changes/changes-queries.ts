@@ -24,6 +24,7 @@ import {
   decideNextChangesCursor,
   getFileDiffBatcher,
   keyDiffScope,
+  type FileDiffReadKind,
   type ReadFileDiff,
 } from "@hercule/client-core/changes";
 import type { DiffScope } from "@hercule/contract";
@@ -68,12 +69,14 @@ export const workspaceChangesQuery = (
 /**
  * Returns the query that reads the File Diff of `path` in the checkout
  * `checkoutId` under `scope`. Reads asked for in one task go to the
- * controller as one request (`getFileDiffBatcher`). A read the cache gives
- * up on, because the file left the screen or the tab closed, leaves the
- * batch without being sent. Its key holds the path, not the file's revision:
- * when a newer list says the file changed, the file reads it again under the
- * same key (`isFileDiffBehind`), so a read that fails leaves the last diff
- * in place.
+ * controller as one request (`getFileDiffBatcher`). A `readAhead` read
+ * is never in the request of a `drawn` one, and goes after it. The kind is
+ * not in the key: both are the same read. A read the cache gives up on,
+ * because the file left the screen or the tab closed, leaves the batch
+ * without being sent. Its key holds the path, not the file's revision: when
+ * a newer list says the file changed, the file reads it again under the same
+ * key (`isFileDiffBehind`), so a read that fails leaves the last diff in
+ * place.
  */
 export const workspaceFileDiffQuery = (
   client: HerculeClient,
@@ -81,11 +84,12 @@ export const workspaceFileDiffQuery = (
   checkoutId: string,
   scope: DiffScope | undefined,
   path: string,
+  kind: FileDiffReadKind = "drawn",
 ) =>
   queryOptions({
     queryKey: queryKeys.workspaceFileDiff(workspaceId, checkoutId, keyQueryScope(scope), path),
     queryFn: ({ signal }): Promise<ReadFileDiff> =>
-      getFileDiffBatcher(client)({ workspaceId, checkoutId, scope }, path, signal),
+      getFileDiffBatcher(client)({ workspaceId, checkoutId, scope }, path, signal, kind),
     ...CHANGES_READ_OPTIONS,
   });
 

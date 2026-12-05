@@ -128,7 +128,7 @@ export const readErrorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 /** Returns true when the error is a `not_found` response from the controller. */
-export const isNotFound = (error: unknown): boolean =>
+export const isNotFound = (error: unknown): error is ApiError =>
   error instanceof ApiError && error.code === "not_found";
 
 /**

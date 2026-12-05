@@ -29,7 +29,12 @@ interface Request {
 /** Builds a client whose batch read records its requests, and whose single read answers at once. */
 const buildClient = () => {
   const requests: Request[] = [];
-  const singles: { path: string; signal: AbortSignal; resolve: () => void }[] = [];
+  const singles: {
+    path: string;
+    signal: AbortSignal;
+    resolve: () => void;
+    reject: (error: unknown) => void;
+  }[] = [];
   const workspace = {
     readFileDiffs: vi.fn(
       (
@@ -48,7 +53,7 @@ const buildClient = () => {
               resolve({
                 results: [...read, ...failed].map((path) =>
                   failed.includes(path)
-                    ? { _tag: "failed", path, message: `${path} did not change.` }
+                    ? { _tag: "failed", path, message: "It did not change in this scope." }
                     : { _tag: "read", file: { path, revision: `r-${path}` } },
                 ),
               });
@@ -58,10 +63,11 @@ const buildClient = () => {
     ),
     readFileDiff: vi.fn(
       (request: { query: { path: string } }, options: { signal: AbortSignal }): Promise<unknown> =>
-        new Promise((resolve) => {
+        new Promise((resolve, reject) => {
           singles.push({
             path: request.query.path,
             signal: options.signal,
+            reject,
             resolve: () => {
               resolve({ path: request.query.path, revision: `single-${request.query.path}` });
             },
@@ -253,7 +259,7 @@ describe("createFileDiffBatcher", () => {
     await gather();
     requests[0]!.answer(["a"], ["b"]);
     expect((await ok).path).toBe("a");
-    await expect(bad).rejects.toThrow("b did not change.");
+    await expect(bad).rejects.toThrow("It did not change in this scope.");
   });
 
   it("rejects every call of a request that failed as a whole", async () => {
@@ -261,8 +267,8 @@ describe("createFileDiffBatcher", () => {
     const read = createFileDiffBatcher(client);
     const calls = ["a", "b"].map((path) => read(TARGET, path, new AbortController().signal));
     await gather();
-    requests[0]!.reject(new ApiError("invalid_state", "The runner is away."));
-    for (const call of calls) await expect(call).rejects.toThrow("The runner is away.");
+    requests[0]!.reject(new ApiError("forbidden", "You may not read this."));
+    for (const call of calls) await expect(call).rejects.toThrow("You may not read this.");
   });
 
   it("stamps requestedAt with the time its request was sent", async () => {
@@ -281,26 +287,128 @@ describe("createFileDiffBatcher", () => {
     expect((await second).requestedAt).toBe(6_000);
   });
 
+  it("reads drawn calls in requests apart from read-ahead calls, even when made in one task", async () => {
+    const { client, requests } = buildClient();
+    const read = createFileDiffBatcher(client);
+    const never = new AbortController().signal;
+    const calls = [
+      read(TARGET, "ahead1", never, "readAhead"),
+      read(TARGET, "a", never),
+      read(TARGET, "ahead2", never, "readAhead"),
+      read(TARGET, "b", never),
+    ];
+    await gather();
+    expect(requests.map((request) => request.paths)).toEqual([
+      ["a", "b"],
+      ["ahead1", "ahead2"],
+    ]);
+    for (const request of requests) request.answer(request.paths.slice());
+    await Promise.all(calls);
+  });
+
+  it("sends a drawn request before the read-ahead requests waiting for a free place", async () => {
+    const { client, requests } = buildClient();
+    const read = createFileDiffBatcher(client);
+    const never = new AbortController().signal;
+    const busy = ["c1", "c2", "c3", "c4"].map((checkoutId) =>
+      read({ ...TARGET, checkoutId }, "a", never),
+    );
+    await gather();
+    expect(requests).toHaveLength(4);
+
+    const ahead = read(TARGET, "ahead", never, "readAhead");
+    const drawn = read(TARGET, "drawn", never);
+    await gather();
+    expect(requests).toHaveLength(4);
+
+    requests[0]!.answer(["a"]);
+    await gather();
+    expect(requests.slice(4).map((request) => request.paths)).toEqual([["drawn"]]);
+
+    requests[1]!.answer(["a"]);
+    await gather();
+    expect(requests.slice(5).map((request) => request.paths)).toEqual([["ahead"]]);
+    for (const request of requests.slice(2)) request.answer(request.paths.slice());
+    await Promise.all([...busy.slice(0, 2), ahead, drawn]);
+  });
+
+  describe("when a request of several paths fails as a whole with invalid_state", () => {
+    const changedWhileRead = () => new ApiError("invalid_state", "a.ts changed while it was read.");
+
+    it("sends each path again alone, and rejects only the path that fails alone", async () => {
+      const { client, requests } = buildClient();
+      const read = createFileDiffBatcher(client);
+      const calls = ["a", "b", "c"].map((path) => read(TARGET, path, new AbortController().signal));
+      const settled = Promise.allSettled(calls);
+      await gather();
+      requests[0]!.reject(changedWhileRead());
+      await gather();
+      expect(requests.slice(1).map((request) => request.paths)).toEqual([["a"], ["b"], ["c"]]);
+
+      requests[1]!.answer(["a"]);
+      requests[2]!.reject(changedWhileRead());
+      requests[3]!.answer(["c"]);
+      const outcomes = await settled;
+      expect(outcomes.map((outcome) => outcome.status)).toEqual([
+        "fulfilled",
+        "rejected",
+        "fulfilled",
+      ]);
+      expect(requests).toHaveLength(4);
+    });
+
+    it("does not send a path again that was asked for alone", async () => {
+      const { client, requests } = buildClient();
+      const read = createFileDiffBatcher(client);
+      const call = read(TARGET, "a", new AbortController().signal);
+      await gather();
+      requests[0]!.reject(changedWhileRead());
+      await expect(call).rejects.toThrow("a.ts changed while it was read.");
+      expect(requests).toHaveLength(1);
+    });
+
+    it.each([
+      ["the runner is offline or the controller is unreachable", new ApiError("forbidden", "No.")],
+      ["a workspace is not found", new ApiError("not_found", "Workspace ws1 not found.")],
+    ])("fails the calls at once for another error: %s", async (_case, error) => {
+      const { client, requests, singles } = buildClient();
+      const read = createFileDiffBatcher(client);
+      const calls = ["a", "b"].map((path) => read(TARGET, path, new AbortController().signal));
+      const settled = Promise.allSettled(calls);
+      await gather();
+      requests[0]!.reject(error);
+      await gather();
+      singles.forEach((single) => {
+        single.reject(error);
+      });
+      const outcomes = await settled;
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(["rejected", "rejected"]);
+      expect(requests).toHaveLength(1);
+    });
+  });
+
   describe("against a controller without workspace.readFileDiffs", () => {
     const noSuchRoute = () => new ApiError("not_found", "no such route");
 
-    it("reads the same paths one by one, at most 4 at a time, and keeps doing so", async () => {
+    it("reads one path alone to find out, then the same paths one by one, at most 4 at a time, and keeps doing so", async () => {
       const { client, requests, singles } = buildClient();
       const read = createFileDiffBatcher(client);
       const calls = buildPaths(6).map((path) => read(TARGET, path, new AbortController().signal));
       await gather();
       requests[0]!.reject(noSuchRoute());
       await gather();
-      expect(singles.map((single) => single.path)).toEqual(buildPaths(4));
+      expect(singles.map((single) => single.path)).toEqual(["f1"]);
 
-      singles.forEach((single) => {
+      singles[0]!.resolve();
+      await gather();
+      expect(singles.map((single) => single.path)).toEqual(buildPaths(5));
+
+      singles.slice(1).forEach((single) => {
         single.resolve();
       });
       await gather();
       expect(singles.map((single) => single.path)).toEqual(buildPaths(6));
-      singles.slice(4).forEach((single) => {
-        single.resolve();
-      });
+      singles[5]!.resolve();
       const diffs = await Promise.all(calls);
       expect(diffs.map((diff) => diff.revision)).toEqual(buildPaths(6).map((p) => `single-${p}`));
 
@@ -323,17 +431,36 @@ describe("createFileDiffBatcher", () => {
         request.reject(noSuchRoute());
       });
       await gather();
-      expect(singles).toHaveLength(4);
+      // Each target's request reads its first path alone to find out; the 4 places then go to singles.
+      expect(singles.map((single) => single.path)).toEqual(["f1", "f4"]);
+      singles.forEach((single) => {
+        single.resolve();
+      });
+      await gather();
+      expect(singles).toHaveLength(2 + 4);
     });
 
-    it("does not take a not_found about the workspace for a missing route", async () => {
+    it("fails the calls with the failure of the path read alone, when that is not about the route, and stays with batches", async () => {
       const { client, requests, singles } = buildClient();
       const read = createFileDiffBatcher(client);
-      const call = read(TARGET, "a", new AbortController().signal);
+      const calls = ["a", "b"].map((path) => read(TARGET, path, new AbortController().signal));
+      const settled = Promise.allSettled(calls);
       await gather();
-      requests[0]!.reject(new ApiError("not_found", "Workspace ws1 not found."));
-      await expect(call).rejects.toThrow("Workspace ws1 not found.");
-      expect(singles).toHaveLength(0);
+      requests[0]!.reject(new ApiError("not_found", "no such route"));
+      await gather();
+      expect(singles.map((single) => single.path)).toEqual(["a"]);
+      singles[0]!.reject(new ApiError("not_found", "Workspace ws1 not found."));
+      const outcomes = await settled;
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(["rejected", "rejected"]);
+      expect(
+        outcomes.map((outcome) => ((outcome as PromiseRejectedResult).reason as Error).message),
+      ).toEqual(["Workspace ws1 not found.", "Workspace ws1 not found."]);
+
+      const later = read(TARGET, "c", new AbortController().signal);
+      await gather();
+      expect(requests.map((request) => request.paths)).toEqual([["a", "b"], ["c"]]);
+      requests[1]!.answer(["c"]);
+      await later;
     });
   });
 });
