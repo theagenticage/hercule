@@ -207,8 +207,8 @@ export function LookControls({
           className={LAYOUT_ITEM}
         >
           <svg {...GLYPH}>
-            <rect x="1.5" y="1.5" width="9" height="9" rx="1.5" />
-            <path d="M4 4.5h4M4 7.5h4" />
+            <rect x="1.5" y="2" width="9" height="3" rx="1" />
+            <rect x="1.5" y="7" width="9" height="3" rx="1" />
           </svg>
         </SegmentedControlItem>
         <SegmentedControlItem
@@ -218,8 +218,8 @@ export function LookControls({
           className={LAYOUT_ITEM}
         >
           <svg {...GLYPH}>
-            <rect x="1.5" y="1.5" width="9" height="9" rx="1.5" />
-            <path d="M6 1.5v9M3.25 4.5h1M7.75 4.5h1M3.25 7.5h1M7.75 7.5h1" />
+            <rect x="2" y="1.5" width="3" height="9" rx="1" />
+            <rect x="7" y="1.5" width="3" height="9" rx="1" />
           </svg>
         </SegmentedControlItem>
       </SegmentedControl>
