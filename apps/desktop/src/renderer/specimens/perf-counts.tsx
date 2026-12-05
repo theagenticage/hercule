@@ -322,12 +322,12 @@ const threads = SIDEBAR_FIXTURE.threads.map((thread) =>
   // The thread of the MCP world is the sidebar's own, with its three servers.
   screenName === "mcp" && thread.id === MCP_THREAD.id ? MCP_THREAD : thread,
 );
-/** Answers the mark-seen request of every thread the app can open, with the thread seen through the sent time. */
+/** Answers the mark-seen request of every thread the app can open, with the time sent. */
 const seenHandlers = Object.fromEntries(
   [...threads, CHANGES_THREAD].map((thread) => [
     `POST /api/v1/sessions/${thread.id}/seen`,
     (call: Call) => ({
-      body: { ...thread, seenThroughAt: (call.body as { seenThroughAt: string }).seenThroughAt },
+      body: { seenThroughAt: (call.body as { seenThroughAt: string }).seenThroughAt },
     }),
   ]),
 );

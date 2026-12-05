@@ -7,7 +7,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { decideMarkSeenThrough } from "@hercule/client-core";
 import { sessionQuery } from "../../app/queries";
-import { useWindowVisible } from "../../app/window-visibility";
+import { isWindowVisible, useWindowVisible } from "../../app/window-visibility";
 
 /**
  * How long the transcript must stay on screen before it counts as seen, in
@@ -71,6 +71,9 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
   useEffect(() => {
     if (through === undefined || through === null || !attended) return;
     const timer = setTimeout(() => {
+      // The window can lose the focus or be hidden just before this fires and
+      // before React has run the cleanup below, so ask again.
+      if (!isWindowFocused() || !isWindowVisible()) return;
       if (lastWritten.current === through) return;
       lastWritten.current = through;
       mutate(through);

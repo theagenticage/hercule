@@ -313,7 +313,11 @@ describe("the thread drawer", () => {
       const { calls } = await openOffice(
         `/office?session=${runbook.id}`,
         { ...THREAD_FIXTURES.waiting, session: unread },
-        { [`POST /api/v1/sessions/${runbook.id}/seen`]: () => ({ body: unread }) },
+        {
+          [`POST /api/v1/sessions/${runbook.id}/seen`]: () => ({
+            body: { seenThroughAt: unread.seenThroughAt },
+          }),
+        },
       );
       const advance = (ms: number) =>
         act(async () => {

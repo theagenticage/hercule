@@ -195,10 +195,7 @@ export function buildMcpSceneHandlers(scene: McpScene): Record<string, Handler> 
     handlers[`GET ${path}/review-comments`] = { body: { items: [] } };
     // The open thread is marked seen once it has shown for a moment.
     handlers[`POST ${path}/seen`] = (call) => ({
-      body: {
-        ...thread.session,
-        seenThroughAt: (call.body as { seenThroughAt: string }).seenThroughAt,
-      },
+      body: { seenThroughAt: (call.body as { seenThroughAt: string }).seenThroughAt },
     });
   }
   if (draft !== undefined) handlers["GET /api/v1/tasks"] = { body: { items: draft.startTasks } };

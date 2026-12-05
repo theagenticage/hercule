@@ -88,6 +88,7 @@ import {
   type Session,
   type SessionIdsInput,
   type SessionMarkSeenInput,
+  type SessionMarkSeenOutput,
   type SessionMoveToTaskInput,
   type SessionKind,
   type SessionRequest,
@@ -1796,7 +1797,9 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<void, SqlError> =>
     Effect.gen(function* () {
       for (const session of ended) {
-        yield* sessions.setExitReason(session.id, reason);
+        // A process that ends mid-turn never reports `turn.completed`, and the
+        // turn it was in ended all the same, at the exit.
+        yield* sessions.setExitReason(session.id, reason, session.status === "busy");
         // Read again after the exit: whether the session can be resumed is
         // computed only for an exited row.
         const after = yield* sessions.one(session.id);
@@ -2320,7 +2323,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Records that the user has seen the session through `input.seenThroughAt`, and
-     * returns the session. Only the user marks a session seen: a session is
+     * returns the point it is now seen through. Only the user marks a session seen: a session is
      * refused with `Forbidden`, whatever grants it holds. Any session can be
      * marked, a Thread or an Agent's, and an exited one too.
      *
@@ -2338,7 +2341,10 @@ const make = Effect.gen(function* () {
     markSeen: (
       id: Id,
       input: SessionMarkSeenInput,
-    ): Effect.Effect<Session, Unauthenticated | Forbidden | Validation | NotFound | SqlError> =>
+    ): Effect.Effect<
+      SessionMarkSeenOutput,
+      Unauthenticated | Forbidden | Validation | NotFound | SqlError
+    > =>
       Effect.gen(function* () {
         yield* requireUserActor("session.markSeen", ONLY_THE_USER_SEES_A_SESSION);
         const stamp = yield* currentStamp;
@@ -2362,16 +2368,17 @@ const make = Effect.gen(function* () {
             }
             const seenThroughAt =
               input.seenThroughAt > session.createdAt ? input.seenThroughAt : session.createdAt;
-            if (yield* sessions.markSeen(id, seenThroughAt)) {
-              yield* audit.append({
-                kind: "session.seen",
-                actor: stamp,
-                record: { topic: "session", id, conversationId: session.conversationId },
-                payload: { sessionId: id, seenThroughAt },
-              });
+            if (!(yield* sessions.markSeen(id, seenThroughAt))) {
+              // Nothing moved, so the stored mark is the one already read.
+              return { seenThroughAt: session.seenThroughAt ?? seenThroughAt };
             }
-            const composeRecord = yield* recordComposer;
-            return yield* Effect.map(readSession(id), composeRecord);
+            yield* audit.append({
+              kind: "session.seen",
+              actor: stamp,
+              record: { topic: "session", id, conversationId: session.conversationId },
+              payload: { sessionId: id, seenThroughAt },
+            });
+            return { seenThroughAt };
           }),
         );
       }),
@@ -4496,10 +4503,6 @@ const make = Effect.gen(function* () {
         let exitedHoldingInput = false;
         let claimedInput: StoredInput | undefined;
         if (moved !== undefined) {
-          // A process that dies mid-turn never reports `turn.completed`, and
-          // the turn it was in ended all the same. Before the move, because
-          // an exited session is left alone.
-          if (moved === "exited" && before === "busy") yield* sessions.turnEnded(id, at);
           yield* sessions.moved(id, moved, at);
           // A turn started, so the resumed process did work: the crash-loop
           // guard no longer applies to it.

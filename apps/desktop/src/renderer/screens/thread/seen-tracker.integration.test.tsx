@@ -87,7 +87,7 @@ const openThread = async (
   answerWrite: (seenThroughAt: string, nth: number) => Answer | Promise<Answer> = (
     seenThroughAt,
   ) => ({
-    body: { ...session, seenThroughAt },
+    body: { seenThroughAt },
   }),
 ) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
@@ -119,7 +119,7 @@ const openThread = async (
   });
   await settle(300);
   vi.setTimerTickMode("manual");
-  return { written, router, live, held };
+  return { written, router, live, held, fake };
 };
 
 describe("the seen tracker", () => {
@@ -161,6 +161,23 @@ describe("the seen tracker", () => {
     expect(written).toEqual([]);
   });
 
+  it("writes nothing when the window loses the focus just before the dwell ends, before React has heard of it", async () => {
+    const { written } = await openThread(UNSEEN);
+
+    setWindowFocus(true);
+    await wait(249);
+    // The timer fires before the blur event has reached React, so the effect's cleanup has not run.
+    hasFocus = false;
+    await wait(1);
+    expect(written).toEqual([]);
+
+    // The blur event arrives late, then the user comes back: the dwell starts again.
+    setWindowFocus(false);
+    setWindowFocus(true);
+    await wait(250);
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+  });
+
   it("writes nothing when the user moves to another screen within 250 ms", async () => {
     const { written, router } = await openThread(UNSEEN);
 
@@ -187,7 +204,7 @@ describe("the seen tracker", () => {
     const later = "2026-09-10T09:20:00.000Z";
     const first = holdAnswer();
     const { written, live, held } = await openThread(UNSEEN, (seenThroughAt, nth) =>
-      nth === 1 ? first.handler() : { body: { ...UNSEEN, seenThroughAt } },
+      nth === 1 ? first.handler() : { body: { seenThroughAt } },
     );
     setWindowFocus(true);
     await wait(250);
@@ -202,7 +219,7 @@ describe("the seen tracker", () => {
     expect(written).toHaveLength(1);
 
     // No further dwell: the turn was on screen for a second already.
-    first.answer({ body: { ...UNSEEN, seenThroughAt: TURN_ENDED_AT } });
+    first.answer({ body: { seenThroughAt: TURN_ENDED_AT } });
     await settle();
     // Far less than the dwell: the query library hands its results on from a timer.
     await wait(10);
@@ -219,6 +236,26 @@ describe("the seen tracker", () => {
     setWindowFocus(true);
     await wait(2000);
 
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+  });
+
+  // Last: the split stays open after it, which the layout keeps for the rest of the file.
+  it("writes nothing while a maximized side pane covers the transcript, and writes once the split returns", async () => {
+    const { written, fake } = await openThread(UNSEEN);
+
+    setWindowFocus(true);
+    act(() => {
+      fake.sendMenuCommand("toggleSidePaneMaximized");
+    });
+    await wait(1000);
+    expect(written).toEqual([]);
+
+    act(() => {
+      fake.sendMenuCommand("toggleSidePaneMaximized");
+    });
+    await wait(249);
+    expect(written).toEqual([]);
+    await wait(1);
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
   });
 });

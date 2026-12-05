@@ -296,7 +296,8 @@ export const describeGroupRows = ({
 
   return groups.map((group): GroupRow => {
     const labels = labelWorkspaceSessions(group.sessions);
-    const describeMember = (session: Session): Omit<GroupMember, "unread"> => {
+    const rowHasCountedMember = group.sessions.some(isCounted);
+    const describeMember = (session: Session): GroupMember => {
       const pose = poses.get(session.id)!;
       const counted = isCounted(session);
       const oldest = findOldestOpenRequest(session);
@@ -307,34 +308,28 @@ export const describeGroupRows = ({
         runner: runnersById.get(session.runnerId),
         account: accountsById.get(session.providerAccountId),
       });
+      const isAgent = session.kind === "agent";
       return {
         ...tab,
-        kind: session.kind === "agent" ? "agent" : "thread",
+        kind: isAgent ? "agent" : "thread",
         askerLabel: session.id === group.lead.id ? null : tab.label,
         counted,
         seated: seatedIds.has(session.id),
         working: WORKING_STATUSES.has(session.status),
         dot: decideDot(counted, pose),
         question: oldest === null ? null : formatRequestQuestion(oldest),
+        // A Thread counts only while it is counted. An Agent session, even an
+        // ended one, counts while the row still has a counted member.
+        unread: (isAgent ? rowHasCountedMember : counted) && isSessionUnread(session),
       };
     };
     // The lead is described apart, so the row can fall back to it with no lookup.
     const lead = describeMember(group.lead);
-    const described = group.sessions.map((session) =>
+    const members = group.sessions.map((session) =>
       session.id === group.lead.id ? lead : describeMember(session),
     );
-    const countedMembers = described.filter((member) => member.counted);
-    const unreadIds = new Set(group.sessions.filter(isSessionUnread).map((session) => session.id));
-    const unread =
-      countedMembers.some((member) => unreadIds.has(member.sessionId)) ||
-      (countedMembers.length > 0 &&
-        described.some(
-          (member) => member.kind === "agent" && !member.counted && unreadIds.has(member.sessionId),
-        ));
-    const members = described.map((member): GroupMember => ({
-      ...member,
-      unread: unread && unreadIds.has(member.sessionId) && !member.done,
-    }));
+    const countedMembers = members.filter((member) => member.counted);
+    const unread = members.some((member) => member.unread);
 
     // The session that asked first is the one that has been still the longest. It decides both the
     // status and the second line, so the two never describe different sessions.

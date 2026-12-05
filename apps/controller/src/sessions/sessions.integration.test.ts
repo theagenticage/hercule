@@ -7313,7 +7313,7 @@ describe("session.markSeen", () => {
 
       const marked = await markSeen(arranged, thread.id, ended.lastTurnEndedAt!);
       expect(marked.status, await marked.clone().text()).toBe(200);
-      expect(((await marked.json()) as Session).seenThroughAt).toBe(ended.lastTurnEndedAt);
+      expect(await marked.json()).toEqual({ seenThroughAt: ended.lastTurnEndedAt });
       expect((await readSession(arranged, thread.id)).seenThroughAt).toBe(ended.lastTurnEndedAt);
 
       const entries = await arranged.harness.audit("session.seen");
@@ -7360,7 +7360,7 @@ describe("session.markSeen", () => {
       const older = await markSeen(arranged, thread.id, thread.createdAt);
 
       expect(older.status, await older.clone().text()).toBe(200);
-      expect(((await older.json()) as Session).seenThroughAt).toBe(later.lastTurnEndedAt);
+      expect(await older.json()).toEqual({ seenThroughAt: later.lastTurnEndedAt });
       expect(await arranged.harness.audit("session.seen")).toHaveLength(1);
     });
   });
@@ -7579,6 +7579,27 @@ describe("the seen mark at creation and the last turn end", () => {
 
       expect(exited.lastTurnEndedAt! > ended.lastTurnEndedAt!).toBe(true);
       expect(exited.lastTurnEndedAt! > exited.seenThroughAt!).toBe(true);
+    });
+  });
+
+  it("counts a session as ending its turn when its runner is retired in the middle of it", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const ended = await readSession(arranged, thread.id);
+      reportTurnStarted(arranged, thread.id, 4);
+      await waitForSession(arranged, thread.id, (one) => one.status === "busy");
+
+      const retired = await send(
+        "POST",
+        arranged.harness.base,
+        `/api/v1/runners/${arranged.runnerId}/retire`,
+        { body: { force: true }, token: arranged.token },
+      );
+      expect(retired.status, await retired.clone().text()).toBe(200);
+      const exited = await waitForSession(arranged, thread.id, (one) => one.status === "exited");
+
+      expect(exited.lastTurnEndedAt! > ended.lastTurnEndedAt!).toBe(true);
+      expect(exited.lastTurnEndedAt).toBe(exited.exitedAt);
     });
   });
 

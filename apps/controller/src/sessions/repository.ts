@@ -1461,12 +1461,20 @@ const make = Effect.gen(function* () {
       ),
 
     /**
-     * Stores why the session exited. It decides nothing: the service writes
-     * it in the transaction that moves the session to `exited`.
+     * Stores why the session exited. When it exited in the middle of a turn
+     * (`endedTurn`), that turn ended at the exit: it also sets the time the
+     * session's own agent last ended a turn to the exit time. It decides
+     * nothing: the service writes it in the transaction that moves the session
+     * to `exited`.
      */
-    setExitReason: (sessionId: string, reason: SessionEndReason): Effect.Effect<void, SqlError> =>
+    setExitReason: (
+      sessionId: string,
+      reason: SessionEndReason,
+      endedTurn: boolean,
+    ): Effect.Effect<void, SqlError> =>
       Effect.asVoid(sql`
-        UPDATE sessions SET exit_reason = ${reason}
+        UPDATE sessions SET exit_reason = ${reason},
+          last_turn_ended_at = CASE WHEN ${endedTurn ? 1 : 0} = 1 THEN exited_at ELSE last_turn_ended_at END
         WHERE id = ${uuidFromString(sessionId)}
       `),
 
