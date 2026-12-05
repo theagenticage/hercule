@@ -4,7 +4,7 @@
  * of them treat the same text the same way.
  */
 
-import { splitSearchWords } from "@hercule/contract";
+import { hasSearchWordOfLength, splitSearchWords } from "@hercule/contract";
 
 /**
  * The shortest word that is matched as a prefix. A one-letter prefix would
@@ -15,8 +15,7 @@ import { splitSearchWords } from "@hercule/contract";
 const MIN_PREFIX_LENGTH = 2;
 
 /** Returns whether the word has `MIN_PREFIX_LENGTH` letters or digits; its combining marks do not count. */
-const isPrefixWord = (word: string): boolean =>
-  Array.from(word.replace(/\p{M}/gu, "")).length >= MIN_PREFIX_LENGTH;
+const isPrefixWord = (word: string): boolean => hasSearchWordOfLength(word, MIN_PREFIX_LENGTH);
 
 /**
  * Builds the `MATCH` expression for a caller's plain words.

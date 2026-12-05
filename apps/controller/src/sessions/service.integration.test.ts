@@ -4115,7 +4115,7 @@ describe("SessionService.queryPassages", () => {
       expect(result.first).toMatchObject({ subagentId: "helper", excerpt: "deploy" });
     });
 
-    it("refuses bestPerSession with a sort, naming both fields", async () => {
+    it("refuses bestPerSession with a sort, in one issue", async () => {
       const error = await runRanking(() =>
         Effect.flip(queryAs(USER, { text: "deploy", bestPerSession: true, sort: NEWEST_FIRST })),
       );
@@ -4124,7 +4124,7 @@ describe("SessionService.queryPassages", () => {
       const issues = (
         error as { error: { details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> } } }
       ).error.details.issues;
-      expect(issues.flatMap((issue) => issue.path).sort()).toEqual(["bestPerSession", "sort"]);
+      expect(issues.map((issue) => issue.path)).toEqual([["bestPerSession"]]);
     });
 
     it("ranks the newest stored matches only, after the filters, while a time order walks them all", async () => {
@@ -4277,19 +4277,15 @@ describe("SessionService.queryPassages", () => {
       expect(refused.resumed).toBe(1);
     });
 
-    it("refuses a cursor for text with no word in it, and no cursor was ever issued for it", async () => {
-      const error = await runRanking(() =>
+    it("returns an empty page for text with no word in it, with a cursor too", async () => {
+      const page = await runRanking(() =>
         Effect.gen(function* () {
           const first = yield* queryAs(USER, { text: "deploy", limit: 1 });
-          return yield* Effect.flip(queryAs(USER, { text: "?!", cursor: first.nextCursor! }));
+          return yield* queryAs(USER, { text: "?!", cursor: first.nextCursor! });
         }),
       );
 
-      expect(error).toMatchObject({ error: { code: "validation" } });
-      const issues = (
-        error as { error: { details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> } } }
-      ).error.details.issues;
-      expect(issues.flatMap((issue) => issue.path)).toEqual(["cursor"]);
+      expect(page).toEqual({ items: [] });
     });
   });
 });

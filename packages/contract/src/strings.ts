@@ -106,6 +106,15 @@ export const splitSearchWords = (text: string): ReadonlyArray<string> =>
   text.split(/[^\p{L}\p{N}\p{M}]+/u).filter((piece) => /[\p{L}\p{N}]/u.test(piece));
 
 /**
+ * Returns whether some word of `text` (as `splitSearchWords` cuts it) has at
+ * least `letters` letters or digits. A combining mark is not counted, so the
+ * decomposed `été` (the letters with separate accent marks, 5 characters) is a
+ * word of 3. A letter outside the Basic Multilingual Plane counts once.
+ */
+export const hasSearchWordOfLength = (text: string, letters: number): boolean =>
+  splitSearchWords(text).some((word) => Array.from(word.replace(/\p{M}/gu, "")).length >= letters);
+
+/**
  * The text of a search that is searched as the user types (`task.query`,
  * `session.query` and `transcript.query`): not empty, at most
  * `MAX_SEARCH_TEXT_LENGTH` characters and `MAX_SEARCH_WORDS` words.

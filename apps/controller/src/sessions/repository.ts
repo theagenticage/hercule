@@ -1274,19 +1274,22 @@ const make = Effect.gen(function* () {
         if (order._tag === "relevance") {
           const offset =
             request.cursor === undefined ? 0 : yield* decodeOffsetCursor(request.cursor, scope);
-          // The CTEs below are what the hits are cut from: `ranked_floor` is
-          // the oldest rowid ranked. The index walks its matches by rowid,
-          // newest first, without reading the rest, and a stream row's rowid
-          // grows as it is written. The words' newest `MAX_SCANNED_PASSAGES`
-          // matches bound where the floor is searched, so a filter that few
-          // matches pass does not make the search read them all.
+          // The hits are the newest `MAX_RANKED_PASSAGES` rows that pass the
+          // filters, ranked. The index walks its matches by rowid, newest
+          // first, without reading the rest, and a stream row's rowid grows
+          // as it is written. The words' newest `MAX_SCANNED_PASSAGES`
+          // matches bound where that walk stops (`scanned_floor` below), so
+          // a filter that few matches pass does not make the search read them
+          // all.
           const hits = sql`
             SELECT ss.rowid AS stream_rowid, ss.session_id, s.title AS session_title,
               ss.position, ss.at, ss.subagent_id, bm25(transcript_fts) AS rank
             FROM transcript_fts
             JOIN session_stream ss ON ss.rowid = transcript_fts.rowid
             JOIN sessions s ON s.id = ss.session_id
-            WHERE ${matches} AND transcript_fts.rowid >= (SELECT floor FROM ranked_floor)
+            WHERE ${matches} AND transcript_fts.rowid >= (SELECT floor FROM scanned_floor)
+            ORDER BY transcript_fts.rowid DESC
+            LIMIT ${MAX_RANKED_PASSAGES}
           `;
           // A window function cannot order by an alias of its own query, so
           // the winners are picked one level above the hits. A session's
@@ -1315,17 +1318,6 @@ const make = Effect.gen(function* () {
                 ORDER BY rowid DESC
                 LIMIT ${MAX_SCANNED_PASSAGES}
               )
-            ),
-            ranked_floor AS MATERIALIZED (
-              SELECT COALESCE(min(newest.rowid), (SELECT floor FROM scanned_floor)) AS floor FROM (
-                SELECT transcript_fts.rowid AS rowid
-                FROM transcript_fts
-                JOIN session_stream ss ON ss.rowid = transcript_fts.rowid
-                JOIN sessions s ON s.id = ss.session_id
-                WHERE ${matches} AND transcript_fts.rowid >= (SELECT floor FROM scanned_floor)
-                ORDER BY transcript_fts.rowid DESC
-                LIMIT ${MAX_RANKED_PASSAGES}
-              ) newest
             )
             SELECT stream_rowid, session_id, session_title, position, at, subagent_id
             FROM (${candidates})
