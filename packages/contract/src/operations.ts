@@ -529,6 +529,11 @@ const TABLE = {
     method: "GET",
     path: "/api/v1/workspaces/:id/file-diff",
   },
+  "workspace.readFileDiffs": {
+    requires: "workspace.read",
+    method: "POST",
+    path: "/api/v1/workspaces/:id/file-diffs",
+  },
   "workspace.dispose": {
     requires: "workspace.write",
     method: "DELETE",

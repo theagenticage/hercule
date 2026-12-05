@@ -1,14 +1,28 @@
 /**
- * Tests `workspace.readChanges` and `workspace.readFileDiff` end to end over
- * HTTP and a scripted runner socket: the frame the controller sends, how the
- * runner's answer is passed on, every refusal before a frame is sent, and the
- * Change Totals a workspace report stores.
+ * Tests `workspace.readChanges`, `workspace.readFileDiff` and
+ * `workspace.readFileDiffs` end to end over HTTP and a scripted runner socket:
+ * the frame the controller sends, how the runner's answer is passed on, every
+ * refusal before a frame is sent, and the Change Totals a workspace report
+ * stores.
  */
 import { describe, expect, it, vi } from "vitest";
-import type { ChangeTotals, FileDiff, Workspace, WorkspaceChanges } from "@hercule/contract";
-import type { WorkspaceChangesRequest, WorkspaceFileDiffRequest } from "@hercule/protocol";
-import { get } from "../../http/testing";
+import type {
+  ChangeTotals,
+  FileDiff,
+  FileDiffResult,
+  Grant,
+  Workspace,
+  WorkspaceChanges,
+} from "@hercule/contract";
 import {
+  FILE_DIFFS_CAPABILITY,
+  type WorkspaceChangesRequest,
+  type WorkspaceFileDiffRequest,
+  type WorkspaceFileDiffsRequest,
+} from "@hercule/protocol";
+import { get, post } from "../../http/testing";
+import {
+  CURRENT_CAPABILITIES,
   createProfile,
   readSessionToken,
   spawnSessionOrFail,
@@ -73,14 +87,15 @@ const makeReadyPrimary = async (arranged: Arranged): Promise<Workspace> => {
 };
 
 /**
- * Spawns a Thread on a profile that holds only `workspace.read`, in a new
- * workspace with a checkout of two repos. Returns the ready workspace and
- * the session token the runner received.
+ * Spawns a Thread on a profile that holds only `grants`, in a new workspace
+ * with a checkout of two repos. Returns the ready workspace and the session
+ * token the runner received.
  */
-const spawnReaderInTwoRepos = async (
+const spawnInTwoRepos = async (
   arranged: Arranged,
+  grants: ReadonlyArray<Grant> = ["workspace.read"],
 ): Promise<{ readonly workspace: Workspace; readonly token: string }> => {
-  const profile = await createProfile(arranged, "change reader", ["workspace.read"]);
+  const profile = await createProfile(arranged, `holds ${grants.join(" ")}`, grants);
   const resourceIds = [
     await createRepo(arranged, `https://github.com/acme/${crypto.randomUUID()}`),
     await createRepo(arranged, `https://github.com/acme/${crypto.randomUUID()}`),
@@ -105,8 +120,17 @@ const readFileDiff = (
   token = arranged.token,
 ) => get(arranged.harness.base, `/api/v1/workspaces/${workspaceId}/file-diff${query}`, token);
 
+const readFileDiffs = (
+  arranged: Arranged,
+  workspaceId: string,
+  body: unknown,
+  token = arranged.token,
+) => post(arranged.harness.base, `/api/v1/workspaces/${workspaceId}/file-diffs`, body, token);
+
 /** Waits for the `count`-th frame tagged `tag`, and returns it. */
-const waitForRequest = async <T extends WorkspaceChangesRequest | WorkspaceFileDiffRequest>(
+const waitForRequest = async <
+  T extends WorkspaceChangesRequest | WorkspaceFileDiffRequest | WorkspaceFileDiffsRequest,
+>(
   arranged: Arranged,
   tag: T["_tag"],
   count: number,
@@ -196,7 +220,7 @@ describe("workspace.readChanges", () => {
   it("refuses, sending no frame, every query it cannot read", async () => {
     await withFleet(async (arranged) => {
       const primary = await makeReadyPrimary(arranged);
-      const { workspace: twoRepos } = await spawnReaderInTwoRepos(arranged);
+      const { workspace: twoRepos } = await spawnInTwoRepos(arranged);
       const unknownId = "0199e0e7-0000-7000-8000-0000000000ee";
 
       const refusals: ReadonlyArray<readonly [string, string, string]> = [
@@ -264,7 +288,7 @@ describe("workspace.readChanges", () => {
 describe("workspace.readFileDiff", () => {
   it("lets a session with workspace.read read one file of a named checkout in one commit", async () => {
     await withFleet(async (arranged) => {
-      const { workspace, token } = await spawnReaderInTwoRepos(arranged);
+      const { workspace, token } = await spawnInTwoRepos(arranged);
       const checkoutId = workspace.checkouts[1]!.checkoutId;
 
       const response = readFileDiff(
@@ -305,6 +329,208 @@ describe("workspace.readFileDiff", () => {
         );
       }
       expect(countFrames(arranged, "workspaceFileDiffRequest")).toBe(0);
+    });
+  });
+});
+
+/** The File Diff of a file `name` that was changed, for an answer that must tell files apart. */
+const fileNamed = (name: string): FileDiff => ({ ...FILE, path: `src/${name}.ts` });
+
+const WITHOUT_FILE_DIFFS = CURRENT_CAPABILITIES.filter(
+  (capability) => capability !== FILE_DIFFS_CAPABILITY,
+);
+
+describe("workspace.readFileDiffs", () => {
+  it("sends a runner that reads batches one frame for all paths and passes on its answer", async () => {
+    await withFleet(async (arranged) => {
+      const workspace = await makeReadyPrimary(arranged);
+      const checkoutId = workspace.checkouts[0]!.checkoutId;
+      const paths = ["src/a.ts", "src/b.ts", "src/c.ts"];
+
+      const response = readFileDiffs(arranged, workspace.id, { scope: "uncommitted", paths });
+      const request = await waitForRequest<WorkspaceFileDiffsRequest>(
+        arranged,
+        "workspaceFileDiffsRequest",
+        1,
+      );
+      expect(request).toMatchObject({
+        workspaceId: workspace.id,
+        checkoutId,
+        scope: { kind: "uncommitted" },
+        paths,
+      });
+      // The runner stopped before the third file, and the second one did not change.
+      const results: ReadonlyArray<FileDiffResult> = [
+        { _tag: "read", file: fileNamed("a") },
+        { _tag: "failed", path: "src/b.ts", message: "src/b.ts did not change in this scope." },
+      ];
+      arranged.wire.send({
+        _tag: "workspaceFileDiffsReport",
+        requestId: request.requestId,
+        result: { _tag: "read", results },
+      });
+
+      const answered = await response;
+      expect(answered.status, await answered.clone().text()).toBe(200);
+      expect(await answered.json()).toEqual({ results });
+      expect(countFrames(arranged, "workspaceFileDiffRequest")).toBe(0);
+    });
+  });
+
+  it("asks a runner without batches for the first four paths at once and answers those", async () => {
+    await withFleet(
+      async (arranged) => {
+        const workspace = await makeReadyPrimary(arranged);
+        const names = ["a", "b", "c", "d", "e", "f"];
+
+        const response = readFileDiffs(arranged, workspace.id, {
+          paths: names.map((name) => `src/${name}.ts`),
+        });
+        // All four frames are out before any is answered: one wave.
+        const requests = await waitForFrames<WorkspaceFileDiffRequest>(
+          arranged.wire,
+          "workspaceFileDiffRequest",
+          4,
+        );
+        expect(requests.map((request) => request.path)).toEqual(
+          names.slice(0, 4).map((name) => `src/${name}.ts`),
+        );
+        for (const request of requests) {
+          arranged.wire.send({
+            _tag: "workspaceFileDiffReport",
+            requestId: request.requestId,
+            result:
+              request.path === "src/b.ts"
+                ? { _tag: "failed", message: "src/b.ts did not change in this scope." }
+                : { _tag: "read", file: { ...FILE, path: request.path } },
+          });
+        }
+
+        const answered = await response;
+        expect(answered.status, await answered.clone().text()).toBe(200);
+        expect(await answered.json()).toEqual({
+          results: [
+            { _tag: "read", file: fileNamed("a") },
+            { _tag: "failed", path: "src/b.ts", message: "src/b.ts did not change in this scope." },
+            { _tag: "read", file: fileNamed("c") },
+            { _tag: "read", file: fileNamed("d") },
+          ],
+        });
+        expect(countFrames(arranged, "workspaceFileDiffRequest")).toBe(4);
+        expect(countFrames(arranged, "workspaceFileDiffsRequest")).toBe(0);
+      },
+      { capabilities: WITHOUT_FILE_DIFFS },
+    );
+  });
+
+  it("passes the runner's whole-read failure on as invalid_state with its message", async () => {
+    await withFleet(async (arranged) => {
+      const workspace = await makeReadyPrimary(arranged);
+
+      const response = readFileDiffs(arranged, workspace.id, { paths: ["src/a.ts"] });
+      const request = await waitForRequest<WorkspaceFileDiffsRequest>(
+        arranged,
+        "workspaceFileDiffsRequest",
+        1,
+      );
+      arranged.wire.send({
+        _tag: "workspaceFileDiffsReport",
+        requestId: request.requestId,
+        result: { _tag: "failed", message: "The branch scope has no base on this checkout." },
+      });
+
+      const body = (await (await response).json()) as { error: { code: string; message: string } };
+      expect(body.error).toEqual({
+        code: "invalid_state",
+        message: "The branch scope has no base on this checkout.",
+      });
+    });
+  });
+
+  it("does not pass on an answer that names other paths than the ones asked for, or more of them", async () => {
+    await withFleet(async (arranged) => {
+      const workspace = await makeReadyPrimary(arranged);
+      const answers: ReadonlyArray<ReadonlyArray<FileDiffResult>> = [
+        [{ _tag: "read", file: fileNamed("other") }],
+        [
+          { _tag: "read", file: fileNamed("b") },
+          { _tag: "read", file: fileNamed("a") },
+        ],
+        [
+          { _tag: "read", file: fileNamed("a") },
+          { _tag: "failed", path: "src/b.ts", message: "did not change" },
+        ],
+      ];
+      for (const [index, results] of answers.entries()) {
+        const response = readFileDiffs(arranged, workspace.id, { paths: ["src/a.ts"] });
+        const request = await waitForRequest<WorkspaceFileDiffsRequest>(
+          arranged,
+          "workspaceFileDiffsRequest",
+          index + 1,
+        );
+        arranged.wire.send({
+          _tag: "workspaceFileDiffsReport",
+          requestId: request.requestId,
+          result: { _tag: "read", results },
+        });
+
+        const body = (await (await response).json()) as {
+          error: { code: string; message: string };
+        };
+        expect(body.error.code, `answer ${String(index)}`).toBe("invalid_state");
+        expect(body.error.message).toMatch(/^The workspace's runner answered about another/);
+      }
+    });
+  });
+
+  it("refuses, sending no frame, an empty, a too long and a repeating list of paths", async () => {
+    await withFleet(async (arranged) => {
+      const workspace = await makeReadyPrimary(arranged);
+      const seventeen = Array.from({ length: 17 }, (_, index) => `src/${String(index)}.ts`);
+
+      for (const paths of [[], seventeen, ["src/a.ts", "src/a.ts"], ["../secret"]]) {
+        expect(
+          await readErrorCode(await readFileDiffs(arranged, workspace.id, { paths })),
+          JSON.stringify(paths),
+        ).toBe("validation");
+      }
+      expect(countFrames(arranged, "workspaceFileDiffsRequest")).toBe(0);
+      expect(countFrames(arranged, "workspaceFileDiffRequest")).toBe(0);
+    });
+  });
+
+  it("is open to a session with workspace.read and closed to one without", async () => {
+    await withFleet(async (arranged) => {
+      const { workspace, token } = await spawnInTwoRepos(arranged);
+      const checkoutId = workspace.checkouts[0]!.checkoutId;
+      const writer = await spawnInTwoRepos(arranged, ["workspace.write"]);
+
+      const denied = await readFileDiffs(
+        arranged,
+        writer.workspace.id,
+        { checkoutId: writer.workspace.checkouts[0]!.checkoutId, paths: ["src/a.ts"] },
+        writer.token,
+      );
+      expect(await readErrorCode(denied)).toBe("forbidden");
+      expect(countFrames(arranged, "workspaceFileDiffsRequest")).toBe(0);
+
+      const response = readFileDiffs(
+        arranged,
+        workspace.id,
+        { checkoutId, paths: ["src/a.ts"] },
+        token,
+      );
+      const request = await waitForRequest<WorkspaceFileDiffsRequest>(
+        arranged,
+        "workspaceFileDiffsRequest",
+        1,
+      );
+      arranged.wire.send({
+        _tag: "workspaceFileDiffsReport",
+        requestId: request.requestId,
+        result: { _tag: "read", results: [{ _tag: "read", file: fileNamed("a") }] },
+      });
+      expect((await response).status).toBe(200);
     });
   });
 });

@@ -28,6 +28,7 @@ import {
   ERROR_STATUS,
   createInternalError,
   createNotFoundError,
+  ROUTE_NOT_FOUND_MESSAGE,
   createValidationError,
   isApiError,
   listDecodeIssues,
@@ -73,7 +74,8 @@ export const findApiError = (cause: Cause.Cause<unknown>): ApiError | undefined 
       );
     }
     if (HttpServerError.isHttpServerError(error)) {
-      if (error.reason._tag === "RouteNotFound") return createNotFoundError("no such route");
+      if (error.reason._tag === "RouteNotFound")
+        return createNotFoundError(ROUTE_NOT_FOUND_MESSAGE);
       if (error.reason._tag === "RequestParseError") {
         return createValidationError([{ path: [], message: "the request could not be read" }]);
       }

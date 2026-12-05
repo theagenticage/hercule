@@ -29,6 +29,9 @@ import {
   DiffPath,
   DiffScope,
   FileDiff,
+  FileDiffResult,
+  FileDiffResults,
+  MAX_FILE_DIFFS_PER_READ,
   WorkspaceChanges,
 } from "@hercule/protocol";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
@@ -46,6 +49,7 @@ import {
 import { Id, Timestamp } from "../ids";
 import { page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
+import { atMost } from "../strings";
 
 /**
  * The kinds and forms come from the runner protocol; the API returns them
@@ -68,6 +72,9 @@ export {
   DiffPath,
   DiffScope,
   FileDiff,
+  FileDiffResult,
+  FileDiffResults,
+  MAX_FILE_DIFFS_PER_READ,
   WorkspaceChanges,
 };
 
@@ -327,6 +334,25 @@ export const WorkspaceFileDiffQuery = Schema.Struct({
 
 export type WorkspaceFileDiffQuery = Schema.Schema.Type<typeof WorkspaceFileDiffQuery>;
 
+/**
+ * The input of `workspace.readFileDiffs`: the query of `workspace.readChanges`
+ * and the paths of the files to read, each once, in the order the answer
+ * lists them. A read names at most `MAX_FILE_DIFFS_PER_READ` paths, which is
+ * the most the runner answers in one frame. It is a body, not a query, because
+ * sixteen paths do not fit a query string.
+ */
+export const WorkspaceFileDiffsInput = Schema.Struct({
+  ...WorkspaceChangesQuery.fields,
+  paths: atMost(DiffPath, MAX_FILE_DIFFS_PER_READ).check(
+    Schema.isMinLength(1),
+    Schema.isUnique({
+      message: "Each file can be listed once in paths; remove the repeated path.",
+    }),
+  ),
+});
+
+export type WorkspaceFileDiffsInput = Schema.Schema.Type<typeof WorkspaceFileDiffsInput>;
+
 export const WorkspaceFilter = Schema.Struct({
   runnerId: Schema.optionalKey(Id),
   resourceId: Schema.optionalKey(Id),
@@ -375,6 +401,19 @@ export const workspace = HttpApiGroup.make("workspace")
       params: { id: Id },
       query: WorkspaceFileDiffQuery,
       success: FileDiff,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
+    }),
+    /**
+     * Reads the File Diffs of several files of one checkout in one runner
+     * pass. The answer holds the first files asked for, in order, and may stop
+     * short of the last: the files after it were not read, and the caller asks
+     * for them again. A file that did not change in the scope is a `failed`
+     * result of its own and does not fail the read.
+     */
+    HttpApiEndpoint.post("readFileDiffs", "/workspaces/:id/file-diffs", {
+      params: { id: Id },
+      payload: WorkspaceFileDiffsInput,
+      success: FileDiffResults,
       error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
     }),
     HttpApiEndpoint.delete("dispose", "/workspaces/:id", {

@@ -34,6 +34,7 @@ import {
   ARCHIVED_SESSION_FILES_CAPABILITY,
   ATTACHMENTS_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FILE_DIFFS_CAPABILITY,
   FILES_EDITED_CAPABILITY,
   FOLDER_PROBLEMS_CAPABILITY,
   GITHUB_TOKEN_CAPABILITY,
@@ -135,6 +136,9 @@ const RETIRED = "this runner was retired; run `hercule runner join` to join the 
  *   A runner sends it only to a controller that lists this.
  * - `FOLDER_PROBLEMS_CAPABILITY`: this controller reads the `folderProblemsReport`
  *   frame. A runner sends it only to a controller that lists this.
+ * - `FILE_DIFFS_CAPABILITY`: this controller asks a runner for several files'
+ *   diffs in one frame, and only a runner that negotiated it. A runner that
+ *   did not gets one frame per file.
  * - one MCP Servers capability for each harness a plugin registered
  *   (`buildMcpServersCapability`): this controller adds the MCP Gateway entry
  *   to the start frame's `SessionSpec.mcpServers` of a session of that
@@ -159,6 +163,7 @@ const FIXED_CAPABILITIES: ReadonlyArray<string> = [
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
   FOLDER_PROBLEMS_CAPABILITY,
+  FILE_DIFFS_CAPABILITY,
 ];
 
 const UNREADABLE = "that is not a message this controller can read";
@@ -380,6 +385,7 @@ const holdConnection = (runnerId: string, socket: Socket.Socket) =>
           case "repositorySkillsInspection":
           case "workspaceChangesReport":
           case "workspaceFileDiffReport":
+          case "workspaceFileDiffsReport":
           case "probeReport":
           case "installResult":
           case "loginUrl":

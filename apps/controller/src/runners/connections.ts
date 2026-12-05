@@ -52,6 +52,7 @@ import {
   RETIRED_CLOSE_REASON,
   supportsWorkspaceLifecycle,
   requiresWorkspaceLifecycle,
+  FILE_DIFFS_CAPABILITY,
   REPOSITORY_SKILLS_CAPABILITY,
   TEXT_GENERATION_CAPABILITY,
   WORKSPACE_LIFECYCLE_CAPABILITY,
@@ -64,6 +65,8 @@ import {
   type WorkspaceChangesRequest,
   type WorkspaceFileDiffReport,
   type WorkspaceFileDiffRequest,
+  type WorkspaceFileDiffsReport,
+  type WorkspaceFileDiffsRequest,
   type WorkspaceInspect,
   type WorkspaceInspection,
   type InstallRequest,
@@ -136,6 +139,7 @@ export type Request =
   | RepositorySkillsPreview
   | WorkspaceChangesRequest
   | WorkspaceFileDiffRequest
+  | WorkspaceFileDiffsRequest
   | TextGenerationRequest
   | SessionRespondToQuestion;
 
@@ -167,6 +171,8 @@ const readRequiredCapability = (request: Request): string | undefined => {
       return REPOSITORY_SKILLS_CAPABILITY;
     case "textGenerationRequest":
       return TEXT_GENERATION_CAPABILITY;
+    case "workspaceFileDiffsRequest":
+      return FILE_DIFFS_CAPABILITY;
     default:
       return undefined;
   }
@@ -262,6 +268,7 @@ export type Answer =
   | RepositorySkillsInspection
   | WorkspaceChangesReport
   | WorkspaceFileDiffReport
+  | WorkspaceFileDiffsReport
   | TextGenerationReport
   | SessionRespondToQuestionResult;
 
@@ -809,6 +816,15 @@ const make = Effect.gen(function* () {
      * `tell` and `sendFrameCarryingInput` both report a missing connection.
      */
     holdsConnection: (id: string): Effect.Effect<boolean> => Effect.sync(() => reachable.has(id)),
+
+    /**
+     * Checks whether this runner's open connection negotiated `capability`.
+     * False when it has no connection. The connection may change before the
+     * caller sends, so a frame that needs a capability is also refused at
+     * send (see `readRequiredCapability`).
+     */
+    holdsCapability: (id: string, capability: string): Effect.Effect<boolean> =>
+      Effect.sync(() => reachable.get(id)?.capabilities.includes(capability) ?? false),
 
     /**
      * Sends one frame to a runner, without waiting for an answer, and returns
