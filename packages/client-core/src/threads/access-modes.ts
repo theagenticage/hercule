@@ -25,12 +25,12 @@ export interface AccessModeMenuItem {
   readonly dimmed: string | null;
 }
 
-/** Each says what the mode asks the harness to do, never what the harness then does: that is the harness's own (spec 06 §8). */
+/** Each says what the mode is, short, and promises nothing about one harness: what a harness does under a mode is its own (spec 06 §8). */
 const MEANINGS: Readonly<Record<AccessMode, string>> = {
-  "approval-required": "asks the harness to request approval",
-  "auto-accept-edits": "asks the harness to allow edits without approval",
-  auto: "asks the harness to judge routine actions",
-  "full-access": "asks the harness to allow everything",
+  "approval-required": "approval for actions",
+  "auto-accept-edits": "edits allowed, approval for the rest",
+  auto: "routine actions judged automatically",
+  "full-access": "everything allowed",
 };
 
 /** Returns the rows of the access mode menu, in order from the most asking mode to the least. */

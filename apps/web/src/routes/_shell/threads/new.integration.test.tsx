@@ -1725,10 +1725,10 @@ describe("Composer: the access mode menu", () => {
     const menu = await screen.findByRole("dialog");
 
     const MEANINGS = [
-      "asks the harness to request approval",
-      "asks the harness to allow edits without approval",
-      "asks the harness to judge routine actions",
-      "asks the harness to allow everything",
+      "approval for actions",
+      "edits allowed, approval for the rest",
+      "routine actions judged automatically",
+      "everything allowed",
     ];
     // Four rows, each with its meaning. The row that falls back shows the
     // fallback below its meaning, not instead of it.

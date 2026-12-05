@@ -41,10 +41,10 @@ describe("buildAccessModeMenu", () => {
       "Full access",
     ]);
     expect(items.map((item) => item.meaning)).toEqual([
-      "asks the harness to request approval",
-      "asks the harness to allow edits without approval",
-      "asks the harness to judge routine actions",
-      "asks the harness to allow everything",
+      "approval for actions",
+      "edits allowed, approval for the rest",
+      "routine actions judged automatically",
+      "everything allowed",
     ]);
     expect(items.every((item) => item.dimmed === null)).toBe(true);
   });
