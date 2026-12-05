@@ -101,7 +101,10 @@ const findOpenThreadRow = (
  * `onNewThread` and `onToggleSidebar`.
  *
  * `onClose` is called when the palette closes, whether a row ran or not. The
- * caller then unmounts it.
+ * caller then unmounts it. It is called in the same task as the close, not
+ * when the dialog's `close` event arrives, which a browser queues for a later
+ * task: a caller that opens the palette again in between must not find it
+ * still open. It can be called twice for one close.
  */
 export function Palette({
   onClose,
@@ -242,9 +245,16 @@ export function Palette({
   const selected = rows[selectedIndex];
   const buildRowId = (index: number): string => `${listId}-${String(index)}`;
 
+  // Closes the dialog and tells the caller at once, because the dialog's own
+  // `close` event comes in a later task.
+  const close = (): void => {
+    dialogRef.current?.close();
+    onClose();
+  };
+
   const runRow = (row: PaletteRow): void => {
     restoresOpenerRef.current = false;
-    dialogRef.current?.close();
+    close();
     if (row.kind === "new-thread") {
       if (snapshot.currentProject === null) onStartThread(row.text);
       else onOpenDraft(snapshot.currentProject.id, row.text);
@@ -353,7 +363,13 @@ export function Palette({
   };
 
   return (
-    <GlassDialog dialogRef={dialogRef} className="palette" label="Search" onClose={onClose}>
+    <GlassDialog
+      dialogRef={dialogRef}
+      className="palette"
+      label="Search"
+      onClose={onClose}
+      onCloseRequest={close}
+    >
       <div className="palette-field">
         <SearchIcon />
         <input
