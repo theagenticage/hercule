@@ -51,8 +51,10 @@ import {
   announceTaskCardChange,
   decodeCursor,
   decodeIntegerKeyCursor,
+  decodeOffsetCursor,
   encodeCursor,
   encodeIntegerKeyCursor,
+  encodeOffsetCursor,
   buildKeyset,
   buildPage,
   uuidFromString,
@@ -300,6 +302,13 @@ export interface SessionPageRequest {
   readonly activeSince: string | undefined;
   /** Only the sessions not marked Done, and those marked Done at or after this instant. */
   readonly doneSince: string | undefined;
+  /**
+   * The `MATCH` expression from `buildPrefixMatchExpression`. Keeps the
+   * sessions whose title or role it matches and lists them by relevance
+   * instead of by `createdAt`, so `direction` does not apply. Optional
+   * because only `session.query` searches; the internal listings do not.
+   */
+  readonly match?: string | undefined;
 }
 
 interface SessionRow {
@@ -491,6 +500,37 @@ const toReadSession = (row: ReadSessionRow): ReadSession => ({
 const buildCursorScope = (direction: SortDirection): CursorScope => ({
   op: "session.query",
   sort: [{ field: "createdAt", direction }],
+});
+
+/**
+ * Builds the cursor scope of a relevance listing. It resumes by counting
+ * rows, so a count from one result set means nothing in another: the scope
+ * holds the terms and every filter the result set depends on, as
+ * `task.query`'s does.
+ */
+const buildRelevanceScope = (request: SessionPageRequest, match: string): CursorScope => ({
+  op: "session.query",
+  sort: [
+    {
+      field: `relevance:${JSON.stringify([
+        match,
+        request.status ?? null,
+        request.runnerId ?? null,
+        request.agentId ?? null,
+        request.permissionProfileId ?? null,
+        request.conversationId ?? null,
+        request.runId ?? null,
+        request.taskId ?? null,
+        request.kind ?? null,
+        request.workspaceId ?? null,
+        request.done ?? null,
+        request.archived ?? null,
+        request.activeSince ?? null,
+        request.doneSince ?? null,
+      ])}`,
+      direction: "asc",
+    },
+  ],
 });
 
 /**
@@ -914,18 +954,7 @@ const make = Effect.gen(function* () {
 
     list: (request: SessionPageRequest): Effect.Effect<Page<ReadSession>, CursorError | SqlError> =>
       Effect.gen(function* () {
-        const scope = buildCursorScope(request.direction);
-        const after =
-          request.cursor === undefined
-            ? undefined
-            : yield* decodeCursor(request.cursor, scope, ["string"]);
-        const { keyset, order } = buildKeyset(
-          sql,
-          [{ column: "created_at", direction: request.direction }],
-          ["id"],
-          after === undefined ? undefined : [...after.values, uuidFromString(after.id)],
-        );
-        const clauses = [keyset];
+        const clauses: Fragment[] = [];
         if (request.status !== undefined) clauses.push(buildStatusClause(request.status));
         if (request.runnerId !== undefined) {
           clauses.push(sql`runner_id = ${uuidFromString(request.runnerId)}`);
@@ -976,9 +1005,46 @@ const make = Effect.gen(function* () {
           request.activeSince === undefined
             ? sql`sessions`
             : buildActiveSessionsSource(request.activeSince);
+
+        if (request.match !== undefined) {
+          const scope = buildRelevanceScope(request, request.match);
+          const offset =
+            request.cursor === undefined ? 0 : yield* decodeOffsetCursor(request.cursor, scope);
+          // The hits are a derived table because bm25 can only be read next to
+          // the MATCH. Their order is bm25's, which is most negative first.
+          const rows = yield* sql<ReadSessionRow>`
+            SELECT ${sql.literal(READ_COLUMNS)} FROM ${source}
+            JOIN (
+              SELECT session_id AS hit_id, bm25(sessions_fts) AS hit_rank
+              FROM sessions_fts WHERE sessions_fts MATCH ${request.match}
+            ) ON hit_id = sessions.id
+            ${clauses.length === 0 ? sql`` : sql`WHERE ${sql.and(clauses)}`}
+            ORDER BY hit_rank, sessions.id
+            LIMIT ${request.limit + 1} OFFSET ${offset}
+          `;
+          // The next page resumes by counting rows, not from the last row.
+          return yield* buildPage(
+            rows,
+            request.limit,
+            (found) => Effect.succeed(found.map(toReadSession)),
+            () => encodeOffsetCursor(scope, offset + request.limit),
+          );
+        }
+
+        const scope = buildCursorScope(request.direction);
+        const after =
+          request.cursor === undefined
+            ? undefined
+            : yield* decodeCursor(request.cursor, scope, ["string"]);
+        const { keyset, order } = buildKeyset(
+          sql,
+          [{ column: "created_at", direction: request.direction }],
+          ["id"],
+          after === undefined ? undefined : [...after.values, uuidFromString(after.id)],
+        );
         const rows = yield* sql<ReadSessionRow>`
           SELECT ${sql.literal(READ_COLUMNS)} FROM ${source}
-          WHERE ${sql.and(clauses)} ${order} LIMIT ${request.limit + 1}
+          WHERE ${sql.and([keyset, ...clauses])} ${order} LIMIT ${request.limit + 1}
         `;
         return yield* buildPage(
           rows,

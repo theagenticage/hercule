@@ -123,8 +123,10 @@ import {
   announce,
   announceTaskCardChange,
   buildMatchExpression,
+  buildPrefixMatchExpression,
   nowIso,
   buildPageInputFields,
+  hasSortKeys,
   mintUuid,
   refuseCursor,
   resolveSortDirection,
@@ -2171,6 +2173,7 @@ const make = Effect.gen(function* () {
           archived,
           activeSince,
           doneSince,
+          text,
         } = yield* Effect.mapError(decodeQuery(input), createDecodeValidationError);
         const kinds = kind === undefined ? undefined : [kind].flat();
         // A Thread is a session with no Agent behind it. `agentId` filters for
@@ -2213,6 +2216,19 @@ const make = Effect.gen(function* () {
             ]),
           );
         }
+        // Relevance is not a column, so a search cannot also be sorted: paging
+        // by one and ordering by the other would silently drop one of them.
+        if (text !== undefined && hasSortKeys(sort)) {
+          return yield* Effect.fail(
+            createValidationError([
+              { path: ["sort"], message: "a full-text search is ordered by relevance" },
+              { path: ["text"], message: "a search cannot also be sorted; drop one of the two" },
+            ]),
+          );
+        }
+        const match = text === undefined ? undefined : buildPrefixMatchExpression(text);
+        // A text with no word matches nothing, as in task search.
+        if (text !== undefined && match === undefined) return { items: [] };
         const listing = yield* refuseCursor(
           sessions.list({
             limit: limit ?? DEFAULT_PAGE_LIMIT,
@@ -2231,6 +2247,7 @@ const make = Effect.gen(function* () {
             archived,
             activeSince,
             doneSince,
+            match,
           }),
         );
         const composeRecord = yield* recordComposer;

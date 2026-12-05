@@ -5103,6 +5103,7 @@ export const CLI = {
       { args: ["--task", "3d9f6e21"] },
       { args: ["--kind", "agent", "--kind", "run", "--active-since", "2026-10-09T12:00:00.000Z"] },
       { args: ["--kind", "thread", "--done-since", "2026-10-09T12:00:00.000Z"] },
+      { args: ["--kind", "thread", "--text", "refund runn", "--archived", "false"] },
     ],
     fields: {
       status: {
@@ -5166,6 +5167,10 @@ export const CLI = {
       doneSince: {
         flag: "done-since",
         help: "Only sessions not marked Done, and the ones marked Done at or after this UTC instant, with milliseconds. Sessions that are not Threads are kept, because none is ever Done.",
+      },
+      text: {
+        flag: "text",
+        help: "Full-text search over the title and the role: every word must be found, and the last word also matches the start of a word, so `refund runn` finds `refund the runner`. Lists the best match first instead of newest first, so it cannot be combined with --sort.",
       },
     },
   },
