@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import type { Destination, GoMenuItem, HistoryStep, MenuCommand } from "../ipc/contract";
+import { MENU_ACCELERATORS } from "../ipc/menu-accelerators";
 import type { DesktopPlatform } from "../ipc/platform/desktop-platform";
 import { AppSettings } from "./app-settings";
 import { MainWindow } from "./main-window";
@@ -87,8 +88,8 @@ const buildEditMenu = (
   return {
     label: "Edit",
     submenu: [
-      { label: "Undo", accelerator: "CmdOrCtrl+Z", click: () => stepHistory("undo") },
-      { label: "Redo", accelerator: "Shift+CmdOrCtrl+Z", click: () => stepHistory("redo") },
+      { label: "Undo", accelerator: MENU_ACCELERATORS.undo, click: () => stepHistory("undo") },
+      { label: "Redo", accelerator: MENU_ACCELERATORS.redo, click: () => stepHistory("redo") },
       { type: "separator" },
       { role: "cut" },
       { role: "copy" },
@@ -127,7 +128,8 @@ const buildEditMenu = (
  *   `development` adds Reload and Toggle Developer Tools, under a separator.
  *   Where `hasMacMenu` is false, Toggle Developer Tools takes
  *   `TOGGLE_DEVELOPER_TOOLS_ACCELERATOR`.
- * - Go starts with Office, ⌘⇧O, which calls `openOffice`, then Inbox,
+ * - Go starts with Search…, ⌘K, which calls `openPalette`, and a separator.
+ *   Then come Office, ⌘⇧O, which calls `openOffice`, then Inbox,
  *   ⌘⇧I, which calls `openInbox`, then Workflows, ⌘⇧W, which calls
  *   `openWorkflows`, because all three are places to go, as a thread is.
  *   Below a separator it lists `goItems`, the first nine the page sends,
@@ -142,8 +144,8 @@ const buildEditMenu = (
  *   `buildEditMenu` gives, and that it has no Substitutions and Speech where
  *   `hasMacMenu` is false. Window is Electron's own.
  * - Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar,
- *   Maximize Side Pane, Toggle Changes, Office, Inbox and Workflows are
- *   enabled only when
+ *   Maximize Side Pane, Toggle Changes, Search…, Office, Inbox and Workflows
+ *   are enabled only when
  *   `signedIn` is true. Only the shell
  *   carries them out, and the shell never shows while signed out, so they
  *   are dimmed then rather than doing nothing. Main knows only whether a
@@ -164,6 +166,7 @@ const buildMenuTemplate = (options: {
   readonly signedIn: boolean;
   readonly goItems: ReadonlyArray<GoMenuItem>;
   readonly signOut: () => void;
+  readonly openPalette: () => void;
   readonly newThread: () => void;
   readonly openOffice: () => void;
   readonly openInbox: () => void;
@@ -191,7 +194,7 @@ const buildMenuTemplate = (options: {
     { type: "separator" },
     {
       label: "Settings…",
-      accelerator: "CmdOrCtrl+,",
+      accelerator: MENU_ACCELERATORS.openSettings,
       enabled: options.signedIn,
       click: options.openSettings,
     },
@@ -225,7 +228,7 @@ const buildMenuTemplate = (options: {
       submenu: [
         {
           label: "New Thread",
-          accelerator: "CmdOrCtrl+N",
+          accelerator: MENU_ACCELERATORS.newThread,
           enabled: options.signedIn,
           click: options.newThread,
         },
@@ -241,32 +244,32 @@ const buildMenuTemplate = (options: {
       submenu: [
         {
           label: "Threads",
-          accelerator: "Alt+CmdOrCtrl+1",
+          accelerator: MENU_ACCELERATORS.showThreadsFace,
           enabled: options.signedIn,
           click: options.showThreadsFace,
         },
         {
           label: "Work",
-          accelerator: "Alt+CmdOrCtrl+2",
+          accelerator: MENU_ACCELERATORS.showOrchestrationFace,
           enabled: options.signedIn,
           click: options.showOrchestrationFace,
         },
         { type: "separator" },
         {
           label: "Toggle Sidebar",
-          accelerator: "CmdOrCtrl+B",
+          accelerator: MENU_ACCELERATORS.toggleSidebar,
           enabled: options.signedIn,
           click: options.toggleSidebar,
         },
         {
           label: "Maximize Side Pane",
-          accelerator: "CmdOrCtrl+Shift+M",
+          accelerator: MENU_ACCELERATORS.toggleSidePaneMaximized,
           enabled: options.signedIn,
           click: options.toggleSidePaneMaximized,
         },
         {
           label: "Toggle Changes",
-          accelerator: "CmdOrCtrl+Shift+D",
+          accelerator: MENU_ACCELERATORS.toggleChanges,
           enabled: options.signedIn,
           click: options.toggleChanges,
         },
@@ -277,20 +280,27 @@ const buildMenuTemplate = (options: {
       label: "Go",
       submenu: [
         {
+          label: "Search…",
+          accelerator: MENU_ACCELERATORS.openPalette,
+          enabled: options.signedIn,
+          click: options.openPalette,
+        },
+        { type: "separator" },
+        {
           label: "Office",
-          accelerator: "CmdOrCtrl+Shift+O",
+          accelerator: MENU_ACCELERATORS.openOffice,
           enabled: options.signedIn,
           click: options.openOffice,
         },
         {
           label: "Inbox",
-          accelerator: "CmdOrCtrl+Shift+I",
+          accelerator: MENU_ACCELERATORS.openInbox,
           enabled: options.signedIn,
           click: options.openInbox,
         },
         {
           label: "Workflows",
-          accelerator: "CmdOrCtrl+Shift+W",
+          accelerator: MENU_ACCELERATORS.openWorkflows,
           enabled: options.signedIn,
           click: options.openWorkflows,
         },
@@ -306,7 +316,7 @@ const buildMenuTemplate = (options: {
     },
     {
       label: "Thread",
-      submenu: [{ label: "Send", accelerator: "CmdOrCtrl+Enter", click: options.send }],
+      submenu: [{ label: "Send", accelerator: MENU_ACCELERATORS.send, click: options.send }],
     },
     { role: "windowMenu" },
   ];
@@ -318,8 +328,8 @@ export class MainMenu extends Context.Service<
   {
     /**
      * Enables Settings…, Sign Out, New Thread, View's Threads, Work, Toggle
-     * Sidebar, Maximize Side Pane and Toggle Changes, Office, Inbox and
-     * Workflows when `signedIn` is true. Otherwise
+     * Sidebar, Maximize Side Pane and Toggle Changes, Search…, Office, Inbox
+     * and Workflows when `signedIn` is true. Otherwise
      * disables them and removes the Go menu's items, which the app can no
      * longer open.
      */
@@ -341,7 +351,7 @@ export class MainMenu extends Context.Service<
  * item until the page sends its items.
  *
  * Choosing Settings…, Sign Out, New Thread, Threads, Work, Toggle
- * Sidebar, Maximize Side Pane, Toggle Changes, Office, Inbox, Workflows or
+ * Sidebar, Maximize Side Pane, Toggle Changes, Search…, Office, Inbox, Workflows or
  * Send shows the
  * window and sends the page that menu command. Choosing an item in Go shows the window and asks
  * the page to open its destination. Choosing Undo or Redo shows no window,
@@ -386,6 +396,7 @@ export const makeMainMenuLayer = (
               signedIn,
               goItems,
               signOut: () => sendMenuCommand("signOut"),
+              openPalette: () => sendMenuCommand("openPalette"),
               newThread: () => sendMenuCommand("newThread"),
               openOffice: () => sendMenuCommand("openOffice"),
               openInbox: () => sendMenuCommand("openInbox"),

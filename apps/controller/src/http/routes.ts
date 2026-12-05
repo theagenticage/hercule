@@ -900,6 +900,9 @@ const sessionRoutes = HttpApiBuilder.group(api, "session", (handlers) =>
       .handle("moveToTask", ({ params, payload }) =>
         withApiErrors(sessions.moveToTask(params.id, payload)),
       )
+      .handle("markSeen", ({ params, payload }) =>
+        withApiErrors(sessions.markSeen(params.id, payload)),
+      )
       .handle("reopen", ({ payload }) => withApiErrors(sessions.reopen(payload)))
       .handle("archive", ({ payload }) => withApiErrors(live.archive(payload)));
   }),

@@ -10,7 +10,8 @@ import "./shell.css";
 /**
  * Renders the shell: the sidebar on the left, and beside it the main pane,
  * which holds the open screen (`children`). The shell fills the window and
- * never scrolls itself. The sidebar's New thread calls `onNewThread`.
+ * never scrolls itself. The sidebar's New thread calls `onNewThread`, and
+ * its Search calls `onSearch`.
  *
  * The user resizes the sidebar by the handle on its right edge, and hides
  * and shows it by the sidebar's Hide button, the Show button that takes its
@@ -26,9 +27,11 @@ import "./shell.css";
  */
 export function Shell({
   onNewThread,
+  onSearch,
   children,
 }: {
   readonly onNewThread: () => void;
+  readonly onSearch: () => void;
   readonly children: ReactNode;
 }): JSX.Element {
   const { bridge } = useRouteContext({ from: "/_connected" });
@@ -107,7 +110,7 @@ export function Shell({
     <div ref={shellRef} className="app" data-sidebar={collapsed ? "closed" : "open"}>
       <div className="drag-strip" />
       <div ref={slotRef} className="side-slot">
-        <Sidebar onNewThread={onNewThread} />
+        <Sidebar onNewThread={onNewThread} onSearch={onSearch} />
       </div>
       <main className="main">
         {children}

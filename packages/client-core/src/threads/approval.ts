@@ -112,7 +112,9 @@ const buildCardTitle = (request: OpenRequest): string => {
     case "tool_approval":
       return `Run ${request.detail.toolName}?`;
     case "question":
-      return "The agent needs answers.";
+      return request.detail.questions.length === 1
+        ? "The agent needs an answer."
+        : "The agent needs answers.";
   }
 };
 

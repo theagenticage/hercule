@@ -16,6 +16,7 @@ import type {
   Run,
   RunOrigin,
   RunStatus,
+  RunSummary,
   Runner,
   Session,
   SessionStatus,
@@ -385,6 +386,34 @@ export const findFailedEdge = (run: Run): PlanEdge | undefined =>
   "failedEdge" in run && run.failedEdge !== undefined
     ? run.plan.edges?.[run.failedEdge.index]
     : undefined;
+
+/**
+ * Returns the step a failed run's status names, as in "step failed at
+ * create": its `failedStepId`, or `undefined` for a run that did not fail,
+ * one that failed outside any step, and one no machine could take, whose
+ * step never ran.
+ */
+export const findNamedFailedStep = (run: Run | RunSummary): string | undefined =>
+  run.status === "failed" && run.failureReason !== "no-runner" && "failedStepId" in run
+    ? run.failedStepId
+    : undefined;
+
+/**
+ * Returns what went wrong in a failed run, in a sentence from the run's
+ * records: its `failureMessage`, else the message of the edge it failed at,
+ * else the error of the failed step's latest failed record. Returns
+ * `undefined` for a run that did not fail, or that failed with none of these
+ * (a workspace failure, for instance).
+ */
+export const findFailureMessage = (run: Run): string | undefined => {
+  if (run.status !== "failed") return undefined;
+  if ("failureMessage" in run) return run.failureMessage;
+  if ("failedEdge" in run && run.failedEdge !== undefined) return run.failedEdge.message;
+  const stepId = "failedStepId" in run ? run.failedStepId : undefined;
+  return run.steps
+    .filter((record) => record.stepId === stepId)
+    .findLast((record) => record.status === "failed")?.error.message;
+};
 
 /**
  * Returns the text the timeline shows where a step with no bar would be:

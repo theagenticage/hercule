@@ -102,8 +102,9 @@ export const listIssues = (
 
 /**
  * Looks up issues by id, whatever their status, and returns the ones Sentry
- * still has by id. An id missing from the result was deleted or merged. Sends
- * one request per 100 ids.
+ * still has by id. An id missing from the result proves nothing: the list also
+ * leaves out issues the token cannot see. Only a status that says the issue is
+ * being deleted or merged is evidence of that. Sends one request per 100 ids.
  */
 export const lookUpIssues = (
   access: OrganizationAccess,

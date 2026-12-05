@@ -5,7 +5,7 @@
  * this module lazily, the first time a pane opens, so its code stays out of
  * the first screen's chunk.
  */
-import { Suspense, lazy, useId, useRef, type JSX } from "react";
+import { Suspense, useId, useRef, type JSX } from "react";
 import { flushSync } from "react-dom";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
@@ -46,6 +46,7 @@ import { useResizablePane } from "../desk/use-resizable-pane";
 import { SubagentsSurface } from "../subagents/subagents-surface";
 import { SurfaceChooser, findSurfaceForKey } from "./surface-chooser";
 import { renderTabIcon } from "./surface-icons";
+import { createSurfaceLoader } from "./surface-loader";
 import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
 import "../thread/menus.css";
 import "./side-pane.css";
@@ -62,21 +63,18 @@ declare module "react" {
  * with the diff's highlighter, so a diff is coloured in its first paint and
  * neither is in the first screen's chunk (spec 17 §What change views cost).
  */
-const ChangesSurface = lazy(() =>
-  import("../changes/changes-surface").then(async (module) => {
-    await module.preloadDiffHighlighter();
-    return { default: module.ChangesSurface };
-  }),
-);
+const useChangesSurface = createSurfaceLoader(async () => {
+  const module = await import("../changes/changes-surface");
+  await module.preloadDiffHighlighter();
+  return module;
+});
 
 /**
  * The Entity surface, loaded the first time an Entity tab opens, so it is
  * not in the first screen's chunk. Its Review mode loads the diff and its
  * highlighter on its own, so Reference mode never loads them.
  */
-const EntitySurface = lazy(() =>
-  import("../entity/entity-surface").then((module) => ({ default: module.EntitySurface })),
-);
+const useEntitySurface = createSurfaceLoader(() => import("../entity/entity-surface"));
 
 /** What a thread with no Task, or whose Task's links are not read yet, links. */
 const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
@@ -325,28 +323,57 @@ export function SidePane({
           {shown.kind === "subagents" ? (
             <SubagentsSurface sessionId={sessionId} openSubagentId={openSubagentId} />
           ) : shown.kind === "changes" ? (
-            // Nothing is drawn while the surface's code loads, which happens once.
-            <Suspense fallback={null}>
-              <ChangesSurface
-                key={keySidePaneTab(shown)}
-                workspaceId={shown.workspaceId}
-                checkoutId={shown.checkoutId}
-                sessionId={sessionId}
-              />
-            </Suspense>
+            <ChangesPane
+              key={keySidePaneTab(shown)}
+              workspaceId={shown.workspaceId}
+              checkoutId={shown.checkoutId}
+              sessionId={sessionId}
+            />
           ) : (
-            <Suspense fallback={null}>
-              <EntitySurface
-                key={keySidePaneTab(shown)}
-                entityId={shown.entityId}
-                linked={readLinkedEntity(shown.entityId)}
-                sessionId={sessionId}
-              />
-            </Suspense>
+            <EntityPane
+              key={keySidePaneTab(shown)}
+              entityId={shown.entityId}
+              linked={readLinkedEntity(shown.entityId)}
+              sessionId={sessionId}
+            />
           )}
         </div>
       )}
     </aside>
+  );
+}
+
+/**
+ * Renders the Changes surface of one checkout once its code has loaded, and
+ * nothing before. The Suspense boundary is for the surface's own reads, never
+ * for its code (see surface-loader.ts).
+ */
+function ChangesPane(props: {
+  readonly workspaceId: string;
+  readonly checkoutId: string;
+  readonly sessionId: string;
+}): JSX.Element | null {
+  const loaded = useChangesSurface();
+  if (loaded === undefined) return null;
+  return (
+    <Suspense fallback={null}>
+      <loaded.ChangesSurface {...props} />
+    </Suspense>
+  );
+}
+
+/** Renders the Entity surface once its code has loaded, and nothing before. */
+function EntityPane(props: {
+  readonly entityId: string;
+  readonly linked: LinkedEntityRead;
+  readonly sessionId: string;
+}): JSX.Element | null {
+  const loaded = useEntitySurface();
+  if (loaded === undefined) return null;
+  return (
+    <Suspense fallback={null}>
+      <loaded.EntitySurface {...props} />
+    </Suspense>
   );
 }
 

@@ -7,7 +7,7 @@
  * Every thread row is 52px tall, so each scene holds only as many rows as
  * fit the capture's window. The threads of one workspace are one row, so
  * scenes 1 to 5 give each thread a workspace of its own, or none, to draw
- * rows of a single thread; scenes 6 to 12 draw groups.
+ * rows of a single thread; scenes 6 to 13 draw groups.
  *
  * - Scene 1 has an open thread and three projects:
  *   - webshop, whose threads work in a worktree, in the main workspace and in
@@ -45,6 +45,10 @@
  *   same group unfolded: the four sessions that wait or work, and "6 quiet".
  * - Scene 10 has the Done shelf open, with a group of three Threads that was
  *   marked Done together.
+ * - Scene 13 shows the unread mark: a group that is unfolded, whose idle
+ *   partner is unread, an unread idle thread with an unsent message, an
+ *   unread working thread that does not recede beside a read one that does,
+ *   and the open thread, which is unread too but never shows it.
  * - Scene 11 is scene 8 with the card of the group of ten on show.
  * - Scene 12 is scene 10 with the group on the Done shelf unfolded: its three
  *   Threads and the Agent session that ended, folded into the "4 quiet" line.
@@ -785,6 +789,40 @@ const SCENE_10_THREADS: ReadonlyArray<Session> = [
   }),
 ];
 
+/** Returns `session` as it is when its agent ended a turn 5 minutes ago that the user, who last looked an hour ago, has not seen. */
+const markUnread = (session: Session): Session => ({
+  ...session,
+  seenThroughAt: buildTimeBefore(60),
+  lastTurnEndedAt: buildTimeBefore(5),
+});
+
+/** Scene 13's threads: see the header of this file. */
+const SCENE_13_THREADS: ReadonlyArray<Session> = [
+  ...THREE_DS_GROUP.map((session) =>
+    session.id === "s-3ds-research" ? markUnread(session) : session,
+  ),
+  buildSpecimenSession({
+    id: "s-cart-totals",
+    title: "Refactor cart totals",
+    projectId: "p-webshop",
+    status: "busy",
+    minutesAgo: 8,
+    model: CLAUDE_SONNET,
+  }),
+  markUnread(
+    buildSpecimenSession({
+      id: THREAD_IDS.altText,
+      title: "Tidy product image alt text",
+      projectId: "p-webshop",
+      status: "idle",
+      minutesAgo: 20,
+      model: CLAUDE_SONNET,
+    }),
+  ),
+  markUnread(IDEAL_NOTES),
+  markUnread(ROTATE_STAGING),
+];
+
 /**
  * Returns every list the sidebar reads, holding `threads` and every scene's
  * projects, workspaces and runners, and the group worktrees of scenes 6 to 11.
@@ -904,6 +942,13 @@ export const SIDEBAR_SCENES: ReadonlyArray<SidebarScene> = [
     records: buildSceneRecords(SCENE_10_THREADS),
     path: "/threads/s-cart-totals",
     openDoneShelf: true,
+    unfoldGroup: "Fix 3-D Secure checkout for EU cards",
+  },
+  {
+    ...SCENE_DEFAULTS,
+    records: buildSceneRecords(SCENE_13_THREADS),
+    path: "/threads/s-ideal-notes",
+    unsentThreadIds: [THREAD_IDS.altText],
     unfoldGroup: "Fix 3-D Secure checkout for EU cards",
   },
 ];

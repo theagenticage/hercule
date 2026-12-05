@@ -25,7 +25,7 @@ import {
   readFieldPlaceholder,
   readFieldText,
 } from "./harness";
-import { locateComposer, readBox } from "./composer-helpers";
+import { locateComposer, readBox, waitForSendEnabled } from "./composer-helpers";
 
 /**
  * A real PNG, 4 × 3 pixels of one colour, that Chromium decodes. The unit
@@ -56,6 +56,7 @@ describe("the composer", () => {
     const composer = locateComposer(page);
 
     await composer.field.fill("Add a retry");
+    await waitForSendEnabled(composer);
     await composer.field.press("Enter");
 
     await page.locator(".msg--me .bubble", { hasText: "Add a retry" }).waitFor();
@@ -88,6 +89,7 @@ describe("the composer", () => {
     expect((await uploaded).status()).toBe(201);
     await page.locator(".shelf-strip").waitFor({ state: "detached" });
     await composer.field.fill("What is on this screen?");
+    await waitForSendEnabled(composer);
     await composer.field.press("Enter");
 
     const sent = page.locator(".msg--me", { hasText: "What is on this screen?" });
@@ -115,6 +117,7 @@ describe("the composer", () => {
     const sendBox = await readBox(composer.send);
 
     await composer.field.fill("Add a retry");
+    await waitForSendEnabled(composer);
     await composer.field.press("Enter");
     await composer.stop.waitFor();
     expect(await composer.send.count()).toBe(0);
@@ -223,6 +226,7 @@ describe("the composer", () => {
         request.method() === "POST",
     );
     await composer.field.fill("Think harder");
+    await waitForSendEnabled(composer);
     await composer.field.press("Enter");
     expect((await sent).postDataJSON()).toEqual({
       text: "Think harder",

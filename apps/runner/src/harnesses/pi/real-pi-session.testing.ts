@@ -24,9 +24,6 @@ import { buildPiTestPath } from "./pi-binary.testing";
 import { buildContext, filterByTag, SPEC, waitUntil } from "./testing";
 import { pointAtFakeModel, type FakeModelServer } from "./upstream";
 
-/** The most one wait lasts: pi is a separate process that starts slowly, and several start in one test. */
-const STEP_MS = 60_000;
-
 /** A request the session opened for an approval. */
 export type OpenedApproval = Extract<HarnessEvent, { _tag: "request.opened" }>;
 
@@ -137,7 +134,6 @@ export const startRealPiSession = async (options: {
       () =>
         `${what}, having reported ${seen.map((event) => event._tag).join(", ")}, after ${String(options.model.asked())} model requests`,
       ready,
-      STEP_MS,
     );
   const sendInput = (text: string): Promise<void> =>
     Effect.runPromise(adapter.sendInput(sessionId, { text })).then(() => undefined);

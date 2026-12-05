@@ -122,6 +122,7 @@ const insertSession = (
         modelSelection: { model: "clever", options: {} },
         parentSessionId: undefined,
         createdBy: "user",
+        seenThroughAt: undefined,
         at: AT,
       });
       yield* sessions.setOpenRequests(id, openRequest === null ? [] : [openRequest]);

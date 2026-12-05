@@ -54,9 +54,6 @@ const createScratchDir = (): string => createScratchHome("pi-subagents");
 /** Several pi processes start and ask the model here, so each test gets a generous budget. */
 const BUDGET_MS = 180_000;
 
-/** The budget for one wait, so a test that times out on one step still has time to report. */
-const STEP_MS = BUDGET_MS / 3;
-
 /**
  * Long enough that a command that was going to run without an answer would
  * have run. Short, because once both requests are open each child's pi is
@@ -227,11 +224,11 @@ const describeProgress = (live: Live): string => {
 };
 
 /**
- * Waits for `ready`, and fails the test when `STEP_MS` runs out. The failure
- * lists what the session had reported by then.
+ * Waits for `ready`. When the test hangs, the failure lists what the session
+ * had reported by then.
  */
 const waitReportingEvents = (live: Live, what: string, ready: () => boolean): Promise<void> =>
-  waitUntil(() => `${what}, having ${describeProgress(live)}`, ready, STEP_MS);
+  waitUntil(() => `${what}, having ${describeProgress(live)}`, ready);
 
 type EventWithTag<Tag extends HarnessEvent["_tag"]> = Extract<HarnessEvent, { _tag: Tag }>;
 

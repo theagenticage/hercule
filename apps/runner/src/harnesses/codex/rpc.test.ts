@@ -8,6 +8,7 @@ import { Duration, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { RPC_DEADLINE, makeRpc, type Rpc } from "./rpc";
 import { createLines } from "./testing";
+import { waitUntil } from "../testing";
 
 interface Peer {
   readonly rpc: Rpc;
@@ -55,16 +56,6 @@ const createPeer = (): Peer => {
     end: stdout.end,
   };
 };
-
-const WAIT_MS = 5_000;
-
-/** Waits until `ready()` is true, or fails after `WAIT_MS` with `what` in the message. */
-const waitUntil = (what: string, ready: () => boolean): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const deadline = Date.now() + WAIT_MS;
-    while (!ready() && Date.now() < deadline) yield* Effect.sleep(1);
-    expect(ready(), `the codec never ${what}`).toBe(true);
-  });
 
 const parseFrame = (written: string): Record<string, unknown> =>
   JSON.parse(written) as Record<string, unknown>;
@@ -134,7 +125,7 @@ describe("what the codec writes", () => {
         const asked = yield* Effect.forkChild(
           peer.rpc.request("initialize", { clientInfo: { name: "hercule" } }),
         );
-        yield* waitUntil("wrote the request", () => peer.writes.length === 1);
+        yield* Effect.promise(() => waitUntil("wrote the request", () => peer.writes.length === 1));
 
         const written = peer.writes[0]!;
         // Newline-delimited: the peer reads exactly one frame per line.
@@ -163,7 +154,9 @@ describe("what the codec writes", () => {
         const pumping = yield* Effect.forkChild(peer.rpc.pump);
         const first = yield* Effect.forkChild(peer.rpc.request("account/read", {}));
         const second = yield* Effect.forkChild(peer.rpc.request("model/list", {}));
-        yield* waitUntil("wrote both requests", () => peer.writes.length === 2);
+        yield* Effect.promise(() =>
+          waitUntil("wrote both requests", () => peer.writes.length === 2),
+        );
 
         const ids = peer.writes.map((written) => parseFrame(written)["id"]);
         expect(new Set(ids).size).toBe(2);
@@ -189,7 +182,7 @@ describe("how the codec routes incoming frames", () => {
         const asked = yield* Effect.forkChild(
           Effect.flip(peer.rpc.request("turn/start", { threadId: "t-1" })),
         );
-        yield* waitUntil("wrote the request", () => peer.writes.length === 1);
+        yield* Effect.promise(() => waitUntil("wrote the request", () => peer.writes.length === 1));
 
         peer.answer(
           JSON.stringify({
@@ -222,7 +215,9 @@ describe("how the codec routes incoming frames", () => {
             params: { command: ["rm", "-rf", "."] },
           }),
         );
-        yield* waitUntil("delivered the server request", () => peer.serverRequests.length === 1);
+        yield* Effect.promise(() =>
+          waitUntil("delivered the server request", () => peer.serverRequests.length === 1),
+        );
         yield* Fiber.interrupt(pumping);
       }),
     );
@@ -247,7 +242,9 @@ describe("how the codec routes incoming frames", () => {
             params: { status: "disabled" },
           }),
         );
-        yield* waitUntil("delivered the notification", () => peer.notifications.length === 1);
+        yield* Effect.promise(() =>
+          waitUntil("delivered the notification", () => peer.notifications.length === 1),
+        );
         yield* Fiber.interrupt(pumping);
       }),
     );
@@ -268,10 +265,12 @@ describe("a peer that sends bad lines or never replies", () => {
       Effect.gen(function* () {
         const pumping = yield* Effect.forkChild(peer.rpc.pump);
         const asked = yield* Effect.forkChild(peer.rpc.request("account/read", {}));
-        yield* waitUntil("wrote the request", () => peer.writes.length === 1);
+        yield* Effect.promise(() => waitUntil("wrote the request", () => peer.writes.length === 1));
 
         peer.answer("codex: warning: this is not a frame");
-        yield* waitUntil("warned about the line", () => peer.warnings.length === 1);
+        yield* Effect.promise(() =>
+          waitUntil("warned about the line", () => peer.warnings.length === 1),
+        );
         // One bad line must not close the connection: the reply after it still arrives.
         peer.answer(
           JSON.stringify({ id: parseFrame(peer.writes[0]!)["id"], result: { account: null } }),
@@ -316,7 +315,7 @@ describe("an output that cannot be read", () => {
       Effect.gen(function* () {
         const pumping = yield* Effect.forkChild(peer.rpc.pump);
         const asked = yield* Effect.forkChild(Effect.flip(peer.rpc.request("initialize", {})));
-        yield* waitUntil("wrote the request", () => peer.writes.length === 1);
+        yield* Effect.promise(() => waitUntil("wrote the request", () => peer.writes.length === 1));
 
         peer.failRead(new Error("A line is longer than 10 characters, the limit for one line."));
 

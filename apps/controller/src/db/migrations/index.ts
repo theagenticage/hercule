@@ -146,7 +146,8 @@ import accountUsageScope from "./0138-account-usage-scope";
 import checkoutChangeTotals from "./0139-checkout-change-totals";
 import reviewComments from "./0140-review-comments";
 import reviewGrants from "./0141-review-grants";
-import oauthCreatedClients from "./0142-oauth-created-clients";
+import sessionSeen from "./0142-session-seen";
+import oauthCreatedClients from "./0146-oauth-created-clients";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -287,7 +288,8 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [139, "checkout-change-totals", Effect.succeed(checkoutChangeTotals)],
   [140, "review-comments", Effect.succeed(reviewComments)],
   [141, "review-grants", Effect.succeed(reviewGrants)],
-  [142, "oauth-created-clients", Effect.succeed(oauthCreatedClients)],
+  [142, "session-seen", Effect.succeed(sessionSeen)],
+  [146, "oauth-created-clients", Effect.succeed(oauthCreatedClients)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */

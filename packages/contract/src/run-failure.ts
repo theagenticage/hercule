@@ -16,7 +16,8 @@ import type { FailureReason } from "./groups/run";
  * not be set up or was lost with its runner. For an agent step it returns
  * "schema failure" for a turn that ended without a value matching the step's
  * output schema, and "session failed" for a turn or session that failed
- * before the turn ended.
+ * before the turn ended. For a run no machine could take, it returns "no
+ * machine could take the run".
  */
 export const describeFailureReason = (reason: FailureReason): string => {
   switch (reason) {
@@ -36,6 +37,8 @@ export const describeFailureReason = (reason: FailureReason): string => {
       return "schema failure";
     case "session-failed":
       return "session failed";
+    case "no-runner":
+      return "no machine could take the run";
   }
 };
 

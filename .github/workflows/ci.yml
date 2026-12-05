@@ -297,14 +297,17 @@ jobs:
   # is committed.
   #
   # It runs on Linux in Playwright's Chromium, with no Electron and no
-  # controller, so it needs no macOS runner. Its budget is 3 minutes of
-  # wall-clock time per shard: it must add nothing to the longest job of this
-  # workflow. Each theme is a shard of its own, six in all, that run in
-  # parallel, each a runner of its own, and each shard compares only the
-  # baseline keys of its theme. The first shard holds the first theme, which
-  # also measures the metrics of the whole run (`run/...`), so every key is
-  # checked on every change. If a change makes a shard slower, move the
-  # slowest variants to a nightly run rather than raising the bound.
+  # controller, so it needs no macOS runner. Its aim is 3 minutes of
+  # wall-clock time per shard, so that it adds nothing to the longest job of
+  # this workflow; one theme takes about 4 minutes of measuring today (#1453),
+  # so the aim is not met, and the job's 10 minutes is the bound. The themes
+  # are split over six shards that run in parallel, each a runner of its own,
+  # and each shard compares only the baseline keys of its theme. The first
+  # shard holds the first theme, which also measures the metrics of the whole
+  # run (`run/...`), so every key is checked on every change. Each shard
+  # prints a progress line every 10 pages. If a change makes a shard slower,
+  # split the screens over more shards or move the slowest variants to a
+  # nightly run rather than raising the bound.
   #
   # It runs only when something it reads can have changed. On `main` it
   # always runs. The first step decides, without a third-party action, and the
@@ -315,16 +318,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
-      # A failure in one shard must not hide the numbers of the other.
+      # A failure in one shard must not hide the numbers of the others.
       fail-fast: false
       # One theme each. The first shard also measures the run-wide metrics.
-      # With two shards of three themes, the measuring step took about 400 s
-      # on 2026-11-22, once the app had 38 screens, and a shard on `main`
-      # reached this job's 10 minutes and was cancelled. Three shards of two
-      # themes ran 5 to 8 minutes until the Slack setup added 7 screens, and
-      # two of them were cancelled at 10 minutes. A theme alone takes about
-      # half of that. A test (apps/desktop/scripts/ui-screens.test.ts) fails
-      # unless every theme is in exactly one shard.
+      # The measuring step took 200 to 550 s for two themes (median 350 s,
+      # 90th percentile 450 s, over the 276 shard runs of the last days up to
+      # 2026-12-05), and 18 of those runs were cancelled at the job's 10
+      # minutes, with no output. The runs near the bound suggest the shards
+      # were slow, not stuck, but a shard stuck in the browser would be
+      # cancelled at the same bound: the progress lines will show which. One
+      # theme takes about half of the time. A test
+      # (apps/desktop/scripts/ui-screens.test.ts) fails unless every theme is
+      # in exactly one shard.
       matrix:
         themes:
           - whitehaven

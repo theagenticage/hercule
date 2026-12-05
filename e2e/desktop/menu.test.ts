@@ -35,6 +35,7 @@ import {
   readMenuLabels,
   readOpenThreadTitle,
 } from "./harness";
+import { locateComposer, waitForSendEnabled } from "./composer-helpers";
 
 /** Opens the one thread of a scripted runner in a signed-in app, and returns the app, its page and its composer's message field. */
 async function openThreadComposer() {
@@ -81,6 +82,7 @@ describe("the menu bar", () => {
       { label: "Toggle Changes", accelerator: "CmdOrCtrl+Shift+D", enabled: false },
     ]);
     expect(await readMenuItems(app, "Go")).toEqual([
+      { label: "Search…", accelerator: "CmdOrCtrl+K", enabled: false },
       { label: "Office", accelerator: "CmdOrCtrl+Shift+O", enabled: false },
       { label: "Inbox", accelerator: "CmdOrCtrl+Shift+I", enabled: false },
       { label: "Workflows", accelerator: "CmdOrCtrl+Shift+W", enabled: false },
@@ -88,7 +90,7 @@ describe("the menu bar", () => {
     ]);
   });
 
-  it("lists the sidebar's threads in Go under Office, Inbox and Workflows, top to bottom, and opens the one chosen", async () => {
+  it("lists the sidebar's threads in Go under Search, Office, Inbox and Workflows, top to bottom, and opens the one chosen", async () => {
     const { url, fleet, waitForStatus } = await arrangeFleet();
     const runner = await fleet.enlistRunner("studio");
     const threads = await fleet.spawnThreads(2, { runner });
@@ -100,6 +102,7 @@ describe("the menu bar", () => {
     await expect
       .poll(() => readMenuItems(app, "Go"))
       .toEqual([
+        { label: "Search…", accelerator: "CmdOrCtrl+K", enabled: true },
         { label: "Office", accelerator: "CmdOrCtrl+Shift+O", enabled: true },
         { label: "Inbox", accelerator: "CmdOrCtrl+Shift+I", enabled: true },
         { label: "Workflows", accelerator: "CmdOrCtrl+Shift+W", enabled: true },
@@ -130,6 +133,7 @@ describe("the menu bar", () => {
     const field = page.getByRole("textbox", { name: "Message" });
 
     await field.fill("Add a retry");
+    await waitForSendEnabled(locateComposer(page));
     await chooseMenuItem(app, "Thread", "Send");
 
     await page.locator(".msg--me .bubble", { hasText: "Add a retry" }).waitFor();

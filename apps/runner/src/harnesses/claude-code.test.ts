@@ -16,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { Duration, Effect, Fiber, Logger, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import type {
@@ -755,26 +755,7 @@ const RESULT = {
   terminal_reason: "completed",
 };
 
-/**
- * How long a test waits for an event from the adapter. The adapter reads the
- * harness asynchronously and publishes what it read, so how many event-loop
- * ticks that takes depends on how busy the machine is. That is why the tests
- * wait for the event itself, not for a fixed number of ticks.
- */
-const WAIT_DEADLINE_MS = 10_000;
-
-/**
- * Vitest's test timeout, set from the wait limit instead of the default five
- * seconds. If a wait could outlast the test timeout, the wait would never get
- * to fail, and the failure would name the test instead of the missing event.
- * It allows two waits, because the longest test waits for one turn to close
- * and the next one to open.
- */
-vi.setConfig({ testTimeout: WAIT_DEADLINE_MS * 2 + 5_000 });
-
-/** Waits for `ready` with this file's longer wait limit. */
-const waitUntil = (what: string, ready: () => boolean): Promise<void> =>
-  testing.waitUntil(what, ready, WAIT_DEADLINE_MS);
+const { waitUntil } = testing;
 
 /** Waits until the session has ended, whatever ended it. */
 const awaitSessionEnd = (seen: ReadonlyArray<HarnessEvent>): Promise<void> =>
@@ -4423,7 +4404,7 @@ describe("a text generation", () => {
       void outcome.then(() => {
         returned = true;
       });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await testing.settle();
       expect(returned).toBe(false);
 
       closed.resolve();

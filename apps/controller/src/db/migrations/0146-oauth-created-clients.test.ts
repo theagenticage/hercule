@@ -15,8 +15,8 @@ import { runMigrations } from "../migrate";
 import { TestDatabaseWriter } from "../testing";
 import { migrations } from "./index";
 
-const BEFORE = migrations.filter(([id]) => id < 142);
-const UP_TO_CREATED_CLIENTS = migrations.filter(([id]) => id <= 142);
+const BEFORE = migrations.filter(([id]) => id < 146);
+const UP_TO_CREATED_CLIENTS = migrations.filter(([id]) => id <= 146);
 
 const AT = "2026-11-01T00:00:00.000Z";
 const EXPIRES_AT = "2026-11-01T00:10:00.000Z";

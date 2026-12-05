@@ -33,6 +33,7 @@ export const buildFixtureConnectOptions = (
     | "credentials"
     | "harnessLogins"
     | "sessions"
+    | "sessionLanes"
   >,
 ): ConnectOptions => ({
   ...given,
