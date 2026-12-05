@@ -26,6 +26,7 @@ import {
   type RunsView,
 } from "../../../../screens/workflows/run-timeline-board";
 import { readListHeights } from "../../../../screens/list-pane/list-row-sizes";
+import { canReadNextPage, NextPageFailure } from "../../../../screens/next-page-read";
 import { useKeepTopItem } from "../../../../screens/use-keep-top-item";
 import { RunListRow } from "../../../../screens/workflows/workflow-detail";
 
@@ -211,9 +212,8 @@ export function RunList({
   readonly timezone: string;
   readonly pane: HTMLElement | null;
 }): JSX.Element {
-  const { data, hasNextPage, isFetchingNextPage, fetchNextPage } = useSuspenseInfiniteQuery(
-    workflowRunsQuery(client, workflowId),
-  );
+  const pagedRuns = useSuspenseInfiniteQuery(workflowRunsQuery(client, workflowId));
+  const { data, fetchNextPage } = pagedRuns;
   const waitingRunSessions = useWaitingRunSessions();
   const rows = buildRunRows(
     data.pages.flatMap((page) => page.items),
@@ -266,38 +266,42 @@ export function RunList({
   const visible = virtualizer.range;
 
   const lastIndex = virtualItems.at(-1)?.index;
+  const canReadMore = canReadNextPage(pagedRuns);
   useEffect(() => {
-    if (lastIndex === rows.length - 1 && hasNextPage && !isFetchingNextPage) {
-      void fetchNextPage();
-    }
-  }, [lastIndex, rows.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    if (lastIndex === rows.length - 1 && canReadMore) void fetchNextPage();
+  }, [lastIndex, rows.length, canReadMore, fetchNextPage]);
 
   if (!hasRows) return <p className="table-empty">No runs yet</p>;
   return (
-    <div
-      ref={listRef}
-      role="list"
-      style={{ position: "relative", height: virtualizer.getTotalSize() }}
-    >
-      {virtualItems.map(({ index, key, start }) => (
-        <div
-          key={key}
-          role="listitem"
-          style={{
-            position: "absolute",
-            top: 0,
-            left: 0,
-            right: 0,
-            transform: `translateY(${String(start - listTop)}px)`,
-          }}
-        >
-          <RunListRow
-            row={rows[index]!}
-            timezone={timezone}
-            onScreen={visible !== null && index >= visible.startIndex && index <= visible.endIndex}
-          />
-        </div>
-      ))}
-    </div>
+    <>
+      <div
+        ref={listRef}
+        role="list"
+        style={{ position: "relative", height: virtualizer.getTotalSize() }}
+      >
+        {virtualItems.map(({ index, key, start }) => (
+          <div
+            key={key}
+            role="listitem"
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              transform: `translateY(${String(start - listTop)}px)`,
+            }}
+          >
+            <RunListRow
+              row={rows[index]!}
+              timezone={timezone}
+              onScreen={
+                visible !== null && index >= visible.startIndex && index <= visible.endIndex
+              }
+            />
+          </div>
+        ))}
+      </div>
+      <NextPageFailure read={pagedRuns} />
+    </>
   );
 }
