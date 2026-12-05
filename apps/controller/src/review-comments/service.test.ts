@@ -673,23 +673,16 @@ describe("reviewComment.publish", () => {
     expect(result.published.publication?.url).toBe(POSTED_URL);
   });
 
-  it("posts the body an update committed before the publish, and keeps no receipt for an address it cannot keep", async () => {
-    const { result } = await runTest((arranged) =>
+  it("posts the body an update committed before the post", async () => {
+    await runTest((arranged) =>
       Effect.gen(function* () {
         const comments = yield* service;
         const comment = yield* createOnEntity(USER, arranged);
         yield* as(USER, comments.update(comment.id, { body: "Round it up." }));
         yield* as(USER, comments.publish(comment.id));
-        const second = yield* createOnEntity(USER, arranged);
-        source.publish = () => Effect.succeed({ url: "not an address" });
-        const refused = yield* failureAs(USER, comments.publish(second.id));
-        const read = yield* as(USER, comments.read(second.id));
-        return { refused, read };
       }),
     );
     expect(source.calls[0]?.comment.body).toBe("Round it up.");
-    expect(result.refused.message).toContain("address Hercule cannot keep");
-    expect(result.read.publication).toBeUndefined();
   });
 
   it("refuses a new body once the comment is on GitHub, and still moves its state", async () => {

@@ -30,6 +30,7 @@ import {
   createNotFoundError,
   EntityBlocks,
   formatIssue,
+  isReviewThreadUrl,
   listDecodeIssues,
   truncateMessage,
   KnownBlock,
@@ -165,16 +166,19 @@ const createUnreadableError = (outcome: Unreadable): InvalidState =>
       );
 
 const CHOOSE_AN_ACCOUNT =
-  "Hercule cannot tell which account posts this comment. Choose a default GitHub account in Settings, then publish again.";
+  "Hercule cannot tell which account posts this comment. Choose a default GitHub account in Settings, then post again.";
 
 const DEFAULT_ACCOUNT_UNUSABLE =
-  "Your default GitHub account cannot be used now. Fix its Connection, or choose another default in Settings, then publish again.";
+  "Your default GitHub account cannot be used now. Fix its Connection, or choose another default in Settings, then post again.";
+
+const BAD_ADDRESS =
+  "GitHub took the comment but answered an address Hercule cannot keep, so no receipt was written:";
 
 const NO_PUBLISHING =
   "This thing's source cannot take a comment from Hercule. Write it on the source instead.";
 
 const PUBLISH_TIMED_OUT =
-  "The source did not answer in time, so the comment may or may not be posted. Check GitHub before you publish it again. Publishing checks for the same comment by the same account first and does not post again when it finds it, but a lost response and a delayed read could still post it twice.";
+  "The source did not answer in time, so the comment may or may not be posted. Check GitHub before you post it again. Posting checks for the same comment by the same account first and does not post again when it finds it, but a lost response and a delayed read could still post it twice.";
 
 /** Decodes the page of files a plugin read against the contract's bounds. */
 const decodeChangesDraft = Schema.decodeUnknownEffect(EntityChanges);
@@ -1470,8 +1474,9 @@ const make = Effect.gen(function* () {
      * with:
      *
      * - `NotFound` and `InvalidState` as `readChangeEntityOrFail` says;
-     * - `InvalidState`, no reason, when no account is chosen, when the
-     *   default account cannot be used now, when the
+     * - `InvalidState`, no reason, when the plugin cannot take comments, when
+     *   no account is chosen, when the default account cannot be used now,
+     *   when the plugin answered an address `isReviewThreadUrl` refuses, when the
      *   plugin refused (its message kept, so the user sees the source's
      *   reason), and when the call timed out, which says the comment may be
      *   written and that GitHub should be checked before trying again;
@@ -1492,11 +1497,15 @@ const make = Effect.gen(function* () {
           record.ref,
           comment,
         );
-        if ("published" in outcome) return { url: outcome.published.url };
-        if ("unsupported" in outcome) {
+        if ("published" in outcome) {
+          const { url } = outcome.published;
+          if (isReviewThreadUrl(url)) return { url };
           return yield* Effect.fail(
-            createInvalidStateError(NO_PUBLISHING, { reason: "no-change-review" }),
+            createInvalidStateError(`${BAD_ADDRESS} ${outcome.published.url}`),
           );
+        }
+        if ("unsupported" in outcome) {
+          return yield* Effect.fail(createInvalidStateError(NO_PUBLISHING));
         }
         if ("choose" in outcome) {
           return yield* Effect.fail(createInvalidStateError(CHOOSE_AN_ACCOUNT));

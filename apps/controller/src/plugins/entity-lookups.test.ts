@@ -651,6 +651,25 @@ describe("publishComment", () => {
     expect(calls).toEqual([]);
   });
 
+  it("counts a default that is not one of this plugin's Connections as no default", async () => {
+    const { outcome, calls } = await runWith(["a"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.publishComment = () => Effect.succeed(POSTED);
+        return {
+          outcome: yield* lookups.publishComment(
+            "tracker",
+            "0199f0b7-0000-7000-8000-00000000beef",
+            "tracker:change:1",
+            COMMENT,
+          ),
+          calls: fake.calls,
+        };
+      }),
+    );
+    expect(outcome).toEqual({ published: POSTED });
+    expect(calls).toEqual(["a"]);
+  });
+
   it("keeps the refusal of the one Connection and never tries another", async () => {
     const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
@@ -675,17 +694,25 @@ describe("publishComment", () => {
   });
 
   it("says the outcome is unknown when the call passes the timeout, without asking another Connection", async () => {
-    const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
+    const { early, outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = () => Effect.never;
         const ids = yield* readConnectionIds;
+        let early = false;
         const fiber = yield* Effect.forkChild(
-          lookups.publishComment("tracker", ids.get("a"), "tracker:change:1", COMMENT),
+          Effect.tap(
+            lookups.publishComment("tracker", ids.get("a"), "tracker:change:1", COMMENT),
+            () => Effect.sync(() => (early = true)),
+          ),
         );
-        yield* TestClock.adjust("20 seconds");
-        return { outcome: yield* Fiber.join(fiber), calls: [...fake.calls] };
+        // A publish gets longer than a read's 8 seconds.
+        yield* TestClock.adjust("10 seconds");
+        const answeredEarly = early;
+        yield* TestClock.adjust("10 seconds");
+        return { early: answeredEarly, outcome: yield* Fiber.join(fiber), calls: [...fake.calls] };
       }),
     );
+    expect(early).toBe(false);
     expect(outcome).toEqual({ timedOut: true });
     expect(calls).toEqual(["a"]);
   });

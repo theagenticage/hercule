@@ -24,7 +24,7 @@ import {
   buildChangesQuery,
   createReadLimit,
   decideNextChangesCursor,
-  isSourceRateLimited,
+  decideReviewThreadsRefetch,
   keyDiffScope,
   type ReadFileDiff,
 } from "@hercule/client-core/changes";
@@ -160,19 +160,13 @@ export const entitySurfaceBlocksQuery = (client: HerculeClient, entityId: string
   });
 
 /**
- * How often the review threads of a shown pull request are read again. An
- * inline review comment written on GitHub reaches no poll of the pull
- * request's metadata reliably, so only a read of the threads finds it.
- */
-const REVIEW_THREADS_REFETCH_MS = 60_000;
-
-/**
  * Returns the query that reads the review threads of the entity `entityId`
  * from its source (`externalEntity.readReviewThreads`). Its Review tab and
  * the Changes surface of the checkout on its branch share it. While a view
- * shows it, it reads again every minute, but not in the background and not
- * while the last read failed with the source's rate limit: it asked to wait,
- * so only Refresh reads again then. Another failure keeps the timer.
+ * shows it, it reads again every minute, but not in the background
+ * (`decideReviewThreadsRefetch`): not while the last read failed with the
+ * source's rate limit, so only Refresh reads again then, and only every five
+ * minutes after another failure.
  */
 export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string) =>
   queryOptions({
@@ -180,8 +174,7 @@ export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string
     queryFn: ({ signal }) =>
       client.externalEntity.readReviewThreads({ params: { id: entityId } }, { signal }),
     ...ENTITY_SOURCE_READ_OPTIONS,
-    refetchInterval: (query) =>
-      isSourceRateLimited(query.state.error) ? false : REVIEW_THREADS_REFETCH_MS,
+    refetchInterval: (query) => decideReviewThreadsRefetch(query.state.error),
     refetchIntervalInBackground: false,
   });
 

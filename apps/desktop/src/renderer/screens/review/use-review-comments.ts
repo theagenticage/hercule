@@ -164,6 +164,10 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
       include
         ? createQuoteComment(client, owner, payload)
         : client.reviewComment.create({ params: { id: owner }, payload }),
+    // A new write clears the last publish error, so the card shows the newest error.
+    onMutate: () => {
+      publish.reset();
+    },
     onSuccess: put,
     onSettled: (_comment, _error, { owner }) => settle(owner),
   });
@@ -176,6 +180,9 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
         return undefined;
       }
       return client.reviewComment.update({ ...address, payload: next.update });
+    },
+    onMutate: () => {
+      publish.reset();
     },
     onSuccess: (changed, next) => {
       if (changed !== undefined) {

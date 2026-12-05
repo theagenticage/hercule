@@ -36,6 +36,7 @@ import {
   type Handler,
   type ThreadRecords,
 } from "../../app/testing";
+import { entitySourceKey } from "../../app/source-staleness";
 import { ChangesSurface } from "../changes/changes-surface";
 import type { DiffCommenting, DiffNote } from "../changes/diff-view";
 import { revealReviewComment } from "../review/reveal-comment";
@@ -293,6 +294,38 @@ describe("Review mode", () => {
       expect(within(card).queryByText("About tax.")).toBeNull();
     });
     expect(within(card).getByRole("button", { name: "Unfold the thread" })).not.toBeNull();
+  });
+
+  it("says Refreshing only for the user's own Refresh, not for the threads' poll", async () => {
+    const user = userEvent.setup();
+    const gate = buildGate();
+    let reads = 0;
+    const rendered = await renderEntity(PULL_REQUEST, [], {
+      [`GET ${SOURCE}/review-threads`]: async () => {
+        reads += 1;
+        if (reads > 1) await gate.passed;
+        return { body: { threads: [TAX], truncated: false } };
+      },
+    });
+    await screen.findByRole("button", { name: "Refresh" });
+    await waitFor(() => {
+      expect(reads).toBe(1);
+    });
+
+    // A poll is a background read of the threads: the button stays as it was.
+    void rendered.queryClient.refetchQueries({
+      queryKey: [...entitySourceKey(PULL_REQUEST.id), "threads"],
+    });
+    await waitFor(() => {
+      expect(reads).toBe(2);
+    });
+    expect(screen.getByRole("button", { name: "Refresh" })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Refreshing…" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("button", { name: "Refreshing…" })).not.toBeNull();
+    await gate.open();
+    expect(await screen.findByRole("button", { name: "Refresh" })).not.toBeNull();
   });
 
   it("draws a thread's comments as Markdown with a time that links to them, and a suggestion as a suggested change", async () => {

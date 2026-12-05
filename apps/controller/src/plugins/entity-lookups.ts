@@ -59,6 +59,9 @@ import { PluginHost } from "./host";
 /** How long one call to a plugin's lookup may run, in seconds. */
 export const LOOKUP_TIMEOUT_SECONDS = 8;
 
+/** How long `publishComment` may run: it asks GitHub twice in a row, and a timeout leaves its outcome unknown. */
+const PUBLISH_TIMEOUT_SECONDS = 20;
+
 /** The most Connections `resolve` asks. Eligible Connections beyond them are left out. */
 export const MAX_RESOLVE_CONNECTIONS = 8;
 
@@ -264,15 +267,22 @@ export const makeConnectionCalls = Effect.gen(function* () {
   const connections = yield* connectionRepository;
   const connectionTypes = yield* ConnectionTypes;
 
+  /** Keeps the Connections of `all` a lookup may use for `source`. */
+  const filterEligible = (
+    source: RegisteredEventSource,
+    all: ReadonlyArray<StoredConnection>,
+  ): ReadonlyArray<StoredConnection> =>
+    all.filter(
+      (connection) =>
+        connection.type === source.connectionType && canConnectionPoll(connection.status, true),
+    );
+
   /** Lists the Connections a lookup may use for `source`, oldest first. */
   const listEligibleConnections = (
     source: RegisteredEventSource,
   ): Effect.Effect<ReadonlyArray<StoredConnection>> =>
     Effect.map(Effect.orDie(connections.ofPlugin(source.pluginId)), (all) =>
-      all.filter(
-        (connection) =>
-          connection.type === source.connectionType && canConnectionPoll(connection.status, true),
-      ),
+      filterEligible(source, all),
     );
 
   /**
@@ -361,12 +371,19 @@ export const makeConnectionCalls = Effect.gen(function* () {
         : { status: "failed" };
     });
 
-  return { listEligibleConnections, ask };
+  /** Lists every Connection of the plugin of `source`, eligible or not. */
+  const listPluginConnections = (
+    source: RegisteredEventSource,
+  ): Effect.Effect<ReadonlyArray<StoredConnection>> =>
+    Effect.orDie(connections.ofPlugin(source.pluginId));
+
+  return { listEligibleConnections, listPluginConnections, filterEligible, ask };
 });
 
 const make = Effect.gen(function* () {
   const host = yield* PluginHost;
-  const { listEligibleConnections, ask } = yield* makeConnectionCalls;
+  const { listEligibleConnections, listPluginConnections, filterEligible, ask } =
+    yield* makeConnectionCalls;
 
   /**
    * Returns the active event source of the plugin that offers a lookup, with
@@ -601,19 +618,28 @@ const make = Effect.gen(function* () {
         const publish = changeReview?.publishComment;
         if (Option.isNone(found) || publish === undefined) return { unsupported: true };
         const { source } = found.value;
-        const eligible = yield* listEligibleConnections(source);
-        const preferred = eligible.find(({ id }) => id === preferredConnectionId);
+        const own = yield* listPluginConnections(source);
+        const eligible = filterEligible(source, own);
+        // A default that is another plugin's Connection is no default of this one.
+        const ownDefault = own.some(({ id }) => id === preferredConnectionId)
+          ? preferredConnectionId
+          : undefined;
+        const preferred = eligible.find(({ id }) => id === ownDefault);
         // A default that cannot be used is never replaced by another account.
-        if (preferredConnectionId !== undefined && preferred === undefined) {
+        if (ownDefault !== undefined && preferred === undefined) {
           return { defaultUnusable: true };
         }
         const connection = preferred ?? (eligible.length === 1 ? eligible[0] : undefined);
         if (connection === undefined) return { choose: true };
-        const asked = yield* ask(source, connection, (ingestConnection, context) =>
-          Effect.match(publish(ingestConnection, context, ref, comment), {
-            onSuccess: (published) => ({ published }),
-            onFailure: (refused) => ({ refused }),
-          }),
+        const asked = yield* ask(
+          source,
+          connection,
+          (ingestConnection, context) =>
+            Effect.match(publish(ingestConnection, context, ref, comment), {
+              onSuccess: (published) => ({ published }),
+              onFailure: (refused) => ({ refused }),
+            }),
+          PUBLISH_TIMEOUT_SECONDS,
         );
         if (asked.status === "timed-out") return { timedOut: true };
         return asked.status === "failed" ? { unavailable: true } : asked.value;

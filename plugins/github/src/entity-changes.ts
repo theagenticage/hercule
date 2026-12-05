@@ -30,9 +30,8 @@ import {
   fetchGraphql,
   type FeedError,
 } from "./github-client";
-import { isReviewThreadUrl } from "@hercule/contract";
 import { readGithubExplanation } from "./api";
-import { parseItemRef, splitRepoName } from "./subject";
+import { buildItemUrl, parseItemRef, splitRepoName } from "./subject";
 
 /** The most files GitHub lists for one pull request, and so the most pages. */
 const MAX_LISTED_FILES = 3000;
@@ -415,7 +414,7 @@ export const readPullRequestReviewThreads = (
     };
   });
 
-/** The part of the comment GitHub created that the publish reads. */
+/** The part of the comment GitHub created that the post reads. */
 const CreatedReviewComment = Schema.Struct({ html_url: Schema.String });
 
 /**
@@ -437,44 +436,116 @@ const explainCommentRefusal = (status: number, body: Schema.Json, ref: string): 
 /** Returns `text` with CRLF as LF and trailing whitespace removed, to compare two bodies. */
 const normalizeCommentBody = (text: string): string => text.replaceAll("\r\n", "\n").trimEnd();
 
-const ViewerAnswer = Schema.Struct({ viewer: Schema.Struct({ login: Schema.String }) });
+/** The fields of the first comment of a thread that the duplicate check reads. */
+const PostedComment = Schema.Struct({
+  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  body: Schema.String,
+  url: Schema.String,
+});
 
-/** Reads the login of the account the token belongs to. */
-const readViewerLogin = (token: string): Effect.Effect<string, FeedError, HttpClient.HttpClient> =>
-  Effect.gen(function* () {
-    const data = yield* fetchGraphql(token, "query { viewer { login } }", {});
-    return (yield* decodeGithubValue(ViewerAnswer, data, "the token's account")).viewer.login;
-  });
+/** The fields of a review thread that the duplicate check reads: no hunk, one comment. */
+const PostedThread = Schema.Struct({
+  path: Schema.String,
+  diffSide: Schema.Literals(["LEFT", "RIGHT"]),
+  originalLine: Schema.NullOr(Schema.Int),
+  originalStartLine: Schema.NullOr(Schema.Int),
+  comments: Schema.Struct({ nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PostedComment))) }),
+});
+
+const PostedAnswer = Schema.Struct({
+  viewer: Schema.Struct({ login: Schema.String }),
+  repository: Schema.NullOr(
+    Schema.Struct({
+      pullRequest: Schema.NullOr(
+        Schema.Struct({
+          reviewThreads: Schema.Struct({
+            nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PostedThread))),
+          }),
+        }),
+      ),
+    }),
+  ),
+});
+
+type PostedThread = typeof PostedThread.Type;
 
 /**
  * Finds the address of a thread that already holds `comment` as its first
  * comment, written by the account `login`: on the same path and side, ending
  * and starting on the same lines, with the same body. A comment by another
- * account never matches. An outdated thread is numbered by `originalLine`.
+ * account never matches. The lines are GitHub's `originalLine` and
+ * `originalStartLine`, numbered against the commit the comment was made at,
+ * as `comment` is; `line` moves with the pull request's newest commit.
  */
 const findPostedComment = (
-  threads: ReadonlyArray<ReviewThreadDraft>,
+  threads: ReadonlyArray<PostedThread>,
   comment: ChangeComment,
   login: string,
-): string | undefined =>
-  threads.find((thread) => {
-    const first = thread.comments[0];
-    const endLine = thread.outdated ? thread.originalLine : thread.line;
-    const startLine = comment.startLine < comment.endLine ? comment.startLine : null;
+): string | undefined => {
+  const startLine = comment.startLine < comment.endLine ? comment.startLine : null;
+  const side = comment.side === "old" ? "LEFT" : "RIGHT";
+  return threads.find((thread) => {
+    const first = thread.comments.nodes?.[0];
     return (
+      first !== null &&
       first !== undefined &&
-      first.author.name === login &&
+      first.author?.login === login &&
       thread.path === comment.path &&
-      thread.side === comment.side &&
-      endLine === comment.endLine &&
-      thread.startLine === startLine &&
+      thread.diffSide === side &&
+      thread.originalLine === comment.endLine &&
+      thread.originalStartLine === startLine &&
       normalizeCommentBody(first.body) === normalizeCommentBody(comment.body)
     );
-  })?.comments[0]?.url;
+  })?.comments.nodes?.[0]?.url;
+};
+
+/**
+ * Reads, in one GraphQL request, the login of the token's account and the
+ * newest 100 review threads of the pull request `item`, each with only what
+ * `findPostedComment` compares.
+ */
+const readPostedThreads = (
+  token: string,
+  item: { readonly repo: string; readonly number: number },
+  ref: string,
+): Effect.Effect<
+  { readonly login: string; readonly threads: ReadonlyArray<PostedThread> },
+  FeedError,
+  HttpClient.HttpClient
+> =>
+  Effect.gen(function* () {
+    const { owner, name } = splitRepoName(item.repo);
+    const query = `query ($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviewThreads(last: ${String(MAX_REVIEW_THREADS)}) { nodes {
+      path diffSide originalLine originalStartLine
+      comments(first: 1) { nodes { author { login } body url } }
+    } }
+  } }
+}`;
+    const data = yield* fetchGraphql(
+      token,
+      query,
+      { owner, name, number: item.number },
+      { tolerateMissing: true },
+    );
+    const answer = yield* decodeGithubValue(PostedAnswer, data, "the posted comments");
+    const threads = answer.repository?.pullRequest?.reviewThreads;
+    if (threads === undefined) {
+      return yield* new PluginError({
+        message: `GitHub could not find ${ref}. It may be deleted, or this Connection's token may not see it.`,
+      });
+    }
+    return {
+      login: answer.viewer.login,
+      threads: (threads.nodes ?? []).flatMap((thread) => (thread === null ? [] : [thread])),
+    };
+  });
 
 /**
  * Posts one comment on lines of the pull request `ref` names, as the
- * token's account and published at once, not into a pending review, and
+ * token's account and posted at once, not into a pending review, and
  * returns its address. The threads are read first, and a thread that already
  * starts with the same comment by the token's own account (see
  * `findPostedComment`) makes this return that comment's address without
@@ -494,13 +565,20 @@ export const publishPullRequestComment = (
         message: `GitHub comments on a pull request, and ${ref} is not one.`,
       });
     }
-    const login = yield* readViewerLogin(token);
-    const existing = findPostedComment(
-      (yield* readPullRequestReviewThreads(token, ref)).threads,
-      comment,
-      login,
-    );
-    if (existing !== undefined) return { url: existing };
+    const { login, threads } = yield* readPostedThreads(token, item, ref);
+    // A comment on this pull request has an address under its own. The
+    // repository's case in GitHub's address is its own, so case is ignored.
+    const ownAddress = `${buildItemUrl({ ...item, kind: "pr" })}#discussion_r`;
+    const isOwnAddress = (url: string) => url.toLowerCase().startsWith(ownAddress);
+    const refuseAddress = (url: string) =>
+      new PluginError({
+        message: `GitHub answered an address that is not this pull request's: ${url}`,
+      });
+    const existing = findPostedComment(threads, comment, login);
+    if (existing !== undefined) {
+      if (!isOwnAddress(existing)) return yield* refuseAddress(existing);
+      return { url: existing };
+    }
     const sideName = (side: "old" | "new") => (side === "old" ? "LEFT" : "RIGHT");
     const response = yield* fetchFeedResponse(
       {
@@ -531,9 +609,6 @@ export const publishPullRequestComment = (
       response.body,
       "the posted comment",
     );
-    const refusal = `GitHub took the comment but answered an address Hercule cannot keep: ${created.html_url}`;
-    if (!isReviewThreadUrl(created.html_url)) {
-      return yield* new PluginError({ message: refusal });
-    }
+    if (!isOwnAddress(created.html_url)) return yield* refuseAddress(created.html_url);
     return { url: created.html_url };
   });

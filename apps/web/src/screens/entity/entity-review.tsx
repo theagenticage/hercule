@@ -25,7 +25,13 @@ import {
   splitReviewBlocks,
   startsFolded,
 } from "@hercule/client-core/changes";
-import type { FileDiff, ReviewComment, ReviewThread, TaskLinkedEntity } from "@hercule/contract";
+import type {
+  EntityChanges,
+  FileDiff,
+  ReviewComment,
+  ReviewThread,
+  TaskLinkedEntity,
+} from "@hercule/contract";
 import { ChangeCounts } from "../changes/change-counts";
 import { FileListToggle, LookControls, countFiles } from "../changes/changes-toolbar";
 import { CommentCard } from "../changes/comment-card";
@@ -195,13 +201,20 @@ export function EntityReview({
       setAskingMore(false);
     });
   };
+  // "Refreshing" shows from a Refresh (or a push) until its reads settle, never for the
+  // threads' own poll or "Show more files", which also set `isRefetching`.
+  const [refreshing, setRefreshing] = useState(false);
   const refresh = (): void => {
-    void readSourceAgain(queryClient, blocksQuery.queryKey);
-    void readSourceAgain(queryClient, threadsQuery.queryKey);
-    void queueChangesWork(() => readSourceAgain(queryClient, changesQuery.queryKey));
+    setRefreshing(true);
+    void Promise.all([
+      readSourceAgain(queryClient, blocksQuery.queryKey),
+      readSourceAgain(queryClient, threadsQuery.queryKey),
+      queueChangesWork(() => readSourceAgain(queryClient, changesQuery.queryKey)),
+    ]).then(() => {
+      setRefreshing(false);
+    });
   };
   useEntityPush(readable ? [entity.id] : [], refresh);
-  const refreshing = blocks.isRefetching || threadRead.isRefetching || changes.isRefetching;
 
   const sessionComments = useReviewComments(sessionId);
   const threads = threadRead.data?.threads ?? [];
@@ -556,7 +569,7 @@ const EntityFile = memo(function EntityFile({
 }: {
   readonly entityId: string;
   readonly version: string;
-  readonly file: FileDiff;
+  readonly file: FileDiff & { readonly head: EntityChanges["head"] };
   readonly open: boolean;
   readonly look: DiffLook;
   readonly onSetOpen: (path: string, open: boolean) => void;
@@ -586,7 +599,12 @@ const EntityFile = memo(function EntityFile({
       sessionId={sessionId}
       comments={comments}
       canComment
-      anchorFor={(lines: AnchorLines) => ({ kind: "entityDiff", entityId, ...lines })}
+      anchorFor={(lines: AnchorLines) => ({
+        kind: "entityDiff",
+        entityId,
+        commit: file.head,
+        ...lines,
+      })}
       focusCommentId={focusCommentId}
       onCommentFocused={onCardFocused}
       threads={threads}

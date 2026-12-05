@@ -39,8 +39,8 @@ import {
   createNotFoundError,
   createValidationError,
   DEFAULT_PAGE_LIMIT,
+  explainUnpublishable,
   formatReviewContext,
-  isReviewThreadUrl,
   MAX_PROMPT_LENGTH,
   ReviewCommentCreateInput,
   ReviewCommentQuery,
@@ -111,19 +111,8 @@ const ONLY_THE_USER_POSTS =
 const BEING_POSTED =
   "This Review Comment is being posted to GitHub right now. Wait for that to end, then try again.";
 const EDIT_ON_GITHUB = "This Review Comment is on GitHub now. Edit it there.";
-const NOT_YOUR_OWN =
-  "Only a comment you wrote yourself is posted to GitHub, not a session's finding. Write it again as your own comment.";
-const QUOTES_A_THREAD =
-  "This comment quotes a thread from GitHub, so it is already there. Reply on GitHub instead.";
-const ALREADY_POSTED = "This Review Comment is already on GitHub.";
-const NOT_ON_AN_ENTITY_DIFF =
-  "Only a comment on a pull request's diff is posted to GitHub. Write it again on the pull request's diff.";
-const NO_COMMIT =
-  "This comment was written without the commit GitHub numbers its lines against. Write it again on the pull request's diff.";
 const GONE_AFTER_POSTING =
   "The comment was posted on GitHub, but it was deleted here meanwhile. It is on GitHub at";
-const BAD_ADDRESS =
-  "GitHub took the comment but answered an address Hercule cannot keep, so no receipt was written:";
 const ACTIVE_TWIN =
   "Another open or included Review Comment of this session quotes the same outside review thread. Dismiss that one first.";
 
@@ -214,18 +203,15 @@ const make = Effect.gen(function* () {
     comment: ReviewComment,
   ): Effect.Effect<{ readonly anchor: EntityDiffAnchor; readonly commit: string }, InvalidState> =>
     Effect.gen(function* () {
-      const refuse = (message: string) => Effect.fail(createInvalidStateError(message));
+      const refusal = explainUnpublishable(comment);
+      if (refusal !== undefined) return yield* Effect.fail(createInvalidStateError(refusal));
       const { anchor } = comment;
-      if (comment.createdBy !== "user") return yield* refuse(NOT_YOUR_OWN);
-      if (comment.origin !== undefined) return yield* refuse(QUOTES_A_THREAD);
-      if (comment.publication !== undefined) return yield* refuse(ALREADY_POSTED);
-      if (comment.state !== "open" && comment.state !== "included") {
-        return yield* refuse(
-          `This Review Comment is ${comment.state}, so it is not posted. Open it again first.`,
+      // `explainUnpublishable` ruled both out; this narrows the types.
+      if (anchor.kind !== "entityDiff" || anchor.commit === undefined) {
+        return yield* Effect.die(
+          new Error("A postable comment is on an entity diff with a commit."),
         );
       }
-      if (anchor.kind !== "entityDiff") return yield* refuse(NOT_ON_AN_ENTITY_DIFF);
-      if (anchor.commit === undefined) return yield* refuse(NO_COMMIT);
       return { anchor, commit: anchor.commit };
     });
 
@@ -524,10 +510,6 @@ const make = Effect.gen(function* () {
               return yield* withTransaction(
                 sql,
                 Effect.gen(function* () {
-                  const refusal = `${BAD_ADDRESS} ${url}`;
-                  if (!isReviewThreadUrl(url)) {
-                    return yield* Effect.fail(createInvalidStateError(refusal));
-                  }
                   const publishedAt = yield* nowIso;
                   const written = yield* comments.markPublished(id, { url, publishedAt });
                   if (written === 0) {

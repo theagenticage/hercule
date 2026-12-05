@@ -324,16 +324,18 @@ export function CommentCard({
         ) : null}
         {own && state !== "sent" ? (
           <>
-            <Button
-              variant="quiet"
-              aria-disabled={busy}
-              onClick={() => {
-                if (!busy) setEditing(true);
-              }}
-              className={CARD_BUTTON}
-            >
-              Edit
-            </Button>
+            {comment.publication === undefined ? (
+              <Button
+                variant="quiet"
+                aria-disabled={busy}
+                onClick={() => {
+                  if (!busy) setEditing(true);
+                }}
+                className={CARD_BUTTON}
+              >
+                Edit
+              </Button>
+            ) : null}
             <Button
               variant="quiet"
               aria-disabled={busy}

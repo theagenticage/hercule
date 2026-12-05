@@ -548,14 +548,21 @@ const comment = (overrides: Partial<ChangeComment> = {}): ChangeComment => ({
   ...overrides,
 });
 
-/** A stub of GitHub that answers the comment post with `post`, the token's account read with `marta-vos`, and every other GraphQL read with `threads`. */
+/** A stub of GitHub that answers the comment post with `post`, and the one GraphQL read that names the token's account `marta-vos` and lists `threads`. */
 const stubCommenting = (post: StubResponse, threads: ReadonlyArray<unknown> = []) =>
   stubGithub((request) => {
     if (request.method === "POST" && request.url.endsWith("/pulls/87/comments")) return post;
-    const { query } = readJsonBody(request) as { readonly query: string };
-    return query.includes("viewer")
-      ? { status: 200, body: { data: { viewer: { login: "marta-vos" } } } }
-      : threadsAnswer(threads);
+    return {
+      status: 200,
+      body: {
+        data: {
+          viewer: { login: "marta-vos" },
+          repository: {
+            pullRequest: { reviewThreads: { totalCount: threads.length, nodes: threads } },
+          },
+        },
+      },
+    };
   });
 
 const seenPosts = (stub: ReturnType<typeof stubCommenting>) =>
@@ -587,7 +594,7 @@ describe("publishing a comment on a pull request", () => {
 
   it("returns the existing comment's address and posts nothing when the same comment is already there", async () => {
     const existing = thread("t1", {
-      startLine: null,
+      originalStartLine: null,
       comments: {
         nodes: [{ ...thread("t1").comments.nodes[0], body: "Why not a Map?\r\n", url: POSTED_URL }],
       },
@@ -602,9 +609,65 @@ describe("publishing a comment on a pull request", () => {
     expect(seenPosts(stub)).toHaveLength(0);
   });
 
+  it("matches a thread by the lines it was written at, not by where GitHub moved it", async () => {
+    // A later commit moved the thread from line 12 to line 45; it is not outdated.
+    const moved = thread("t1", {
+      line: 45,
+      startLine: null,
+      originalLine: 12,
+      originalStartLine: null,
+      comments: {
+        nodes: [{ ...thread("t1").comments.nodes[0], body: "Why not a Map?", url: POSTED_URL }],
+      },
+    });
+    const stub = stubCommenting({ status: 201, body: { html_url: "unused" } }, [moved]);
+
+    const published = Result.getOrThrow(
+      await runAgainstStub(publishPullRequestComment(TEST_TOKEN, REF, comment()), stub),
+    );
+
+    expect(published).toEqual({ url: POSTED_URL });
+    expect(seenPosts(stub)).toHaveLength(0);
+  });
+
+  it("refuses an address that is not under this pull request's, found or created", async () => {
+    const elsewhere = "https://github.com/acme/other/pull/87#discussion_r1";
+    const existing = thread("t1", {
+      originalStartLine: null,
+      comments: {
+        nodes: [{ ...thread("t1").comments.nodes[0], body: "Why not a Map?", url: elsewhere }],
+      },
+    });
+    const found = await runAgainstStub(
+      publishPullRequestComment(TEST_TOKEN, REF, comment()),
+      stubCommenting({ status: 201, body: { html_url: "unused" } }, [existing]),
+    );
+    const created = await runAgainstStub(
+      publishPullRequestComment(TEST_TOKEN, REF, comment()),
+      stubCommenting({ status: 201, body: { html_url: elsewhere } }),
+    );
+
+    for (const result of [found, created]) {
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "not this pull request's",
+      );
+    }
+  });
+
+  it("accepts an address whose repository is written in another case", async () => {
+    const url = "https://github.com/Acme/Shop/pull/87#discussion_r500";
+    const published = Result.getOrThrow(
+      await runAgainstStub(
+        publishPullRequestComment(TEST_TOKEN, REF, comment()),
+        stubCommenting({ status: 201, body: { html_url: url } }),
+      ),
+    );
+    expect(published).toEqual({ url });
+  });
+
   it("posts when the same comment was written by another account", async () => {
     const byAnother = thread("t1", {
-      startLine: null,
+      originalStartLine: null,
       comments: {
         nodes: [
           {

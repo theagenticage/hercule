@@ -199,13 +199,20 @@ export function EntityReview({
       setAskingMore(false);
     });
   };
+  // "Refreshing" shows from a Refresh (or a push) until its reads settle, never for the
+  // threads' own poll or "Show more files", which also set `isRefetching`.
+  const [refreshing, setRefreshing] = useState(false);
   const refresh = (): void => {
-    void readSourceAgain(queryClient, blocksQuery.queryKey);
-    void readSourceAgain(queryClient, threadsQuery.queryKey);
-    void queueChangesWork(() => readSourceAgain(queryClient, changesQuery.queryKey));
+    setRefreshing(true);
+    void Promise.all([
+      readSourceAgain(queryClient, blocksQuery.queryKey),
+      readSourceAgain(queryClient, threadsQuery.queryKey),
+      queueChangesWork(() => readSourceAgain(queryClient, changesQuery.queryKey)),
+    ]).then(() => {
+      setRefreshing(false);
+    });
   };
   useEntityPush(readable ? [entity.id] : [], refresh);
-  const refreshing = blocks.isRefetching || threadRead.isRefetching || changes.isRefetching;
 
   const sessionComments = useReviewComments(sessionId);
   const threads = threadRead.data?.threads ?? [];

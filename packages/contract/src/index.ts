@@ -450,6 +450,7 @@ export {
   ReviewCommentStateFilter,
   ReviewCommentUpdateInput,
   WorkspaceDiffAnchor,
+  explainUnpublishable,
   isReviewThreadUrl,
 } from "./groups/review-comment";
 export {

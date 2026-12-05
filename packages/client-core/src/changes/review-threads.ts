@@ -20,8 +20,10 @@ import {
   MAX_EXTERNAL_THREAD_ID_LENGTH,
   MAX_REVIEW_COMMENT_BODY_LENGTH,
   MAX_REVIEW_COMMENTS_PER_INPUT,
+  explainUnpublishable,
   isReviewThreadUrl,
 } from "@hercule/contract";
+import { isSourceRateLimited } from "./entity-reads";
 import { cutExcerpt, cutInMiddle } from "./patch-lines";
 import { placeFileQuotes, type PatchQuote, type PlacedQuotes } from "./review-placement";
 
@@ -44,7 +46,7 @@ export const formatReviewThreadBody = (thread: Pick<ReviewThread, "comments">): 
  * hashes, emphasis marks and inline code's backticks taken off, and a link
  * or image reduced to its text. Empty when the body has no text.
  */
-export const readPlainFirstLine = (body: string): string => {
+export const extractPlainFirstLine = (body: string): string => {
   const line =
     body
       .replace(/<!--[\s\S]*?-->/g, "")
@@ -197,46 +199,61 @@ export const findThreadComment = (
 /**
  * Returns the comments of `comments` the Review mode of the entity
  * `entityId` draws in its margin: those on its diff, never a dismissed one,
- * and never one a thread of `threads` already stands for, so no thread shows
- * twice: one `findThreadComment` matches to a thread, and one posted on
- * GitHub as a thread (its `publication.url` is the thread's first comment's
- * `url`), whatever its state. A posted comment whose thread is not in
- * `threads` yet still shows.
+ * and never one a thread of `threads` already shows, so no thread shows
+ * twice: any comment quoting a shown thread (`origin`, matched by
+ * `(entityId, externalThreadId)`), whatever its state, and one posted on
+ * GitHub as a shown thread (its `publication.url` is the thread's first
+ * comment's `url`). A comment whose thread is not in `threads` yet still
+ * shows.
  */
 export const listEntityComments = (
   comments: readonly ReviewComment[],
   entityId: string,
   threads: readonly Pick<ReviewThread, "id" | "comments">[],
 ): readonly ReviewComment[] => {
-  const standing = new Set(threads.map((thread) => findThreadComment(comments, entityId, thread)));
+  const shownIds = new Set(threads.map((thread) => thread.id));
   const shownUrls = new Set(threads.map((thread) => thread.comments[0]?.url));
   return comments.filter(
     (comment) =>
       comment.anchor.kind === "entityDiff" &&
       comment.anchor.entityId === entityId &&
       comment.state !== "dismissed" &&
-      !standing.has(comment) &&
+      !(
+        comment.origin?.entityId === entityId &&
+        comment.origin.externalThreadId !== undefined &&
+        shownIds.has(comment.origin.externalThreadId)
+      ) &&
       !(comment.publication !== undefined && shownUrls.has(comment.publication.url)),
   );
 };
 
+/** How often the review threads of a shown pull request are read again: an inline comment written on GitHub reaches no poll of the pull request's metadata reliably. */
+export const REVIEW_THREADS_REFETCH_MS = 60_000;
+
+/** How long after a failed read (other than the rate limit) the review threads are read again: a deleted pull request or lost access should not cost up to 3 GraphQL calls a minute. */
+export const REVIEW_THREADS_RETRY_MS = 300_000;
+
+/**
+ * Decides when the review threads are read again, given `error`, the error
+ * of the last read (undefined or null when it succeeded): never while it
+ * failed with the source's rate limit (`false`; only Refresh reads then),
+ * after `REVIEW_THREADS_RETRY_MS` for any other failure, else after
+ * `REVIEW_THREADS_REFETCH_MS`.
+ */
+export const decideReviewThreadsRefetch = (error: unknown): number | false => {
+  if (isSourceRateLimited(error)) return false;
+  return error === undefined || error === null
+    ? REVIEW_THREADS_REFETCH_MS
+    : REVIEW_THREADS_RETRY_MS;
+};
+
 /**
  * Checks whether `comment` may be posted on its pull request on GitHub, so
- * its card offers "Post to GitHub". The controller enforces the same rules.
- * It is the user's own (`createdBy`), because an agent's comment is not the
- * user's to publish; it quotes no outside thread (`origin`), which is
- * already on GitHub; it is not posted yet (`publication`); it is still
- * wanted (`open` or `included`, not `sent` or `dismissed`); and it is on an
- * entity's diff with the commit it was written against, which GitHub
- * numbers lines by.
+ * its card offers "Post to GitHub": by the rules the controller enforces
+ * (`explainUnpublishable`).
  */
 export const isPublishable = (comment: ReviewComment): boolean =>
-  comment.createdBy === "user" &&
-  comment.origin === undefined &&
-  comment.publication === undefined &&
-  (comment.state === "open" || comment.state === "included") &&
-  comment.anchor.kind === "entityDiff" &&
-  comment.anchor.commit !== undefined;
+  explainUnpublishable(comment) === undefined;
 
 /**
  * Returns why `thread` cannot be quoted in a message, in words a card shows

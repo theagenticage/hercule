@@ -1417,6 +1417,8 @@ describe("publishReviewComment", () => {
           { refused: new SourceRateLimited({ message: "slow down", retryAfterSeconds: 30 }) },
           { timedOut: true },
           { unavailable: true },
+          { unsupported: true },
+          { published: { url: "not an address" } },
         ];
         const errors = [];
         for (const outcome of outcomes) {
@@ -1441,6 +1443,9 @@ describe("publishReviewComment", () => {
     expect(errors[3]?.message).toContain("may or may not be posted");
     expect(errors[3]?.message).toContain("again");
     expect(errors[4]).toMatchObject({ details: { reason: "source-unreadable" } });
+    expect(errors[5]).toMatchObject({ code: "invalid_state" });
+    expect(errors[5]?.details).toBeUndefined();
+    expect(errors[6]?.message).toContain("address Hercule cannot keep");
   });
 });
 

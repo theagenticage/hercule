@@ -15,7 +15,7 @@ import {
   findThreadComment,
   includeComment,
   planQuoteAll,
-  readPlainFirstLine,
+  extractPlainFirstLine,
 } from "@hercule/client-core/changes";
 import {
   MAX_REVIEW_COMMENTS_PER_INPUT,
@@ -206,7 +206,7 @@ function ThreadRow({
             <ExternalIcon size={12} />
             {first.author.name}
           </span>
-          <span className="entity-thread-text">{readPlainFirstLine(first.body)}</span>
+          <span className="entity-thread-text">{extractPlainFirstLine(first.body)}</span>
         </button>
         {quote.state === "sent" ? (
           <span className="changes-comment-tag">Sent</span>

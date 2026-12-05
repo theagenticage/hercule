@@ -186,6 +186,33 @@ export const ReviewComment = Schema.Struct({
 
 export type ReviewComment = Schema.Schema.Type<typeof ReviewComment>;
 
+/**
+ * Returns why `comment` cannot be posted to its entity's source, in words
+ * that say what to do, or undefined when it can be. The first rule that
+ * fails speaks: it is the user's own; it quotes no outside thread; it is not
+ * posted yet; it is `open` or `included`; it is on an entity's diff; and it
+ * has the commit its lines are numbered against.
+ */
+export const explainUnpublishable = (comment: ReviewComment): string | undefined => {
+  if (comment.createdBy !== "user") {
+    return "Only a comment you wrote yourself is posted to GitHub, not a session's finding. Write it again as your own comment.";
+  }
+  if (comment.origin !== undefined) {
+    return "This comment quotes a thread from GitHub, so it is already there. Reply on GitHub instead.";
+  }
+  if (comment.publication !== undefined) return "This Review Comment is already on GitHub.";
+  if (comment.state !== "open" && comment.state !== "included") {
+    return `This Review Comment is ${comment.state}, so it is not posted. Open it again first.`;
+  }
+  if (comment.anchor.kind !== "entityDiff") {
+    return "Only a comment on a pull request's diff is posted to GitHub. Write it again on the pull request's diff.";
+  }
+  if (comment.anchor.commit === undefined) {
+    return "This comment was written without the commit GitHub numbers its lines against. Write it again on the pull request's diff.";
+  }
+  return undefined;
+};
+
 /** The message of the issue for a comment whose `origin` does not match an `entityDiff` anchor. */
 const ORIGIN_NEEDS_ITS_ENTITY =
   "A comment that quotes an outside review thread points at that entity's diff: give an entityDiff anchor whose entityId is origin.entityId.";

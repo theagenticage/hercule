@@ -12,8 +12,12 @@ import {
   type ReviewThread,
 } from "@hercule/contract";
 import { describe, expect, it } from "vitest";
+import { ApiError } from "../errors";
 import {
   buildThreadCommentInput,
+  decideReviewThreadsRefetch,
+  REVIEW_THREADS_REFETCH_MS,
+  REVIEW_THREADS_RETRY_MS,
   countOpenThreadsByPath,
   describeThreadPlace,
   explainUnquotable,
@@ -22,7 +26,7 @@ import {
   groupThreadsByPath,
   isPublishable,
   listEntityComments,
-  readPlainFirstLine,
+  extractPlainFirstLine,
   placeReviewThreads,
   planQuoteAll,
   readThreadExcerpt,
@@ -220,19 +224,19 @@ describe("findThreadComment", () => {
   });
 });
 
-describe("readPlainFirstLine", () => {
+describe("extractPlainFirstLine", () => {
   it("turns the first line's Markdown into plain words", () => {
-    expect(readPlainFirstLine("**its own error**: see `fee` in [the docs](https://x.test/a)")).toBe(
-      "its own error: see fee in the docs",
-    );
-    expect(readPlainFirstLine("## _Round_ it\nsecond line")).toBe("Round it");
+    expect(
+      extractPlainFirstLine("**its own error**: see `fee` in [the docs](https://x.test/a)"),
+    ).toBe("its own error: see fee in the docs");
+    expect(extractPlainFirstLine("## _Round_ it\nsecond line")).toBe("Round it");
   });
 
   it("skips HTML comments and blank lines, and leaves snake_case alone", () => {
-    expect(readPlainFirstLine("<!-- bot\nnote -->\n\nuse total_cost_net")).toBe(
+    expect(extractPlainFirstLine("<!-- bot\nnote -->\n\nuse total_cost_net")).toBe(
       "use total_cost_net",
     );
-    expect(readPlainFirstLine("<!-- only -->")).toBe("");
+    expect(extractPlainFirstLine("<!-- only -->")).toBe("");
   });
 });
 
@@ -248,6 +252,13 @@ describe("listEntityComments", () => {
         thread("t1"),
       ]),
     ).toEqual([own, ofThreadNotShown]);
+  });
+
+  it("leaves out every comment quoting a shown thread, a sent one beside a later open one", () => {
+    const sent = quoting("c1", "pr-87", "t1", "sent");
+    const open = quoting("c2", "pr-87", "t1", "open");
+    expect(listEntityComments([sent, open], "pr-87", [thread("t1")])).toEqual([]);
+    expect(listEntityComments([sent, open], "pr-87", [])).toEqual([sent, open]);
   });
 
   it("leaves out a comment posted on GitHub once its thread is shown, and keeps it until then", () => {
@@ -441,5 +452,19 @@ describe("formatReviewThreadBody", () => {
     expect(body.startsWith("marta-vos: x")).toBe(true);
     expect(body).toContain("\n…\n");
     expect(body.endsWith("octocat: The last word.")).toBe(true);
+  });
+});
+
+describe("decideReviewThreadsRefetch", () => {
+  it("reads every minute while reads succeed", () => {
+    expect(decideReviewThreadsRefetch(undefined)).toBe(REVIEW_THREADS_REFETCH_MS);
+    expect(decideReviewThreadsRefetch(null)).toBe(REVIEW_THREADS_REFETCH_MS);
+  });
+
+  it("stops after the rate limit and slows after any other failure", () => {
+    const limited = new ApiError("invalid_state", "Wait.", { reason: "rate-limited" });
+    expect(decideReviewThreadsRefetch(limited)).toBe(false);
+    expect(decideReviewThreadsRefetch(new Error("gone"))).toBe(REVIEW_THREADS_RETRY_MS);
+    expect(REVIEW_THREADS_RETRY_MS).toBeGreaterThan(REVIEW_THREADS_REFETCH_MS);
   });
 });
