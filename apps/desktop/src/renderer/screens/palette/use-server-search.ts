@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import type { HerculeClient } from "@hercule/client-core";
-import { hasSearchWordOfLength } from "@hercule/client-core/palette";
 import {
   MAX_SEARCH_TEXT_LENGTH,
   MAX_SEARCH_WORDS,
+  hasSearchWordOfLength,
   splitSearchWords,
   type InboxThing,
   type Passage,
