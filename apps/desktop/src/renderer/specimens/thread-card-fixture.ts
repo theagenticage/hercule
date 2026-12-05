@@ -61,7 +61,8 @@ const buildLinked = (
   over: Pick<TaskLinkedEntity, "id" | "kind" | "noun" | "identifier" | "title"> &
     Partial<TaskLinkedEntity>,
 ): TaskLinkedEntity => ({
-  ref: `${over.kind}:${over.identifier}`,
+  // A qualified kind (`github/pull-request`) becomes a valid external ref (`github:pull-request:#1291`).
+  ref: `${over.kind.replace("/", ":")}:${over.identifier}`,
   url: `https://example.com/${over.identifier}`,
   facts: [],
   pace: "slow",
