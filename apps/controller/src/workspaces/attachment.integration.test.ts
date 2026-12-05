@@ -528,7 +528,15 @@ describe("workspace.attach", () => {
       second.wire.send(reportB);
       expect(reportB.status, reportB.message).toBe("ready");
       expect(Effect.runSync(managerB.resolve(managed.id))?.cwd).not.toBe(fixture.path);
-      expect(reportB.checkouts?.[0]?.branches).not.toContain("local-only");
+      // Runner A's local branch never reaches runner B's clone.
+      expect(
+        runGitOrThrow(
+          Effect.runSync(managerB.resolve(managed.id))!.cwd,
+          "branch",
+          "--list",
+          "local-only",
+        ),
+      ).toBe("");
       expect(
         runGitOrThrow(Effect.runSync(managerB.resolve(managed.id))!.cwd, "rev-parse", "HEAD"),
       ).toBe(runGitOrThrow(fixture.remote.work, "rev-parse", "HEAD"));

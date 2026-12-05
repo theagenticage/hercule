@@ -14,6 +14,8 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import {
   MAX_MESSAGE_LENGTH,
+  type BranchListReport,
+  type BranchListRequest,
   type WorkspaceDispose,
   type WorkspaceKind,
   type WorkspaceDetach,
@@ -27,6 +29,7 @@ import {
 } from "@hercule/protocol";
 import type { WorkspaceLifecycleObserver } from "../disk-usage";
 import { attachWorkspace, reserveManagedRepositories } from "./attachment";
+import { listCheckoutBranches } from "./branches";
 import { hasExpectedCheckoutIdentity } from "./identity";
 import { readChanges, readFileDiff } from "./changes/read";
 import { removeLeftoverShadows } from "./changes/read-only-git";
@@ -88,6 +91,13 @@ export interface Workspaces {
    * recovery report when this runner cannot read a valid workspace record.
    */
   readonly inspect: (workspaceId: string) => Effect.Effect<WorkspaceReport>;
+  /**
+   * Lists the branches of a main workspace's checkout, newest first and
+   * filtered by the request's text (`listCheckoutBranches`). Never fails: a
+   * workspace this runner does not have, or a git error, becomes the
+   * `failed` outcome with the reason.
+   */
+  readonly listBranches: (request: BranchListRequest) => Effect.Effect<BranchListReport["outcome"]>;
   /**
    * Reads one checkout's Changed Files (spec 03 section 6.10). Fails with a
    * message for the user when the workspace is not held ready here, the
@@ -255,18 +265,16 @@ export const makeWorkspaces = (options: {
       });
 
     /**
-     * Returns the checkout a diff read names, in a workspace this runner holds
-     * ready. Fails with a message for the user otherwise.
+     * Returns a workspace this runner holds ready, for a read a client waits
+     * on. Fails with a message for the user otherwise.
      *
      * It does not run `hasExpectedCheckoutIdentity`, which spawns git
-     * synchronously and would block the runner inside a read's deadline. The
-     * read checks the checkout's storage itself, with bounded git, before it
-     * reads anything (`openRepository`).
+     * synchronously and would block the runner inside the read's deadline.
+     * Each read runs only bounded git against the checkout.
      */
-    const findDiffCheckout = (
+    const findReadableWorkspace = (
       workspaceId: string,
-      checkoutId: string,
-    ): Effect.Effect<RegisteredCheckout, Error> =>
+    ): Effect.Effect<RegisteredWorkspace, Error> =>
       Effect.gen(function* () {
         const entry = removalsInFlight.has(workspaceId)
           ? undefined
@@ -286,6 +294,21 @@ export const makeWorkspaces = (options: {
               "This runner does not hold the workspace ready: it is unknown here, being removed, or its files are gone.",
             ),
           );
+        return entry;
+      });
+
+    /**
+     * Returns the checkout a diff read names, in a workspace this runner holds
+     * ready. Fails with a message for the user otherwise. The read checks the
+     * checkout's storage itself, with bounded git, before it reads anything
+     * (`openRepository`).
+     */
+    const findDiffCheckout = (
+      workspaceId: string,
+      checkoutId: string,
+    ): Effect.Effect<RegisteredCheckout, Error> =>
+      Effect.gen(function* () {
+        const entry = yield* findReadableWorkspace(workspaceId);
         const checkout = entry.checkouts.find((candidate) => candidate.checkoutId === checkoutId);
         if (checkout === undefined)
           return yield* Effect.fail(new Error(`The workspace has no checkout ${checkoutId}.`));
@@ -541,6 +564,25 @@ export const makeWorkspaces = (options: {
           );
         }).pipe(Effect.catch(() => Effect.succeed(false))),
       inspect,
+      listBranches: (request) =>
+        Effect.gen(function* () {
+          const entry = yield* findReadableWorkspace(request.workspaceId);
+          // A main workspace is one repo: its only checkout holds the branches.
+          const [only, ...others] = entry.checkouts;
+          if (only === undefined || others.length > 0)
+            return {
+              status: "failed",
+              message: `The workspace \`${request.workspaceId}\` has ${String(entry.checkouts.length)} checkouts, so it has no one list of branches.`,
+            } as const;
+          return yield* listCheckoutBranches(only, request, substrate.gitEnv);
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed({
+              status: "failed",
+              message: error.message.slice(0, MAX_MESSAGE_LENGTH),
+            } as const),
+          ),
+        ),
       readChanges: (request) =>
         Effect.flatMap(findDiffCheckout(request.workspaceId, request.checkoutId), (checkout) =>
           readChanges(substrate.storageDir, checkout, request.scope),

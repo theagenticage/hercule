@@ -313,18 +313,11 @@ function arrangeThread(home: string, taskId: string, runnerId: string, profileId
       .run(blob(workspaceId), blob(runnerId), THREAD_CREATED, THREAD_CREATED, THREAD_CREATED);
     database
       .query(
-        `INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, branches, default_branch,
-                                position, created_at, remote_branches)
-         VALUES (?, ?, ?, 'worktree', ?, '[]', 'main', 0, ?, ?)`,
+        `INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, default_branch,
+                                position, created_at, branch_on_remote)
+         VALUES (?, ?, ?, 'worktree', ?, 'main', 0, ?, 1)`,
       )
-      .run(
-        blob(Bun.randomUUIDv7()),
-        blob(workspaceId),
-        blob(resourceId),
-        BRANCH,
-        THREAD_CREATED,
-        JSON.stringify(["main", BRANCH]),
-      );
+      .run(blob(Bun.randomUUIDv7()), blob(workspaceId), blob(resourceId), BRANCH, THREAD_CREATED);
     database
       .query(
         `INSERT INTO sessions (

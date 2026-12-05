@@ -26,7 +26,12 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { FileDiff, Workspace, WorkspaceChanges } from "../packages/contract/src/index";
+import type {
+  FileDiff,
+  ResourceBranches,
+  Workspace,
+  WorkspaceChanges,
+} from "../packages/contract/src/index";
 import {
   PASSWORD,
   USERNAME,
@@ -265,10 +270,41 @@ describe("a repo, its main workspace and a thread's worktree, through the CLI", 
     expect(only!.resourceId).toBe(resourceId);
     expect(only!.form).toBe("worktree");
     expect(only!.branch).not.toBe("main");
-    expect(only!.branches).toContain(only!.branch);
-    expect(only!.branches).toContain("main");
     expect(only!.headCommit).toBe(head);
     expect(only!.baseCommit).toBe(head);
+
+    // The branches are not on the record: the runner lists them live from
+    // this main workspace, newest first, and a search finds one by part of
+    // its name.
+    const branches = expectJsonOutput<ResourceBranches>(
+      await runLoggedInCli([
+        "resource",
+        "list-branches",
+        resourceId,
+        "--runner",
+        runnerId,
+        "--json",
+      ]),
+    );
+    expect(branches.unavailableReason).toBeUndefined();
+    expect(branches.local).toEqual(expect.arrayContaining([only!.branch, "main"]));
+    expect(branches.remote).toContain("main");
+    const searched = expectJsonOutput<ResourceBranches>(
+      await runLoggedInCli([
+        "resource",
+        "list-branches",
+        resourceId,
+        "--runner",
+        runnerId,
+        "--text",
+        "MAI",
+        "--json",
+      ]),
+    );
+    expect(searched.local).toContain("main");
+    expect(
+      [...searched.local, ...searched.remote].every((name) => name.toLowerCase().includes("mai")),
+    ).toBe(true);
 
     // The user's own checkout of this repository does not belong to Hercule
     // and is never read or written: it is exactly as it was, on the same
@@ -405,7 +441,6 @@ describe("a repo, its main workspace and a thread's worktree, through the CLI", 
       expect(only!.branch).toBe(`hercule/thread-${spawned.id.slice(-8)}`);
       // It starts where `main` is, so the worktree came from the cache the
       // clone filled rather than from a repository nobody could reach.
-      expect(only!.branches).toContain(only!.branch!);
       // The workspace records which thread is in it: the sidebar groups by
       // `sessionIds`, and the reaper reads it before disposing anything.
       expect(workspace.sessionIds).toContain(spawned.id);

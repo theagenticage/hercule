@@ -111,9 +111,7 @@ const buildWorkspace = (id: string, checkoutId: string): Workspace => ({
       form: "worktree",
       subdirectory: null,
       branch: "hercule/thread-3f1",
-      branches: ["hercule/thread-3f1"],
       defaultBranch: "main",
-      remoteBranches: [],
       headCommit: null,
       baseCommit: null,
       startingRevision: null,
@@ -392,7 +390,10 @@ describe("Changes: opening the surface", () => {
     await user.keyboard("c");
     await findSurface();
     const tab = within(pane).getByRole("tab", { name: /Changes/ });
-    expect(within(tab).getByRole("img", { name: "1 review comment waits on you" })).not.toBeNull();
+    // The count comes from the comments' own read, which may answer after the surface opens.
+    expect(
+      await within(tab).findByRole("img", { name: "1 review comment waits on you" }),
+    ).not.toBeNull();
   });
 
   it("opens from the Thread Card's Changes row", async () => {

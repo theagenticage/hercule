@@ -104,8 +104,8 @@ const arrange = Effect.gen(function* () {
       ] as const) {
         yield* sql`INSERT INTO workspaces (id, runner_id, kind, status, created_at, provisioned_at)
           VALUES (${workspace}, ${ids.runner}, 'ephemeral', 'ready', ${NOW}, ${NOW})`;
-        yield* sql`INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, branches, position, created_at)
-          VALUES (${checkout}, ${workspace}, ${ids.resource}, 'worktree', 'main', '["main"]', 0, ${NOW})`;
+        yield* sql`INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, position, created_at)
+          VALUES (${checkout}, ${workspace}, ${ids.resource}, 'worktree', 'main', 0, ${NOW})`;
       }
       const sessions = yield* sessionRepository;
       for (const [session, workspace] of [
