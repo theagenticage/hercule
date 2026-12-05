@@ -533,7 +533,8 @@ describe("Posting a Review Comment to GitHub", () => {
   it("offers no Post button on a comment written without a commit", async () => {
     const { anchor } = KEPT;
     if (anchor.kind !== "entityDiff") throw new Error("the fixture is an entityDiff anchor");
-    const { commit: _commit, ...bare } = anchor;
+    const { kind, entityId, path, side, startLine, endLine, excerpt } = anchor;
+    const bare = { kind, entityId, path, side, startLine, endLine, excerpt };
     await renderEntity(PULL_REQUEST, [{ ...KEPT, anchor: bare }]);
 
     const card = await screen.findByRole("group", { name: "Your comment" });
