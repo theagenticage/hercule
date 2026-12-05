@@ -27,6 +27,7 @@ import {
   MoreRow,
   ProjectHeader,
   QuietLine,
+  SnoozedHeader,
   ThreadsHeader,
   WaitingAssistantRow,
   WaitingHeader,
@@ -54,14 +55,17 @@ import { useThreadHover } from "./use-thread-hover";
  * - `onToggleDoneShelf`: the Done shelf's heading.
  * - `onWorkingOpenChange`: the Working shelf's heading, with whether the shelf
  *   should be open afterwards.
+ * - `onSnoozedOpenChange`: the Snoozed shelf's heading, with whether the shelf
+ *   should be open afterwards.
  * - `onToggleGroup`: the dots button of a group's row, in a project or on the
  *   Done shelf, and the arrow keys, with the group's key and whether to
  *   unfold it (true) or fold it (false).
  * - `onShowQuiet`: an unfolded group's "n quiet" line, with the group's key.
  * - `onOpenProjectMenu`: a right-click on a project's heading, with the
  *   project's id and the point clicked, in window coordinates.
- * - `onOpenRowMenu`: a right-click on a group's row that can be marked
- *   unread, with the id of the session the row opens and the point clicked.
+ * - `onOpenRowMenu`: a right-click on a group's row that has a menu, with
+ *   the row's group key, the id of the session the row opens and the point
+ *   clicked.
  */
 export interface SidebarListActions {
   readonly onExpand: (section: SectionKey) => void;
@@ -72,10 +76,11 @@ export interface SidebarListActions {
   readonly onArchiveAll: () => void;
   readonly onToggleDoneShelf: () => void;
   readonly onWorkingOpenChange: (open: boolean) => void;
+  readonly onSnoozedOpenChange: (open: boolean) => void;
   readonly onToggleGroup: (groupKey: string, unfold: boolean) => void;
   readonly onShowQuiet: (groupKey: string) => void;
   readonly onOpenProjectMenu: (projectId: string, x: number, y: number) => void;
-  readonly onOpenRowMenu: (sessionId: string, x: number, y: number) => void;
+  readonly onOpenRowMenu: (groupKey: string, sessionId: string, x: number, y: number) => void;
 }
 
 /**
@@ -106,6 +111,10 @@ const renderItem = (
     case "working-header":
       return (
         <WorkingHeader key={item.key} item={item} onOpenChange={actions.onWorkingOpenChange} />
+      );
+    case "snoozed-header":
+      return (
+        <SnoozedHeader key={item.key} item={item} onOpenChange={actions.onSnoozedOpenChange} />
       );
     case "project-header":
       return <ProjectHeader key={item.key} item={item} onOpenMenu={actions.onOpenProjectMenu} />;

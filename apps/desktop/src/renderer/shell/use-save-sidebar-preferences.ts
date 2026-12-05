@@ -9,7 +9,7 @@ import { settingsQuery } from "../app/queries";
 /** The `ui.sidebar.*` settings a save can write, each named by its key. */
 export type SidebarPreferencesChange = Pick<
   NonNullable<SettingsPatch["user"]>,
-  "ui.sidebar.grouping" | "ui.sidebar.show" | "ui.sidebar.workingOpen"
+  "ui.sidebar.grouping" | "ui.sidebar.show" | "ui.sidebar.workingOpen" | "ui.sidebar.snoozedOpen"
 >;
 
 /** What a save remembers from the start: its number, and the settings it changed as they were. */

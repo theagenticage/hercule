@@ -9,6 +9,7 @@ import {
   canMarkUnread,
   findArchiveBlockReason,
   formatDay,
+  isRowSnoozed,
   resolveBrowserTimezone,
   type ArchivePlan,
   type GroupRow,
@@ -17,12 +18,14 @@ import type { Session } from "@hercule/contract";
 import { useDoneMoves } from "../../app/done-moves";
 import { useMarkUnread } from "../../app/mark-unread";
 import { useSessionPresentation } from "../../app/session-presentation";
+import { useSnooze } from "../../app/snooze";
 import { ArchiveIcon } from "../../icons/archive";
 import { CheckIcon } from "../../icons/check";
 import { EyeIcon } from "../../icons/eye";
 import { MoreIcon } from "../../icons/more";
 import { UndoIcon } from "../../icons/undo";
 import { ArchiveDialog } from "../archive-dialog";
+import { SnoozeChoices, SnoozeItem, useSnoozeView } from "../snooze-menu";
 import { usePopoverMenu } from "../use-popover-menu";
 import "./menus.css";
 import "./thread-header.css";
@@ -30,8 +33,12 @@ import "./thread-header.css";
 /**
  * Renders the header's More pill for the row `row` of the open thread
  * `session`: a menu with Mark done or Reopen, "Mark as unread", then
- * "Archive…".
+ * "Snooze" or "Unsnooze", then "Archive…".
  *
+ * - "Snooze" opens the choices in the same menu, while the row waits on
+ *   nothing and is not done (`row.ask`, `row.doneAt`); a choice snoozes every
+ *   counted session of the row (`useSnooze`). "Unsnooze" shows while the row
+ *   is snoozed and ends the snooze. Closing the menu returns it to its items.
  * - "Mark as unread" marks `session`, the open thread, unread
  *   (`useMarkUnread`): the sidebar's dot shows at once and stays while the
  *   thread is open. It is left out while `canMarkUnread` is false.
@@ -59,6 +66,12 @@ export function ThreadMorePill({
   const presented =
     useSessionPresentation().sessions.find((each) => each.id === session.id) ?? session;
   const markUnread = useMarkUnread(presented);
+  const { snooze, unsnooze } = useSnooze(row);
+  const view = useSnoozeView(menuProps.ref);
+  const canSnooze = row.ask === null && row.doneAt === null;
+  // The time the menu last opened at, which decides whether the row counts as snoozed.
+  const [openedAt, setOpenedAt] = useState(Date.now);
+  const snoozed = isRowSnoozed(row, openedAt);
   // The plan the open confirmation asks about, fixed when it opens.
   const [confirmPlan, setConfirmPlan] = useState<ArchivePlan | null>(null);
   const blockReason = findArchiveBlockReason(row);
@@ -74,45 +87,79 @@ export function ThreadMorePill({
         role="menu"
         aria-label="More"
         className="pop popover-menu more-menu"
+        onToggle={(event) => {
+          menuProps.onToggle(event);
+          if (event.newState === "open") setOpenedAt(Date.now());
+          else view.reset();
+        }}
       >
-        <button
-          type="button"
-          {...buildItemProps("done")}
-          onClick={() => {
-            close();
-            if (marksDone) markDone(row.doneIds);
-            else reopen(row.threadIds);
-          }}
-        >
-          {marksDone ? <CheckIcon size={14} /> : <UndoIcon size={14} />}
-          <span>{marksDone ? "Mark done" : "Reopen"}</span>
-        </button>
-        {canMarkUnread(presented) ? (
-          <button
-            type="button"
-            {...buildItemProps("unread")}
-            onClick={() => {
+        {view.snoozing ? (
+          <SnoozeChoices
+            buildItemProps={buildItemProps}
+            onBack={view.showItems}
+            onPick={(until) => {
               close();
-              markUnread();
+              snooze(until);
             }}
-          >
-            <EyeIcon size={14} />
-            <span>Mark as unread</span>
-          </button>
-        ) : null}
-        <button
-          type="button"
-          {...buildItemProps("archive", { disabled: blockReason !== null })}
-          title={blockReason ?? undefined}
-          onClick={() => {
-            if (blockReason !== null) return;
-            close();
-            setConfirmPlan({ rows: [row], skippedWorking: 0, leftOver: 0 });
-          }}
-        >
-          <ArchiveIcon size={14} />
-          <span>Archive…</span>
-        </button>
+          />
+        ) : (
+          <>
+            <button
+              type="button"
+              {...buildItemProps("done")}
+              onClick={() => {
+                close();
+                if (marksDone) markDone(row.doneIds);
+                else reopen(row.threadIds);
+              }}
+            >
+              {marksDone ? <CheckIcon size={14} /> : <UndoIcon size={14} />}
+              <span>{marksDone ? "Mark done" : "Reopen"}</span>
+            </button>
+            {canMarkUnread(presented) ? (
+              <button
+                type="button"
+                {...buildItemProps("unread")}
+                onClick={() => {
+                  close();
+                  markUnread();
+                }}
+              >
+                <EyeIcon size={14} />
+                <span>Mark as unread</span>
+              </button>
+            ) : null}
+            {canSnooze ? (
+              <SnoozeItem itemProps={buildItemProps("snooze")} onOpen={view.showChoices} />
+            ) : null}
+            {snoozed ? (
+              <button
+                type="button"
+                {...buildItemProps("unsnooze")}
+                onClick={() => {
+                  close();
+                  unsnooze();
+                }}
+              >
+                <UndoIcon size={14} />
+                <span>Unsnooze</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              {...buildItemProps("archive", { disabled: blockReason !== null })}
+              title={blockReason ?? undefined}
+              onClick={() => {
+                if (blockReason !== null) return;
+                close();
+                setConfirmPlan({ rows: [row], skippedWorking: 0, leftOver: 0 });
+              }}
+            >
+              <ArchiveIcon size={14} />
+              <span>Archive…</span>
+            </button>
+          </>
+        )}
       </div>
       {/* Inside the pill, which takes pointer events: the header's other children do not,
           and the dialog would inherit that. */}

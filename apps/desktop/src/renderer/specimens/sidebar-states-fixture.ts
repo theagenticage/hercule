@@ -54,6 +54,10 @@
  *   unfolded and the Done shelf open, scene 16 is By project, scene 17 is
  *   scene 14 with the Arrange threads menu open, and scene 18 is By project
  *   showing only what needs the user, with the menu open.
+ * - Scenes 19 to 21 are scene 14 with the Snoozed shelf: three threads are
+ *   snoozed, until 18:00, until 09:00 tomorrow and until news. Scene 19 has
+ *   the shelf folded, scene 20 unfolded, and scene 21 has the row menu of
+ *   "Refactor cart totals" open on the Snooze choices.
  * - Scene 11 is scene 8 with the card of the group of ten on show.
  * - Scene 12 is scene 10 with the group on the Done shelf unfolded: its three
  *   Threads and the Agent session that ended, folded into the "4 quiet" line.
@@ -904,6 +908,43 @@ const SCENE_14_THREADS: ReadonlyArray<Session> = [
 ];
 
 /**
+ * Scene 19's threads: scene 14's, with "Tidy product image alt text" snoozed
+ * until 18:00, "Investigate intermittent 502s..." until 09:00 tomorrow and
+ * "Rotate staging secrets" until news, in the viewer's time zone.
+ */
+const SCENE_19_THREADS: ReadonlyArray<Session> = SCENE_14_THREADS.map((session) => {
+  const snoozedAt = buildTimeBefore(10);
+  const now = new Date(SPECIMEN_NOW);
+  switch (session.id) {
+    case THREAD_IDS.altText:
+      return {
+        ...session,
+        // Seen, so the shelf's row has no unread mark.
+        ...(session.lastTurnEndedAt === undefined
+          ? {}
+          : { seenThroughAt: session.lastTurnEndedAt }),
+        snoozedAt,
+        snoozedUntil: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 18).toISOString(),
+      };
+    case THREAD_IDS.proxy502:
+      return {
+        ...session,
+        snoozedAt,
+        snoozedUntil: new Date(
+          now.getFullYear(),
+          now.getMonth(),
+          now.getDate() + 1,
+          9,
+        ).toISOString(),
+      };
+    case "s-rotate-secrets":
+      return { ...session, snoozedAt: buildTimeBefore(30) };
+    default:
+      return session;
+  }
+});
+
+/**
  * Returns every list the sidebar reads, holding `threads` and every scene's
  * projects, workspaces and runners, and the group worktrees of scenes 6 to 11.
  */
@@ -941,6 +982,8 @@ export interface SidebarScene {
   readonly showCardOf: string | null;
   /** Whether the page opens the Arrange threads menu once the sidebar is drawn, as a press on its button would. */
   readonly openArrangeMenu: boolean;
+  /** The title of the group whose context menu the page opens on the Snooze choices once the sidebar is drawn, or `null` to open none. */
+  readonly openSnoozeChoicesOf: string | null;
 }
 
 /** The title of scene 8's group of ten. */
@@ -955,6 +998,7 @@ const SCENE_DEFAULTS = {
   unfoldGroup: null,
   showCardOf: null,
   openArrangeMenu: false,
+  openSnoozeChoicesOf: null,
 } as const satisfies Omit<SidebarScene, "records" | "path">;
 
 /** The scenes, in order: `?scene=1` is the first. */
@@ -1069,5 +1113,22 @@ export const SIDEBAR_SCENES: ReadonlyArray<SidebarScene> = [
     }),
     path: "/threads/s-cart-totals",
     openArrangeMenu: true,
+  },
+  // Scenes 19 to 21: the Snoozed shelf and the Snooze choices.
+  {
+    ...SCENE_DEFAULTS,
+    records: buildSceneRecords(SCENE_19_THREADS),
+    path: "/threads/s-cart-totals",
+  },
+  {
+    ...SCENE_DEFAULTS,
+    records: buildSceneRecords(SCENE_19_THREADS, { "ui.sidebar.snoozedOpen": true }),
+    path: "/threads/s-cart-totals",
+  },
+  {
+    ...SCENE_DEFAULTS,
+    records: buildSceneRecords(SCENE_19_THREADS),
+    path: "/threads/s-cart-totals",
+    openSnoozeChoicesOf: "Refactor cart totals",
   },
 ];

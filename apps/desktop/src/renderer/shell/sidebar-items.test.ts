@@ -76,7 +76,12 @@ const waitingRunSession = (id: string, minutes: number): Session =>
   });
 
 /** The choices most tests here draw under: By project, nothing hidden, the Working shelf folded. */
-const BY_PROJECT: SidebarPreferences = { grouping: "project", show: "all", workingOpen: false };
+const BY_PROJECT: SidebarPreferences = {
+  grouping: "project",
+  show: "all",
+  workingOpen: false,
+  snoozedOpen: false,
+};
 
 /** The default choices: By state. */
 const BY_STATE: SidebarPreferences = { ...BY_PROJECT, grouping: "state" };
@@ -133,6 +138,7 @@ const buildFixtureSidebar = ({
     accounts: [],
   });
   return buildSidebar({
+    now: Date.parse("2026-12-05T12:00:00Z"),
     presentation,
     archiveAll: planArchiveAll(presentation.groupRows),
     unfolded,

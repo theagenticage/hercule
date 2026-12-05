@@ -1,0 +1,22 @@
+/* Not in the book. The Snooze item and its choices, in a row's context menu
+   and in a thread's More menu. A choice's time sits at the end of the row in
+   the faint ink, as the Filter menu's counts do. The Back row is the Filter
+   menu's: a faint chevron and the menu's name in medium weight. */
+.popover-menu .snooze-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+.popover-menu [role="menuitem"] small {
+  color: var(--faint);
+  font: var(--type-meta);
+  font-variant-numeric: tabular-nums;
+}
+.popover-menu [role="menuitem"].snooze-back {
+  gap: 6px;
+  font-weight: var(--w-medium);
+}
+.popover-menu [role="menuitem"].snooze-back .ic,
+.popover-menu [role="menuitem"] .snooze-name + .ic {
+  color: var(--faint);
+}

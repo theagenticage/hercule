@@ -292,12 +292,16 @@ describe("a row's context menu", () => {
     });
   });
 
-  it("opens no menu on a row the menu cannot mark unread", async () => {
+  it("offers no Mark as unread on a row the menu cannot mark unread", async () => {
     const { row } = await startWithSeen(
       (session) => ({ ...session, seenThroughAt: "2026-09-10T09:00:00.000Z" }),
       () => ({ body: {} }),
     );
-    expect(fireEvent.contextMenu(row)).toBe(true);
+    fireEvent.contextMenu(row);
+    // The menu opens, for Snooze; it holds no Mark as unread.
+    await waitFor(() => {
+      expect(document.querySelector(".session-menu [data-item='snooze']")).not.toBeNull();
+    });
     expect(findMarkUnread()).toBeNull();
   });
 
