@@ -81,7 +81,7 @@ import {
   type SpecimenModel,
 } from "./sidebar-fixture";
 import type { SidebarFace } from "../shell/sidebar-face";
-import type { SidebarChoice } from "../shell/use-save-sidebar-choice";
+import type { SidebarPreferencesChange } from "../shell/use-save-sidebar-preferences";
 import { FAILED_CONNECTION } from "./settings-assistants-fixture";
 import type { SidebarRecords } from "./shell-page";
 
@@ -909,10 +909,10 @@ const SCENE_14_THREADS: ReadonlyArray<Session> = [
  */
 const buildSceneRecords = (
   threads: ReadonlyArray<Session>,
-  sidebarChoices: SidebarChoice = {},
+  sidebarPreferences: SidebarPreferencesChange = {},
 ): SidebarRecords => ({
   threads,
-  sidebarChoices,
+  sidebarPreferences,
   assistants: [],
   projects: PROJECTS,
   workspaces: [...WORKSPACES, RESULT_WORKSPACE, THREE_DS_WORKSPACE],

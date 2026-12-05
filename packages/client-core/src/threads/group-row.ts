@@ -132,6 +132,27 @@ export interface GroupSummary {
   readonly label: string;
 }
 
+/**
+ * How much a row needs the user, the most first: `waiting` (a counted session
+ * waits), `unread` (a result the user has not seen), `rest`, and `working`
+ * (the agents are working, and nothing waits or is unread).
+ */
+export type AttentionTier = "waiting" | "unread" | "rest" | "working";
+
+/** What decides a row's place in the sidebar. Times are milliseconds since the epoch. */
+export interface RowAttention {
+  readonly tier: AttentionTier;
+  /**
+   * The later of when the group last started and when its counted sessions,
+   * and its ended Agent sessions while the row is live, last ended a turn.
+   * A Done Thread never counts, and the time never moves while an agent
+   * streams.
+   */
+  readonly recencyAt: number;
+  /** The newest turn end among the unread sessions, or `null` when the row is not unread. */
+  readonly unreadAt: number | null;
+}
+
 /** A group's row in the sidebar. */
 export interface GroupRow {
   /** The group's key, which tells rows apart and stays the same across renders. */
@@ -164,6 +185,8 @@ export interface GroupRow {
    * neither the status, nor the dots, nor the second line.
    */
   readonly unread: boolean;
+  /** Where the row sits in the sidebar's order, decided once here for every sort and filter. */
+  readonly attention: RowAttention;
   /** What waits on the user, or `null` when no counted session waits and the row's second line shows the place. */
   readonly ask: GroupAsk | null;
   /** Where the lead works, as the second line shows it when nothing asks. */
@@ -336,7 +359,6 @@ export const describeGroupRows = ({
       session.id === group.lead.id ? lead : describeMember(session),
     );
     const countedMembers = members.filter((member) => member.counted);
-    const unread = members.some((member) => member.unread);
 
     // The session that asked first is the one that has been still the longest. It decides both the
     // status and the second line, so the two never describe different sessions.
@@ -355,6 +377,27 @@ export const describeGroupRows = ({
       )[0] ??
       lead;
 
+    // One scan of the members. A row is live while it has a counted session, and an ended Agent
+    // session counts toward the time only while it is, the same rule that makes it unread.
+    let recencyAt = Date.parse(group.lastStartedAt);
+    let unreadAt: number | null = null;
+    for (const member of members) {
+      const endedAt = member.turnEndedAt === null ? -Infinity : Date.parse(member.turnEndedAt);
+      if (member.counted || (rowHasCountedMember && member.kind === "agent")) {
+        recencyAt = Math.max(recencyAt, endedAt);
+      }
+      if (member.unread) unreadAt = Math.max(unreadAt ?? -Infinity, endedAt);
+    }
+    const unread = unreadAt !== null;
+    const tier: AttentionTier =
+      asker !== undefined
+        ? "waiting"
+        : unread
+          ? "unread"
+          : statusMember.pose === "working"
+            ? "working"
+            : "rest";
+
     const projectId = decideGroupProjectId(group.lead.projectId, listedProjectIds);
     const projectName = projectId === null ? null : (projectNames.get(projectId) ?? null);
     const workspace =
@@ -372,6 +415,7 @@ export const describeGroupRows = ({
       status: statusMember.status,
       activityAt: statusMember.activityAt,
       unread,
+      attention: { tier, recencyAt, unreadAt },
       ask:
         asker === undefined
           ? null

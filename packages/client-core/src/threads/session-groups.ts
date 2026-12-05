@@ -4,6 +4,7 @@
  */
 import type { Session } from "@hercule/contract";
 import { pickLastStartedAt } from "./project-rows";
+import { compareText } from "../compare-text";
 
 /** The sessions of one workspace that the desktop sidebar shows as one row. */
 export interface SessionGroup {
@@ -27,9 +28,6 @@ export const buildGroupKey = (session: Session): string =>
   session.workspaceId === null
     ? `session:${session.id}`
     : buildWorkspaceGroupKey(session.workspaceId);
-
-/** Compares two strings by code unit, returning a negative, zero or positive number as `sort` expects. */
-const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Compares two sessions so that sorting puts the oldest first, and sessions created at the same moment in id order. */
 const compareOldestCreatedFirst = (a: Session, b: Session): number =>

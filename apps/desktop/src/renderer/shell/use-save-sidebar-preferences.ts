@@ -7,7 +7,7 @@ import { useDoneMoves } from "../app/done-moves";
 import { settingsQuery } from "../app/queries";
 
 /** The `ui.sidebar.*` settings a save can write, each named by its key. */
-export type SidebarChoice = Pick<
+export type SidebarPreferencesChange = Pick<
   NonNullable<SettingsPatch["user"]>,
   "ui.sidebar.grouping" | "ui.sidebar.show" | "ui.sidebar.workingOpen"
 >;
@@ -23,7 +23,7 @@ const MUTATION_KEY = ["sidebar-choice"] as const;
 
 /**
  * Returns the function that saves one of the user's sidebar choices
- * (`SidebarChoice`) as a user setting, so it follows the user to every
+ * (`SidebarPreferencesChange`) as a user setting, so it follows the user to every
  * device. It keeps its identity across renders.
  *
  * - The cached settings change at once, so the sidebar draws the choice
@@ -38,7 +38,7 @@ const MUTATION_KEY = ["sidebar-choice"] as const;
  *   again, so the sidebar shows what the controller holds. Settings have no
  *   live topic, so nothing else would carry a save's result into the cache.
  */
-export function useSaveSidebarChoice(): (choice: SidebarChoice) => void {
+export function useSaveSidebarPreferences(): (choice: SidebarPreferencesChange) => void {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   const queryClient = useQueryClient();
   const { toasts } = useDoneMoves();
@@ -52,7 +52,8 @@ export function useSaveSidebarChoice(): (choice: SidebarChoice) => void {
   const { mutate } = useMutation({
     mutationKey: MUTATION_KEY,
     scope: { id: "settings" },
-    mutationFn: (choice: SidebarChoice) => client.settings.update({ payload: { user: choice } }),
+    mutationFn: (choice: SidebarPreferencesChange) =>
+      client.settings.update({ payload: { user: choice } }),
     onMutate: async (choice) => {
       await queryClient.cancelQueries({ queryKey });
       const before: Record<string, unknown> = { ...queryClient.getQueryData(queryKey)?.user };
@@ -71,7 +72,8 @@ export function useSaveSidebarChoice(): (choice: SidebarChoice) => void {
           (mutation) => ((mutation.state.context as SaveContext | undefined)?.id ?? 0) > context.id,
         );
       const own = Object.keys(choice).filter(
-        (key) => !later.some((mutation) => key in (mutation.state.variables as SidebarChoice)),
+        (key) =>
+          !later.some((mutation) => key in (mutation.state.variables as SidebarPreferencesChange)),
       );
       setUser(Object.fromEntries(own.map((key) => [key, context.before[key]])));
     },

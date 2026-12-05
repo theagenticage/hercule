@@ -914,12 +914,8 @@ export {
 export { indexRowMembers, type RowMember } from "./threads/row-members";
 export { decideMarkSeenThrough, isSessionUnread } from "./threads/unread";
 export {
-  describeRowAttention,
-  filterRowsByShow,
-  orderRowsByAttention,
+  DEFAULT_SIDEBAR_PREFERENCES,
   readSidebarPreferences,
-  type AttentionTier,
-  type RowAttention,
   type SidebarPreferences,
 } from "./threads/sidebar-order";
 export {

@@ -15,7 +15,7 @@
  *   folded until the user unfolds it. A folded shelf shows only the open row.
  * - The By project grouping follows it with one section per project. A
  *   project shows at most 5 groups, picked and drawn in the order of
- *   `orderRowsByAttention`: waiting, then unread, then the rest, then working,
+ *   `orderByTier`: waiting, then unread, then the rest, then working,
  *   and the most recent first inside a tier. The groups in no project are
  *   capped the same way. A section the user expanded shows every group, and
  *   says it can be collapsed again once the cap would hide some.
@@ -37,17 +37,16 @@
  * agent streams, so no row moves until an agent ends a turn or a group
  * starts.
  */
+import { compareText } from "../compare-text";
 import type { Waiting } from "../waiting";
 import type { GroupMember, GroupRow } from "./group-row";
 import { decideGroupProjectId, type DraftPlace } from "./groups";
 import { orderGroupProjectIds } from "./session-groups";
 import type { SessionPresentation } from "./session-presentation";
 import {
-  compareText,
-  describeRowAttention,
   filterRowsByShow,
-  orderRowsByAttention,
-  orderRowsUnreadFirst,
+  orderByTier,
+  orderUnreadFirst,
   type SidebarPreferences,
 } from "./sidebar-order";
 
@@ -183,7 +182,7 @@ export interface DoneShelf {
 export interface ThreadsSection {
   /** Whether a Draft Thread is being written, so its row is drawn first. */
   readonly holdsDraft: boolean;
-  /** The groups, in the order of `orderRowsUnreadFirst`. */
+  /** The groups, in the order of `orderUnreadFirst`. */
   readonly rows: readonly SidebarRow[];
 }
 
@@ -276,7 +275,7 @@ const buildProjectSections = (
         Number(b === draftProjectId) - Number(a === draftProjectId),
     )
     .map((projectId) => {
-      const held = orderRowsByAttention(rowsByProject.get(projectId) ?? []);
+      const held = orderByTier(rowsByProject.get(projectId) ?? []);
       const capped = pickProjectRows(held, openRow);
       const isExpanded = expanded.projectIds.has(projectId);
       const shown = isExpanded ? held : capped;
@@ -300,7 +299,7 @@ const buildProjectSections = (
  *
  * - the Threads list holds every group that neither works nor waits, and a
  *   waiting group that is open or unread, in the order of
- *   `orderRowsUnreadFirst`, with no cap;
+ *   `orderUnreadFirst`, with no cap;
  * - the Working shelf holds the groups whose agents work, the most recent
  *   first, and is `null` when there are none. While it is folded it shows
  *   only the open row.
@@ -311,22 +310,22 @@ const buildStateBody = (
   openRow: GroupRow | undefined,
   showRow: (row: GroupRow) => SidebarRow,
 ): SidebarBody => {
-  const tierOf = (row: GroupRow) => describeRowAttention(row).tier;
-  const working = orderRowsByAttention(rows.filter((row) => tierOf(row) === "working"));
+  // The Working shelf is in the order of a project's list: every row in it has the same tier.
+  const working = orderByTier(rows.filter((row) => row.attention.tier === "working"));
   const { workingOpen } = preferences;
   // A waiting group is listed in Waiting on you, so Threads leaves it out,
   // and nothing shows twice. It stays when it also holds an unseen result,
   // which Waiting on you does not show, and when it is open, because the
   // open row always shows.
   const inThreads = (row: GroupRow): boolean => {
-    const tier = tierOf(row);
+    const { tier } = row.attention;
     return tier === "waiting" ? row.unread || row === openRow : tier !== "working";
   };
   return {
     grouping: "state",
     threads: {
       holdsDraft: draft !== null,
-      rows: orderRowsUnreadFirst(rows.filter(inThreads)).map(showRow),
+      rows: orderUnreadFirst(rows.filter(inThreads)).map(showRow),
     },
     working:
       working.length === 0

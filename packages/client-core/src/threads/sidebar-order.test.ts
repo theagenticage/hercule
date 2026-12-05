@@ -1,7 +1,7 @@
 /**
  * Tests the sidebar's order and the user's choices about it:
  *
- * - the tier of a row: waiting, unread, rest or working;
+ * - the attention of a row (`GroupRow.attention`): waiting, unread, rest or working;
  * - the order: by tier, then newest first by the time that suits the tier,
  *   which never moves while an agent streams;
  * - the filters of the Show choice, which always keep the open row;
@@ -15,12 +15,7 @@ import { describe, expect, it } from "vitest";
 import { ANTHROPIC_IDENTITY, buildProviderAccount } from "../providers.testing";
 import type { GroupRow } from "./group-row";
 import { prepareSessionPresentation } from "./session-presentation";
-import {
-  describeRowAttention,
-  filterRowsByShow,
-  orderRowsByAttention,
-  readSidebarPreferences,
-} from "./sidebar-order";
+import { filterRowsByShow, orderByTier, readSidebarPreferences } from "./sidebar-order";
 import {
   MOSS,
   OPS_PROJECT,
@@ -79,9 +74,8 @@ const leads = (rows: readonly GroupRow[]): string[] => rows.map((row) => row.lea
 
 const BUSY: Partial<Session> = { status: "busy" };
 
-describe("describeRowAttention", () => {
-  const tierOf = (sessions: readonly Session[]) =>
-    describeRowAttention(describeRows(sessions)[0]!).tier;
+describe("a row's attention", () => {
+  const tierOf = (sessions: readonly Session[]) => describeRows(sessions)[0]!.attention.tier;
 
   it("puts a row that waits on the user in the waiting tier, even when it is unread", () => {
     expect(tierOf([thread("s", 0, { openRequests: [ask], ...turn(5, 2) })])).toBe("waiting");
@@ -113,18 +107,16 @@ describe("describeRowAttention", () => {
     const row = describeRows([thread("s", 0, BUSY)], [{ ...MOSS, connectivity: "offline" }])[0]!;
 
     expect(row.pose).toBe("away");
-    expect(describeRowAttention(row).tier).toBe("rest");
+    expect(row.attention.tier).toBe("rest");
   });
 
   it("dates the row by the later of its start and its counted sessions' turn ends", () => {
-    const quiet = describeRowAttention(describeRows([thread("s", 0, turn(3, 5))])[0]!);
-    const later = describeRowAttention(describeRows([thread("s", 0, turn(8, 5))])[0]!);
+    const quiet = describeRows([thread("s", 0, turn(3, 5))])[0]!.attention;
+    const later = describeRows([thread("s", 0, turn(8, 5))])[0]!.attention;
 
     expect(quiet.recencyAt).toBe(Date.parse(at(3)));
     expect(later.recencyAt).toBe(Date.parse(at(8)));
-    expect(describeRowAttention(describeRows([thread("s", 4)])[0]!).recencyAt).toBe(
-      Date.parse(at(4)),
-    );
+    expect(describeRows([thread("s", 4)])[0]!.attention.recencyAt).toBe(Date.parse(at(4)));
   });
 
   it("dates the unread time by the newest turn end among the sessions that make the row unread", () => {
@@ -134,12 +126,12 @@ describe("describeRowAttention", () => {
       ),
     )[0]!;
 
-    expect(describeRowAttention(row).unreadAt).toBe(Date.parse(at(7)));
-    expect(describeRowAttention(row).recencyAt).toBe(Date.parse(at(9)));
+    expect(row.attention.unreadAt).toBe(Date.parse(at(7)));
+    expect(row.attention.recencyAt).toBe(Date.parse(at(9)));
   });
 
   it("has no unread time for a row that is not unread", () => {
-    expect(describeRowAttention(describeRows([thread("s", 0)])[0]!).unreadAt).toBeNull();
+    expect(describeRows([thread("s", 0)])[0]!.attention.unreadAt).toBeNull();
   });
 
   it("counts an ended Agent session while the row is live, and leaves it out of a row with none counted", () => {
@@ -158,20 +150,20 @@ describe("describeRowAttention", () => {
       ended,
     ])[0]!;
 
-    expect(describeRowAttention(live)).toMatchObject({
+    expect(live.attention).toMatchObject({
       tier: "unread",
       recencyAt: Date.parse(at(6)),
       unreadAt: Date.parse(at(6)),
     });
-    expect(describeRowAttention(gone)).toMatchObject({ tier: "rest", unreadAt: null });
-    expect(describeRowAttention(gone).recencyAt).toBe(Date.parse(at(0)));
+    expect(gone.attention).toMatchObject({ tier: "rest", unreadAt: null });
+    expect(gone.attention.recencyAt).toBe(Date.parse(at(0)));
   });
 });
 
 /** Puts a session in the workspace `w-1`, so the sessions of one test form one group. */
 const sameGroup = (session: Session): Session => ({ ...session, workspaceId: "w-1" });
 
-describe("orderRowsByAttention", () => {
+describe("orderByTier", () => {
   it("orders waiting, then unread, then rest, then working", () => {
     const rows = describeRows([
       thread("working", 4, BUSY),
@@ -180,7 +172,7 @@ describe("orderRowsByAttention", () => {
       thread("waiting", 1, { openRequests: [ask] }),
     ]);
 
-    expect(leads(orderRowsByAttention(rows))).toEqual(["waiting", "unread", "rest", "working"]);
+    expect(leads(orderByTier(rows))).toEqual(["waiting", "unread", "rest", "working"]);
   });
 
   it("orders unread rows by their newest unseen turn end, whatever else happened", () => {
@@ -190,7 +182,7 @@ describe("orderRowsByAttention", () => {
       thread("middle", 5, turn(15, 1)),
     ]);
 
-    expect(leads(orderRowsByAttention(rows))).toEqual(["newer", "middle", "older"]);
+    expect(leads(orderByTier(rows))).toEqual(["newer", "middle", "older"]);
   });
 
   it("orders the other tiers by recency, from a start or from a turn end", () => {
@@ -200,18 +192,18 @@ describe("orderRowsByAttention", () => {
       thread("oldest", 1),
     ]);
 
-    expect(leads(orderRowsByAttention(rows))).toEqual(["ended-later", "started", "oldest"]);
+    expect(leads(orderByTier(rows))).toEqual(["ended-later", "started", "oldest"]);
   });
 
   it("does not reorder rows when an agent streams, which moves only its activity time", () => {
     const sessions = [thread("a", 0), thread("b", 1), thread("c", 2)];
-    const before = leads(orderRowsByAttention(describeRows(sessions)));
+    const before = leads(orderByTier(describeRows(sessions)));
     const streaming = sessions.map((session) =>
       session.id === "a"
         ? { ...session, status: "busy" as const, lastActivityAt: at(60) }
         : session,
     );
-    const after = leads(orderRowsByAttention(describeRows(streaming)));
+    const after = leads(orderByTier(describeRows(streaming)));
 
     expect(before).toEqual(["c", "b", "a"]);
     expect(after).toEqual(["c", "b", "a"]);
@@ -219,8 +211,8 @@ describe("orderRowsByAttention", () => {
 
   it("breaks a tie by key, so the order never depends on the input order", () => {
     const sessions = [thread("b", 0), thread("a", 0), thread("c", 0)];
-    const forward = leads(orderRowsByAttention(describeRows(sessions)));
-    const backward = leads(orderRowsByAttention(describeRows(sessions.toReversed())));
+    const forward = leads(orderByTier(describeRows(sessions)));
+    const backward = leads(orderByTier(describeRows(sessions.toReversed())));
 
     expect(forward).toEqual(backward);
     expect(forward).toEqual(
@@ -233,14 +225,14 @@ describe("orderRowsByAttention", () => {
   it("returns the rows it was given, leaving the input as it was", () => {
     const rows = describeRows([thread("a", 0), thread("b", 1, BUSY)]);
     const copy = [...rows];
-    orderRowsByAttention(rows);
+    orderByTier(rows);
 
     expect(rows).toEqual(copy);
   });
 });
 
 describe("filterRowsByShow", () => {
-  const rows = orderRowsByAttention(
+  const rows = orderByTier(
     describeRows([
       thread("waiting", 1, { openRequests: [ask] }),
       thread("unread", 2, turn(5, 1)),

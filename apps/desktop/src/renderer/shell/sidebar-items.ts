@@ -11,8 +11,8 @@
  */
 import {
   DONE_SHELF_STEP,
-  planArchiveAll,
   selectSidebar,
+  type ArchivePlan,
   type DoneShelf,
   type DoneShelfRow,
   type DraftPlace,
@@ -784,8 +784,7 @@ const buildDoneContents = (doneShelf: DoneShelf, sources: SidebarSources): Sideb
       key: buildHeaderKey("done"),
       count: doneShelf.count,
       open: doneShelf.open,
-      canArchiveAll:
-        doneShelf.open && planArchiveAll(sources.presentation.groupRows).rows.length > 0,
+      canArchiveAll: doneShelf.open && sources.archiveAll.rows.length > 0,
     },
     ...doneShelf.rows.flatMap((shown) => buildDoneGroupContents(shown, sources)),
   ];
@@ -834,6 +833,8 @@ const buildSidebarItems = (view: SidebarView, sources: SidebarSources): readonly
  */
 export interface SidebarSources extends Omit<SidebarChoices, "draft" | "expanded"> {
   readonly presentation: SessionPresentation;
+  /** What "Archive all" archives now, as `planArchiveAll` returns it for the presentation's rows. */
+  readonly archiveAll: ArchivePlan;
   /**
    * The runs' sessions waiting on the user, newest activity first, as
    * `listWaitingRunSessions` returns them.
@@ -1065,7 +1066,9 @@ export const holdSidebarItems = (
   blocks.forEach((block, index) => {
     if (rankOf(block) === null) return;
     const section = block[0]!.section;
-    places.set(section, [...(places.get(section) ?? []), index]);
+    const held = places.get(section);
+    if (held === undefined) places.set(section, [index]);
+    else held.push(index);
   });
   const ordered = [...blocks];
   let moved = false;

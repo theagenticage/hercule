@@ -1,11 +1,11 @@
 import { useId, type JSX } from "react";
-import type { SidebarPreferences } from "@hercule/client-core";
+import { DEFAULT_SIDEBAR_PREFERENCES, type SidebarPreferences } from "@hercule/client-core";
 import type { SidebarGrouping, SidebarShow } from "@hercule/contract";
 import { joinClassNames } from "../app/join-class-names";
 import { FilterIcon } from "../icons/filter";
 import { MenuHeading, MenuLine, MenuPick, ToolMenu } from "../screens/desk/tool-menu";
 import { usePopoverMenu } from "../screens/use-popover-menu";
-import type { SidebarChoice } from "./use-save-sidebar-choice";
+import type { SidebarPreferencesChange } from "./use-save-sidebar-preferences";
 
 const GROUPINGS: ReadonlyArray<{ readonly value: SidebarGrouping; readonly name: string }> = [
   { value: "state", name: "By state" },
@@ -17,9 +17,6 @@ const SHOWS: ReadonlyArray<{ readonly value: SidebarShow; readonly name: string 
   { value: "hideWorking", name: "Hide working" },
   { value: "needsMe", name: "Only what needs me" },
 ];
-
-/** What the menu shows when the user has chosen nothing, which the button does not mark. */
-const DEFAULT_CHOICES = { grouping: "state", show: "all" } as const;
 
 /**
  * Renders the button that arranges the thread list, and the menu it opens.
@@ -39,15 +36,16 @@ export function ArrangeMenu({
   onChoose,
 }: {
   readonly preferences: SidebarPreferences;
-  readonly onChoose: (choice: SidebarChoice) => void;
+  readonly onChoose: (choice: SidebarPreferencesChange) => void;
 }): JSX.Element {
   const { triggerProps, menuProps, buildItemProps, close } = usePopoverMenu();
   const groupingHeadingId = useId();
   const showHeadingId = useId();
   const isArranged =
-    preferences.grouping !== DEFAULT_CHOICES.grouping || preferences.show !== DEFAULT_CHOICES.show;
+    preferences.grouping !== DEFAULT_SIDEBAR_PREFERENCES.grouping ||
+    preferences.show !== DEFAULT_SIDEBAR_PREFERENCES.show;
 
-  const pick = (name: string, checked: boolean, choice: SidebarChoice): JSX.Element => (
+  const pick = (name: string, checked: boolean, choice: SidebarPreferencesChange): JSX.Element => (
     <MenuPick
       key={name}
       itemProps={buildItemProps(name, { checked })}

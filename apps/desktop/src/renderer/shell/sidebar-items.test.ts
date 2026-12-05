@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  planArchiveAll,
   listWaiting,
   listWaitingRunSessions,
   prepareSessionPresentation,
@@ -133,6 +134,7 @@ const buildFixtureSidebar = ({
   });
   return buildSidebar({
     presentation,
+    archiveAll: planArchiveAll(presentation.groupRows),
     unfolded,
     quietShown,
     lastOpen,

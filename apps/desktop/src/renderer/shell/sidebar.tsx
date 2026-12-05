@@ -42,7 +42,7 @@ import { SidebarFoot } from "./sidebar-foot";
 import { SidebarList } from "./sidebar-list";
 import { SystemSection } from "./system-section";
 import { useHeldSidebarItems } from "./use-held-sidebar-items";
-import { useSaveSidebarChoice } from "./use-save-sidebar-choice";
+import { useSaveSidebarPreferences } from "./use-save-sidebar-preferences";
 import { toggleSidebar } from "./use-sidebar-layout";
 import { WorkSection } from "./work-section";
 import "./sidebar.css";
@@ -225,12 +225,12 @@ export const Sidebar = memo(function Sidebar({
     setDoneShelfLimit((limit) => (limit === null ? DONE_SHELF_LIMIT : null));
   }, []);
   // The Working shelf's fold and the menu's choices are saved as settings.
-  const saveChoice = useSaveSidebarChoice();
+  const savePreferences = useSaveSidebarPreferences();
   const setWorkingOpen = useCallback(
     (open: boolean) => {
-      saveChoice({ "ui.sidebar.workingOpen": open });
+      savePreferences({ "ui.sidebar.workingOpen": open });
     },
-    [saveChoice],
+    [savePreferences],
   );
   // The project whose context menu is open, and where the user clicked.
   const [projectMenu, setProjectMenu] = useState<{
@@ -255,6 +255,11 @@ export const Sidebar = memo(function Sidebar({
     setArchiving(null);
   }, []);
 
+  // What "Archive all" archives, worked out once for the items and the dialog.
+  const archiveAllPlan = useMemo(
+    () => planArchiveAll(presentation.groupRows),
+    [presentation.groupRows],
+  );
   // The rows the confirmation asks about are read from the sidebar's rows as they are now, so a
   // row that changes while the dialog is open changes the dialog. It closes once none are left,
   // for instance when every row began to work.
@@ -262,7 +267,7 @@ export const Sidebar = memo(function Sidebar({
     archiving === null
       ? null
       : archiving.groupKey === null
-        ? planArchiveAll(presentation.groupRows)
+        ? archiveAllPlan
         : {
             rows: presentation.groupRows.filter((row) => row.key === archiving.groupKey),
             skippedWorking: 0,
@@ -272,6 +277,7 @@ export const Sidebar = memo(function Sidebar({
 
   const { items: newestItems, openGroupKey } = buildSidebar({
     presentation,
+    archiveAll: archiveAllPlan,
     waiting,
     waitingRunSessions,
     projects,
@@ -372,7 +378,7 @@ export const Sidebar = memo(function Sidebar({
         >
           <OfficeIcon />
         </Link>
-        {face === "threads" && <ArrangeMenu preferences={preferences} onChoose={saveChoice} />}
+        {face === "threads" && <ArrangeMenu preferences={preferences} onChoose={savePreferences} />}
       </div>
       {/* One list for both faces, so a focused row both faces show, such as
           a Waiting on you row, keeps its focus when the face changes. */}
@@ -402,7 +408,7 @@ export const Sidebar = memo(function Sidebar({
               <button
                 type="button"
                 className="link"
-                onClick={() => saveChoice({ "ui.sidebar.show": "all" })}
+                onClick={() => savePreferences({ "ui.sidebar.show": "all" })}
               >
                 Show everything
               </button>
