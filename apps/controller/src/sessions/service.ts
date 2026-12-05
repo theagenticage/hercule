@@ -714,7 +714,7 @@ const ONLY_THE_USER_SEES_A_SESSION =
   "only the user may mark a session seen: it records what the user has looked at, so a session may not; there is nothing for you to do";
 
 /** The refusal of `session.markUnread` for a caller who is not the user. */
-const ONLY_THE_USER_UNSEES_A_SESSION =
+const ONLY_THE_USER_MARKS_A_SESSION_UNREAD =
   "only the user may mark a session unread: it changes what the user has seen, so a session may not; there is nothing for you to do";
 
 /** The refusal of `session.markUnread` for a session in which no turn has ended. */
@@ -2458,7 +2458,7 @@ const make = Effect.gen(function* () {
       Unauthenticated | Forbidden | NotFound | InvalidState | SqlError
     > =>
       Effect.gen(function* () {
-        yield* requireUserActor("session.markUnread", ONLY_THE_USER_UNSEES_A_SESSION);
+        yield* requireUserActor("session.markUnread", ONLY_THE_USER_MARKS_A_SESSION_UNREAD);
         const stamp = yield* currentStamp;
         return yield* withTransaction(
           sql,
@@ -2471,10 +2471,11 @@ const make = Effect.gen(function* () {
             if (seenThroughAt < session.createdAt) {
               return yield* Effect.fail(createInvalidStateError(TURN_TOO_CLOSE_TO_CREATION));
             }
-            if (!(yield* sessions.rewindSeenThrough(id, seenThroughAt))) {
-              // Already unread (or seen less far), so the stored point is the answer.
-              return { seenThroughAt: session.seenThroughAt ?? seenThroughAt };
+            if (session.seenThroughAt !== null && session.seenThroughAt <= seenThroughAt) {
+              // Already unread, so the stored point is the answer.
+              return { seenThroughAt: session.seenThroughAt };
             }
+            yield* sessions.rewindSeenThrough(id, seenThroughAt);
             yield* audit.append({
               kind: "session.markedUnread",
               actor: stamp,

@@ -7,7 +7,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
-import { isUnreadVisitLatched } from "../app/mark-unread";
 import { sessionQuery, threadAndAgentSessionsQuery } from "../app/queries";
 import {
   buildErrorBody,
@@ -167,7 +166,7 @@ const findMarkUnread = (): HTMLElement | null =>
 describe("a row's context menu", () => {
   it("marks the session the row opens unread at once, before the controller answers", async () => {
     const held = holdAnswer();
-    const { calls, nav, row } = await startWithSeen((session) => session, held.handler);
+    const { calls, nav, row, context } = await startWithSeen((session) => session, held.handler);
     expect(nav.querySelector(".side-unread")).toBeNull();
 
     fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
@@ -185,7 +184,7 @@ describe("a row's context menu", () => {
       expect(calls.some((call) => call.path === UNREAD_PATH && call.method === "POST")).toBe(true);
     });
     // No transcript of the session is on screen, so there is no visit to latch.
-    expect(isUnreadVisitLatched(FIXTURE_THREAD_IDS.bunPin)).toBe(false);
+    expect(context.controller!.unreadLatch.isUnreadLatched(FIXTURE_THREAD_IDS.bunPin)).toBe(false);
     held.answer({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } });
   });
 
@@ -221,6 +220,12 @@ describe("a row's context menu", () => {
     });
     await userEvent.click(findMarkUnread()!);
   };
+  /** The controller's `session.markedUnread` push, which the fake controller does not send by itself. */
+  const pushMarked = (live: Awaited<ReturnType<typeof startWithSeen>>["live"]) => {
+    act(() => {
+      live.pushInvalidation("session", [FIXTURE_THREAD_IDS.bunPin]);
+    });
+  };
   const sleep = (ms: number) =>
     act(async () => {
       await new Promise((resolve) => setTimeout(resolve, ms));
@@ -236,7 +241,9 @@ describe("a row's context menu", () => {
       () => ({ body: { seenThroughAt: REWIND } }),
     );
     await markFromMenu(row);
-    // The controller answered, and the reads it started still show the watermark it replaced.
+    // The controller answered, and its push makes the list read again: it still shows the
+    // watermark the mark replaced.
+    pushMarked(live);
     await sleep(300);
     expect(pendingOf(context).getSnapshot()).toHaveLength(1);
 
@@ -251,16 +258,14 @@ describe("a row's context menu", () => {
     expect(pendingOf(context).getSnapshot()).toHaveLength(1);
 
     held.threads = rewound(held.threads);
-    act(() => {
-      live.pushInvalidation("session", [FIXTURE_THREAD_IDS.bunPin]);
-    });
+    pushMarked(live);
     await waitFor(() => {
       expect(pendingOf(context).getSnapshot()).toHaveLength(0);
     });
   });
 
   it("retires the pending change of a thread that is not open, whose record is cached", async () => {
-    const { nav, row, held, context, router } = await startWithSeen(
+    const { nav, row, held, live, context, router } = await startWithSeen(
       (session) => session,
       () => ({ body: { seenThroughAt: REWIND } }),
       {
@@ -277,6 +282,7 @@ describe("a row's context menu", () => {
     });
     held.threads = rewound(held.threads);
     await markFromMenu(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }));
+    pushMarked(live);
     await waitFor(() => {
       expect(pendingOf(context).getSnapshot()).toHaveLength(0);
     });
@@ -286,12 +292,16 @@ describe("a row's context menu", () => {
     const posted = holdAnswer();
     const first = holdAnswer();
     let reads = 0;
-    const { nav, row, held, context } = await startWithSeen((session) => session, posted.handler, {
-      record: () =>
-        reads++ === 0
-          ? first.handler()
-          : { body: { ...THREAD_FIXTURES.finished.session, ...SEEN, seenThroughAt: REWIND } },
-    });
+    const { nav, row, held, live, context } = await startWithSeen(
+      (session) => session,
+      posted.handler,
+      {
+        record: () =>
+          reads++ === 0
+            ? first.handler()
+            : { body: { ...THREAD_FIXTURES.finished.session, ...SEEN, seenThroughAt: REWIND } },
+      },
+    );
     await markFromMenu(row);
     await userEvent.click(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }));
     await waitFor(() => {
@@ -299,6 +309,7 @@ describe("a row's context menu", () => {
     });
     held.threads = rewound(held.threads);
     posted.answer({ body: { seenThroughAt: REWIND } });
+    pushMarked(live);
     await sleep(100);
     first.answer({ body: { ...THREAD_FIXTURES.finished.session, ...SEEN } });
 
@@ -312,7 +323,7 @@ describe("a row's context menu", () => {
   });
 
   it("stops waiting for a record that has not heard of the mark once it is removed from the cache", async () => {
-    const { nav, row, held, context, router } = await startWithSeen(
+    const { nav, row, held, live, context, router } = await startWithSeen(
       (session) => session,
       () => ({ body: { seenThroughAt: REWIND } }),
       { record: () => ({ body: { ...THREAD_FIXTURES.finished.session, ...SEEN } }) },
@@ -325,6 +336,7 @@ describe("a row's context menu", () => {
     // The list has the rewind, the record keeps the old watermark.
     held.threads = rewound(held.threads);
     await markFromMenu(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }));
+    pushMarked(live);
     await sleep(300);
     expect(pendingOf(context).getSnapshot()).toHaveLength(1);
 

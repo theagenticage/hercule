@@ -11,7 +11,6 @@ import {
 } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import {
-  canMarkUnread,
   DONE_SHELF_LIMIT,
   DONE_SHELF_STEP,
   planArchiveAll,
@@ -22,7 +21,7 @@ import { Link, useLocation, useMatch, useRouteContext } from "@tanstack/react-ro
 import { formatAccelerator, MENU_ACCELERATORS } from "../../ipc/menu-accelerators";
 import { useAssistantRows } from "../app/assistant-rows";
 import { useDoneMoves } from "../app/done-moves";
-import { useUnreadVisitId } from "../app/mark-unread";
+import { useUnreadLatchId } from "../app/unread-latch";
 import { useDraftThread } from "../app/draft-thread";
 import { useUnsentKeys } from "../app/pending-submissions";
 import { projectsQuery, settingsQuery, userQuery } from "../app/queries";
@@ -164,7 +163,7 @@ export const Sidebar = memo(function Sidebar({
   // drawer while the Office is open.
   const selectedId = useOpenSessionId();
   // The open session the user marked unread: its row keeps the unread mark.
-  const markedUnreadId = useUnreadVisitId();
+  const unreadLatchId = useUnreadLatchId(controller.unreadLatch);
   const officeOpen =
     useMatch({ from: "/_connected/_shell/office", shouldThrow: false }) !== undefined;
   const listId = useId();
@@ -260,12 +259,6 @@ export const Sidebar = memo(function Sidebar({
   const openRowMenu = useCallback((sessionId: string, x: number, y: number) => {
     setRowMenu({ sessionId, x, y });
   }, []);
-  // The request ends with its target: a session that cannot be marked unread any more, or is
-  // gone, would otherwise bring the menu back at the old point when it can be again.
-  if (rowMenu !== null) {
-    const target = presentation.sessions.find((each) => each.id === rowMenu.sessionId);
-    if (target === undefined || !canMarkUnread(target)) setRowMenu(null);
-  }
 
   // What the user asked to archive from the Done shelf, while the confirmation is open: a row's
   // group key, or every row of the shelf.
@@ -314,7 +307,7 @@ export const Sidebar = memo(function Sidebar({
     expanded,
     doneShelfLimit,
     selectedId,
-    markedUnreadId,
+    unreadLatchId,
     unfolded,
     quietShown,
     lastOpen,

@@ -7371,6 +7371,18 @@ const startThreadWithLaterTurn = async (arranged: Arranged): Promise<Session> =>
   );
 };
 
+/** Forgets how far the user saw a session, as for a session an agent started. */
+const clearSeenThrough = (arranged: Arranged, id: string): Promise<unknown> =>
+  Effect.runPromise(
+    Effect.orDie(
+      withTransaction(
+        arranged.harness.sql,
+        arranged.harness.sql`UPDATE sessions SET seen_through_at = NULL
+                             WHERE id = unhex(replace(${id}, '-', ''))`,
+      ),
+    ),
+  );
+
 describe("session.markUnread", () => {
   it("puts the mark one millisecond before the latest turn end, so the session reads unread, and markSeen clears it", async () => {
     await withFleet(async (arranged) => {
@@ -7409,6 +7421,45 @@ describe("session.markUnread", () => {
       expect(second.status, await second.clone().text()).toBe(200);
       expect(await second.json()).toEqual(await first.json());
       expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(1);
+    });
+  });
+
+  it("gives a session the user never saw the rewound point, so it reads unread", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startThreadWithLaterTurn(arranged);
+      await clearSeenThrough(arranged, thread.id);
+      expect((await readSession(arranged, thread.id)).seenThroughAt).toBeUndefined();
+      const expected = new Date(Date.parse(thread.lastTurnEndedAt!) - 1).toISOString();
+
+      const marked = await markUnread(arranged, thread.id);
+
+      expect(marked.status, await marked.clone().text()).toBe(200);
+      expect(await marked.json()).toEqual({ seenThroughAt: expected });
+      const after = await readSession(arranged, thread.id);
+      expect(after.seenThroughAt).toBe(expected);
+      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(1);
+    });
+  });
+
+  it("refuses a session whose latest turn ended too close to its creation for the mark to show", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startThreadWithLaterTurn(arranged);
+      // The turn ended at the moment of creation, so one millisecond before it is before it.
+      await Effect.runPromise(
+        Effect.orDie(
+          withTransaction(
+            arranged.harness.sql,
+            arranged.harness.sql`UPDATE sessions SET created_at = ${thread.lastTurnEndedAt!}
+                                 WHERE id = unhex(replace(${thread.id}, '-', ''))`,
+          ),
+        ),
+      );
+
+      const refused = await markUnread(arranged, thread.id);
+
+      expect(refused.status).toBe(409);
+      expect((await readErrorBody(refused)).code).toBe("invalid_state");
+      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(0);
     });
   });
 

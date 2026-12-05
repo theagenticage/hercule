@@ -152,6 +152,7 @@ const buildFixtureSidebar = ({
     expanded,
     doneShelfLimit,
     selectedId,
+    unreadLatchId: null,
     preferences,
   });
 };

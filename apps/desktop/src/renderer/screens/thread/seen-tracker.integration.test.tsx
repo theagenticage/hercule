@@ -414,62 +414,35 @@ describe("the seen tracker", () => {
     release();
   });
 
-  /**
-   * Marks the open thread unread, reopens it and leaves it again before the controller answers, so
-   * the dwell of the revisit queues a seen write behind the mark. The controller's answer to the
-   * mark says `rewind`, and its answer to the seen write is `answerSeen`. Returns once both answered.
-   */
-  const markThenSeeOnRevisit = async (
-    answerSeen: (seenThroughAt: string) => Answer,
-    { rewinds }: { readonly rewinds: boolean },
-  ) => {
-    const rewind = new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString();
-    const pending = holdAnswer();
-    const opened = await openThread(
-      { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
-      answerSeen,
-      pending.handler,
-    );
-    opened.gates.rewinds = rewinds;
-    setWindowFocus(true);
+  it("retires the mark once a read shows a later seen point, though the rewind was never read", async () => {
+    const later = "2026-09-10T09:20:00.000Z";
+    const { live, held, gates, context } = await openThread({
+      ...UNSEEN,
+      seenThroughAt: TURN_ENDED_AT,
+    });
+    gates.rewinds = false;
     const end = screen.getByRole("group", { name: "Thread actions" });
     fireEvent.click(within(end).getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
     await settle();
-    const visit = async (to: "/" | "/threads/$sessionId") => {
-      await act(async () => {
-        await opened.router.navigate(
-          to === "/" ? { to } : { to, params: { sessionId: SESSION_ID } },
-        );
-      });
-    };
-    await visit("/");
-    await visit("/threads/$sessionId");
-    await wait(300);
-    await visit("/");
-    pending.answer({ body: { seenThroughAt: rewind } });
+    const pending = context.controller!.pendingSessionChanges;
+
+    // The controller still shows the point the mark replaced.
+    act(() => {
+      live.pushInvalidation("session", [SESSION_ID]);
+    });
     await settle();
     await wait(10);
-    await settle();
-    return { ...opened, pending: opened.context.controller!.pendingSessionChanges };
-  };
-
-  it("retires the mark when the seen write that follows it moves the watermark past the rewind", async () => {
-    const { written, pending } = await markThenSeeOnRevisit(
-      (seenThroughAt) => ({ body: { seenThroughAt } }),
-      { rewinds: false },
-    );
-    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
-    // The controller never showed the rewind to a read; the seen write is what ends the mark.
-    expect(pending.getSnapshot()).toHaveLength(0);
-  });
-
-  it("keeps the mark when the seen write that follows it moves nothing", async () => {
-    const rewind = new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString();
-    const { pending } = await markThenSeeOnRevisit(() => ({ body: { seenThroughAt: rewind } }), {
-      rewinds: false,
-    });
     expect(pending.getSnapshot()).toHaveLength(1);
+
+    // A seen write moved it on, as the push of that write tells.
+    held.session = { ...held.session, lastTurnEndedAt: later, seenThroughAt: later };
+    act(() => {
+      live.pushInvalidation("session", [SESSION_ID]);
+    });
+    await settle();
+    await wait(10);
+    expect(pending.getSnapshot()).toHaveLength(0);
   });
 
   // Last: the split stays open after it, which the layout keeps for the rest of the file.

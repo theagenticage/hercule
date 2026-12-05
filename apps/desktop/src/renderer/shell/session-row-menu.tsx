@@ -1,4 +1,4 @@
-import { useLayoutEffect, type JSX } from "react";
+import { useEffect, useLayoutEffect, type JSX } from "react";
 import { canMarkUnread } from "@hercule/client-core";
 import type { Session } from "@hercule/contract";
 import { useMarkUnread } from "../app/mark-unread";
@@ -17,7 +17,7 @@ const WINDOW_MARGIN = 8;
  * the row opens. It holds "Mark as unread", which closes the menu, calls
  * `onClose` and marks that session unread (`useMarkUnread`), so the row's
  * dot shows at once. A session that cannot be marked unread any more, or is
- * gone, shows no menu.
+ * gone, shows no menu and calls `onClose`, so the request to open it ends.
  *
  * The menu is a popover, so Esc and a click outside close it; both call
  * `onClose`. If the menu would run past the window's edge, it moves in.
@@ -34,7 +34,13 @@ export function SessionRowMenu({
   readonly onClose: () => void;
 }): JSX.Element | null {
   const session = useSessionPresentation().sessions.find((each) => each.id === sessionId);
-  if (session === undefined || !canMarkUnread(session)) return null;
+  const isOffered = session !== undefined && canMarkUnread(session);
+  // The request to open the menu ends with its target: a session that cannot be marked unread
+  // any more, or is gone, would otherwise bring the menu back at the old point when it can be again.
+  useEffect(() => {
+    if (!isOffered) onClose();
+  }, [isOffered, onClose]);
+  if (session === undefined || !isOffered) return null;
   return <Menu session={session} x={x} y={y} onClose={onClose} />;
 }
 

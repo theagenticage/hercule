@@ -88,6 +88,7 @@ const select = (sessions: readonly Session[], choices: Partial<SidebarChoices> =
     {
       waiting: [],
       selectedId: null,
+      unreadLatchId: null,
       draft: null,
       expanded: { waiting: false, projectIds: new Set() },
       doneShelfLimit: null,
@@ -131,11 +132,11 @@ describe("the open session's unread mark", () => {
       sameGroup(thread("open", 0, turn(10, 1))),
       sameGroup(thread("partner", 1, turn(5, 5))),
     ];
-    const readGroup = (markedUnreadId: string | null) =>
+    const readGroup = (unreadLatchId: string | null) =>
       readStateBody(
         select(sessions, {
           selectedId: "open",
-          markedUnreadId,
+          unreadLatchId,
           unfolded: new Set(["workspace:w-1"]),
         }),
       ).threads.rows[0]!;

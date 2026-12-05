@@ -6,12 +6,8 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { decideMarkSeenThrough } from "@hercule/client-core";
-import {
-  buildSeenScopeId,
-  isUnreadVisitLatched,
-  startTranscriptVisit,
-  useUnreadVisitId,
-} from "../../app/mark-unread";
+import { buildSeenScopeId } from "../../app/mark-unread";
+import { useUnreadLatchId } from "../../app/unread-latch";
 import { applyPendingChanges, usePendingSessionChanges } from "../../app/pending-session-changes";
 import { sessionQuery } from "../../app/queries";
 import { isWindowVisible, useWindowVisible } from "../../app/window-visibility";
@@ -54,13 +50,18 @@ const isWindowFocused = (): boolean => document.hasFocus();
  * again. A `seenThroughAt` that was written once is not written again,
  * whether it failed or a read that started earlier puts the old session back
  * in the cache. Once the user marks the session unread while it is on
- * screen (`useMarkUnread` latches the visit), it writes nothing until its
- * transcript leaves the screen, or the mark fails and the latch ends, and then
- * it writes the latest point. What a write changes in the cache is the controller's push of
+ * screen (`useMarkUnread` sets the unread latch), it writes nothing until
+ * its transcript leaves the screen, or the mark fails and the latch ends, and
+ * then it writes the latest point. It reads the session as presented, with a
+ * mark the controller has not answered yet applied, so a revisit that starts
+ * before the answer still writes, behind the mark. What a write changes in
+ * the cache is the controller's push of
  * the session, as for every other change of a session.
  */
 export function SeenTracker({ sessionId }: { readonly sessionId: string }): null {
-  const { client, pendingSessionChanges } = useRouteContext({ from: "/_connected" }).controller;
+  const { client, pendingSessionChanges, unreadLatch } = useRouteContext({
+    from: "/_connected",
+  }).controller;
   const pending = usePendingSessionChanges(pendingSessionChanges);
   const visible = useWindowVisible();
   const focused = useSyncExternalStore(subscribeToFocus, isWindowFocused);
@@ -84,8 +85,8 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
   // The transcript is on screen: a mark as unread can latch this visit, and
   // the latch ends with it. The latch's release draws this again, so a point
   // that came while it held is written then.
-  useEffect(() => startTranscriptVisit(sessionId), [sessionId]);
-  const latched = useUnreadVisitId() === sessionId;
+  useEffect(() => unreadLatch.startVisit(sessionId), [unreadLatch, sessionId]);
+  const latched = useUnreadLatchId(unreadLatch) === sessionId;
 
   useEffect(() => {
     if (through === undefined || through === null || !attended || latched) return;
@@ -93,7 +94,7 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
       // The window can lose the focus or be hidden just before this fires and
       // before React has run the cleanup below, so ask again.
       if (!isWindowFocused() || !isWindowVisible()) return;
-      if (isUnreadVisitLatched(sessionId)) return;
+      if (unreadLatch.isUnreadLatched(sessionId)) return;
       if (lastWritten.current === through) return;
       lastWritten.current = through;
       mutate(through);
@@ -101,7 +102,7 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
     return () => {
       clearTimeout(timer);
     };
-  }, [through, attended, latched, mutate, sessionId]);
+  }, [through, attended, latched, mutate, sessionId, unreadLatch]);
 
   return null;
 }

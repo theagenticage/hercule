@@ -19,6 +19,7 @@ import { createAppearanceStore, type AppearanceStore } from "./appearance";
 import { createControllerClient } from "./controller-client";
 import { createAccountScopes, type AccountScopes } from "./account-scope";
 import { createPendingSessionChanges, type PendingSessionChanges } from "./pending-session-changes";
+import { createUnreadLatch, type UnreadLatch } from "./unread-latch";
 import { createPendingSubmissions, type PendingSubmissions } from "./pending-submissions";
 import { createQueryClient } from "./query-client";
 import { createThreadCopies, type ThreadCopies } from "./thread-copies";
@@ -46,6 +47,8 @@ export interface SavedController {
   readonly pendingSubmissions: PendingSubmissions;
   /** The changes to sessions the user made and this controller has not answered yet. */
   readonly pendingSessionChanges: PendingSessionChanges;
+  /** What keeps the seen tracker from undoing a mark as unread while the session is on screen. */
+  readonly unreadLatch: UnreadLatch;
   /**
    * The uploads of the images on every composer's shelf, three at a time
    * across the whole app. It lives here, beside the pending submissions, so
@@ -102,6 +105,7 @@ const buildSavedController = (
     live: createLive({ client, baseUrl: url }),
     pendingSubmissions: createPendingSubmissions(),
     pendingSessionChanges: createPendingSessionChanges(),
+    unreadLatch: createUnreadLatch(),
     uploads: createUploadQueue({
       upload: client.uploadAttachment,
       deleteAttachment: client.deleteAttachment,
