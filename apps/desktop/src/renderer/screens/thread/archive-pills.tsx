@@ -19,7 +19,7 @@ import type { Session } from "@hercule/contract";
 import { useDoneMoves } from "../../app/done-moves";
 import { useMarkUnread } from "../../app/mark-unread";
 import { useSessionPresentation } from "../../app/session-presentation";
-import { useSnooze } from "../../app/snooze";
+import { useSnooze, useSnoozeNow } from "../../app/snooze";
 import { ArchiveIcon } from "../../icons/archive";
 import { CheckIcon } from "../../icons/check";
 import { EyeIcon } from "../../icons/eye";
@@ -70,9 +70,9 @@ export function ThreadMorePill({
   const { snooze, unsnooze } = useSnooze(row);
   const canSnooze = canSnoozeRow(row);
   const view = useSnoozeView(menuProps.ref, canSnooze);
-  // The time the menu last opened at, which decides whether the row counts as snoozed.
-  const [openedAt, setOpenedAt] = useState(Date.now);
-  const snoozed = isRowSnoozed(row, openedAt);
+  // The sidebar's wake clock: a row that wakes while the menu is open stops offering Unsnooze.
+  const now = useSnoozeNow([row]);
+  const snoozed = isRowSnoozed(row, now);
   // The plan the open confirmation asks about, fixed when it opens.
   const [confirmPlan, setConfirmPlan] = useState<ArchivePlan | null>(null);
   const blockReason = findArchiveBlockReason(row);
@@ -90,8 +90,7 @@ export function ThreadMorePill({
         className="pop popover-menu more-menu"
         onToggle={(event) => {
           menuProps.onToggle(event);
-          if (event.newState === "open") setOpenedAt(Date.now());
-          else view.reset();
+          if (event.newState !== "open") view.reset();
         }}
       >
         {view.snoozing ? (

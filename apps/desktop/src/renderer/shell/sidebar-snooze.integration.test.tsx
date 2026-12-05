@@ -347,6 +347,41 @@ describe("a pending snooze", () => {
     });
   });
 
+  it("sends a queued Unsnooze to the sessions of the click, not those the row has when it is sent", async () => {
+    const held = holdAnswer();
+    const { nav, context, calls } = await start(
+      (session) => ({ ...session, status: "idle", openRequests: [] }),
+      { [`POST ${SNOOZE_PATH}`]: held.handler, ...SETTINGS_OPEN },
+      [FIXTURE_THREAD_IDS.runbook, FIXTURE_THREAD_IDS.flaky],
+    );
+    await openRowMenu(nav, ROW_OF_TWO);
+    await pressItem("snooze");
+    await pressItem("snooze:news");
+    await waitFor(() => {
+      expect(readBodies(calls, SNOOZE_PATH)).toHaveLength(1);
+    });
+    // The user undoes it while the Snooze is out: the Unsnooze waits behind it.
+    await openRowMenu(nav, ROW_OF_TWO);
+    await pressItem("unsnooze");
+    await settle();
+
+    // A member leaves the row before the queued call is sent.
+    act(() => {
+      context.queryClient.setQueryData(
+        threadAndAgentSessionsQuery(context.controller!.client).queryKey,
+        (sessions) => sessions?.filter((session) => session.id !== FIXTURE_THREAD_IDS.flaky),
+      );
+    });
+    held.answer({ body: { snoozedAt: ANSWERED_AT } });
+    await waitFor(() => {
+      expect(readBodies(calls, UNSNOOZE_PATH)).toHaveLength(1);
+    });
+    const [sent] = readBodies(calls, UNSNOOZE_PATH) as { sessionIds: string[] }[];
+    expect(sent!.sessionIds.toSorted()).toEqual(
+      [FIXTURE_THREAD_IDS.runbook, FIXTURE_THREAD_IDS.flaky].toSorted(),
+    );
+  });
+
   it("shows an unsnooze at once and ends its change after the ordered read", async () => {
     const held = holdAnswer();
     const { nav, context, server } = await start(
@@ -558,6 +593,29 @@ describe("a snoozed busy row", () => {
 });
 
 describe("a snooze that ends", () => {
+  it("stops offering Unsnooze in a menu left open across the wake time", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const until = new Date(Date.now() + 60_000).toISOString();
+    const { nav } = await start(
+      (session) => ({
+        ...session,
+        snoozedAt: new Date().toISOString(),
+        snoozeId: "call-1",
+        snoozedUntil: until,
+      }),
+      SETTINGS_OPEN,
+    );
+    await openRowMenu(nav, BUN_ROW);
+    expect(document.querySelector(".session-menu [data-item='unsnooze']")).not.toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+
+    expect(document.querySelector(".session-menu [data-item='unsnooze']")).toBeNull();
+    expect(document.querySelector(".session-menu [data-item='snooze']")).not.toBeNull();
+  });
+
   it("wakes the row when its time passes, with no new read", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     const until = new Date(Date.now() + 60_000).toISOString();

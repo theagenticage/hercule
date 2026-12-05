@@ -11,8 +11,15 @@ import { useDoneMoves } from "./done-moves";
 import { ageClock, NEVER } from "./age-clock";
 import { retireAfterOrderedRead } from "./retire-after-read";
 
-/** What the snooze a user asks for is: `"end"` to end it, else when it ends, `null` until news. */
-type SnoozeRequest = { readonly until: Date | null } | "end";
+/**
+ * What one call asks for, fixed at the click: the sessions it covers and `"end"` to end the
+ * snooze, else when it ends (`null` until news). A call queued behind another is sent later,
+ * when the row may have other members; it still covers the ones it was made for.
+ */
+interface SnoozeCall {
+  readonly sessionIds: readonly string[];
+  readonly request: { readonly until: Date | null } | "end";
+}
 
 /**
  * Returns the two functions that snooze and unsnooze `row`: every counted
@@ -25,7 +32,8 @@ type SnoozeRequest = { readonly until: Date | null } | "end";
  * unsnooze patches them to absent. The members' changes are one (one token),
  * so they end together once the controller has answered and the caches have
  * been read again (`retireAfterOrderedRead`). When the call fails, the change
- * ends and the sidebar's toast says why.
+ * ends and the sidebar's toast says why. The patch, the POST and the end of
+ * the change all use the sessions of the click (`SnoozeCall`).
  */
 export function useSnooze(row: GroupRow): {
   readonly snooze: (until: Date | null) => void;
@@ -39,18 +47,18 @@ export function useSnooze(row: GroupRow): {
   const { mutate } = useMutation({
     // One row's requests go in the order they were made: a quick Unsnooze must not overtake its Snooze.
     scope: { id: `snooze:${row.key}` },
-    mutationFn: (request: SnoozeRequest) =>
+    mutationFn: ({ sessionIds: ids, request }: SnoozeCall) =>
       request === "end"
-        ? client.session.unsnooze({ payload: { sessionIds } })
+        ? client.session.unsnooze({ payload: { sessionIds: ids } })
         : client.session.snooze({
             payload: {
-              sessionIds,
+              sessionIds: ids,
               ...(request.until === null ? {} : { until: request.until.toISOString() }),
             },
           }),
-    onMutate: (request) =>
+    onMutate: ({ sessionIds: ids, request }) =>
       pendingSessionChanges.add(
-        sessionIds,
+        ids,
         request === "end"
           ? { snoozedAt: undefined, snoozeId: undefined, snoozedUntil: undefined }
           : {
@@ -60,10 +68,10 @@ export function useSnooze(row: GroupRow): {
               snoozedUntil: request.until?.toISOString(),
             },
       ),
-    onSuccess: (_answer, _request, token) => {
-      void retireAfterOrderedRead(queryClient, pendingSessionChanges, client, sessionIds, token);
+    onSuccess: (_answer, { sessionIds: ids }, token) => {
+      void retireAfterOrderedRead(queryClient, pendingSessionChanges, client, ids, token);
     },
-    onError: (error, request, token) => {
+    onError: (error, { request }, token) => {
       if (token !== undefined) pendingSessionChanges.remove(token);
       toasts.showFailure(
         `Couldn't ${request === "end" ? "unsnooze" : "snooze"}: ${readErrorMessage(error)}`,
@@ -73,10 +81,10 @@ export function useSnooze(row: GroupRow): {
   });
   return {
     snooze: (until) => {
-      mutate({ until });
+      mutate({ sessionIds, request: { until } });
     },
     unsnooze: () => {
-      mutate("end");
+      mutate({ sessionIds, request: "end" });
     },
   };
 }

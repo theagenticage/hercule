@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useState, type JSX } from "react";
+import { useEffect, useLayoutEffect, type JSX } from "react";
 import { canMarkUnread, canSnoozeRow, isRowSnoozed, type GroupRow } from "@hercule/client-core";
 import type { Session } from "@hercule/contract";
 import { useMarkUnread } from "../app/mark-unread";
 import { useSessionPresentation } from "../app/session-presentation";
-import { useSnooze } from "../app/snooze";
+import { useSnooze, useSnoozeNow } from "../app/snooze";
 import { EyeIcon } from "../icons/eye";
 import { SnoozeChoices, SnoozeItem, UnsnoozeItem, useSnoozeView } from "../screens/snooze-menu";
 import { usePopoverMenu } from "../screens/use-popover-menu";
@@ -48,8 +48,8 @@ export function SessionRowMenu({
   const { sessions, groupRows } = useSessionPresentation();
   const session = sessions.find((each) => each.id === sessionId);
   const row = groupRows.find((each) => each.key === groupKey);
-  // The time the menu opened at: whether the row is snoozed is judged then.
-  const [openedAt] = useState(Date.now);
+  // The sidebar's wake clock: a row that wakes while the menu is open stops offering Unsnooze.
+  const now = useSnoozeNow(row === undefined ? [] : [row]);
   const canUnread =
     row !== undefined && row.doneAt === null && session !== undefined && canMarkUnread(session);
   const canSnooze = row !== undefined && canSnoozeRow(row);
@@ -64,7 +64,7 @@ export function SessionRowMenu({
     <Menu
       session={canUnread ? session : undefined}
       row={row}
-      snoozed={isRowSnoozed(row, openedAt)}
+      snoozed={isRowSnoozed(row, now)}
       canSnooze={canSnooze}
       x={x}
       y={y}
