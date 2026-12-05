@@ -23,6 +23,7 @@ import {
   listUnlistedComments,
   orderChangedFiles,
   orderSteppedComments,
+  planInclusionToggle,
   pickReadAheadPaths,
   startsFolded,
   type DiffScopeChoice,
@@ -412,10 +413,7 @@ export function ChangesSurface({
   const toggleFocusedComment = (): void => {
     const comment = comments.find((each) => each.id === readFocusedCommentId());
     if (comment === undefined || comment.state === "sent" || commentActions.pending) return;
-    commentActions.change({
-      comment,
-      update: { state: comment.state === "included" ? "open" : "included" },
-    });
+    commentActions.change({ comment, ...planInclusionToggle(comment) });
   };
 
   const actOnKey = (action: DiffKeyAction): void => {

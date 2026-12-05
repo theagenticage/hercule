@@ -9,19 +9,18 @@
  * - A failed card leads its cell. Failed cards keep their stored order among
  *   themselves, and so do all the others.
  * - A filter, or a Find text, lifts the limit.
- * - Landed shows as a line, "3 landed", that opens the same way. A card with a
- *   question or a failure in Landed is shown as a card above that line.
+ * - Landed folds like every other stage.
  * - A stack is one lead card and the member cards under its sheet. It counts
  *   as one row, it floats as one unit, and it is loud when the lead or any
  *   member is.
  *
  * Arranging only chooses what to draw. It does not change `boardRank`.
  */
-import type { BoardStage, WorkCard, WorkStackCandidate } from "@hercule/contract";
+import type { WorkCard, WorkStackCandidate } from "@hercule/contract";
 import { lowerFirst } from "../text";
 import { pluralizeNoun } from "./context-lanes";
 
-/** The most cards a cell shows before it hides any (the Landed cell shows none). */
+/** The most cards a cell shows before it hides any. */
 export const ROWS_BEFORE_HIDING = 4;
 
 /** A cell with this many cards or fewer shows all of them: the fifth is shown rather than hidden. */
@@ -32,10 +31,9 @@ const MOST_CARDS_SHOWN_WHOLE = ROWS_BEFORE_HIDING + 1;
  *
  * - `none`: no line;
  * - `more`: "13 more", which opens the hidden cards;
- * - `landed`: "3 landed", the same for the Landed cell;
  * - `fewer`: "Show fewer", which closes an opened cell.
  */
-export type CellFoot = "none" | "more" | "landed" | "fewer";
+export type CellFoot = "none" | "more" | "fewer";
 
 /** The cards a lead card holds under its sheet. */
 export interface CellStack {
@@ -62,8 +60,8 @@ export interface ArrangedCell {
   readonly stacks: ReadonlyMap<string, CellStack>;
   /**
    * Every Task not drawn, hidden members included: each hidden card followed
-   * by the members of its stack. Their number is the count on a `more` or
-   * `landed` line.
+   * by the members of its stack. Their number is the count on the `more`
+   * line.
    */
   readonly hiddenCards: readonly WorkCard[];
   readonly foot: CellFoot;
@@ -71,7 +69,6 @@ export interface ArrangedCell {
 
 /** How the user looks at a cell. */
 export interface CellView {
-  readonly stage: BoardStage;
   /** Whether the user opened the hidden cards of this cell. */
   readonly opened: boolean;
   /** Whether a filter or a Find text is on. */
@@ -81,8 +78,7 @@ export interface CellView {
 const isFailed = (card: WorkCard): boolean => card.failure !== undefined;
 
 /** Returns whether a card must never wait out of sight: it has a question or a failure. */
-export const isLoudCard = (card: WorkCard): boolean =>
-  isFailed(card) || card.openQuestion !== undefined;
+const isLoudCard = (card: WorkCard): boolean => isFailed(card) || card.openQuestion !== undefined;
 
 /** A card that is drawn on its own row: a Task alone, or the lead of a stack with its members. */
 interface CellRow {
@@ -168,17 +164,16 @@ interface RowSplit {
 }
 
 /** Returns the split of a cell that is not opened, from its rows in display order. */
-const splitClosed = (ordered: readonly CellRow[], stage: BoardStage): RowSplit => {
-  if (stage !== "landed" && ordered.length <= MOST_CARDS_SHOWN_WHOLE) {
+const splitClosed = (ordered: readonly CellRow[]): RowSplit => {
+  if (ordered.length <= MOST_CARDS_SHOWN_WHOLE) {
     return { shown: ordered, hidden: [], foot: "none" };
   }
-  const lead = stage === "landed" ? [] : ordered.slice(0, ROWS_BEFORE_HIDING);
-  const rest = stage === "landed" ? ordered : ordered.slice(ROWS_BEFORE_HIDING);
+  const rest = ordered.slice(ROWS_BEFORE_HIDING);
   const hidden = rest.filter((row) => !isLoudRow(row));
   return {
-    shown: [...lead, ...rest.filter(isLoudRow)],
+    shown: [...ordered.slice(0, ROWS_BEFORE_HIDING), ...rest.filter(isLoudRow)],
     hidden,
-    foot: hidden.length === 0 ? "none" : stage === "landed" ? "landed" : "more",
+    foot: hidden.length === 0 ? "none" : "more",
   };
 };
 
@@ -223,7 +218,7 @@ export const arrangeCell = (
     foot,
   });
   if (view.filtered) return draw({ shown: ordered, hidden: [], foot: "none" });
-  const closed = splitClosed(ordered, view.stage);
+  const closed = splitClosed(ordered);
   if (!view.opened || closed.hidden.length === 0) return draw(closed);
   return draw({ shown: ordered, hidden: [], foot: "fewer" });
 };

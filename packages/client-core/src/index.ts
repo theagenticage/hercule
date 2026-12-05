@@ -136,6 +136,7 @@ export {
 } from "./attachments/upload-queue";
 export {
   createClient,
+  BRANCH_LIST_WAIT_MS,
   MAX_INPUT_ANSWER_WAIT_MS,
   type FetchLike,
   type HerculeClient,
@@ -649,7 +650,12 @@ export { countUsedTokens, describeTokenUsage } from "./token-usage";
 // The name lives in contract so the controller and the CLI can use it. The web
 // app and the desktop app import their display helpers from here.
 export { formatAccessMode } from "@hercule/contract";
-export type { AccessModeMenuItem } from "./threads/access-modes";
+export {
+  buildAssistantAccessModeSetting,
+  buildThreadDefaultAccessModeSetting,
+  type AccessModeMenuItem,
+  type AccessModeSetting,
+} from "./threads/access-modes";
 export { describeAge, findNextAgeChange, formatAge } from "./threads/age";
 export {
   buildSessionAgentState,
@@ -969,7 +975,19 @@ export {
 } from "./threads/side-pane";
 export { buildProjectPickerRows, type ProjectPickerRow } from "./threads/projects";
 export { pickProjectHue, type ProjectTone } from "./threads/tone";
-export { buildBranchField, type BranchField } from "./threads/branch-menu";
+export {
+  BRANCH_SEARCH_DELAY_MS,
+  buildBranchField,
+  buildBranchListing,
+  isBranchReadOf,
+  buildBranchListRows,
+  MENU_BRANCHES_PER_KIND,
+  type BranchField,
+  type BranchListing,
+  type BranchListRows,
+  type BranchRow,
+  type BranchSearch,
+} from "./threads/branch-menu";
 export { buildWorkspaceMenu, type WorkspaceMenu } from "./threads/workspace-menu";
 export { buildThreadWorkspaceLabel } from "./threads/thread-workspace";
 export { buildWorkspaceDetails, type WorkspaceDetails } from "./workspace-details";

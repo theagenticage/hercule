@@ -18,7 +18,7 @@ import {
 } from "react";
 import {
   cutExcerpt,
-  describeCommentPlace,
+  describeCommentRange,
   extractPatchLines,
   placeFileComments,
   placeFileQuotes,
@@ -307,7 +307,7 @@ export function DiffFileCard({
               <DraftCommentForm
                 key={`draft-${String(draft.id)}`}
                 owner={draft.sessionId}
-                place={describeCommentPlace({ path: shown.path, ...draft.lines })}
+                place={describeCommentRange(draft.lines)}
                 buildPayload={(body) => buildDraftPayload(draft, body)}
                 onSaved={() => {
                   setDraft((current) => (current?.id === draft.id ? undefined : current));

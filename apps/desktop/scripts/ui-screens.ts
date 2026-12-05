@@ -194,7 +194,6 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       { selector: ".side-pane-tab svg", kind: "mark" },
       { selector: ".changes-layout", kind: "boundary" },
       { selector: ".changes-mark", kind: "mark" },
-      { selector: ".changes-line-comment", kind: "mark" },
       { selector: ".review-chip-x", kind: "mark" },
     ],
     reducedMotion: true,

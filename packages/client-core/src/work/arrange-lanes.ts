@@ -186,7 +186,6 @@ export const arrangeLane = (
       const arrangement = arrangeCell(
         cell.cards,
         {
-          stage: cell.stage,
           opened: view.openedCellIds.has(cellId),
           filtered: view.folds.isFiltering,
         },

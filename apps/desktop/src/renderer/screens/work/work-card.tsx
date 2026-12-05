@@ -7,7 +7,6 @@ import {
   decideCardState,
   describeCardBlockers,
   describeCardForReader,
-  isLoudCard,
   type WorkInitiative,
 } from "@hercule/client-core/work";
 import { findNextDeskAgeChange } from "@hercule/client-core/desk";
@@ -46,7 +45,7 @@ const listSourcePluginIds = (card: WorkCard): readonly string[] => [
  * what it asks, what the user answered while that answer is held, or else its
  * summary ("Writing a summary" until there is one),
  * its age, and the colleague behind its top edge. A card in
- * Landed is only words.
+ * Landed is a card like any other.
  *
  * - `isTabStop` makes this the one card the Tab key leads onto. The arrows
  *   walk the rest from there, so every other card has `tabIndex` -1.
@@ -139,7 +138,6 @@ export const WorkCardView = memo(function WorkCardView({
       now={secondLine?.text}
       nowTone={secondLine?.tone}
       colleague={buildColleague(card, isStill)}
-      landed={card.stage === "landed" && !isLoudCard(card)}
       blocked={isBlocked}
       selected={isSelecting ? isSelected : undefined}
       {...(alsoWords === undefined || alsoNames === undefined

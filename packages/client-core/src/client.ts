@@ -8,7 +8,13 @@
  * derived from `api`, so an operation added to the contract appears here with
  * no edit.
  */
-import { api, MAX_INPUT_ANSWER_WAIT, type Attachment, type OperationId } from "@hercule/contract";
+import {
+  api,
+  BRANCH_LIST_WAIT,
+  MAX_INPUT_ANSWER_WAIT,
+  type Attachment,
+  type OperationId,
+} from "@hercule/contract";
 import { Cause, Context, Duration, Effect, Result } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -30,6 +36,12 @@ import type { TokenStore } from "./token-store";
  * is still working on.
  */
 export const MAX_INPUT_ANSWER_WAIT_MS = Duration.toMillis(MAX_INPUT_ANSWER_WAIT);
+
+/**
+ * The longest the controller takes to answer `resource.listBranches`, in
+ * milliseconds: the contract's `BRANCH_LIST_WAIT` as a plain number.
+ */
+export const BRANCH_LIST_WAIT_MS = Duration.toMillis(BRANCH_LIST_WAIT);
 
 /**
  * The decoded value of a call. A derived method is generic in its response

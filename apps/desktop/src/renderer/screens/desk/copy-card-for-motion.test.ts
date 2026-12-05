@@ -16,7 +16,7 @@ const buildCard = (): HTMLElement => {
   card.dataset["cardId"] = "t1";
   card.dataset["stage"] = "exploring";
   card.dataset["away"] = "";
-  card.dataset["state"] = "landed";
+  card.dataset["state"] = "blocked";
   card.style.cssText = "transform: translateY(4px); opacity: 0.5";
   const head = document.createElement("span");
   head.className = "card-head";
@@ -32,7 +32,7 @@ describe("copyCardForMotion", () => {
     const copy = copyCardForMotion(buildCard());
 
     expect(copy.className).toBe("desk-card");
-    expect(copy.dataset["state"]).toBe("landed");
+    expect(copy.dataset["state"]).toBe("blocked");
     expect(copy.querySelector<HTMLElement>(".card-head")?.dataset["pose"]).toBe("working");
   });
 

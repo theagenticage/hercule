@@ -35,12 +35,6 @@
 .board-carry .desk-card {
   cursor: grabbing;
 }
-/* A card that stands as words alone in Landed needs a sheet's padding in the hand, where it is lifted onto a sheet. */
-.board-carry .desk-card[data-state="landed"] {
-  padding-left: var(--card-pad-x);
-  padding-right: var(--card-pad-x);
-}
-
 /* The card in the page waits, out of the layout, until it lands. */
 .desk-card[data-dragged] {
   display: none;

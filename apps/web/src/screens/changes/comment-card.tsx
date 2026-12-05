@@ -6,7 +6,11 @@
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readActorSessionId, readErrorMessage } from "@hercule/client-core";
-import { describeCommentPlace, isOwnComment } from "@hercule/client-core/changes";
+import {
+  describeCommentRange,
+  isOwnComment,
+  planInclusionToggle,
+} from "@hercule/client-core/changes";
 import type { ReviewComment, ReviewCommentCreateInput } from "@hercule/contract";
 import { Button, cn } from "@hercule/ui";
 import { ActorLink } from "../actor-link";
@@ -150,7 +154,7 @@ export function CommentForm({
       )}
       <div className="flex items-center gap-1.5">
         <span className="min-w-0 flex-1 truncate text-fine text-faint">
-          {describeSaveKey()} adds it to your next message
+          {describeSaveKey()} saves it
         </span>
         <Button variant="quiet" onMouseDown={keepFocus} onClick={onCancel} className={CARD_BUTTON}>
           Cancel
@@ -194,7 +198,7 @@ export function DraftCommentForm({
   return (
     <CommentForm
       place={place}
-      saveLabel="Add to message"
+      saveLabel="Comment"
       waiting={actions.pending}
       onSave={async (body) => {
         await actions.create(owner, buildPayload(body));
@@ -209,8 +213,8 @@ export function DraftCommentForm({
  * Renders one comment of the thread `sessionId` in the margin, as its state
  * asks:
  *
- * - `open`: a session's finding, or a comment the user took off the next
- *   message. It offers Add to message, and Dismiss on a finding;
+ * - `open`: a session's finding, or a comment the user wrote and keeps on
+ *   the diff, or took off the next message. It offers Add to message, and Dismiss on a finding;
  * - `included`: it goes with the next message, and says "In next message",
  *   a press of which takes it out again;
  * - `sent`: quiet, read only, "Sent".
@@ -250,7 +254,7 @@ export function CommentCard({
   if (editing) {
     return (
       <CommentForm
-        place={describeCommentPlace(comment.anchor)}
+        place={describeCommentRange(comment.anchor)}
         initial={comment.body}
         saveLabel="Save"
         waiting={actions.pending}
@@ -300,10 +304,7 @@ export function CommentCard({
             title={state === "included" ? "Take it out of the next message" : undefined}
             onClick={() => {
               if (busy) return;
-              actions.change({
-                comment,
-                update: { state: state === "included" ? "open" : "included" },
-              });
+              actions.change({ comment, ...planInclusionToggle(comment) });
             }}
             className={CARD_BUTTON}
           >
@@ -324,16 +325,18 @@ export function CommentCard({
         ) : null}
         {own && state !== "sent" ? (
           <>
-            <Button
-              variant="quiet"
-              aria-disabled={busy}
-              onClick={() => {
-                if (!busy) setEditing(true);
-              }}
-              className={CARD_BUTTON}
-            >
-              Edit
-            </Button>
+            {comment.origin === undefined ? (
+              <Button
+                variant="quiet"
+                aria-disabled={busy}
+                onClick={() => {
+                  if (!busy) setEditing(true);
+                }}
+                className={CARD_BUTTON}
+              >
+                Edit
+              </Button>
+            ) : null}
             <Button
               variant="quiet"
               aria-disabled={busy}
