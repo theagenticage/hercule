@@ -5,9 +5,10 @@
  * and `sidebar-large-project.test.ts` test the rest of it:
  *
  * - the live socket connects from `app://hercule` under the release policy;
- * - the list groups the threads by project, then by workspace: the threads that
- *   work in one workspace are one row, with dots for its threads, and the other
- *   rows come newest first; each row names its workspace and ends in the right
+ * - the list, grouped by project (`arrangeFleet` sets that), groups the threads
+ *   by workspace: the threads that work in one workspace are one row, with dots
+ *   for its threads, and the rows come waiting first, then unread, then the
+ *   rest, then working; each row names its workspace and ends in the right
  *   mark, word or age;
  * - a Request that opens brings its thread into Waiting on you within 1 s, and
  *   takes it out again when it closes; a Request from a thread in a shared
@@ -133,7 +134,7 @@ describe("the sidebar", () => {
     expect(refusals).toEqual([]);
   });
 
-  it("lists the rows by project, newest started first, each row naming its state, where it works and, with no state, its age, and holds the threads of one workspace in one row", async () => {
+  it("lists the rows by project, the rows that need the user first, each row naming its state, where it works and, with no state, its age, and holds the threads of one workspace in one row", async () => {
     const { url, fleet, client, waitForStatus } = await arrangeFleet();
     const webshop = await fleet.createProject("Webshop");
     const payments = await fleet.createProject("Payments");
@@ -184,12 +185,13 @@ describe("the sidebar", () => {
 
     const { page } = await openSignedIn(url);
 
-    // Payments comes first: its newest thread, Thread 6, is the newest of
-    // all. Inside a project the row that started last comes first. Thread 3
-    // works in the same main workspace as Thread 1, so they are one row,
-    // named by Thread 1, the lead, and it started when Thread 1 did: Thread 2,
-    // in a worktree of its own, comes before it. The row waits because Thread
-    // 3 asks, so its second line is Thread 3's question, and Waiting on you
+    // The sidebar groups by project here (see `arrangeFleet`). Payments comes
+    // first: its newest thread, Thread 6, is the newest of all. Inside a
+    // project the rows that need the user come first: waiting, then unread,
+    // then the rest, then working. Thread 3 works in the same main workspace
+    // as Thread 1, so they are one row, named by Thread 1, the lead. The row
+    // waits because Thread 3 asks, so it comes before Thread 2, in a worktree
+    // of its own, which only works. Its second line is Thread 3's question, and Waiting on you
     // lists Thread 3's question under the row's name. Both threads on the
     // offline laptop are away: the idle one shows "offline", and the exited
     // one shows its age, as spec 17's pose table has it for a session that
@@ -207,13 +209,81 @@ describe("the sidebar", () => {
         "Thread 5, can't be reached, unread | Offline · laptop",
         "Thread 4, working | Queued · studio",
         "project Webshop",
-        "Thread 2, working | Working · studio",
         "Thread 1, waiting on you | Approval · Thread 3 asks · Run pnpm test? | 2 threads: 1 waiting on you, 1 working. Unfold",
+        "Thread 2, working | Working · studio",
         "project No project",
         "New thread | Draft",
       ]);
     // The foot counts threads, not rows.
     expect(await readCounts(page)).toBe("3 working · 1 waiting · 0 idle");
+  });
+
+  it("by default groups by state: an unread thread tops Threads above an older idle one, a working thread waits on the folded Working shelf, and By project from the Arrange menu brings the project header back and is kept after a reload", async () => {
+    const { url, fleet, client, waitForStatus } = await arrangeFleet({ groupByState: true });
+    const runner = await fleet.enlistRunner("studio");
+    // Thread 1 ends a turn first and stays unread. Thread 2 ends a later turn
+    // and is then opened, so it is read and newer: by recency alone it would
+    // top Thread 1. Thread 3 works throughout.
+    const [unread] = await fleet.spawnThreads(1, { runner });
+    await waitForStatus(unread!.id, "busy");
+    runner.completeTurn(unread!.id);
+    await waitForStatus(unread!.id, "idle");
+    const [newerRead] = await fleet.spawnThreads(1, { runner });
+    await waitForStatus(newerRead!.id, "busy");
+    runner.completeTurn(newerRead!.id);
+    await waitForStatus(newerRead!.id, "idle");
+    const [working] = await fleet.spawnThreads(1, { runner });
+    await waitForStatus(working!.id, "busy");
+    const { page } = await openSignedIn(url);
+
+    await page.getByRole("link", { name: /^Thread 2, idle, unread/ }).click();
+    await page.locator('section[aria-label="Transcript"]').waitFor();
+    // The transcript counts as seen after a short dwell, so wait for the
+    // controller to hold a mark that reaches the end of its latest turn.
+    await expect
+      .poll(async () => {
+        const { seenThroughAt, lastTurnEndedAt } = await client.session.read({
+          params: { id: newerRead!.id },
+        });
+        return (
+          seenThroughAt !== undefined &&
+          lastTurnEndedAt !== undefined &&
+          Date.parse(seenThroughAt) >= Date.parse(lastTurnEndedAt)
+        );
+      })
+      .toBe(true);
+    // Leave Thread 2: a selected row hides its dot, which would hide a failure
+    // to mark it seen. The pointer leaves the list, which holds the order of
+    // its rows while the pointer is on it.
+    await page.locator(".side-foot").getByRole("link", { name: "Settings" }).click();
+    await page.locator(".bar .title", { hasText: "Appearance" }).waitFor();
+    await page.mouse.move(1_000, 600);
+
+    const readSections = async () =>
+      (await readSidebarItems(page))
+        .filter((item) => /^(Threads|Working \d+|Thread \d)/.test(item))
+        .map((item) => item.split(" | ")[0]);
+    // Thread 3 works, so it is on the folded shelf, not in Threads. Thread 1 is
+    // unread and older than Thread 2, which is read, so it tops Threads.
+    await expect
+      .poll(readSections)
+      .toEqual(["Threads", "Thread 1, idle, unread", "Thread 2, idle", "Working 1"]);
+    expect(await readSidebarItems(page)).not.toContainEqual(expect.stringMatching(/^project /));
+
+    // By project orders a project's rows unread, then the rest, then working.
+    await page.getByRole("button", { name: "Arrange threads" }).click();
+    await page.getByRole("menu", { name: "Arrange threads" }).getByText("By project").click();
+    await expect.poll(() => readSidebarItems(page)).toContainEqual("project No project");
+    await expect
+      .poll(readSections)
+      .toEqual(["Thread 1, idle, unread", "Thread 2, idle", "Thread 3, working"]);
+    await expect
+      .poll(async () => (await client.settings.read()).user["ui.sidebar.grouping"])
+      .toBe("project");
+
+    await page.reload();
+    await page.getByRole("navigation", { name: "Threads", exact: true }).waitFor();
+    await expect.poll(() => readSidebarItems(page)).toContainEqual("project No project");
   });
 
   it("brings a thread into Waiting on you within 1 s of its Request opening, and takes it out when it closes", async () => {

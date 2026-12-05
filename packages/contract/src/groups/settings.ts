@@ -97,6 +97,20 @@ export const ThreadRows = Schema.Literals(["meta", "plain"]);
 
 export type ThreadRows = Schema.Schema.Type<typeof ThreadRows>;
 
+/** How the desktop sidebar groups its rows: by what each needs from the user, or under its project. */
+export const SidebarGrouping = Schema.Literals(["state", "project"]);
+
+export type SidebarGrouping = Schema.Schema.Type<typeof SidebarGrouping>;
+
+/**
+ * Which rows the desktop sidebar shows: `all`, everything; `hideWorking`,
+ * everything but the rows whose agents are only working; `needsMe`, only the
+ * rows that wait on the user or hold a result the user has not seen.
+ */
+export const SidebarShow = Schema.Literals(["all", "hideWorking", "needsMe"]);
+
+export type SidebarShow = Schema.Schema.Type<typeof SidebarShow>;
+
 /**
  * The model's slug in a Provider Account's model list. It is at most as long
  * as the protocol allows a model name to be, so a name that fits here can
@@ -247,6 +261,12 @@ export const SETTING_VALUES = {
     "github.defaultConnectionId": Schema.NullOr(Id),
     /** The density of a thread row in the sidebar: `meta` unless set otherwise. */
     "ui.threadRows": ThreadRows,
+    /** How the desktop sidebar groups its rows: `state` unless set otherwise. */
+    "ui.sidebar.grouping": SidebarGrouping,
+    /** Which rows the desktop sidebar shows: `all` unless set otherwise. */
+    "ui.sidebar.show": SidebarShow,
+    /** Whether the sidebar's Working shelf is unfolded. Unset means `false`, so it starts folded. */
+    "ui.sidebar.workingOpen": Schema.Boolean,
     /**
      * The entity kinds, by qualified id such as `github/issue`, that a
      * thread's card never shows, promoted or under Linked. Unset means none.

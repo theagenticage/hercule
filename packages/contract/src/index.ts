@@ -246,6 +246,8 @@ export {
   ProviderAccountHarnessModel,
   ProviderAccountModel,
   ThreadRows,
+  SidebarGrouping,
+  SidebarShow,
   DiffLayout,
   TextGenerationModel,
   ThreadWorkspace,

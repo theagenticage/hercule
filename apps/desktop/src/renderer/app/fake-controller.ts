@@ -276,6 +276,18 @@ export const buildSidebarHandlers = (
   ),
 });
 
+/**
+ * The answer to the settings read that has the user group the sidebar's rows
+ * by project, for the tests of the per-project layout. A test spreads it
+ * after `buildSidebarHandlers`, whose settings are empty and so group by
+ * state.
+ */
+export const BY_PROJECT_SETTINGS: Readonly<Record<string, Handler>> = {
+  "GET /api/v1/settings": {
+    body: { controller: {}, user: { "ui.sidebar.grouping": "project" } },
+  },
+};
+
 /** The moment every fixture memory document was last written. */
 const MEMORY_UPDATED_AT = "2026-10-01T09:00:00.000Z";
 
