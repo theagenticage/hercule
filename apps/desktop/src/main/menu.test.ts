@@ -38,7 +38,7 @@ const findMenuItem = (menuBar: MenuTemplate, name: string, label: string) =>
 /**
  * Returns whether each item only a signed-in user can choose is enabled in
  * `menuBar`: Settings…, Sign Out, New Thread, View's Threads, Work, Toggle
- * Sidebar, Maximize Side Pane and Toggle Changes, Office, Inbox and
+ * Sidebar, Maximize Side Pane and Toggle Changes, Search…, Office, Inbox and
  * Workflows, in that order.
  */
 const readSignedInItemsEnabled = (menuBar: MenuTemplate): Array<boolean | undefined> =>
@@ -51,6 +51,7 @@ const readSignedInItemsEnabled = (menuBar: MenuTemplate): Array<boolean | undefi
     findMenuItem(menuBar, "View", "Toggle Sidebar"),
     findMenuItem(menuBar, "View", "Maximize Side Pane"),
     findMenuItem(menuBar, "View", "Toggle Changes"),
+    findMenuItem(menuBar, "Go", "Search…"),
     findMenuItem(menuBar, "Go", "Office"),
     findMenuItem(menuBar, "Go", "Inbox"),
     findMenuItem(menuBar, "Go", "Workflows"),
@@ -194,28 +195,28 @@ describe("MainMenu", () => {
     [
       "enabled when a login token is stored",
       { controllerUrl: CONTROLLER_URL, token: "AAEC" },
-      [true, true, true, true, true, true, true, true, true, true, true],
+      [true, true, true, true, true, true, true, true, true, true, true, true],
     ],
     [
       "disabled when none is stored",
       null,
-      [false, false, false, false, false, false, false, false, false, false, false],
+      [false, false, false, false, false, false, false, false, false, false, false, false],
     ],
   ])(
-    "starts with Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar, Maximize Side Pane, Toggle Changes, Office, Inbox and Workflows %s",
+    "starts with Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar, Maximize Side Pane, Toggle Changes, Search…, Office, Inbox and Workflows %s",
     async (_case, settings, enabled) => {
       if (settings !== null) writeFileSync(settingsFile.path, JSON.stringify(settings));
       expect(readSignedInItemsEnabled(await readFirstMenuBar())).toEqual(enabled);
     },
   );
 
-  it("enables Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar, Maximize Side Pane, Toggle Changes, Office, Inbox and Workflows when the user signs in, and disables them when the user signs out", async () => {
+  it("enables Settings…, Sign Out, New Thread, Threads, Work, Toggle Sidebar, Maximize Side Pane, Toggle Changes, Search…, Office, Inbox and Workflows when the user signs in, and disables them when the user signs out", async () => {
     const readEnabled = async (use: (menu: MainMenu["Service"]) => Effect.Effect<unknown>) =>
       readSignedInItemsEnabled((await runWithMenu(use)).menuBar);
-    expect(await readEnabled((menu) => menu.setSignedIn(true))).toEqual(Array(11).fill(true));
+    expect(await readEnabled((menu) => menu.setSignedIn(true))).toEqual(Array(12).fill(true));
     expect(
       await readEnabled((menu) => Effect.all([menu.setSignedIn(true), menu.setSignedIn(false)])),
-    ).toEqual(Array(11).fill(false));
+    ).toEqual(Array(12).fill(false));
   });
 
   it("shows the window and sends the page signOut when Sign Out is chosen", async () => {
@@ -269,9 +270,11 @@ describe("MainMenu", () => {
     },
   );
 
-  it("holds Office with ⌘⇧O, Inbox with ⌘⇧I, Workflows with ⌘⇧W, then a separator and one dimmed No Threads, in Go at start", async () => {
+  it("holds Search… with ⌘K, a separator, Office with ⌘⇧O, Inbox with ⌘⇧I, Workflows with ⌘⇧W, then a separator and one dimmed No Threads, in Go at start", async () => {
     const items = listMenuItems(await readFirstMenuBar(), "Go");
     expect(items.map((item) => [item.label ?? item.type, item.accelerator, item.enabled])).toEqual([
+      ["Search…", "CmdOrCtrl+K", false],
+      ["separator", undefined, undefined],
       ["Office", "CmdOrCtrl+Shift+O", false],
       ["Inbox", "CmdOrCtrl+Shift+I", false],
       ["Workflows", "CmdOrCtrl+Shift+W", false],
@@ -281,6 +284,7 @@ describe("MainMenu", () => {
   });
 
   it.each([
+    ["Search…", "openPalette"],
     ["Office", "openOffice"],
     ["Inbox", "openInbox"],
     ["Workflows", "openWorkflows"],
@@ -299,6 +303,8 @@ describe("MainMenu", () => {
       Effect.all([menu.setSignedIn(true), menu.setGoItems(GO_ITEMS)]),
     );
     expect(listMenuItems(menuBar, "Go").map((item) => [item.label, item.accelerator])).toEqual([
+      ["Search…", "CmdOrCtrl+K"],
+      [undefined, undefined],
       ["Office", "CmdOrCtrl+Shift+O"],
       ["Inbox", "CmdOrCtrl+Shift+I"],
       ["Workflows", "CmdOrCtrl+Shift+W"],
@@ -334,6 +340,8 @@ describe("MainMenu", () => {
       ]),
     );
     expect(listMenuItems(menuBar, "Go").map((item) => item.label)).toEqual([
+      "Search…",
+      undefined,
       "Office",
       "Inbox",
       "Workflows",

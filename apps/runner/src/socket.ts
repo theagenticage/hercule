@@ -19,6 +19,7 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -92,7 +93,7 @@ import {
 import { createHarnessHome } from "./harnesses/account";
 import type { LoginAnswer, Logins } from "./harnesses/login";
 import { makeTextGenerator } from "./text-generation";
-import type { Supervising } from "./sessions";
+import type { SessionLanes, Supervising } from "./sessions";
 import {
   inspectRepositorySkills,
   previewRepositorySkills,
@@ -249,6 +250,8 @@ export interface ConnectOptions {
    * caller has forked their `watch` already.
    */
   readonly sessions: Supervising;
+  /** The lanes the sessions' frames run in. They outlive this connection. */
+  readonly sessionLanes: SessionLanes;
   /** `<home>/runner/bin`, holding the `hercule` symlink every session gets on `PATH`. */
   readonly binDir: string;
   /** How sessions call Hercule as a tool, resolved once at runner start (spec 06 section 9.3). */
@@ -428,9 +431,10 @@ export const connect = (
         (error) => error === socketClosedError,
         () => Effect.never,
       );
-    // A probe, an install, a facts report or a session's work runs longer
-    // than the handling of the frame that asked for it, so it is forked into
-    // the connection's scope, and the next frame is handled at once.
+    // A probe, an install or a facts report runs longer than the handling of
+    // the frame that asked for it, so it is forked into the connection's
+    // scope, and the next frame is handled at once. A session's work goes to
+    // its lane instead (`queueSessionWork`).
     const connection = yield* Effect.scope;
 
     const nonce = encodeBase64(crypto.getRandomValues(new Uint8Array(NONCE_BYTES)));
@@ -815,48 +819,56 @@ export const connect = (
       });
 
     /**
-     * The last frame queued for each session, by session id. Each frame of a
-     * session waits for the one queued before it, so a session's frames run
-     * one at a time in arrival order. An entry is removed when its frame
-     * finishes and no later frame was queued behind it.
+     * The session work this connection queued that has not ended yet. The
+     * end of the connection interrupts it without waiting for it: the part
+     * that hands an input to a harness cannot be interrupted, and waiting for
+     * it would hold up the reconnect of the whole runner (#905). That part
+     * finishes in the runner's lanes, and its answer, meant for this
+     * connection, is dropped.
      */
-    const sessionLanes = new Map<string, Deferred.Deferred<void>>();
-
+    const sessionWork = new Set<Fiber.Fiber<void>>();
+    // Set before any of that work is interrupted. Interrupting one fiber can
+    // let the next of its session's lane begin at once, and work queued on
+    // this connection must not begin after the connection ended.
+    let sessionWorkCancelled = false;
     /**
-     * Queues the work of one session frame behind the earlier frames of the
-     * same session. Returns the effect that waits its turn, runs the work, and
-     * then lets the session's next frame go. Call it from the frame loop, so
-     * frames join their lanes in the order they arrived.
+     * Runs when the connection ends, before its scope closes. Closing the
+     * scope waits for the other work forked into it, and a session's work
+     * must not begin meanwhile.
      */
-    const queueSessionWork = (
-      sessionId: string,
-      work: Effect.Effect<void>,
-    ): Effect.Effect<void> => {
-      const previous = sessionLanes.get(sessionId);
-      const finished = Deferred.makeUnsafe<void>();
-      sessionLanes.set(sessionId, finished);
-      return Effect.andThen(
-        previous === undefined ? Effect.void : Deferred.await(previous),
-        work,
-      ).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            Deferred.doneUnsafe(finished, Effect.void);
-            if (sessionLanes.get(sessionId) === finished) sessionLanes.delete(sessionId);
-          }),
-        ),
-      );
+    const cancelSessionWork = (): void => {
+      sessionWorkCancelled = true;
+      for (const fiber of sessionWork) fiber.interruptUnsafe();
     };
 
     /**
-     * Handles one frame in the frame loop. Returns the work of a session
-     * frame, which the loop forks, or undefined when the frame is fully
-     * handled. Fails with `ProtocolMismatch` when the controller uses another
-     * protocol version.
+     * Queues the work of one session frame behind the earlier frames of the
+     * same session, on this connection or an earlier one. Call it from the
+     * frame loop, so frames join their lanes in the order they arrived.
+     * Uninterruptible, so work queued in a lane is always in `sessionWork`
+     * too, and the end of the connection reaches it.
+     */
+    const queueSessionWork = (sessionId: string, work: Effect.Effect<void>): Effect.Effect<void> =>
+      Effect.uninterruptible(
+        Effect.map(
+          options.sessionLanes.queue(
+            sessionId,
+            Effect.suspend(() => (sessionWorkCancelled ? Effect.void : work)),
+          ),
+          (fiber) => {
+            sessionWork.add(fiber);
+            fiber.addObserver(() => sessionWork.delete(fiber));
+          },
+        ),
+      );
+
+    /**
+     * Handles one frame in the frame loop. Fails with `ProtocolMismatch`
+     * when the controller uses another protocol version.
      *
      * Everything done here is quick, because every later frame, pings
      * included, waits for it. Work that waits on a harness or on the network
-     * is returned or forked instead.
+     * is queued or forked instead.
      */
     const handleFrame = (raw: string) =>
       Effect.gen(function* () {
@@ -985,20 +997,36 @@ export const connect = (
             // `start` records the start now, before the next frame is
             // handled, so a stop that arrives after this frame always finds
             // it.
-            return queueSessionWork(message.sessionId, supervisor.start(message));
+            return yield* queueSessionWork(message.sessionId, supervisor.start(message));
           case "sessionInput":
-            return queueSessionWork(message.sessionId, supervisor.input(message));
+            return yield* queueSessionWork(message.sessionId, supervisor.input(message));
           case "sessionInterrupt":
             // Stop must reach input preparation while that input is still
             // waiting on the harness. The supervisor waits only for binding.
-            return yield* Effect.asVoid(Effect.forkIn(supervisor.interrupt(message), connection));
+            // `interrupt` makes the session's later inputs wait for it, and
+            // only its fiber's cleanup lets them go. So the call and the fork
+            // cannot be separated by the end of the connection, and the fiber
+            // starts at once, so it has its cleanup before it can be
+            // interrupted.
+            return yield* Effect.uninterruptible(
+              Effect.suspend(() =>
+                Effect.asVoid(
+                  Effect.forkIn(supervisor.interrupt(message), connection, {
+                    startImmediately: true,
+                  }),
+                ),
+              ),
+            );
           case "sessionRespondToApprovalRequest":
-            return queueSessionWork(
+            return yield* queueSessionWork(
               message.sessionId,
               supervisor.respondToApprovalRequest(message),
             );
           case "sessionRespondToQuestion":
-            return queueSessionWork(message.sessionId, supervisor.respondToQuestion(message));
+            return yield* queueSessionWork(
+              message.sessionId,
+              supervisor.respondToQuestion(message),
+            );
           case "sessionStop":
             // A stop does not wait behind its session's frames, and nothing
             // waits behind it: it must reach a start that is still starting,
@@ -1006,7 +1034,7 @@ export const connect = (
             // (spec 06 section 4.2). An input still waiting in the lane is
             // then refused too. `stop` records the stop now, and the effect
             // it returns asks the adapter to stop the harness.
-            return supervisor.stop(message);
+            return yield* Effect.asVoid(Effect.forkIn(supervisor.stop(message), connection));
           case "ack":
             // Acks are for replayable events, which nothing sends yet.
             return;
@@ -1150,7 +1178,10 @@ export const connect = (
             // prompt, so it is answered only once the harness has taken or
             // refused that prompt. It never overtakes the prompt.
             if (message.kind === "agent") {
-              return queueSessionWork(message.sessionId, options.workspaceSteps.start(message));
+              return yield* queueSessionWork(
+                message.sessionId,
+                options.workspaceSteps.start(message),
+              );
             }
             // An action step runs in a fiber of its own, so this returns at
             // once.
@@ -1178,23 +1209,13 @@ export const connect = (
     // taken by a fiber per frame could: a lock does not hand itself to its
     // waiters in the order they came.
     //
-    // A session frame's work is forked into the connection's scope, so a
-    // ping is never answered late because a harness is slow to start. The end
-    // of the connection closes that scope, which interrupts the work and
-    // waits for it.
+    // A session frame's work is forked into its lane, so a ping is never
+    // answered late because a harness is slow to start.
     const inbox = yield* Queue.unbounded<string>();
     const receive = (raw: string): void => {
       Queue.offerUnsafe(inbox, raw);
     };
-    const handleFrames = Effect.forever(
-      Effect.flatMap(Queue.take(inbox), (raw) =>
-        Effect.flatMap(handleFrame(raw), (sessionWork) =>
-          Effect.isEffect(sessionWork)
-            ? Effect.asVoid(Effect.forkIn(sessionWork, connection))
-            : Effect.void,
-        ),
-      ),
-    );
+    const handleFrames = Effect.forever(Effect.flatMap(Queue.take(inbox), handleFrame));
 
     // Opens the connection, sends the hello as soon as it is open, then hands
     // every frame to `receive` until the connection ends. Every ending fails
@@ -1303,6 +1324,7 @@ export const connect = (
       ),
       parkOnClosedWrite(reporting),
     ).pipe(
+      Effect.ensuring(Effect.sync(cancelSessionWork)),
       // When the runner closed the connection on an impostor, report that
       // instead of the close error that followed.
       Effect.catch((error) => (impostor === undefined ? Effect.fail(error) : Effect.void)),

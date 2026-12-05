@@ -257,7 +257,7 @@ const listConclusions = (harness: IngestHarness) =>
  * search finds every pull request of `repository`, which is `other/repo`.
  * Returns the requests sent, the search's aside.
  */
-const pollOwn = async (harness: IngestHarness, repository: StubRepository) => {
+const pollOwn = async (harness: IngestHarness, repository: StubRepository, windowDays = 7) => {
   const stub = stubGithub((request) => {
     if (readStubRequestTarget(request).path !== "/search/issues") {
       return answerFrom(repository, OTHER_REPO)(request);
@@ -271,7 +271,9 @@ const pollOwn = async (harness: IngestHarness, repository: StubRepository) => {
     return { status: 200, body: { total_count: items.length, items } };
   });
   await Effect.runPromise(
-    pollChecks("token", harness.context, [], 7, TEST_IDENTITY).pipe(Effect.provide(stub.layer)),
+    pollChecks("token", harness.context, [], windowDays, TEST_IDENTITY).pipe(
+      Effect.provide(stub.layer),
+    ),
   );
   return stub.requests.filter((request) => !isUserRequest(request));
 };
@@ -310,7 +312,7 @@ describe("the checks feed", () => {
     const event = harness.events[0]!;
     expect(event.kind).toBe("github.pr.checks-completed");
     expect(event.dedupKey).toMatch(
-      /^pr\.checks-completed:octocat\/hello-world#7:sha-a:rollup:[0-9a-f]{8}$/,
+      /^pr\.checks-completed:octocat\/hello-world#7:sha-a:[0-9a-f]{8}:1$/,
     );
     expect(Date.parse(event.occurredAt)).toBeGreaterThan(Date.now() - 60_000);
     expect(event.refs).toEqual([`github:pr:${REPO}#7`, `github:repo:${REPO}`]);
@@ -572,6 +574,29 @@ describe("the checks feed", () => {
     expect(listConclusions(harness)).toEqual(["failure"]);
   });
 
+  it("gives a verdict that comes back on the same commit a dedup key the log has not seen, or the event log drops it", async () => {
+    // The log drops an event whose dedup key it already holds, so a verdict
+    // that returns (pass, fail, pass) with the same key would leave the
+    // failure's signal open after the checks pass.
+    const repository = buildRepository();
+    const harness = await baseline(repository);
+    // A re-run passes through a running state, and a poll can see a verdict twice.
+    for (const counts of [
+      { SUCCESS: 2 },
+      { SUCCESS: 2 },
+      { FAILURE: 1, SUCCESS: 1 },
+      { IN_PROGRESS: 1, SUCCESS: 1 },
+      { SUCCESS: 2 },
+    ]) {
+      repository.rollups["sha-a"] = buildRollup(counts);
+      await poll(harness, repository);
+    }
+
+    expect(listConclusions(harness)).toEqual(["success", "failure", "success"]);
+    const keys = harness.events.map((event) => event.dedupKey);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
   /** Stores state an older version wrote for the stub repository: `heads` hold digests of check suites. */
   const storeOlderState = (
     harness: IngestHarness,
@@ -698,6 +723,61 @@ describe("the checks feed", () => {
     expect(harness.state.get(`checks/${REPO}`)).toMatchObject({ pullRequests: [] });
   });
 
+  it("sends no old event again when a pull request leaves the window and a comment brings it back", async () => {
+    const repository = buildRepository();
+    const harness = await baseline(repository);
+    for (const counts of [{ SUCCESS: 2 }, { FAILURE: 1, SUCCESS: 1 }]) {
+      repository.rollups["sha-a"] = buildRollup(counts);
+      await poll(harness, repository);
+    }
+    // The pull request is an hour old: outside a window of a quarter of an hour.
+    await poll(harness, repository, 0.01);
+    expect(harness.state.get(`checks/${REPO}`)).toMatchObject({
+      pullRequests: [],
+      heads: { "sha-a": { eventCount: 2 } },
+    });
+
+    // A comment updates the pull request and so the listing, and brings it
+    // back, with the checks as they were.
+    repository.pulls[0] = { ...repository.pulls[0]!, updatedAt: fromNow(0) };
+    repository.pullsEtag = '"p2"';
+    await poll(harness, repository);
+    expect(harness.state.get(`checks/${REPO}`)).toMatchObject({
+      pullRequests: [{ number: 7 }],
+      heads: { "sha-a": { eventCount: 2 } },
+    });
+
+    expect(listConclusions(harness)).toEqual(["success", "failure"]);
+  });
+
+  it("drops the state of a head that is no longer the head of an open pull request", async () => {
+    const repository = buildRepository();
+    const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 2 });
+    await poll(harness, repository);
+    repository.pulls = [];
+    repository.pullsEtag = '"p2"';
+
+    await poll(harness, repository);
+
+    expect(harness.state.get(`checks/${REPO}`)).toMatchObject({ heads: {} });
+  });
+
+  it("keeps following a pull request that left the window while it has an open checks-failed signal, so a re-run that passes ends it", async () => {
+    const repository = buildRepository();
+    const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1, SUCCESS: 1 });
+    await poll(harness, repository);
+    harness.openSignals.push(checksFailedSignal());
+    // Re-running checks does not update the pull request, which is an hour old
+    // and so outside a window of a quarter of an hour: the listing answers 304.
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 2 });
+
+    await poll(harness, repository, 0.01);
+
+    expect(listConclusions(harness)).toEqual(["failure", "success"]);
+  });
+
   it("reads every page of open pull requests", async () => {
     const repository = buildRepository();
     repository.pulls.push({
@@ -720,14 +800,20 @@ describe("the checks feed", () => {
     const repo = `${"o".repeat(39)}/${"r".repeat(100)}`;
     const sha = "a".repeat(40);
     const repository = buildRepository();
-    repository.pulls[0] = { ...repository.pulls[0]!, number: 99999999, sha };
+    repository.pulls[0] = { ...repository.pulls[0]!, number: 9_999_999_999, sha };
     const harness = await baseline(repository, repo);
+    // A head that already has 999,998 events: the next is the six-digit 999,999.
+    harness.state.set(`checks/${repo}`, {
+      ...(harness.state.get(`checks/${repo}`) as object),
+      heads: { [sha]: { verdict: "rollup:00000000", eventCount: 999_998 } },
+    });
     repository.rollups[sha] = buildRollup({ SUCCESS: 1 });
 
     // The harness refuses a key longer than 200 characters, as the host does.
     await poll(harness, repository, 7, repo);
 
     expect(harness.events).toHaveLength(1);
+    expect(harness.events[0]!.dedupKey).toHaveLength(195);
   });
 });
 
@@ -772,6 +858,44 @@ describe("the checks feed, for the user's own pull requests outside the watch li
     const requests = await pollOwn(harness, repository);
 
     expect(requests.map(countAliases)).toEqual([10, 10]);
+  });
+
+  it("checks a pull request with an open checks-failed signal first, even one outside the window", async () => {
+    const repository = buildRepository();
+    repository.pulls = Array.from({ length: 25 }, (_, index) => ({
+      number: index + 1,
+      title: `Pull ${String(index + 1)}`,
+      sha: `sha-${String(index + 1)}`,
+      updatedAt: fromNow(index === 24 ? -10 * DAY_MS : -3_600_000),
+    }));
+    repository.rollups["sha-25"] = buildRollup({ SUCCESS: 1 });
+    const harness = buildIngestHarness();
+    await pollOwn(harness, repository);
+    harness.openSignals.push({
+      kind: "github/checks-failed",
+      threadRef: `github:pr:${OTHER_REPO}#25`,
+      event: { dedupKey: "checks-failed-25", occurredAt: fromNow(-DAY_MS) },
+      raisedAt: fromNow(-DAY_MS),
+    });
+
+    await pollOwn(harness, repository);
+
+    expect(listConclusions(harness)).toEqual(["success"]);
+    expect(harness.events[0]!.payload).toMatchObject({ subject: { number: 25 } });
+  });
+
+  it("keeps the state of a pull request that left the window", async () => {
+    const repository = buildRepository();
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 1 });
+    const harness = buildIngestHarness();
+    await pollOwn(harness, repository);
+
+    // The pull request is an hour old: outside a window of a quarter of an hour.
+    await pollOwn(harness, repository, 0.01);
+
+    expect(harness.state.get("checks-own")).toMatchObject({
+      heads: { [`${OTHER_REPO}@sha-a`]: { verdict: expect.stringMatching(/^rollup:/) as unknown } },
+    });
   });
 
   it("records the verdicts of its first poll without an event", async () => {

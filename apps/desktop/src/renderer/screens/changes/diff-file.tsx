@@ -2,26 +2,33 @@
  * One Changed File of the Changes surface: reads its diff from the checkout's
  * runner and draws it with `DiffFileCard` (spec 17 §Change views, Files).
  */
-import { useEffect, useRef, type JSX } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
 import { isFileDiffBehind, startsFolded } from "@hercule/client-core/changes";
 import type { ChangedFile, DiffScope, ReviewComment } from "@hercule/contract";
 import { useWindowVisible } from "../../app/window-visibility";
+import { isAnimationPlaying, isMotionReduced } from "../workflows/change-motion";
 import { workspaceFileDiffQuery } from "./changes-queries";
 import { DiffFileCard, type AnchorLines, type FileThread } from "./diff-file-card";
 import type { DiffLook } from "./diff-view";
-import { useNearViewport } from "./use-file-diffs";
 
 export { estimateDiffRows } from "./diff-file-card";
 
 /**
+ * Where the settling in of a file's diff stands: "waiting" for the diff to
+ * arrive, "playing" from its arrival on screen until its animation ends, and
+ * "settled" for good after that, or at once when it never plays.
+ */
+type Arrival = "waiting" | "playing" | "settled";
+
+/**
  * Renders the Changed File `file` of the checkout `checkoutId` under
  * `scope`, as the list read at `listReadAt` (milliseconds since the epoch)
- * lists it, with `DiffFileCard`. Its diff is read once the file is unfolded
- * and comes near the visible part of the list; "Not current" says when the
- * last read of it failed.
+ * lists it, with `DiffFileCard`. The list draws only the files in and near
+ * its view, so a drawn file that is unfolded reads its diff (the surface reads
+ * those just outside); "Not current" says when the last read of it failed.
  *
  * Its Viewed mark is kept under the revision of the diff it shows
  * (`isViewedAt`, `onToggleViewed`), so a mark never stands for a newer
@@ -41,6 +48,7 @@ export function DiffFile({
   scope,
   file,
   listReadAt,
+  onScreen,
   foldOverride,
   look,
   takeFocus,
@@ -61,6 +69,8 @@ export function DiffFile({
   readonly scope: DiffScope | undefined;
   readonly file: ChangedFile;
   readonly listReadAt: number;
+  /** Whether the file is in the list's visible part, not only drawn near it. */
+  readonly onScreen: boolean;
   readonly foldOverride: boolean | undefined;
   readonly look: DiffLook;
   readonly takeFocus: boolean;
@@ -81,8 +91,6 @@ export function DiffFile({
   readonly openThreads: number;
 }): JSX.Element {
   const { controller } = useRouteContext({ from: "/_connected" });
-  const sectionRef = useRef<HTMLElement>(null);
-  const near = useNearViewport(sectionRef);
   const visible = useWindowVisible();
   const query = workspaceFileDiffQuery(
     controller.client,
@@ -99,7 +107,7 @@ export function DiffFile({
   const viewed = isViewedAt(file.path, shownRevision);
   const open = foldOverride ?? !(viewed || startsFolded(file));
   // A file the list calls binary is not read, unless a diff of it is already held.
-  const reads = open && near && (!file.binary || held !== undefined);
+  const reads = open && (!file.binary || held !== undefined);
   const diff = useQuery({ ...query, enabled: reads, subscribed: visible });
 
   // Reads the diff again once per list that says the file changed, so a read that keeps
@@ -111,11 +119,32 @@ export function DiffFile({
     void diff.refetch();
   }, [reads, behind, listReadAt, diff]);
 
+  // The first diff to arrive while the file is on screen settles in (changes.css). A diff held
+  // at mount, one that arrives off screen, and one that arrives while Reduce motion is on never
+  // do, so scrolling a file in never flickers and turning motion on later plays no old arrival.
+  // The arrival is kept until its animation has ended, as a workflow row keeps its change
+  // (`useRowChange`).
+  const sectionRef = useRef<HTMLElement>(null);
+  const [arrival, setArrival] = useState<Arrival>(held === undefined ? "waiting" : "settled");
+  if (arrival === "waiting" && diff.data !== undefined) {
+    setArrival(onScreen && !isMotionReduced() ? "playing" : "settled");
+  }
+  // Folding the file draws its body anew, which must not play the arrival again.
+  if (arrival === "playing" && !open) setArrival("settled");
+  useLayoutEffect(() => {
+    // An arrival that starts no animation is settled as soon as it is drawn, or it would play later.
+    if (arrival === "playing" && !isAnimationPlaying(sectionRef.current!)) setArrival("settled");
+  }, [arrival]);
+
   // A diff shown from before the list's revision cannot be marked as seen at it.
   const locked = open && behind;
   return (
     <DiffFileCard
       sectionRef={sectionRef}
+      arriving={arrival === "playing"}
+      onArrivalEnd={() => {
+        if (!isAnimationPlaying(sectionRef.current!)) setArrival("settled");
+      }}
       file={file}
       diff={diff.data}
       failure={diff.isError ? readErrorMessage(diff.error) : undefined}

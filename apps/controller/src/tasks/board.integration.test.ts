@@ -126,6 +126,7 @@ const insertSession = (harness: ServerHarness, session: SessionToWrite) =>
         modelSelection: { model: "clever", options: {} },
         parentSessionId: undefined,
         createdBy: "user",
+        seenThroughAt: undefined,
         at: session.createdAt ?? AT,
       });
       yield* sql`

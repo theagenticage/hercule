@@ -11,6 +11,8 @@ import { formatValueOnOneLine } from "./node-details";
 import {
   describeFailureReason,
   describeRunOrigin,
+  findFailureMessage,
+  findNamedFailedStep,
   isRunLive,
   listAwaitedSignals,
   readTimestamps,
@@ -139,35 +141,21 @@ export const decideRunMark = (run: Run, sessions: ReadonlyArray<Session>): RunMa
   decideRunMarkState(readRunPlace(run), findWaitingSession(run, sessions) !== undefined);
 
 /**
- * Returns what went wrong in a failed run, in a sentence from the run's
- * records: its `failureMessage`, else the message of the edge it failed at,
- * else the error of the failed step's latest failed record. Returns
- * `undefined` for a run that did not fail, or that failed with none of these
- * (a workspace failure, for instance).
- */
-const findFailureMessage = (run: Run): string | undefined => {
-  if (run.status !== "failed") return undefined;
-  if ("failureMessage" in run) return run.failureMessage;
-  if ("failedEdge" in run && run.failedEdge !== undefined) return run.failedEdge.message;
-  const stepId = "failedStepId" in run ? run.failedStepId : undefined;
-  return run.steps
-    .filter((record) => record.stepId === stepId)
-    .findLast((record) => record.status === "failed")?.error.message;
-};
-
-/**
  * Describes why a failed run failed, in one line: the reason and the step,
  * then what went wrong (`findFailureMessage`): "Iteration limit at count. The
- * run would follow count → file a fourth time." Returns `undefined` for a run
- * that did not fail.
+ * run would follow count → file a fourth time." A run no machine could take
+ * gets only what went wrong, which already says so: "No runner can run
+ * git.commit; update a runner to this version." Returns `undefined` for a
+ * run that did not fail.
  */
 const describeRunFailure = (run: Run): string | undefined => {
   if (run.status !== "failed") return undefined;
+  const message = findFailureMessage(run);
+  if (run.failureReason === "no-runner" && message !== undefined) return message;
   const reason = describeFailureReason(run.failureReason);
   const capitalized = reason.charAt(0).toUpperCase() + reason.slice(1);
-  const stepId = "failedStepId" in run ? run.failedStepId : undefined;
+  const stepId = findNamedFailedStep(run);
   const headline = stepId === undefined ? capitalized : `${capitalized} at ${stepId}`;
-  const message = findFailureMessage(run);
   return message === undefined ? headline : `${headline}. ${message}`;
 };
 

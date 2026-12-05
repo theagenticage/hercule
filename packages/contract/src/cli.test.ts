@@ -92,6 +92,7 @@ const HIDDEN = [
   "externalEntity.undoTakeOnTogether",
   "externalEntity.reportAttention",
   "mcpServer.finishSignIn",
+  "session.markSeen",
 ];
 
 /** The command spelling of every visible operation, as the spec's command table lists it. */

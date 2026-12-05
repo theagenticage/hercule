@@ -87,6 +87,8 @@ import {
   type Passage,
   type Session,
   type SessionIdsInput,
+  type SessionMarkSeenInput,
+  type SessionMarkSeenOutput,
   type SessionMoveToTaskInput,
   type SessionKind,
   type SessionRequest,
@@ -104,6 +106,7 @@ import {
   requireGrant,
   requireUserActor,
   SYSTEM_ACTOR,
+  USER_ACTOR,
   type Actor,
 } from "../actor";
 import { excludeDigest, claimAttachments, readClaimableAttachments } from "../attachments";
@@ -196,7 +199,7 @@ import {
 } from "./stream";
 import { subagentRepository } from "./subagent-repository";
 import { sessionTaint } from "../taint";
-import { cutText } from "../text";
+import { cutText, cutTextAtWord } from "../text";
 import {
   collectSubagentTree,
   computeSubagentsAfter,
@@ -703,6 +706,14 @@ const describeReopenRefusal = (id: string, kind: SessionKind): string =>
 const ONLY_THE_USER_MOVES_A_THREAD =
   "only the user may move a Thread to another Task: it is the user's decision about what belongs together, so a session may not; ask the user instead";
 
+/** The refusal of `session.markSeen` for a caller who is not the user. */
+const ONLY_THE_USER_SEES_A_SESSION =
+  "only the user may mark a session seen: it records what the user has looked at, so a session may not; there is nothing for you to do";
+
+/** Returns the refusal of `session.markSeen` for a `seenThroughAt` that lies after anything the session has done. */
+const describeSeenThroughTooLate = (seenThroughAt: string, latest: string): string =>
+  `${seenThroughAt} is later than the latest point of this session the user could have seen (${latest}), because no turn has ended since; send the lastTurnEndedAt of the session you showed, or its createdAt when no turn has ended`;
+
 /** Returns the refusal of `session.moveToTask` for the session `id`, which is not a Thread. */
 const describeMoveToTaskRefusal = (id: string, kind: SessionKind): string =>
   `${id} is not a Thread (its kind is ${kind}), and only a Thread belongs to a Task that can be changed; leave this session where it is`;
@@ -756,11 +767,11 @@ const FIRST_INPUT_NOT_CANCELLABLE =
 
 /**
  * The reason stored on an input whose frame left the controller but got no
- * answer: the connection ended before the runner answered, or no answer
- * came in time. Both look the same to the caller. The row goes back to
- * waiting, whether it was sent on its own or carried by a start, and the
- * next send of the session's input tries again. An agent step's prompt is
- * never handled this way, because the runner may have run it.
+ * answer, because the connection ended before the runner answered. The row
+ * goes back to waiting, whether it was sent on its own or carried by a
+ * start, and the next send of the session's input tries again. An agent
+ * step's prompt is never handled this way, because the runner may have run
+ * it.
  */
 const NOT_DELIVERED =
   "that session's runner did not take the input, so it is waiting to be sent again";
@@ -848,17 +859,23 @@ const describeExited = (reason: string): string =>
 const findNativeId = (event: HarnessEvent): string | undefined =>
   event._tag === "session.started" ? event.harnessRefs?.nativeSessionId : undefined;
 
-/** The maximum length of a session title, as shown in a sidebar row. */
+/** The maximum length of a session title, in code points. */
 const MAX_TITLE_LENGTH = 80;
 
 /**
- * Trims a title and cuts it to `MAX_TITLE_LENGTH` characters, counted by code
- * point so the cut never splits an emoji or another character outside the
- * Basic Multilingual Plane. The cut can land right after a space, so the end
- * is trimmed again: a title never ends in whitespace.
+ * Trims a title and, when it is longer than `MAX_TITLE_LENGTH`, cuts it at the
+ * end of a word and ends it with "…" (`cutTextAtWord`). A single word longer
+ * than the limit is cut inside the word. The length is
+ * counted by code point, so a title that fits is kept whole even when it holds
+ * emoji; the cut itself is at most 80 UTF-16 units, ellipsis included. A
+ * screen that is narrower than the title cuts it again by its width.
  */
-const cutTitle = (title: string): string =>
-  Array.from(title.trim()).slice(0, MAX_TITLE_LENGTH).join("").trimEnd();
+const cutTitle = (title: string): string => {
+  const trimmed = title.trim();
+  return Array.from(trimmed).length <= MAX_TITLE_LENGTH
+    ? trimmed
+    : cutTextAtWord(trimmed, MAX_TITLE_LENGTH);
+};
 
 /**
  * Cleans text a model generated: line breaks and repeated spaces become
@@ -1786,7 +1803,9 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<void, SqlError> =>
     Effect.gen(function* () {
       for (const session of ended) {
-        yield* sessions.setExitReason(session.id, reason);
+        // A process that ends mid-turn never reports `turn.completed`, and the
+        // turn it was in ended all the same, at the exit.
+        yield* sessions.setExitReason(session.id, reason, session.status === "busy");
         // Read again after the exit: whether the session can be resumed is
         // computed only for an exited row.
         const after = yield* sessions.one(session.id);
@@ -2309,6 +2328,68 @@ const make = Effect.gen(function* () {
       }),
 
     /**
+     * Records that the user has seen the session through `input.seenThroughAt`, and
+     * returns the point it is now seen through. Only the user marks a session seen: a session is
+     * refused with `Forbidden`, whatever grants it holds. Any session can be
+     * marked, a Thread or an Agent's, and an exited one too.
+     *
+     * The mark only moves forward: an older `seenThroughAt` is accepted and changes
+     * nothing, and one before the session's creation counts as its creation. When the mark moves, it writes one `session.seen` audit entry,
+     * which announces the session. When it does not, nothing is written and
+     * nothing is announced, so two windows showing the same session cost one
+     * push.
+     *
+     * Fails with `NotFound` when there is no such session, and with
+     * `Validation` when `seenThroughAt` is later than both the session's
+     * creation and its last turn end, because a turn end that has not happened
+     * cannot have been seen.
+     */
+    markSeen: (
+      id: Id,
+      input: SessionMarkSeenInput,
+    ): Effect.Effect<
+      SessionMarkSeenOutput,
+      Unauthenticated | Forbidden | Validation | NotFound | SqlError
+    > =>
+      Effect.gen(function* () {
+        yield* requireUserActor("session.markSeen", ONLY_THE_USER_SEES_A_SESSION);
+        const stamp = yield* currentStamp;
+        return yield* withTransaction(
+          sql,
+          Effect.gen(function* () {
+            const session = yield* readSession(id);
+            const latestSeeablePoint =
+              session.lastTurnEndedAt !== null && session.lastTurnEndedAt > session.createdAt
+                ? session.lastTurnEndedAt
+                : session.createdAt;
+            if (input.seenThroughAt > latestSeeablePoint) {
+              return yield* Effect.fail(
+                createValidationError([
+                  {
+                    path: ["seenThroughAt"],
+                    message: describeSeenThroughTooLate(input.seenThroughAt, latestSeeablePoint),
+                  },
+                ]),
+              );
+            }
+            const seenThroughAt =
+              input.seenThroughAt > session.createdAt ? input.seenThroughAt : session.createdAt;
+            if (!(yield* sessions.markSeen(id, seenThroughAt))) {
+              // Nothing moved, so the stored mark is the one already read.
+              return { seenThroughAt: session.seenThroughAt ?? seenThroughAt };
+            }
+            yield* audit.append({
+              kind: "session.seen",
+              actor: stamp,
+              record: { topic: "session", id, conversationId: session.conversationId },
+              payload: { sessionId: id, seenThroughAt },
+            });
+            return { seenThroughAt };
+          }),
+        );
+      }),
+
+    /**
      * Moves one Thread to another Task, or to a new Task made from it, as the
      * user, and returns the Thread. Only the user moves a Thread: a session is
      * refused with `Forbidden`. It writes a `session.movedToTask` audit entry
@@ -2796,6 +2877,7 @@ const make = Effect.gen(function* () {
           modelSelection: open.spec.modelSelection,
           parentSessionId: open.parentSessionId,
           createdBy: actor,
+          seenThroughAt: actor === USER_ACTOR && open.agentId === undefined ? open.at : undefined,
           at: open.at,
         });
         // The stream is new, so this notice is its first event. A fork has a
@@ -3969,9 +4051,9 @@ const make = Effect.gen(function* () {
      *     next turn.
      *   - A failure that sending the input again would not mend cancels the
      *     input (`failUndeliveredInput`), and `notDelivered` is returned.
-     * - The frame left but no answer came, because the connection ended or
-     *   the wait ran out: whether the runner took the input is unknown. An
-     *   ordinary input is handled as a refused one, with `NOT_DELIVERED`.
+     * - The frame left but the connection ended before the answer came:
+     *   whether the runner took the input is unknown. An ordinary input is
+     *   handled as a refused one, with `NOT_DELIVERED`.
      *   An agent step's prompt is marked `sent` instead, with no reason
      *   stored, and `unconfirmed` is returned with the request for the
      *   step's result.
@@ -4074,10 +4156,10 @@ const make = Effect.gen(function* () {
      * events. The input came in a `sessionInput` or in a `sessionStart`.
      *
      * A delivered input is recorded on the row while a send still holds it,
-     * or while it is an agent step's prompt marked `sent` because its send
-     * got no answer in time. The waiting send (`recordDelivery`) and this
-     * method both get the answer, and whichever runs first records it. Only
-     * the one that records it moves the session: an input that opened a turn
+     * or while it is an agent step's prompt marked `sent` because the
+     * connection of its send ended first. The waiting send (`recordDelivery`)
+     * and this method both get the answer, and whichever runs first records
+     * it. Only the one that records it moves the session: an input that opened a turn
      * moves an `idle` or `starting` session to `busy` (`openTurn`). Once it
      * is recorded here, a waiting send that runs after the turn ended cannot
      * move the session back to `busy`.
@@ -4090,8 +4172,9 @@ const make = Effect.gen(function* () {
      * Nothing changes when:
      *
      * - the input is no longer on the wire: the waiting send recorded the
-     *   answer first, or gave up waiting and put the input back. A turn the
-     *   runner opened anyway still moves the session, through `turn.started`;
+     *   answer first, or put the input back when the connection ended. A
+     *   turn the runner opened anyway still moves the session, through
+     *   `turn.started`;
      * - the session is held by another runner than the one that answered. A
      *   runner may answer only for its own sessions, so the answer is logged
      *   and dropped.
@@ -4377,13 +4460,11 @@ const make = Effect.gen(function* () {
         // Only the session's own agent's turn counts, not a subagent's, and
         // only while the session accepts changes. The time is the one the
         // board shows as the end of the turn.
-        if (
+        const ownTurnEnded =
           eventChangesSession &&
           event._tag === "turn.completed" &&
-          attributeEvent(event) === undefined
-        ) {
-          yield* sessions.turnEnded(id, at);
-        }
+          attributeEvent(event) === undefined;
+        if (ownTurnEnded) yield* sessions.turnEnded(id, at);
         // Written together with the status change from the same event, so a
         // session that reads `idle` already has its harness-native id.
         const native = findNativeId(event);
@@ -4472,15 +4553,18 @@ const make = Effect.gen(function* () {
           }
         } else {
           // No announce: most events do not change the status, and a refetch
-          // for each of them would flood clients. Two exceptions:
+          // for each of them would flood clients. Three exceptions:
           //
           // - a Request opening or closing changes no status, but the user
           //   has to see the request card;
+          // - the session's own turn ending while its status already reads
+          //   `idle` changes no status, but a client tells a new result from
+          //   a seen one by `lastTurnEndedAt`;
           // - the session's own Token Usage or its tool call count changing
           //   is announced at the slow pace, because one of them changes
           //   with almost every turn.
           yield* sessions.touched(id, at);
-          if (requestsChanged) {
+          if (requestsChanged || ownTurnEnded) {
             yield* announceSessionChange(session);
           } else if (usageChanged || toolCallsChanged) {
             yield* announce({

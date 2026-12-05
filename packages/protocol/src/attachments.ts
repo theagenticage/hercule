@@ -62,10 +62,11 @@ export const AttachmentReference = Schema.Struct({
 export type AttachmentReference = Schema.Schema.Type<typeof AttachmentReference>;
 
 /**
- * How long the controller waits for a runner to report what it did with an
- * input (`sessionInput`, and a steer). Long enough for a harness to accept a
+ * How long the caller of an input (`sessionInput`, and a steer) waits for the
+ * runner to report what it did with it. Long enough for a harness to accept a
  * message, short enough that a caller waiting on the reply is not left
  * hanging. An input with images gets `ATTACHMENT_DOWNLOAD_TIMEOUT` on top.
+ * The controller itself keeps waiting, and records a later report.
  */
 export const SESSION_INPUT_DEADLINE: Duration.Duration = Duration.seconds(10);
 
