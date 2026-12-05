@@ -656,6 +656,67 @@ describe("the command palette", () => {
       expect(within(dialog).queryByRole("group", { name: "Older threads" })).toBeNull();
     });
 
+    it("keeps a row the palette's looser ranker still matches, and its selection, when the answer for longer words leaves it out", async () => {
+      const manual = buildOlderThread("a4", "Billing manual");
+      const held = new Map<string, (answer: { body: unknown }) => void>();
+      const { search, router } = await openApp({
+        handlers: buildSearchHandlers((call) => {
+          const text = new URLSearchParams(call.search).get("text")!;
+          if (text === "billing") return { body: { items: [manual] } };
+          return new Promise((resolve) => {
+            held.set(text, resolve);
+          });
+        }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      // "mnl" is a subsequence of "Billing manual", which the server's search does not match.
+      await userEvent.keyboard(" mnl");
+      expect(readSelected(dialog).textContent).toContain("Billing manual");
+      await waitFor(() => {
+        expect(held.has("billing mnl")).toBe(true);
+      });
+      held.get("billing mnl")!({ body: { items: [] } });
+      await act(async () => {});
+
+      expect(readSelected(dialog).textContent).toContain("Billing manual");
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/threads/${manual.id}`);
+      });
+    });
+
+    it("adds the rows of an answer that arrives after an edit and removes none", async () => {
+      const manual = buildOlderThread("a4", "Billing manual");
+      const notes = buildOlderThread("a5", "Billing manual notes");
+      const held = new Map<string, (answer: { body: unknown }) => void>();
+      const { search } = await openApp({
+        handlers: buildSearchHandlers((call) => {
+          const text = new URLSearchParams(call.search).get("text")!;
+          if (text === "billing") return { body: { items: [manual] } };
+          return new Promise((resolve) => {
+            held.set(text, resolve);
+          });
+        }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+      await userEvent.keyboard(" mnl");
+      await waitFor(() => {
+        expect(held.has("billing mnl")).toBe(true);
+      });
+
+      held.get("billing mnl")!({ body: { items: [notes] } });
+
+      await waitFor(() => {
+        expect(readOptions(dialog).join()).toContain("Billing manual notes");
+      });
+      expect(readOptions(dialog).filter((text) => text.includes("Billing manual"))).toHaveLength(2);
+    });
+
     it("says it is searching when nothing matches and the search is slow, and goes back once the answer is in", async () => {
       let answer: (() => void) | undefined;
       const { search } = await openApp({

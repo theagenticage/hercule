@@ -349,7 +349,9 @@ export type TaskEntityChangedEventPayload = Schema.Schema.Type<
  * The filters of `task.query`. Within one field, a task matches any of the
  * values; across fields, a task must match every field. There is no `or`
  * across fields and no negation. `text` is a full-text search over the title
- * and the description; it never matches labels or refs.
+ * and the description; it never matches labels or refs. A `task.query` text
+ * cursor issued before this version is refused once, and the client starts
+ * the search again.
  */
 export const TaskFilter = Schema.Struct({
   refs: Schema.optionalKey(atMost(ExternalRef, MAX_FILTER_VALUES)),

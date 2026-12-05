@@ -102,7 +102,8 @@ const findOpenThreadRow = (
  * by the controller: 180 ms after typing stops, the text is sent to
  * `session.query`, and the answer is ranked like the loaded threads and added
  * as "Older threads", below every other section and above "New thread: …".
- * It is appended, so no row on screen moves when it arrives. While nothing
+ * It is appended, so no row on screen moves when it arrives, and an answer
+ * only adds rows: they leave only when the user types. While nothing
  * else matches and the search is slow, the empty line says it is searching.
  *
  * Running a row closes the palette first, then acts, because an open modal
