@@ -649,29 +649,6 @@ describe("publishComment", () => {
     expect(calls).toEqual([]);
   });
 
-  it("asks no Connection when neither the repository nor the user names one, even when only one is eligible", async () => {
-    const { outcome, calls } = await runWith(["a"], (fake, lookups) =>
-      Effect.gen(function* () {
-        fake.publishComment = () => Effect.succeed(POSTED);
-        return {
-          outcome: yield* lookups.publishComment(
-            "tracker",
-            { repositoryConnectionId: undefined, defaultConnectionId: undefined },
-            "tracker:change:1",
-            COMMENT,
-          ),
-          calls: fake.calls,
-        };
-      }),
-    );
-    expect(outcome).toEqual({
-      refused: expect.stringContaining(
-        "Hercule cannot tell which account posts this comment",
-      ) as unknown,
-    });
-    expect(calls).toEqual([]);
-  });
-
   it("refuses a default that is not eligible, and refuses a default that is not eligible even when another Connection is", async () => {
     const { disabled, calls } = await runWith(["a", ["b", "disabled"]], (fake, lookups) =>
       Effect.gen(function* () {

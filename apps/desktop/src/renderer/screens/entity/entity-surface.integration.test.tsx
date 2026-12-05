@@ -39,7 +39,6 @@ import {
   type Handler,
   type ThreadRecords,
 } from "../../app/testing";
-import { buildFakeInboxDetail, buildInboxThing } from "@hercule/client-core/inbox/testing";
 import { buildRepo } from "@hercule/client-core/threads/testing";
 import { entitySourceKey } from "../../app/source-staleness";
 import { ChangesSurface } from "../changes/changes-surface";
@@ -448,23 +447,9 @@ describe("Posting a Review Comment to GitHub", () => {
     id: "01a06d02-7700-7000-8000-000000000002",
     displayName: "rogier-home",
   };
-  /** The pull request as the controller reads it, landing in the webshop repository. */
+  /** The Task's links: the pull request, landing in the webshop repository. */
   const READ = {
-    [`GET /api/v1/external-entities/${PULL_REQUEST.id}`]: {
-      body: {
-        ...buildFakeInboxDetail(
-          buildInboxThing(PULL_REQUEST.id, {
-            ref: PULL_REQUEST.ref,
-            kind: PULL_REQUEST.kind,
-            noun: PULL_REQUEST.noun,
-            identifier: PULL_REQUEST.identifier,
-            title: PULL_REQUEST.title,
-            url: PULL_REQUEST.url,
-          }),
-        ),
-        repository: PULL_REQUEST.repository,
-      },
-    },
+    [`GET /api/v1/tasks/${TASK_ID}/external-entities`]: { body: { items: [PULL_REQUEST] } },
   };
   /**
    * The user's two GitHub accounts: the work one ("rogier"), which the webshop

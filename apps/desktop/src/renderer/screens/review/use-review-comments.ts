@@ -28,10 +28,11 @@ import type {
 } from "@hercule/contract";
 import {
   connectionsQuery,
-  entityQuery,
   resourcesQuery,
   reviewCommentsQuery,
+  sessionQuery,
   settingsQuery,
+  taskLinkedEntitiesQuery,
 } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
 import { entityReviewThreadsQuery, readSourceAgain } from "../changes/changes-queries";
@@ -159,13 +160,18 @@ export interface ReviewCommentActions {
 }
 
 /**
- * Returns the GitHub account a comment on the pull request `entityId` is
- * posted as, or why no account can be chosen (`choosePostingAccount`): the
- * Connection its repository designates, else the user's default. Undefined
- * until the Connections, the Resources, the settings and the pull request
- * are read, and for no `entityId`, which reads nothing.
+ * Returns the GitHub account a comment of the thread `sessionId` on the pull
+ * request `entityId` is posted as, or why no account can be chosen
+ * (`choosePostingAccount`): the Connection its repository designates, else
+ * the user's default. The pull request is one the thread's Task links, as
+ * the Entity surface that shows the comment holds it, read from the Task's
+ * links the thread's loader reads. Undefined until those reads answer, and
+ * while the Task does not link `entityId`. With no `entityId` it names none.
  */
-export function usePostingAccount(entityId: string | undefined): PostingAccount | undefined {
+export function usePostingAccount(
+  sessionId: string,
+  entityId: string | undefined,
+): PostingAccount | undefined {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   const connections = useQuery(connectionsQuery(client)).data;
   const resources = useQuery(resourcesQuery(client)).data;
@@ -173,9 +179,15 @@ export function usePostingAccount(entityId: string | undefined): PostingAccount 
     ...settingsQuery(client),
     select: pickDefaultConnectionId,
   }).data;
-  const entity = useQuery({
-    ...entityQuery(client, entityId ?? ""),
+  const taskId = useQuery({
+    ...sessionQuery(client, sessionId),
+    select: (session) => session.taskId,
     enabled: entityId !== undefined,
+  }).data;
+  const entity = useQuery({
+    ...taskLinkedEntitiesQuery(client, taskId ?? ""),
+    select: (linked) => linked.find(({ id }) => id === entityId),
+    enabled: entityId !== undefined && taskId !== undefined,
   }).data;
   return connections === undefined ||
     resources === undefined ||

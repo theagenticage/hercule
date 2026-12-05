@@ -203,6 +203,7 @@ export function CommentCard({
 }): JSX.Element {
   const actions = useReviewCommentActions(sessionId);
   const postingAccount = usePostingAccount(
+    sessionId,
     comment.anchor.kind === "entityDiff" && isPublishable(comment)
       ? comment.anchor.entityId
       : undefined,

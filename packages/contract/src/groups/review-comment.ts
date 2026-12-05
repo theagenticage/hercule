@@ -240,7 +240,7 @@ export const checkPublishable = (
 
 /** Why a comment is not posted when neither its repository nor the user names a GitHub account. */
 export const CHOOSE_A_POSTING_ACCOUNT =
-  "Hercule cannot tell which account posts this comment. Set a GitHub Connection on the pull request's repository, or choose a default GitHub account in Settings, then post again.";
+  "Hercule cannot tell which account posts this comment. In Settings, give the pull request's repository a GitHub Connection, or choose a default GitHub account, then post again.";
 
 /** Why a comment is not posted when the account its repository names cannot post it now. */
 export const REPOSITORY_POSTING_ACCOUNT_UNUSABLE =

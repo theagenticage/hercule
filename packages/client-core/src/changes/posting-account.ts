@@ -21,7 +21,7 @@ export type PostingAccount = { readonly login: string } | { readonly refusal: st
 /**
  * Returns the account the user's Review Comment on a pull request is posted
  * as, from the user's `connections`, the `resources`, the canonical remote of
- * the repository the pull request lands in (`repositoryRemote`, undefined
+ * the repository the pull request lands in (`targetRemote`, undefined
  * when its kind has none) and the user's default GitHub account
  * (`github.defaultConnectionId`, null or undefined when none is set). The
  * repository's Connection wins over the default: the `connectionId` of the
@@ -35,7 +35,7 @@ export type PostingAccount = { readonly login: string } | { readonly refusal: st
 export const choosePostingAccount = (
   connections: readonly Connection[],
   resources: readonly Resource[],
-  repositoryRemote: string | undefined,
+  targetRemote: string | undefined,
   defaultConnectionId: string | null | undefined,
 ): PostingAccount => {
   const eligible = connections.filter(
@@ -44,9 +44,9 @@ export const choosePostingAccount = (
       (connection.status === "connected" || connection.status === "error"),
   );
   const repository =
-    repositoryRemote === undefined
+    targetRemote === undefined
       ? undefined
-      : resources.find((resource) => resource.canonicalRemote === repositoryRemote);
+      : resources.find((resource) => resource.canonicalRemote === targetRemote);
   const chosen = choosePostingConnection(eligible, {
     repositoryConnectionId: repository?.connectionId ?? undefined,
     defaultConnectionId: defaultConnectionId ?? undefined,
