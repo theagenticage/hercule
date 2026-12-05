@@ -218,6 +218,53 @@ describe("the sidebar", () => {
     expect(await readCounts(page)).toBe("3 working · 1 waiting · 0 idle");
   });
 
+  it("by default groups by state: an unread thread tops Threads above an older idle one, a working thread waits on the folded Working shelf, and By project from the Arrange menu brings the project header back and is kept after a reload", async () => {
+    const { url, fleet, client, waitForStatus } = await arrangeFleet({ groupByState: true });
+    const runner = await fleet.enlistRunner("studio");
+    const [older] = await fleet.spawnThreads(1, { runner });
+    await waitForStatus(older!.id, "busy");
+    runner.completeTurn(older!.id);
+    await waitForStatus(older!.id, "idle");
+    const [working] = await fleet.spawnThreads(1, { runner });
+    await waitForStatus(working!.id, "busy");
+    const { page } = await openSignedIn(url);
+
+    // Opening Thread 1 marks it seen. Thread 2 then ends a turn while Thread 1
+    // is open, so it is unread. The pointer leaves the list, which holds the
+    // order of its rows while the pointer is on it.
+    await page.getByRole("link", { name: /^Thread 1, idle/ }).click();
+    await page.mouse.move(1_000, 600);
+    const [newer] = await fleet.spawnThreads(1, { runner });
+    await waitForStatus(newer!.id, "busy");
+    runner.completeTurn(newer!.id);
+    await waitForStatus(newer!.id, "idle");
+
+    const readSections = async () =>
+      (await readSidebarItems(page))
+        .filter((item) => /^(Threads|Working \d+|Thread \d)/.test(item))
+        .map((item) => item.split(" | ")[0]);
+    // Thread 3 works, so it is on the folded shelf, not in Threads.
+    await expect
+      .poll(readSections)
+      .toEqual(["Threads", "Thread 3, idle, unread", "Thread 1, idle", "Working 1"]);
+    expect(await readSidebarItems(page)).not.toContainEqual(expect.stringMatching(/^project /));
+
+    // By project orders a project's rows unread, then the rest, then working.
+    await page.getByRole("button", { name: "Arrange threads" }).click();
+    await page.getByRole("menu", { name: "Arrange threads" }).getByText("By project").click();
+    await expect.poll(() => readSidebarItems(page)).toContainEqual("project No project");
+    await expect
+      .poll(readSections)
+      .toEqual(["Thread 3, idle, unread", "Thread 1, idle", "Thread 2, working"]);
+    await expect
+      .poll(async () => (await client.settings.read()).user["ui.sidebar.grouping"])
+      .toBe("project");
+
+    await page.reload();
+    await page.getByRole("navigation", { name: "Threads", exact: true }).waitFor();
+    await expect.poll(() => readSidebarItems(page)).toContainEqual("project No project");
+  });
+
   it("brings a thread into Waiting on you within 1 s of its Request opening, and takes it out when it closes", async () => {
     const { url, fleet, client, waitForStatus } = await arrangeFleet();
     const runner = await fleet.enlistRunner("studio");
