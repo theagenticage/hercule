@@ -92,7 +92,6 @@ import {
   type SessionMarkUnreadOutput,
   type SessionSnoozeInput,
   type SessionSnoozeOutput,
-  type SessionUnsnoozeInput,
   type SessionMoveToTaskInput,
   type SessionKind,
   type SessionRequest,
@@ -1341,11 +1340,11 @@ const make = Effect.gen(function* () {
    * because the session has news, and announces the others. The session itself
    * is announced by the caller, as every write to it is.
    */
-  const wakeSnoozed = (sessionId: string): Effect.Effect<void, SqlError> =>
-    Effect.flatMap(sessions.wake(sessionId), (woken) =>
+  const endSnoozesOnNews = (sessionId: string): Effect.Effect<void, SqlError> =>
+    Effect.flatMap(sessions.endSnoozeOnNews(sessionId), (ended) =>
       Effect.forEach(
-        woken.filter((id) => id !== sessionId),
-        announceSessionChangeById,
+        ended.filter((each) => each.id !== sessionId),
+        announceSessionChange,
         { discard: true },
       ),
     );
@@ -1563,7 +1562,7 @@ const make = Effect.gen(function* () {
       const { closed, opened } = compareOpenRequests(session.openRequests, after);
       // A Request that opens is news: it ends the snooze, and that of the
       // sessions snoozed with it. The caller announces the session.
-      if (opened.length > 0) yield* wakeSnoozed(session.id);
+      if (opened.length > 0) yield* endSnoozesOnNews(session.id);
       // Only a question in a Thread shows on its Task's card. An approval
       // does not, and neither does a question in another kind of session.
       if (
@@ -1878,7 +1877,7 @@ const make = Effect.gen(function* () {
         // turn it was in ended all the same, at the exit.
         yield* sessions.setExitReason(session.id, reason, session.status === "busy");
         // The exit ended a turn: news, as a turn end is.
-        if (session.status === "busy") yield* wakeSnoozed(session.id);
+        if (session.status === "busy") yield* endSnoozesOnNews(session.id);
         // Read again after the exit: whether the session can be resumed is
         // computed only for an exited row.
         const after = yield* sessions.one(session.id);
@@ -2597,7 +2596,7 @@ const make = Effect.gen(function* () {
      * an id is not a session.
      */
     unsnooze: (
-      input: SessionUnsnoozeInput,
+      input: SessionIdsInput,
     ): Effect.Effect<Record<string, never>, Unauthenticated | Forbidden | NotFound | SqlError> =>
       Effect.gen(function* () {
         yield* requireUserActor("session.unsnooze", ONLY_THE_USER_SNOOZES_A_SESSION);
@@ -2606,20 +2605,15 @@ const make = Effect.gen(function* () {
           sql,
           Effect.gen(function* () {
             // A repeated id is one session: it is audited once.
-            const found = yield* Effect.forEach([...new Set(input.sessionIds)], readSession);
-            for (const session of found) {
-              if (yield* sessions.unsnooze(session.id)) {
-                yield* audit.append({
-                  kind: "session.unsnoozed",
-                  actor: stamp,
-                  record: {
-                    topic: "session",
-                    id: session.id,
-                    conversationId: session.conversationId,
-                  },
-                  payload: { sessionId: session.id },
-                });
-              }
+            const sessionIds = [...new Set(input.sessionIds)];
+            yield* Effect.forEach(sessionIds, readSession);
+            for (const ended of yield* sessions.unsnooze(sessionIds)) {
+              yield* audit.append({
+                kind: "session.unsnoozed",
+                actor: stamp,
+                record: { topic: "session", id: ended.id, conversationId: ended.conversationId },
+                payload: { sessionId: ended.id },
+              });
             }
             return {};
           }),
@@ -4716,7 +4710,7 @@ const make = Effect.gen(function* () {
           attributeEvent(event) === undefined;
         if (ownTurnEnded) {
           yield* sessions.turnEnded(id, at);
-          yield* wakeSnoozed(id);
+          yield* endSnoozesOnNews(id);
         }
         // Written together with the status change from the same event, so a
         // session that reads `idle` already has its harness-native id.

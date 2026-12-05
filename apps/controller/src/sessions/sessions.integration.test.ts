@@ -7584,19 +7584,19 @@ describe("session.snooze and session.unsnooze", () => {
     });
   });
 
-  it("refuses more than 50 ids, as validation, and none or 50", async () => {
+  it("refuses more than 500 ids, as validation, and none or 500", async () => {
     await withFleet(async (arranged) => {
       const ids = (count: number) =>
         Array.from(
           { length: count },
-          (_, index) => `01890a5d-ac96-774b-bcce-b302099a80${String(index).padStart(2, "0")}`,
+          (_, index) => `01890a5d-ac96-774b-bcce-${String(index).padStart(12, "0")}`,
         );
 
       for (const call of [snooze, unsnooze]) {
-        expect((await call(arranged, ids(51))).status).toBe(400);
+        expect((await call(arranged, ids(501))).status).toBe(400);
         expect((await call(arranged, [])).status).toBe(400);
-        // Fifty unknown ids pass validation and are refused as not found.
-        expect((await call(arranged, ids(50))).status).toBe(404);
+        // 500 unknown ids pass validation and are refused as not found.
+        expect((await call(arranged, ids(500))).status).toBe(404);
       }
     });
   });

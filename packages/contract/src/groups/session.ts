@@ -450,7 +450,7 @@ export const Session = Schema.Struct({
    */
   seenThroughAt: Schema.optionalKey(Timestamp),
   /**
-   * When the user snoozed the Thread (`session.snooze`). Absent while it is
+   * When the user snoozed the session (`session.snooze`). Absent while it is
    * not snoozed. The controller clears it, with `snoozedUntil`, when the
    * session ends a turn or opens a Request (the news that wakes a Thread);
    * it never clears it when `snoozedUntil` passes, so a client treats a
@@ -459,7 +459,7 @@ export const Session = Schema.Struct({
   snoozedAt: Schema.optionalKey(Timestamp),
   /**
    * The time the snooze ends. Absent with `snoozedAt` present means the
-   * Thread is snoozed until it has news.
+   * session is snoozed until it has news.
    */
   snoozedUntil: Schema.optionalKey(Timestamp),
   /**
@@ -1286,28 +1286,18 @@ export const SessionMarkUnreadOutput = Schema.Struct({ seenThroughAt: Timestamp 
 
 export type SessionMarkUnreadOutput = Schema.Schema.Type<typeof SessionMarkUnreadOutput>;
 
-/** The most sessions one call of `session.snooze` or `session.unsnooze` names. */
-export const MAX_SNOOZE_SESSION_IDS = 50;
-
-/** The payload of `session.snooze`. */
+/** The payload of `session.snooze`: the sessions to snooze, as `SessionIdsInput` names them, and when it ends. */
 export const SessionSnoozeInput = Schema.Struct({
-  sessionIds: atMost(Id, MAX_SNOOZE_SESSION_IDS).check(Schema.isMinLength(1)),
+  ...SessionIdsInput.fields,
   /**
    * The time the snooze ends. It must lie in the future, or the call is
-   * refused with `Validation`. Absent means until the Thread has news: its
+   * refused with `Validation`. Absent means until the session has news: its
    * agent ends a turn, or it opens a Request.
    */
   until: Schema.optionalKey(TimestampWithOffset),
 });
 
 export type SessionSnoozeInput = Schema.Schema.Type<typeof SessionSnoozeInput>;
-
-/** The payload of `session.unsnooze`: the sessions to wake, in one call. */
-export const SessionUnsnoozeInput = Schema.Struct({
-  sessionIds: atMost(Id, MAX_SNOOZE_SESSION_IDS).check(Schema.isMinLength(1)),
-});
-
-export type SessionUnsnoozeInput = Schema.Schema.Type<typeof SessionUnsnoozeInput>;
 
 /** What `session.snooze` answers: the time the controller recorded the snooze. */
 export const SessionSnoozeOutput = Schema.Struct({ snoozedAt: Timestamp });
@@ -1450,11 +1440,11 @@ export const session = HttpApiGroup.make("session")
       error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
     }),
     /**
-     * Ends the snooze of Threads, as the user. A session that is not snoozed
+     * Ends the snooze of sessions, as the user. A session that is not snoozed
      * is left as it is. `NotFound` for an unknown id, and nothing is written.
      */
     HttpApiEndpoint.post("unsnooze", "/sessions/unsnooze", {
-      payload: SessionUnsnoozeInput,
+      payload: SessionIdsInput,
       success: Schema.Struct({}),
       error: [Unauthenticated, Forbidden, Validation, NotFound, Internal],
     }),

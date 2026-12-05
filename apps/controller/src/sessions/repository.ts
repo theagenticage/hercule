@@ -434,6 +434,20 @@ const buildColumnList = (): string =>
 export const parseUsage = (column: string | null): StoredTokenUsage | undefined =>
   column === null ? undefined : Schema.decodeUnknownSync(StoredTokenUsage)(JSON.parse(column));
 
+/** A session whose snooze ended: what the service needs to audit and announce it. */
+export interface SnoozeEnded {
+  readonly id: string;
+  readonly conversationId: string | null;
+}
+
+const toSnoozeEnded = (row: {
+  readonly id: Uint8Array;
+  readonly conversation_id: Uint8Array | null;
+}): SnoozeEnded => ({
+  id: uuidToString(row.id),
+  conversationId: row.conversation_id === null ? null : uuidToString(row.conversation_id),
+});
+
 const toSession = (row: SessionRow): StoredSession => ({
   id: uuidToString(row.id),
   kind: row.kind as SessionKind,
@@ -1525,10 +1539,9 @@ const make = Effect.gen(function* () {
     /**
      * Stores why the session exited. When it exited in the middle of a turn
      * (`endedTurn`), that turn ended at the exit: it also sets the time the
-     * session's own agent last ended a turn to the exit time. It leaves the
-     * snooze to `wake`, which the service calls for that news. It decides
+     * session's own agent last ended a turn to the exit time. It decides
      * nothing: the service writes it in the transaction that moves the session
-     * to `exited`.
+     * to `exited`, and ends the snooze for that news (`endSnoozeOnNews`).
      */
     setExitReason: (
       sessionId: string,
@@ -1858,8 +1871,8 @@ const make = Effect.gen(function* () {
     /**
      * Snoozes the sessions at `at` until `until` (`null`: until they have
      * news), replacing any earlier snooze and its `snoozeId`, the one id of
-     * this call that ties the sessions together (`wake`). It checks nothing;
-     * the service decides which sessions may be snoozed.
+     * this call that ties the sessions together (`endSnoozeOnNews`). It checks
+     * nothing; the service decides which sessions may be snoozed.
      */
     snooze: (
       sessionIds: ReadonlyArray<string>,
@@ -1873,42 +1886,47 @@ const make = Effect.gen(function* () {
       `),
 
     /**
-     * Ends the snooze of this one session: the user's own end of it. Returns
-     * whether it changed the row: `false` when the session was not snoozed, or
-     * does not exist. Other sessions snoozed with it stay snoozed.
+     * Ends the snooze of the sessions: the user's own end of it, in one
+     * statement. Returns the sessions it changed, which leaves out a session
+     * that was not snoozed or does not exist. Other sessions snoozed with them
+     * stay snoozed.
      */
-    unsnooze: (sessionId: string): Effect.Effect<boolean, SqlError> =>
+    unsnooze: (
+      sessionIds: ReadonlyArray<string>,
+    ): Effect.Effect<ReadonlyArray<SnoozeEnded>, SqlError> =>
       Effect.map(
-        sql<{ readonly id: Uint8Array }>`
+        sql<{ readonly id: Uint8Array; readonly conversation_id: Uint8Array | null }>`
           UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
-          WHERE id = ${uuidFromString(sessionId)} AND snoozed_at IS NOT NULL
-          RETURNING id
+          WHERE id IN ${sql.in(sessionIds.map(uuidFromString))} AND snoozed_at IS NOT NULL
+          RETURNING id, conversation_id
         `,
-        (rows) => rows.length > 0,
+        (rows) => rows.map(toSnoozeEnded),
       ),
 
     /**
      * Ends the snooze of the session and of every session snoozed in the same
      * call, because the session has news (a turn ended, it exited mid-turn, a
-     * Request opened). Returns the ids of the sessions it woke, the session
+     * Request opened). Returns the sessions it ended the snooze of, the session
      * included, or none when none was snoozed.
      */
-    wake: (sessionId: string): Effect.Effect<ReadonlyArray<string>, SqlError> =>
+    endSnoozeOnNews: (sessionId: string): Effect.Effect<ReadonlyArray<SnoozeEnded>, SqlError> =>
       Effect.gen(function* () {
         // This runs on every turn end, so a session that is not snoozed, the
         // usual case, costs one read by primary key and no write.
-        const [own] = yield* sql<{ readonly snooze_id: string | null }>`
+        const [own] = yield* sql<{ readonly snooze_id: string }>`
           SELECT snooze_id FROM sessions
           WHERE id = ${uuidFromString(sessionId)} AND snoozed_at IS NOT NULL
         `;
         if (own === undefined) return [];
-        const rows = yield* sql<{ readonly id: Uint8Array }>`
+        const rows = yield* sql<{
+          readonly id: Uint8Array;
+          readonly conversation_id: Uint8Array | null;
+        }>`
           UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
-          WHERE id = ${uuidFromString(sessionId)}
-            ${own.snooze_id === null ? sql`` : sql`OR snooze_id = ${own.snooze_id}`}
-          RETURNING id
+          WHERE id = ${uuidFromString(sessionId)} OR snooze_id = ${own.snooze_id}
+          RETURNING id, conversation_id
         `;
-        return rows.map((row) => uuidToString(row.id));
+        return rows.map(toSnoozeEnded);
       }),
 
     /** Stores the Requests the session's agents are parked on, oldest first. */

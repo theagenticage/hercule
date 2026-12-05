@@ -5782,7 +5782,7 @@ export const CLI = {
   },
   "session.snooze": {
     command: "session snooze",
-    help: "Hides Threads from your sidebar, as you. A Thread comes back at the time you give, or when it has news: its agent ends a turn, or it opens a Request. Without --until, only news brings it back. The list is applied all or nothing: if one id is unknown, one has an open Request, or --until is not in the future, none is snoozed. Snoozing a Thread again replaces its times. Undo it with `hercule session unsnooze`.",
+    help: "Hides sessions from your sidebar, as you. A session comes back at the time you give, or when it has news: its agent ends a turn, or it opens a Request. Without --until, only news brings it back. The list is applied all or nothing: if one id is unknown, one has an open Request, or --until is not in the future, none is snoozed. Snoozing a session again replaces its times. Undo it with `hercule session unsnooze`.",
     examples: [
       { args: ["1f3a9c2e"] },
       { args: ["1f3a9c2e", "--until", "2026-12-08T09:00:00+01:00"] },
@@ -5792,12 +5792,12 @@ export const CLI = {
       sessionIds: {
         positional: true,
         placeholder: "session-id",
-        help: "A Thread's id, or a tail of eight or more characters; find it with `hercule session list --kind thread`. Give several to snooze them in one call.",
+        help: "A session's id, or a tail of eight or more characters; find it with `hercule session list`. Give several to snooze them in one call.",
         resolves: "session.query",
       },
       until: {
         flag: "until",
-        help: "When the snooze ends, as a time with its offset or Z, such as 2026-12-08T09:00:00Z. It must be in the future. Leave it off to snooze until the Thread has news.",
+        help: "When the snooze ends, as a time with its offset or Z, such as 2026-12-08T09:00:00Z. It must be in the future. Leave it off to snooze until the session has news.",
       },
     },
     errors: {
@@ -5808,13 +5808,13 @@ export const CLI = {
   },
   "session.unsnooze": {
     command: "session unsnooze",
-    help: "Ends the snooze of Threads, as you, so they show in your sidebar again. The list is applied all or nothing: if one id is unknown, none is changed. A Thread that is not snoozed stays as it is.",
+    help: "Ends the snooze of sessions, as you, so they show in your sidebar again. The list is applied all or nothing: if one id is unknown, none is changed. A session that is not snoozed stays as it is.",
     examples: [{ args: ["1f3a9c2e"] }, { args: ["1f3a9c2e", "7b41d0a5"] }],
     fields: {
       sessionIds: {
         positional: true,
         placeholder: "session-id",
-        help: "A Thread's id, or a tail of eight or more characters; find it with `hercule session list --kind thread`. Give several to end their snooze in one call.",
+        help: "A session's id, or a tail of eight or more characters; find it with `hercule session list`. Give several to end their snooze in one call.",
         resolves: "session.query",
       },
     },
