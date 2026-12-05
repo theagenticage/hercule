@@ -326,6 +326,8 @@ const make = Effect.gen(function* () {
     subdirectory: checkout.subdirectory,
     branch: checkout.branch,
     defaultBranch: checkout.defaultBranch,
+    branches: [],
+    remoteBranches: [],
     baseBranch: checkout.baseBranch,
     startingRevision: checkout.startingRevision,
     headCommit: checkout.headCommit,

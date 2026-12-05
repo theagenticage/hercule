@@ -63,7 +63,10 @@ function SearchedBranchMenu({
       field={field}
       search={{
         text,
-        listed: buildBranchListRows(buildBranchListing(read.data, read.error), searched),
+        listed: buildBranchListRows(
+          buildBranchListing(read.data, read.error, read.isPlaceholderData),
+          searched,
+        ),
         onText: setText,
       }}
       onPick={onPick}

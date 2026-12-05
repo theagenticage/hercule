@@ -139,7 +139,10 @@ function BranchSearchList({
     };
   }, [text]);
   const read = useQuery(resourceBranchesQuery(client, search, searched));
-  const listed = buildBranchListRows(buildBranchListing(read.data, read.error), searched);
+  const listed = buildBranchListRows(
+    buildBranchListing(read.data, read.error, read.isPlaceholderData),
+    searched,
+  );
   return (
     <>
       <input
@@ -152,9 +155,12 @@ function BranchSearchList({
         onChange={(event) => {
           setText(event.target.value);
         }}
-        className="mx-0.5 mt-1.5 mb-1 rounded-[6px] border border-line bg-surface px-[9px] py-[5px] text-meta text-ink outline-none placeholder:text-faint focus:border-live"
+        className="mx-0.5 mt-1.5 mb-1 shrink-0 rounded-[6px] border border-line bg-surface px-[9px] py-[5px] text-meta text-ink outline-none placeholder:text-faint focus:border-live"
       />
-      <div className="max-h-[280px] overflow-y-auto">
+      {/* The shell is a flex column that scrolls only when its fixed parts
+          do not fit. The list shrinks first, down to 60px, so the filter
+          stays in view and only the list scrolls. */}
+      <div className="max-h-[280px] min-h-[60px] shrink overflow-y-auto overscroll-contain">
         {listed.rows.map((row) => (
           <BranchMenuRow key={row.key} row={row} current={row.key === value} onPick={onPick} />
         ))}

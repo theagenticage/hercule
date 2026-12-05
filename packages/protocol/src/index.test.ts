@@ -346,7 +346,7 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
     _tag: "branchListReport",
     requestId: REQUEST_ID,
     workspaceId: WORKSPACE_ID,
-    outcome: { status: "listed", local: ["fix/login", "main"], remote: ["main"], more: true },
+    outcome: { status: "listed", local: ["fix/login", "main"], remote: ["main"], truncated: true },
   },
   {
     _tag: "workspaceChangesReport",

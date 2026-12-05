@@ -1385,7 +1385,9 @@ const renderResourceBranches = (answer: ResourceBranches): ReadonlyArray<string>
     ...(answer.unavailableReason === undefined
       ? []
       : [`no branches listed: ${answer.unavailableReason}`]),
-    ...(answer.more ? ["more branches match; narrow the list with --text or raise --max"] : []),
+    ...(answer.truncated
+      ? ["more branches match; narrow the list with --text or raise --max"]
+      : []),
   ].map((note) => `note: ${note}`);
   return [...renderTable(rows), ...(notes.length === 0 ? [] : ["", ...notes])];
 };

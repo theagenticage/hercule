@@ -4255,11 +4255,21 @@ describe("upgrading from the previous edge release", () => {
         }>(
           await runCli(["workspace", "read", BRANCH_LISTS_FIXTURE.workspaceId, "--json"], upgraded),
         );
+        // The lists an older client requires come back empty.
         expect(workspace.checkouts).toMatchObject([
-          { checkoutId: BRANCH_LISTS_FIXTURE.checkouts.pushed.id, branch: "pushed" },
-          { checkoutId: BRANCH_LISTS_FIXTURE.checkouts.local.id, branch: "local" },
+          {
+            checkoutId: BRANCH_LISTS_FIXTURE.checkouts.pushed.id,
+            branch: "pushed",
+            branches: [],
+            remoteBranches: [],
+          },
+          {
+            checkoutId: BRANCH_LISTS_FIXTURE.checkouts.local.id,
+            branch: "local",
+            branches: [],
+            remoteBranches: [],
+          },
         ]);
-        expect(workspace.checkouts[0]).not.toHaveProperty("branches");
         const checkoutReader = new Database(join(home, "data", "hercule.db"), { readonly: true });
         try {
           expect(

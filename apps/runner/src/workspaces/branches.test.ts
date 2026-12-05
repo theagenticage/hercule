@@ -85,7 +85,7 @@ describe("listing the branches of a main workspace", () => {
       }),
     );
 
-    expect(outcome).toMatchObject({ status: "listed", more: false });
+    expect(outcome).toMatchObject({ status: "listed", truncated: false });
     if (outcome.status !== "listed") return;
     expect(outcome.local[0]).toBe("fix/newer");
     expect(outcome.local.at(-1)).toBe("fix/older");
@@ -113,14 +113,37 @@ describe("listing the branches of a main workspace", () => {
       );
 
     const fix = await list("fix");
-    expect(fix).toMatchObject({ status: "listed", remote: [], more: false });
+    expect(fix).toMatchObject({ status: "listed", remote: [], truncated: false });
     if (fix.status === "listed")
       expect([...fix.local].sort()).toEqual(["Fix-Login", "prefix-fixed"]);
     expect(await list("LOGIN")).toEqual({
       status: "listed",
       local: ["Fix-Login"],
       remote: [],
-      more: false,
+      truncated: false,
+    });
+  });
+
+  it("keeps a space git allows at the end of the last branch listed", async () => {
+    const { workspaces, workspaceId, folder } = await provisionPrimary();
+    // A remote branch sorts after every local one, and `zz` after `main`.
+    runGitOrThrow(folder, "update-ref", "refs/remotes/origin/zz\u00a0", "HEAD");
+
+    const outcome = await Effect.runPromise(
+      workspaces.listBranches({
+        _tag: "branchListRequest",
+        requestId: createId(),
+        workspaceId,
+        text: "zz",
+        maxBranches: 10,
+      }),
+    );
+
+    expect(outcome).toEqual({
+      status: "listed",
+      local: [],
+      remote: ["zz\u00a0"],
+      truncated: false,
     });
   });
 
@@ -138,7 +161,7 @@ describe("listing the branches of a main workspace", () => {
       }),
     );
 
-    expect(outcome).toMatchObject({ status: "listed", remote: [], more: true });
+    expect(outcome).toMatchObject({ status: "listed", remote: [], truncated: true });
     if (outcome.status === "listed") expect(outcome.local).toHaveLength(2);
   });
 
@@ -158,7 +181,8 @@ describe("listing the branches of a main workspace", () => {
 
     expect(outcome).toEqual({
       status: "failed",
-      message: `This runner has no ready main workspace \`${workspaceId}\` with one checkout to list branches from.`,
+      message:
+        "This runner does not hold the workspace ready: it is unknown here, being removed, or its files are gone.",
     });
   });
 });

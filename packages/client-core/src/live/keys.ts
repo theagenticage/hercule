@@ -258,11 +258,12 @@ export const queryKeys = {
    * The branches of one repo on one runner whose name contains `text`, which
    * the starting revision menu reads while it is open. Not a live topic: the
    * runner reads the branches from its disk, which no push covers, so the
-   * menu reads them again each time it opens. Without a search, the prefix
-   * of every list.
+   * menu reads them again each time it opens.
    */
-  resourceBranches: (search?: BranchSearch & { readonly text: string }): LiveQueryKey =>
-    search === undefined ? ["resource-branches"] : ["resource-branches", search],
+  resourceBranches: (search: BranchSearch & { readonly text: string }): LiveQueryKey => [
+    "resource-branches",
+    search,
+  ],
   /**
    * The work that ended in the last minute, which the desktop app's Office
    * reads each time it opens, so a colleague still walking out is seen. Not

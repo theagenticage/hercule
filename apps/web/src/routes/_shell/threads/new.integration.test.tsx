@@ -2473,7 +2473,7 @@ describe("Composer: the branch selector", () => {
       {},
       {
         [`GET ${BRANCHES_PATH}`]: {
-          body: { local: ["release/2.4", "main"], remote: ["main"], more: false },
+          body: { local: ["release/2.4", "main"], remote: ["main"], truncated: false },
         },
       },
     );
@@ -2501,8 +2501,8 @@ describe("Composer: the branch selector", () => {
       {
         [`GET ${BRANCHES_PATH}`]: (call) => ({
           body: call.search.includes("text=fix")
-            ? { local: ["fix/cart"], remote: [], more: false }
-            : { local: ["main"], remote: [], more: true },
+            ? { local: ["fix/cart"], remote: [], truncated: false }
+            : { local: ["main"], remote: [], truncated: true },
         }),
       },
     );
@@ -2527,6 +2527,42 @@ describe("Composer: the branch selector", () => {
     expect(within(menu).getByRole("button", { name: /^Remote default/ })).toBeDefined();
   });
 
+  it("says it is reading, not that nothing matches, while a new search is on its way", async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await openDraftAt(
+      buildProjectDraftPath(WEBSHOP.id),
+      {},
+      {
+        [`GET ${BRANCHES_PATH}`]: async (call) => {
+          if (call.search.includes("text=main")) await gate;
+          return {
+            body: {
+              local: call.search.includes("text=main") ? ["main"] : [],
+              remote: [],
+              truncated: false,
+            },
+          };
+        },
+      },
+    );
+    const menu = await openBranchMenu(user, /^From remote default$/);
+    const filter = within(menu).getByRole("textbox", { name: "Filter branches" });
+    await user.type(filter, "zz");
+    expect(await within(menu).findByText('No branch name contains "zz".')).toBeDefined();
+
+    await user.clear(filter);
+    await user.type(filter, "main");
+
+    expect(await within(menu).findByText("Reading branches…")).toBeDefined();
+    expect(within(menu).queryByText(/No branch name contains/)).toBeNull();
+    release();
+    expect(await within(menu).findByRole("button", { name: /^Local branch: main/ })).toBeDefined();
+  });
+
   it("says why the runner could not list branches, and still offers the fixed rows", async () => {
     const user = userEvent.setup();
     await openDraftAt(
@@ -2537,7 +2573,7 @@ describe("Composer: the branch selector", () => {
           body: {
             local: [],
             remote: [],
-            more: false,
+            truncated: false,
             unavailableReason: "moss is too old to list branches",
           },
         },

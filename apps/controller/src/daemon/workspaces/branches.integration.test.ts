@@ -71,13 +71,13 @@ describe("resource.listBranches", () => {
         status: "listed",
         local: ["fix/login", "main"],
         remote: ["main"],
-        more: true,
+        truncated: true,
       }));
 
       const searched = await listBranches(arranged, resourceId, "&text=Fix&maxBranches=2");
       const unfiltered = await listBranches(arranged, resourceId);
 
-      expect(searched).toEqual({ local: ["fix/login", "main"], remote: ["main"], more: true });
+      expect(searched).toEqual({ local: ["fix/login", "main"], remote: ["main"], truncated: true });
       expect(unfiltered.unavailableReason).toBeUndefined();
       expect(
         listFramesTagged(arranged.wire, "branchListRequest").map(
@@ -96,7 +96,7 @@ describe("resource.listBranches", () => {
 
       const answer = await listBranches(arranged, resourceId);
 
-      expect(answer).toMatchObject({ local: [], remote: [], more: false });
+      expect(answer).toMatchObject({ local: [], remote: [], truncated: false });
       expect(answer.unavailableReason).toContain("no ready main workspace");
       expect(listFramesTagged(arranged.wire, "branchListRequest")).toEqual([]);
     });
@@ -110,7 +110,7 @@ describe("resource.listBranches", () => {
 
       const answer = await listBranches(arranged, resourceId);
 
-      expect(answer).toMatchObject({ local: [], remote: [], more: false });
+      expect(answer).toMatchObject({ local: [], remote: [], truncated: false });
       expect(answer.unavailableReason).toContain("not a git repo");
     });
   });

@@ -37,14 +37,16 @@ const inspectCheckout = (
       { concurrency: "unbounded" },
     );
     const [gitDirectory, commonDirectory] = form.stdout.split("\n");
-    // Reads the one remote-tracking ref, as of the last fetch, never every branch.
+    // Reads the one remote-tracking ref, as of the last fetch, never every
+    // branch. `show-ref --verify` takes the exact ref name, where `rev-parse`
+    // would also take a tag named `refs/remotes/<remote>/<branch>`.
     const branchOnRemote =
       branch !== null &&
       (yield* runGit(
         [
           "-C",
           checkout.path,
-          "rev-parse",
+          "show-ref",
           "--verify",
           "--quiet",
           `refs/remotes/${remoteName}/${branch}`,
@@ -57,6 +59,11 @@ const inspectCheckout = (
       // An older controller still requires the key; a current one reads
       // branches live with a `BranchListRequest`.
       branches: [],
+      // An older controller reads the remote branches only to see whether
+      // the checkout's branch is among them, so this list of at most that
+      // one name keeps its branch links working. A current one reads
+      // `branchOnRemote`.
+      remoteBranches: branchOnRemote && branch !== null ? [branch] : [],
       defaultBranch,
       headCommit: head.ok ? head.stdout : null,
       baseCommit: checkout.baseCommit ?? null,

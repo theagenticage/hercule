@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
+import type * as Statement from "effect/sql/Statement";
 import {
   WorkspaceRemoval,
   WorkspaceProvision,
@@ -286,16 +287,34 @@ const toWorkspace = (row: WorkspaceRow): StoredWorkspace => ({
 });
 
 /**
- * Returns whether a reported checkout's branch is on its remote: what the
- * runner says, or, from a runner older than `BRANCH_LIST_CAPABILITY`, whether
- * the branch is among the remote branches it listed. Undefined when the
- * report says neither, which keeps what is stored.
+ * Returns whether a reported checkout's branch is on its remote, as 1 or 0:
+ * what the runner says, or, from a runner older than
+ * `BRANCH_LIST_CAPABILITY`, whether the branch is among the remote branches
+ * it listed. Null when the report says neither.
  */
-const readBranchOnRemote = (checkout: CheckoutReport): boolean | undefined =>
-  checkout.branchOnRemote ??
-  (checkout.remoteBranches === undefined
-    ? undefined
-    : checkout.branch !== null && checkout.remoteBranches.includes(checkout.branch));
+const decideBranchOnRemote = (checkout: CheckoutReport): 0 | 1 | null => {
+  const onRemote =
+    checkout.branchOnRemote ??
+    (checkout.remoteBranches === undefined
+      ? undefined
+      : checkout.branch !== null && checkout.remoteBranches.includes(checkout.branch));
+  return onRemote === undefined ? null : onRemote ? 1 : 0;
+};
+
+/**
+ * Builds the new value of `branch_on_remote` for a reported checkout: what
+ * the report says, else the stored flag while the branch is unchanged. A
+ * report that moves the checkout to another branch and says nothing about
+ * the remote leaves it at 0, because the stored flag was about the old
+ * branch.
+ */
+const buildBranchOnRemoteUpdate = (
+  sql: SqlClient.SqlClient,
+  checkout: CheckoutReport,
+): Statement.Fragment => sql`
+  CASE WHEN ${decideBranchOnRemote(checkout)} IS NOT NULL THEN ${decideBranchOnRemote(checkout)}
+       WHEN branch IS ${checkout.branch} THEN branch_on_remote
+       ELSE 0 END`;
 
 const toCheckout = (row: CheckoutRow): StoredCheckout => ({
   id: uuidToString(row.id),
@@ -872,7 +891,8 @@ const make = Effect.gen(function* () {
           (checkout) =>
             sql`
               UPDATE checkouts SET branch = ${checkout.branch},
-                                   default_branch = ${checkout.defaultBranch}
+                                   default_branch = ${checkout.defaultBranch},
+                                   branch_on_remote = ${buildBranchOnRemoteUpdate(sql, checkout)}
               WHERE id = ${uuidFromString(checkout.checkoutId)}
                 AND workspace_id = ${uuidFromString(id)}
                 AND EXISTS (SELECT 1 FROM workspaces w
@@ -919,12 +939,11 @@ const make = Effect.gen(function* () {
           // null clears all four columns and a value replaces them.
           const keepTotals = checkout.changeTotals === undefined;
           const totals = checkout.changeTotals ?? null;
-          const branchOnRemote = readBranchOnRemote(checkout);
           yield* sql`UPDATE checkouts SET branch = ${checkout.branch},
             default_branch = ${checkout.defaultBranch},
             form = COALESCE(${checkout.form ?? null}, form),
             head_commit = CASE WHEN ${checkout.headCommit === undefined} THEN head_commit ELSE ${checkout.headCommit ?? null} END,
-            branch_on_remote = COALESCE(${branchOnRemote === undefined ? null : branchOnRemote ? 1 : 0}, branch_on_remote),
+            branch_on_remote = ${buildBranchOnRemoteUpdate(sql, checkout)},
             changed_files = CASE WHEN ${keepTotals} THEN changed_files ELSE ${totals?.files ?? null} END,
             changed_additions = CASE WHEN ${keepTotals} THEN changed_additions ELSE ${totals?.additions ?? null} END,
             changed_deletions = CASE WHEN ${keepTotals} THEN changed_deletions ELSE ${totals?.deletions ?? null} END,

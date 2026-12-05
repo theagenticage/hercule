@@ -265,18 +265,16 @@ export const makeWorkspaces = (options: {
       });
 
     /**
-     * Returns the checkout a diff read names, in a workspace this runner holds
-     * ready. Fails with a message for the user otherwise.
+     * Returns a workspace this runner holds ready, for a read a client waits
+     * on. Fails with a message for the user otherwise.
      *
      * It does not run `hasExpectedCheckoutIdentity`, which spawns git
-     * synchronously and would block the runner inside a read's deadline. The
-     * read checks the checkout's storage itself, with bounded git, before it
-     * reads anything (`openRepository`).
+     * synchronously and would block the runner inside the read's deadline.
+     * Each read runs only bounded git against the checkout.
      */
-    const findDiffCheckout = (
+    const findReadableWorkspace = (
       workspaceId: string,
-      checkoutId: string,
-    ): Effect.Effect<RegisteredCheckout, Error> =>
+    ): Effect.Effect<RegisteredWorkspace, Error> =>
       Effect.gen(function* () {
         const entry = removalsInFlight.has(workspaceId)
           ? undefined
@@ -296,6 +294,21 @@ export const makeWorkspaces = (options: {
               "This runner does not hold the workspace ready: it is unknown here, being removed, or its files are gone.",
             ),
           );
+        return entry;
+      });
+
+    /**
+     * Returns the checkout a diff read names, in a workspace this runner holds
+     * ready. Fails with a message for the user otherwise. The read checks the
+     * checkout's storage itself, with bounded git, before it reads anything
+     * (`openRepository`).
+     */
+    const findDiffCheckout = (
+      workspaceId: string,
+      checkoutId: string,
+    ): Effect.Effect<RegisteredCheckout, Error> =>
+      Effect.gen(function* () {
+        const entry = yield* findReadableWorkspace(workspaceId);
         const checkout = entry.checkouts.find((candidate) => candidate.checkoutId === checkoutId);
         if (checkout === undefined)
           return yield* Effect.fail(new Error(`The workspace has no checkout ${checkoutId}.`));
@@ -553,13 +566,13 @@ export const makeWorkspaces = (options: {
       inspect,
       listBranches: (request) =>
         Effect.gen(function* () {
-          const entry = yield* findStandingWorkspace(request.workspaceId);
+          const entry = yield* findReadableWorkspace(request.workspaceId);
           // A main workspace is one repo: its only checkout holds the branches.
-          const only = entry?.checkouts.length === 1 ? entry.checkouts[0] : undefined;
-          if (only === undefined)
+          const [only, ...others] = entry.checkouts;
+          if (only === undefined || others.length > 0)
             return {
               status: "failed",
-              message: `This runner has no ready main workspace \`${request.workspaceId}\` with one checkout to list branches from.`,
+              message: `The workspace \`${request.workspaceId}\` has ${String(entry.checkouts.length)} checkouts, so it has no one list of branches.`,
             } as const;
           return yield* listCheckoutBranches(only, request, substrate.gitEnv);
         }).pipe(

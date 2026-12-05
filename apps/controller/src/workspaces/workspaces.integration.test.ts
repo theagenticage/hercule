@@ -541,7 +541,7 @@ describe("workspace.query and workspace.read", () => {
    * all, the shell's workspace list grew to tens of megabytes (#918), so the
    * list holds none, even from a runner that still reports them.
    */
-  it("hands back no branch lists, even from a runner that still reports them", async () => {
+  it("hands back only empty branch lists, which an older client requires, even from a runner that still reports them", async () => {
     await withWorkspaces(async (arranged) => {
       const web = await createRepo(arranged, "https://github.com/acme/web");
       const workspace = await provisionWorkspaceOrFail(arranged, {
@@ -570,8 +570,7 @@ describe("workspace.query and workspace.read", () => {
 
       const [listed] = await queryWorkspaces(arranged, `?resourceId=${web}`);
       expect(listed!.checkouts[0]).toMatchObject({ branch: "main", defaultBranch: "main" });
-      expect(listed!.checkouts[0]).not.toHaveProperty("branches");
-      expect(listed!.checkouts[0]).not.toHaveProperty("remoteBranches");
+      expect(listed!.checkouts[0]).toMatchObject({ branches: [], remoteBranches: [] });
     });
   });
 

@@ -1403,7 +1403,7 @@ export async function enlistScriptedRunner(
             status: "listed",
             local: matching.slice(0, frame.maxBranches),
             remote: matching.slice(0, frame.maxBranches),
-            more: matching.length > frame.maxBranches,
+            truncated: matching.length > frame.maxBranches,
           },
         });
       }

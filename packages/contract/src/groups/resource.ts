@@ -17,7 +17,7 @@
  * - a repo takes a remote, a setup command and `workspaceInclude`, and no label;
  * - a folder and a mailbox take a label, and none of the other three.
  */
-import { Schema } from "effect";
+import { Duration, Schema } from "effect";
 import { MAX_FACT_LENGTH, MAX_LISTED_BRANCHES } from "@hercule/protocol";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -144,6 +144,15 @@ export const ResourceFilter = Schema.Struct({
 export const DEFAULT_MAX_BRANCHES = 50;
 
 /**
+ * The longest the controller waits for a runner to list branches
+ * (`resource.listBranches`). One `git for-each-ref` is fast even with many
+ * branches; the wait covers a slow or busy machine. A client sets its own
+ * request time limit above this, so it never gives up before the controller
+ * answers with the reason the runner could not list them.
+ */
+export const BRANCH_LIST_WAIT: Duration.Duration = Duration.seconds(10);
+
+/**
  * What `resource.listBranches` lists: the repo's branches on one runner,
  * filtered by `text`. A repository can have tens of thousands of branches, so
  * the answer is always cut to `maxBranches` names of each kind.
@@ -172,7 +181,7 @@ export const ResourceBranches = Schema.Struct({
   /** The branches of the checkout's remote, named without the remote. */
   remote: Schema.Array(Schema.String),
   /** True when a list was cut to the limit and more branches match the text. */
-  more: Schema.Boolean,
+  truncated: Schema.Boolean,
   /**
    * Why no branches could be listed: the runner has no ready main workspace
    * of the repo, it is offline or too old, or git failed. Absent when the

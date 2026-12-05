@@ -1,7 +1,13 @@
 /** Tests revision choices and unavailable sources in the composer menu. */
 import { describe, expect, it } from "vitest";
 import type { ResourceBranches } from "@hercule/contract";
-import { buildBranchField, buildBranchListing, buildBranchListRows } from "./branch-menu";
+import { queryKeys } from "../live/keys";
+import {
+  buildBranchField,
+  buildBranchListing,
+  buildBranchListRows,
+  isBranchReadOf,
+} from "./branch-menu";
 import {
   COVE,
   MOSS,
@@ -89,7 +95,8 @@ describe("buildBranchListRows", () => {
   const read = (branches: Partial<ResourceBranches>) =>
     ({
       status: "read",
-      branches: { local: [], remote: [], more: false, ...branches },
+      branches: { local: [], remote: [], truncated: false, ...branches },
+      stale: false,
     }) as const;
 
   it("lists local branches before remote ones, keeping a local and a remote branch of one name apart", () => {
@@ -120,7 +127,7 @@ describe("buildBranchListRows", () => {
   });
 
   it("says when more branches match than are shown", () => {
-    expect(buildBranchListRows(read({ local: ["main"], more: true }), "").note).toBe(
+    expect(buildBranchListRows(read({ local: ["main"], truncated: true }), "").note).toBe(
       "More branches match. Type to narrow the list.",
     );
   });
@@ -130,6 +137,15 @@ describe("buildBranchListRows", () => {
       rows: [],
       note: 'No branch name contains "zzz".',
     });
+  });
+
+  it("keeps the rows of a stale answer but only says that it is reading, never no match or more matches", () => {
+    const stale = (branches: Partial<ResourceBranches>) => ({ ...read(branches), stale: true });
+    const none = buildBranchListRows(stale({}), "main");
+    expect(none).toEqual({ rows: [], note: "Reading branches…" });
+    const cut = buildBranchListRows(stale({ local: ["zz"], truncated: true }), "main");
+    expect(cut.rows.map((row) => row.key)).toEqual(["local:zz"]);
+    expect(cut.note).toBe("Reading branches…");
   });
 
   it("passes on why the runner could not list branches", () => {
@@ -151,14 +167,45 @@ describe("buildBranchListRows", () => {
 });
 
 describe("buildBranchListing", () => {
-  const answer = { local: ["main"], remote: [], more: false };
+  const answer = { local: ["main"], remote: [], truncated: false };
 
   it("keeps an answer, reports a failure with its message, and waits otherwise", () => {
-    expect(buildBranchListing(answer, null)).toEqual({ status: "read", branches: answer });
-    expect(buildBranchListing(undefined, new Error("Request timed out"))).toEqual({
+    expect(buildBranchListing(answer, null, false)).toEqual({
+      status: "read",
+      branches: answer,
+      stale: false,
+    });
+    expect(buildBranchListing(undefined, new Error("Request timed out"), false)).toEqual({
       status: "failed",
       message: "Request timed out",
     });
-    expect(buildBranchListing(undefined, null)).toEqual({ status: "reading" });
+    expect(buildBranchListing(undefined, null, false)).toEqual({ status: "reading" });
+  });
+
+  it("marks a placeholder answer as stale", () => {
+    expect(buildBranchListing(answer, null, true)).toMatchObject({ status: "read", stale: true });
+  });
+
+  it("lets an error win over the cached answer a failed refetch keeps", () => {
+    expect(buildBranchListing(answer, new Error("Request timed out"), false)).toEqual({
+      status: "failed",
+      message: "Request timed out",
+    });
+  });
+});
+
+describe("isBranchReadOf", () => {
+  const search = { resourceId: "r1", runnerId: "moss" };
+
+  it("accepts a read of the same repo and runner whatever its text, and no other", () => {
+    expect(isBranchReadOf(queryKeys.resourceBranches({ ...search, text: "zz" }), search)).toBe(
+      true,
+    );
+    expect(
+      isBranchReadOf(queryKeys.resourceBranches({ ...search, runnerId: "fern", text: "" }), search),
+    ).toBe(false);
+    expect(
+      isBranchReadOf(queryKeys.resourceBranches({ ...search, resourceId: "r2", text: "" }), search),
+    ).toBe(false);
   });
 });

@@ -1000,6 +1000,7 @@ export {
   ProjectUpdateInput,
 } from "./groups/project";
 export {
+  BRANCH_LIST_WAIT,
   DEFAULT_MAX_BRANCHES,
   MAX_REMOTE_LENGTH,
   MAX_RESOURCE_LABEL_LENGTH,

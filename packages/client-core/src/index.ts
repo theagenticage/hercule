@@ -136,6 +136,7 @@ export {
 } from "./attachments/upload-queue";
 export {
   createClient,
+  BRANCH_LIST_WAIT_MS,
   MAX_INPUT_ANSWER_WAIT_MS,
   type FetchLike,
   type HerculeClient,
@@ -962,6 +963,7 @@ export {
   BRANCH_SEARCH_DELAY_MS,
   buildBranchField,
   buildBranchListing,
+  isBranchReadOf,
   buildBranchListRows,
   MENU_BRANCHES_PER_KIND,
   type BranchField,

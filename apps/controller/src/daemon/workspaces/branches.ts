@@ -10,7 +10,6 @@
  * daemon. The wait happens outside any transaction.
  */
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -18,6 +17,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { BRANCH_LIST_CAPABILITY } from "@hercule/protocol";
 import {
+  BRANCH_LIST_WAIT,
   createNotFoundError,
   DEFAULT_MAX_BRANCHES,
   type Forbidden,
@@ -32,16 +32,11 @@ import { NO_SUCH_RESOURCE, resourceRepository } from "../../resources";
 import { readRunnerOrFail, RunnerConnections, runnerRepository } from "../../runners";
 import { requireCheckedOut, WorkspaceService } from "../../workspaces";
 
-/**
- * How long to wait for a runner to list branches. One `git for-each-ref` is
- * fast even with many branches; the deadline covers a slow or busy machine.
- */
-const LISTING_DEADLINE = Duration.seconds(10);
-
-const buildUnavailable = (reason: string): ResourceBranches => ({
+/** Returns the answer of a runner that could not list branches, saying why. */
+const buildUnavailableBranches = (reason: string): ResourceBranches => ({
   local: [],
   remote: [],
-  more: false,
+  truncated: false,
   unavailableReason: reason,
 });
 
@@ -84,11 +79,11 @@ const make = Effect.gen(function* () {
         const runner = yield* readRunner(filter.runnerId);
         const workspaceId = yield* workspaces.readReadyPrimaryId(resourceId, runner.id);
         if (Option.isNone(workspaceId))
-          return buildUnavailable(
+          return buildUnavailableBranches(
             `The runner \`${runner.name}\` has no ready main workspace of this repo, so its branches cannot be listed. Prepare one, or start from the current working copy or the remote default.`,
           );
         if (!(runner.negotiatedCapabilities ?? []).includes(BRANCH_LIST_CAPABILITY))
-          return buildUnavailable(
+          return buildUnavailableBranches(
             `The runner \`${runner.name}\` is too old to list branches. Update it to choose a branch.`,
           );
         const answer = yield* connections.asked(
@@ -100,22 +95,18 @@ const make = Effect.gen(function* () {
             text: filter.text ?? "",
             maxBranches: filter.maxBranches ?? DEFAULT_MAX_BRANCHES,
           },
-          LISTING_DEADLINE,
+          BRANCH_LIST_WAIT,
         );
-        if (
-          Option.isNone(answer) ||
-          answer.value._tag !== "branchListReport" ||
-          answer.value.workspaceId !== workspaceId.value
-        )
-          return buildUnavailable(
+        if (Option.isNone(answer) || answer.value._tag !== "branchListReport")
+          return buildUnavailableBranches(
             `The runner \`${runner.name}\` is offline or did not answer in time, so branches cannot be listed. Check that it is online and try again.`,
           );
         const { outcome } = answer.value;
         if (outcome.status === "failed")
-          return buildUnavailable(
+          return buildUnavailableBranches(
             `The runner \`${runner.name}\` could not list branches: ${outcome.message}`,
           );
-        return { local: outcome.local, remote: outcome.remote, more: outcome.more };
+        return { local: outcome.local, remote: outcome.remote, truncated: outcome.truncated };
       }),
   };
 });

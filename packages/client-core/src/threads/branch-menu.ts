@@ -64,7 +64,15 @@ export interface BranchSearch {
 export type BranchListing =
   | { readonly status: "reading" }
   | { readonly status: "failed"; readonly message: string }
-  | { readonly status: "read"; readonly branches: ResourceBranches };
+  | {
+      readonly status: "read";
+      readonly branches: ResourceBranches;
+      /**
+       * True while the answer is the previous text's, kept on screen until the
+       * answer to the current text arrives. It says nothing about the current text.
+       */
+      readonly stale: boolean;
+    };
 
 /** The branch rows of the starting revision menu, and the line under them. */
 export interface BranchListRows {
@@ -182,18 +190,30 @@ export const buildBranchField = (
 
 /**
  * Returns what the menu has of the live branch list, from the latest answer
- * of the read and its error. An answer counts first: while a new filter text
- * is read, the menu keeps the previous answer instead of going blank.
+ * of the read, its error, and whether the answer is only a placeholder for
+ * the text being read. An error comes first: a failed read keeps the cached
+ * answer in TanStack Query, and showing it would hide why the read failed.
  */
 export const buildBranchListing = (
   answer: ResourceBranches | undefined,
   error: unknown,
+  isPlaceholder: boolean,
 ): BranchListing =>
-  answer !== undefined
-    ? { status: "read", branches: answer }
-    : error !== null && error !== undefined
-      ? { status: "failed", message: readErrorMessage(error) }
+  error !== null && error !== undefined
+    ? { status: "failed", message: readErrorMessage(error) }
+    : answer !== undefined
+      ? { status: "read", branches: answer, stale: isPlaceholder }
       : { status: "reading" };
+
+/**
+ * Says whether a branch read with `key` was for `search`'s repo and runner,
+ * so its answer may stay on screen while another text is read. After the
+ * runner changes, the old runner's branches must not stay pickable.
+ */
+export const isBranchReadOf = (key: readonly unknown[], search: BranchSearch): boolean => {
+  const read = key[1] as Partial<BranchSearch> | undefined;
+  return read?.resourceId === search.resourceId && read.runnerId === search.runnerId;
+};
 
 /**
  * Builds the branch rows of the starting revision menu from the live branch
@@ -202,7 +222,9 @@ export const buildBranchListing = (
  *
  * The note under the rows says, in this order:
  *
- * - that the list is still being read, or why reading it failed;
+ * - that the list is still being read, or why reading it failed. The rows of
+ *   a stale answer stay, but the note is that the list is being read: the
+ *   answer says nothing yet about the current text;
  * - why the runner could not list branches;
  * - that no branch name contains `text`;
  * - that more branches match than are shown, so the user should type more.
@@ -211,7 +233,7 @@ export const buildBranchListRows = (listing: BranchListing, text: string): Branc
   if (listing.status === "reading") return { rows: [], note: "Reading branches…" };
   if (listing.status === "failed")
     return { rows: [], note: `Branches could not be read: ${listing.message}` };
-  const { local, remote, more, unavailableReason } = listing.branches;
+  const { local, remote, truncated, unavailableReason } = listing.branches;
   const rows = [
     ...local.map((branch) =>
       buildRevisionRow({ kind: "local", branch }, `Local branch: ${branch}`, null, null),
@@ -220,11 +242,12 @@ export const buildBranchListRows = (listing: BranchListing, text: string): Branc
       buildRevisionRow({ kind: "remote", branch }, `Remote branch: ${branch}`, null, null),
     ),
   ];
+  if (listing.stale) return { rows, note: "Reading branches…" };
   const note =
     unavailableReason ??
     (rows.length === 0 && text !== ""
       ? `No branch name contains "${text}".`
-      : more
+      : truncated
         ? "More branches match. Type to narrow the list."
         : null);
   return { rows, note };

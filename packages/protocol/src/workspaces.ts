@@ -520,7 +520,7 @@ export type BranchListRequest = Schema.Schema.Type<typeof BranchListRequest>;
  * - `local` holds the local branches and `remote` the branches of the
  *   checkout's remote, without the remote's name and without its `HEAD`. Each
  *   list is sorted by the date of the branch's newest commit, newest first.
- * - `more` is true when more branches match the text than either list holds,
+ * - `truncated` is true when more branches match the text than either list holds,
  *   so a client can tell the user to type more of a name to find an older
  *   branch.
  * - `failed` carries the reason the runner could not list them, such as a
@@ -535,7 +535,7 @@ export const BranchListReport = Schema.Struct({
       status: Schema.Literal("listed"),
       local: Schema.Array(Fact).check(Schema.isMaxLength(MAX_LISTED_BRANCHES)),
       remote: Schema.Array(Fact).check(Schema.isMaxLength(MAX_LISTED_BRANCHES)),
-      more: Schema.Boolean,
+      truncated: Schema.Boolean,
     }),
     Schema.Struct({ status: Schema.Literal("failed"), message: Message }),
   ]),

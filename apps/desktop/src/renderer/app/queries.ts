@@ -25,6 +25,7 @@ import {
   detectLocalRunner,
   findTranscriptAfterPosition,
   isNotFound,
+  isBranchReadOf,
   MENU_BRANCHES_PER_KIND,
   mergeNewestMessagePage,
   mergeSentMessage,
@@ -515,7 +516,8 @@ export const previewSkillsQuery = (client: HerculeClient, filter: SkillsPreviewF
  * `text`, for the starting revision menu while it is open. The runner reads
  * them from its disk and no live topic covers them, so they are read again
  * each time the menu opens, never on window focus or reconnect. While a new
- * text is read, the menu keeps the previous answer. A failed read is not
+ * text is read, the menu keeps the previous answer of the same repo and
+ * runner, never another runner's. A failed read is not
  * retried: the menu says so at once, and opening it again reads again.
  */
 export const resourceBranchesQuery = (client: HerculeClient, search: BranchSearch, text: string) =>
@@ -529,7 +531,10 @@ export const resourceBranchesQuery = (client: HerculeClient, search: BranchSearc
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery !== undefined && isBranchReadOf(previousQuery.queryKey, search)
+        ? previous
+        : undefined,
   });
 
 /**

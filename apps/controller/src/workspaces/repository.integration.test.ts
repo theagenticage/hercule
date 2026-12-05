@@ -75,7 +75,7 @@ describe("freezing legacy preparation instructions", () => {
  * capability reports the remote's branches, and the controller derives it.
  */
 describe("recording whether a checkout's branch is on its remote", () => {
-  it("stores what the runner reports, derives it for an older runner, and keeps it when a report says neither", async () => {
+  it("stores what the runner reports, derives it for an older runner, and keeps it only for the same branch when a report says neither", async () => {
     const stored = await Effect.runPromise(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -139,9 +139,12 @@ describe("recording whether a checkout's branch is on its remote", () => {
           yield* observe(3, { remoteBranches: ["main"] }),
           yield* observe(4, { remoteBranches: ["main", "feature"] }),
           yield* observe(5, { branchOnRemote: false }),
+          yield* observe(6, { branchOnRemote: true }),
+          // The stored flag was about `feature`, not the branch now checked out.
+          yield* observe(7, { branch: "spike" }),
         ];
       }).pipe(Effect.provide(TestDatabase), Effect.orDie),
     );
-    expect(stored).toEqual([1, 1, 0, 1, 0]);
+    expect(stored).toEqual([1, 1, 0, 1, 0, 1, 0]);
   });
 });

@@ -142,6 +142,15 @@ export const Checkout = Schema.Struct({
    * them from the machine when they are needed.
    */
   defaultBranch: Schema.NullOr(Schema.String),
+  /**
+   * Always empty, and read by no client of this version. The controller still
+   * sends it, with `remoteBranches`, because a client built before
+   * `resource.listBranches` requires both and could not read a workspace
+   * without them.
+   */
+  branches: Schema.optionalKey(Schema.Tuple([])),
+  /** Always empty; see `branches`. */
+  remoteBranches: Schema.optionalKey(Schema.Tuple([])),
   headCommit: Schema.NullOr(Schema.String),
   baseCommit: Schema.NullOr(Schema.String),
   startingRevision: Schema.NullOr(StartingRevision),

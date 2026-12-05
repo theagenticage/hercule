@@ -294,6 +294,8 @@ describe("reporting a primary after a session ran in it", () => {
     const folder = join(storageDir, "primaries", workspaceId);
     // What a session does: it works on a branch of its own.
     runGitOrThrow(folder, "checkout", "-b", "feature/what-the-agent-did");
+    // A tag that git would also resolve by the remote-tracking ref's name.
+    runGitOrThrow(folder, "tag", "refs/remotes/origin/feature/what-the-agent-did");
 
     const report = await Effect.runPromise(workspaces.reportAfterSession(workspaceId));
 
@@ -302,10 +304,13 @@ describe("reporting a primary after a session ran in it", () => {
     expect(report?.checkouts?.[0]?.branch).toBe("feature/what-the-agent-did");
     expect(report?.checkouts?.[0]?.branches).toEqual([]);
     expect(report?.checkouts?.[0]?.branchOnRemote).toBe(false);
+    // An older controller reads this list instead of `branchOnRemote`.
+    expect(report?.checkouts?.[0]?.remoteBranches).toEqual([]);
 
     runGitOrThrow(folder, "checkout", "main");
     const pushed = await Effect.runPromise(workspaces.reportAfterSession(workspaceId));
     expect(pushed?.checkouts?.[0]?.branchOnRemote).toBe(true);
+    expect(pushed?.checkouts?.[0]?.remoteBranches).toEqual(["main"]);
   });
 
   it("returns undefined for a workspace the runner does not have", async () => {
