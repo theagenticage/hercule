@@ -1594,6 +1594,23 @@ const make = Effect.gen(function* () {
       ),
 
     /**
+     * Moves the point the user has seen the session through back to
+     * `seenThroughAt`. Returns whether it changed the row: `false` when the
+     * session was already seen through `seenThroughAt` or earlier, or does not
+     * exist. It never moves the point forward.
+     */
+    markUnseen: (sessionId: string, seenThroughAt: string): Effect.Effect<boolean, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          UPDATE sessions SET seen_through_at = ${seenThroughAt}
+          WHERE id = ${uuidFromString(sessionId)}
+            AND (seen_through_at IS NULL OR seen_through_at > ${seenThroughAt})
+          RETURNING id
+        `,
+        (rows) => rows.length > 0,
+      ),
+
+    /**
      * Marks the session archived, at `at`, by `actor`. Returns whether it
      * changed the row: `false` when the session was already archived, or does
      * not exist. It checks nothing else; the service decides which sessions

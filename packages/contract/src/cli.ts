@@ -5763,6 +5763,23 @@ export const CLI = {
   // session is on screen. By hand it has no use: nothing in a terminal shows
   // what the user has seen.
   "session.markSeen": { hidden: true },
+  "session.markUnread": {
+    command: "session mark-unread",
+    help: "Marks a session unread again, as you, so its latest result shows as one you have not seen. It needs a session whose agent has ended a turn. A session that is already unread stays as it is. Returns the point the session is now seen through. Opening the session in an app marks it seen again.",
+    examples: [{ args: ["1f3a9c2e"] }],
+    fields: {
+      id: {
+        positional: true,
+        help: "A session's id, or a tail of eight or more characters; find it with `hercule session list`.",
+        resolves: "session.query",
+      },
+    },
+    errors: {
+      forbidden: USER_ONLY_FORBIDDEN,
+      invalid_state:
+        "no turn of the session has ended yet, or it ended too close to the session's creation for the mark to go before it; there is nothing to mark unread",
+    },
+  },
   "session.markDone": {
     command: "session done",
     help: "Marks Threads Done, as you: each leaves the project lists and waits on the Done shelf. Nothing about a Thread itself changes - a running Thread keeps running. The list is applied all or nothing: if one id is unknown or is not a Thread, none is marked. Marking a Thread that is already Done changes nothing. Undo it with `hercule session reopen`; new input to a Thread reopens it too.",

@@ -181,7 +181,7 @@ A mark the user puts on a Thread they have finished with (`session.markDone`), r
 _Avoid_: settled (a client's derived reading of a session that has exited and cannot be resumed, whoever marked it), a Task at stage `done`, archived (a separate, final state: see Archived; a Done Thread is listed, readable and takes input), closed, resolved; a Signal marked done (a different record with its own `signal.markDone`, and it leaves the Inbox rather than a project list)
 
 **Unread (Session)**:
-A session is unread when its own agent ended a turn after the point the user has seen it through (`seenThroughAt`, set by `session.markSeen`). A Thread the user starts counts as seen at its creation. A session the user never saw, such as one an agent or a run started, or any session from before the field existed, is never unread. *(Added 2026-12-05, [#1420](https://github.com/theagenticage/hercule/issues/1420).)*
+A session is unread when its own agent ended a turn after the point the user has seen it through (`seenThroughAt`, set by `session.markSeen`). A Thread the user starts counts as seen at its creation. A session the user never saw, such as one an agent or a run started, or any session from before the field existed, is never unread. *(Added 2026-12-05, [#1420](https://github.com/theagenticage/hercule/issues/1420).)* The user can mark a session unread again (`session.markUnread`), which puts `seenThroughAt` one millisecond before the end of its latest turn. *(Added 2026-12-05, [#1473](https://github.com/theagenticage/hercule/issues/1473).)*
 _Avoid_: unseen, new
 
 **Archived (Thread)**:

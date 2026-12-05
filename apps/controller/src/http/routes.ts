@@ -910,6 +910,7 @@ const sessionRoutes = HttpApiBuilder.group(api, "session", (handlers) =>
       .handle("markSeen", ({ params, payload }) =>
         withApiErrors(sessions.markSeen(params.id, payload)),
       )
+      .handle("markUnread", ({ params }) => withApiErrors(sessions.markUnread(params.id)))
       .handle("reopen", ({ payload }) => withApiErrors(sessions.reopen(payload)))
       .handle("archive", ({ payload }) => withApiErrors(live.archive(payload)));
   }),

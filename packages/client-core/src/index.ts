@@ -934,7 +934,7 @@ export {
   type SessionDot,
 } from "./threads/group-row";
 export { indexRowMembers, type RowMember } from "./threads/row-members";
-export { decideMarkSeenThrough, isSessionUnread } from "./threads/unread";
+export { canMarkUnread, decideMarkSeenThrough, isSessionUnread } from "./threads/unread";
 export {
   DEFAULT_SIDEBAR_PREFERENCES,
   readSidebarPreferences,
