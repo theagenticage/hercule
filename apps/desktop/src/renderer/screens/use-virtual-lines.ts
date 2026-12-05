@@ -75,6 +75,12 @@ export interface VirtualLinesOptions<Item> {
    * top.
    */
   readonly scrollMargin?: number;
+  /**
+   * How many items past each edge of the visible part stay drawn. Defaults
+   * to `VIRTUAL_OVERSCAN`, which suits lines of about 30 pixels; a list of
+   * items as tall as a screen draws far fewer.
+   */
+  readonly overscan?: number;
 }
 
 /**
@@ -98,10 +104,12 @@ export const useVirtualLines = <Item extends { readonly key: string }>({
   selectedKey: selectedKeyProp,
   focusedKey: focusedKeyProp,
   scrollMargin: scrollMarginProp,
+  overscan: overscanProp,
 }: VirtualLinesOptions<Item>): VirtualLines<Item> => {
   const selectedKey = selectedKeyProp ?? null;
   const focusedKey = focusedKeyProp ?? null;
   const scrollMargin = scrollMarginProp ?? 0;
+  const overscan = overscanProp ?? VIRTUAL_OVERSCAN;
   const selectedIndex = useMemo(
     () => items.findIndex((item) => item.key === selectedKey),
     [items, selectedKey],
@@ -137,7 +145,7 @@ export const useVirtualLines = <Item extends { readonly key: string }>({
     estimateSize: estimateIndexSize,
     getItemKey,
     rangeExtractor,
-    overscan: VIRTUAL_OVERSCAN,
+    overscan,
     scrollMargin,
     // Before the scroll element is measured, the list is taken to be as tall as the window. The
     // first render then draws the rows, which the motion that opens Tracking's sheet needs to find.
@@ -171,11 +179,11 @@ export const useVirtualLines = <Item extends { readonly key: string }>({
     end = start + size;
     // An item kept only for the selection or the focus can lie far past the view. It must not
     // count as the end of what has scrolled by.
-    if (visible === null || index <= visible.endIndex + VIRTUAL_OVERSCAN) {
+    if (visible === null || index <= visible.endIndex + overscan) {
       lastDrawnIndex = index;
       if (
         firstDrawnIndex === undefined &&
-        (visible === null || index >= visible.startIndex - VIRTUAL_OVERSCAN)
+        (visible === null || index >= visible.startIndex - overscan)
       ) {
         firstDrawnIndex = index;
       }

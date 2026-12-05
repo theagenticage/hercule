@@ -5,7 +5,7 @@
  * diff could load the library's default Shiki, which the app does not ship.
  */
 import { describe, expect, it } from "vitest";
-import { buildDiffOptions, opensFormOnDragEnd, readPickedLines } from "./diff-view";
+import { buildDiffOptions, opensFormOnDragEnd, readPatchFile, readPickedLines } from "./diff-view";
 
 const LOOKS = [
   { layout: "stacked", wrap: true },
@@ -102,5 +102,24 @@ describe("a drag over line numbers", () => {
       startLine: 7,
       endLine: 9,
     });
+  });
+});
+
+const patchOf = (name: string): string =>
+  `--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-old\n+new ${name}\n`;
+
+describe("readPatchFile", () => {
+  it("parses a patch once: the same text gives the same file", () => {
+    const patch = patchOf("a.ts");
+    const file = readPatchFile(patch);
+    expect(file?.hunks).toHaveLength(1);
+    expect(readPatchFile(patch)).toBe(file);
+    // A copy of the text is the same patch.
+    expect(readPatchFile(patchOf("a.ts"))).toBe(file);
+  });
+
+  it("gives another file for another patch, and none for a text with no file", () => {
+    expect(readPatchFile(patchOf("b.ts"))).not.toBe(readPatchFile(patchOf("c.ts")));
+    expect(readPatchFile("")).toBeUndefined();
   });
 });

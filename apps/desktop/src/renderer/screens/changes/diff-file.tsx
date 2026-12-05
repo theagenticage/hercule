@@ -12,16 +12,16 @@ import { useWindowVisible } from "../../app/window-visibility";
 import { workspaceFileDiffQuery } from "./changes-queries";
 import { DiffFileCard, type AnchorLines, type FileThread } from "./diff-file-card";
 import type { DiffLook } from "./diff-view";
-import { useNearViewport } from "./use-file-diffs";
 
 export { estimateDiffRows } from "./diff-file-card";
 
 /**
  * Renders the Changed File `file` of the checkout `checkoutId` under
  * `scope`, as the list read at `listReadAt` (milliseconds since the epoch)
- * lists it, with `DiffFileCard`. Its diff is read once the file is unfolded
- * and comes near the visible part of the list; "Not current" says when the
- * last read of it failed.
+ * lists it, with `DiffFileCard`. The list draws only the files in and near
+ * its view, so a drawn file that is unfolded reads its diff (`useReadAhead`
+ * reads those just outside); "Not current" says when the last read of it
+ * failed.
  *
  * Its Viewed mark is kept under the revision of the diff it shows
  * (`isViewedAt`, `onToggleViewed`), so a mark never stands for a newer
@@ -81,8 +81,6 @@ export function DiffFile({
   readonly openThreads: number;
 }): JSX.Element {
   const { controller } = useRouteContext({ from: "/_connected" });
-  const sectionRef = useRef<HTMLElement>(null);
-  const near = useNearViewport(sectionRef);
   const visible = useWindowVisible();
   const query = workspaceFileDiffQuery(
     controller.client,
@@ -99,7 +97,7 @@ export function DiffFile({
   const viewed = isViewedAt(file.path, shownRevision);
   const open = foldOverride ?? !(viewed || startsFolded(file));
   // A file the list calls binary is not read, unless a diff of it is already held.
-  const reads = open && near && (!file.binary || held !== undefined);
+  const reads = open && (!file.binary || held !== undefined);
   const diff = useQuery({ ...query, enabled: reads, subscribed: visible });
 
   // Reads the diff again once per list that says the file changed, so a read that keeps
@@ -115,7 +113,6 @@ export function DiffFile({
   const locked = open && behind;
   return (
     <DiffFileCard
-      sectionRef={sectionRef}
       file={file}
       diff={diff.data}
       failure={diff.isError ? readErrorMessage(diff.error) : undefined}

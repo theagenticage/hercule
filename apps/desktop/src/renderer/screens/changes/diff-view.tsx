@@ -14,7 +14,12 @@
  * 4,600-line file takes about 4 ms (ADR 0060).
  */
 import { useRef, useState, type ReactNode } from "react";
-import { parsePatchFiles, preloadHighlighter, registerCustomCSSVariableTheme } from "@pierre/diffs";
+import {
+  parsePatchFiles,
+  preloadHighlighter,
+  registerCustomCSSVariableTheme,
+  type FileDiffMetadata,
+} from "@pierre/diffs";
 import {
   FileDiff,
   type DiffLineAnnotation,
@@ -24,6 +29,30 @@ import {
 import type { DiffLayout, ReviewCommentSide } from "@hercule/contract";
 import { useStableCallback } from "../../app/use-stable-callback";
 import { PlusIcon } from "../../icons/plus";
+
+/** How many parsed patches are kept: the files drawn, with room for a few scrolled by. */
+const KEPT_PATCHES = 32;
+
+const parsedPatches = new Map<string, FileDiffMetadata | undefined>();
+
+/**
+ * Returns the first file of `patch`, or undefined when it has none, parsed
+ * once per patch text: `DiffView` renders again on every pointer move of a
+ * line drag, and the library's parse of a large patch costs milliseconds.
+ */
+export const readPatchFile = (patch: string): FileDiffMetadata | undefined => {
+  if (parsedPatches.has(patch)) {
+    const held = parsedPatches.get(patch);
+    // Read again moves it to the back of the line of those to drop.
+    parsedPatches.delete(patch);
+    parsedPatches.set(patch, held);
+    return held;
+  }
+  const file = parsePatchFiles(patch).flatMap((each) => each.files)[0];
+  parsedPatches.set(patch, file);
+  if (parsedPatches.size > KEPT_PATCHES) parsedPatches.delete(parsedPatches.keys().next().value!);
+  return file;
+};
 
 /**
  * The name of the app's one diff theme. Its colours are the library's
@@ -308,7 +337,7 @@ const toLibraryRange = (lines: DiffLines): SelectedLineRange => ({
  * lines comments on them at once. While a comment is being written, its
  * lines stay picked and the "+" is hidden.
  *
- * The patch is parsed with `parsePatchFiles`, never drawn with the
+ * The patch is parsed with `parsePatchFiles` (`readPatchFile`, once per patch), never drawn with the
  * library's `PatchDiff`, which fails on a patch it reads as several files.
  */
 export function DiffView({
@@ -349,7 +378,7 @@ export function DiffView({
   const onLineSelectionEnd = useStableCallback((range: SelectedLineRange | null) => {
     if (range !== null && opensFormOnDragEnd(range)) comment(readPickedLines(range));
   });
-  const file = parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0];
+  const file = readPatchFile(patch);
   if (file === undefined || file.hunks.length === 0) return emptyNotice;
   const draft = commenting?.draft;
   // While a comment is being written, its lines stay picked and nothing else can be.
