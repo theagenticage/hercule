@@ -6,7 +6,11 @@
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readActorSessionId, readErrorMessage } from "@hercule/client-core";
-import { describeCommentRange, isOwnComment } from "@hercule/client-core/changes";
+import {
+  describeCommentRange,
+  isOwnComment,
+  planInclusionToggle,
+} from "@hercule/client-core/changes";
 import type { ReviewComment, ReviewCommentCreateInput } from "@hercule/contract";
 import { Button, cn } from "@hercule/ui";
 import { ActorLink } from "../actor-link";
@@ -300,10 +304,7 @@ export function CommentCard({
             title={state === "included" ? "Take it out of the next message" : undefined}
             onClick={() => {
               if (busy) return;
-              actions.change({
-                comment,
-                update: { state: state === "included" ? "open" : "included" },
-              });
+              actions.change({ comment, ...planInclusionToggle(comment) });
             }}
             className={CARD_BUTTON}
           >
@@ -324,7 +325,7 @@ export function CommentCard({
         ) : null}
         {own && state !== "sent" ? (
           <>
-            {comment.publication === undefined ? (
+            {comment.origin === undefined && comment.publication === undefined ? (
               <Button
                 variant="quiet"
                 aria-disabled={busy}

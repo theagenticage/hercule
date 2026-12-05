@@ -198,28 +198,55 @@ const UTILITY_LABEL = "Comment on this line";
 /** The observers that name each diff's "+" as the library puts it on a line. */
 const labelObservers = new WeakMap<HTMLElement, MutationObserver>();
 
+/** Names `button`, unless it is named already. */
+const nameButton = (button: Element): void => {
+  if (button.hasAttribute("aria-label")) return;
+  button.setAttribute("aria-label", UTILITY_LABEL);
+  button.setAttribute("title", UTILITY_LABEL);
+};
+
+/**
+ * Names the "+" an added node is or holds. It looks at the added node only,
+ * never the whole shadow tree: the library moves the button onto each line
+ * the pointer reaches, so this runs on every hover.
+ */
+const nameAddedButtons = (records: MutationRecord[]): void => {
+  for (const record of records) {
+    for (const node of record.addedNodes) {
+      if (!(node instanceof Element)) continue;
+      if (node.matches("[data-utility-button]")) nameButton(node);
+      else {
+        const inside = node.querySelector("[data-utility-button]");
+        if (inside !== null) nameButton(inside);
+      }
+    }
+  }
+};
+
+/** Stops naming the "+" of the diff drawn in `host`, if it was being named. */
+const stopLabelling = (host: HTMLElement): void => {
+  labelObservers.get(host)?.disconnect();
+  labelObservers.delete(host);
+};
+
 /**
  * Names the gutter's "+" for assistive technology and a tooltip: the library's
  * button has neither, and it is made and moved onto a line as the pointer
  * moves, after the render the library reports. So the host's shadow root is
- * watched, from its first render until it is unmounted, and the button is
- * named whenever it is there. The button shows on hover only and takes no
- * focus, so no keyboard path to it exists (the library's, not ours).
+ * watched while the diff takes comments, and a button added to it is named.
+ * The watch ends when the diff stops taking comments (`stopLabelling` as its
+ * `onPostRender`) and when it is unmounted. The button shows on hover only
+ * and takes no focus, so no keyboard path to it exists (the library's, not
+ * ours).
  */
 const labelUtilityButton = (host: HTMLElement, _instance: unknown, phase: string): void => {
   const root = host.shadowRoot;
   if (root === null) return;
-  const label = (): void => {
-    const button = root.querySelector("[data-utility-button]");
-    button?.setAttribute("aria-label", UTILITY_LABEL);
-    button?.setAttribute("title", UTILITY_LABEL);
-  };
-  label();
-  if (phase === "unmount") {
-    labelObservers.get(host)?.disconnect();
-    labelObservers.delete(host);
-  } else if (!labelObservers.has(host)) {
-    const observer = new MutationObserver(label);
+  const present = root.querySelector("[data-utility-button]");
+  if (present !== null) nameButton(present);
+  if (phase === "unmount") stopLabelling(host);
+  else if (!labelObservers.has(host)) {
+    const observer = new MutationObserver(nameAddedButtons);
     observer.observe(root, { childList: true, subtree: true });
     labelObservers.set(host, observer);
   }
@@ -230,17 +257,23 @@ const labelAndMarkIndents = (host: HTMLElement, instance: unknown, phase: string
   markLineIndents(host);
 };
 
+const unlabelAndMarkIndents = (host: HTMLElement): void => {
+  stopLabelling(host);
+  markLineIndents(host);
+};
+
 /**
  * Returns the options that make the library call what a diff needs after each
- * render, if any: always the same function for the same need, as the library
- * redraws the diff when an option's identity changes.
+ * render: always the same function for the same need, as the library redraws
+ * the diff when an option's identity changes. A diff that takes no comments
+ * still gets one, which ends the watch of a diff that took them before.
  */
 const postRender = (
   wrap: boolean,
   commenting: boolean,
-): { onPostRender?: (host: HTMLElement, instance: unknown, phase: string) => void } => {
+): { onPostRender: (host: HTMLElement, instance: unknown, phase: string) => void } => {
   if (commenting) return { onPostRender: wrap ? labelAndMarkIndents : labelUtilityButton };
-  return wrap ? { onPostRender: markLineIndents } : {};
+  return { onPostRender: wrap ? unlabelAndMarkIndents : stopLabelling };
 };
 
 /** How a diff is drawn: its layout, and whether long lines wrap. */

@@ -508,6 +508,34 @@ describe("Changes: Review Comments in the margin", () => {
     expect(within(surface).getByText("Open a thread in this workspace to comment.")).not.toBeNull();
     expect(within(surface).queryByRole("button", { name: "Comment on line 2" })).toBeNull();
   });
+
+  it("deletes the quote of an outside review thread when its card's toggle takes it out, and offers it no Edit", async () => {
+    const user = userEvent.setup();
+    const quote = {
+      ...OUTDATED,
+      origin: {
+        entityId: "01a06d02-7500-7000-8000-000000000002",
+        entityRef: "github:pull_request:acme/shop#12",
+        externalThreadId: "PRRT_1",
+        author: { name: "Ada" },
+        url: "https://github.com/acme/shop/pull/12#discussion_r1",
+      },
+    } as ReviewComment;
+    showChangesTab(WORKSPACE_ID, CHECKOUT_ID);
+    const { api } = await openThread({ comments: [quote] });
+    const surface = await findSurface();
+    const toggle = await within(surface).findByRole("button", { name: "✓ In next message" });
+    expect(within(surface).queryByRole("button", { name: "Edit" })).toBeNull();
+
+    await user.click(toggle);
+
+    await waitFor(() => {
+      expect(readBodies(api.calls, "DELETE", `/api/v1/review-comments/${quote.id}`)).toHaveLength(
+        1,
+      );
+    });
+    expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
+  });
 });
 
 describe("Changes: the comment form", () => {

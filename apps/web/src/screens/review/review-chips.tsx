@@ -7,7 +7,7 @@ import type { JSX } from "react";
 import { openSidePaneTab, readErrorMessage, type SidePaneTab } from "@hercule/client-core";
 import {
   countCommentsOverLimit,
-  decideChipRemoval,
+  decideRemovalFromMessage,
   describeCommentLines,
   describeCommentPlace,
   isOwnComment,
@@ -55,7 +55,7 @@ function CommentGlyph(): JSX.Element {
  *   tab and the comment there, which needs no workspace. A comment on a
  *   checkout's diff of a thread with no workspace (`workspaceId` undefined)
  *   opens nothing;
- * - its × takes the comment off the message (`decideChipRemoval`): the
+ * - its × takes the comment off the message (`decideRemovalFromMessage`): the
  *   user's own words and a finding go back to `open`, kept on the diff; a
  *   quote of an outside review thread is deleted, and adding the thread
  *   again makes it anew.
@@ -134,7 +134,7 @@ export function ReviewChips({
               onClick={() => {
                 if (actions.pending) return;
                 actions.change(
-                  decideChipRemoval(comment) === "delete"
+                  decideRemovalFromMessage(comment) === "delete"
                     ? { comment, delete: true }
                     : { comment, update: { state: "open" } },
                 );

@@ -5,7 +5,12 @@
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readErrorMessage, readActorSessionId } from "@hercule/client-core";
-import { describeCommentRange, isOwnComment, isPublishable } from "@hercule/client-core/changes";
+import {
+  describeCommentRange,
+  isOwnComment,
+  isPublishable,
+  planInclusionToggle,
+} from "@hercule/client-core/changes";
 import type { ReviewComment } from "@hercule/contract";
 import { buildHueStyle } from "../../faces";
 import { CheckIcon } from "../../icons/check";
@@ -281,10 +286,7 @@ export function CommentCard({
             title={state === "included" ? "Take it out of the next message" : undefined}
             onClick={() => {
               if (busy) return;
-              actions.change({
-                comment,
-                update: { state: state === "included" ? "open" : "included" },
-              });
+              actions.change({ comment, ...planInclusionToggle(comment) });
             }}
           >
             {state === "included" ? <CheckIcon size={12} /> : <PlusIcon size={12} />}
@@ -305,7 +307,7 @@ export function CommentCard({
         ) : null}
         {own && state !== "sent" ? (
           <>
-            {publication === undefined ? (
+            {comment.origin === undefined && publication === undefined ? (
               <button
                 type="button"
                 className="btn btn--quiet btn--sm"
