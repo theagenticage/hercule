@@ -24,6 +24,7 @@ import {
   buildChangesQuery,
   createReadLimit,
   decideNextChangesCursor,
+  decideReviewThreadsRefetch,
   keyDiffScope,
   type ReadFileDiff,
 } from "@hercule/client-core/changes";
@@ -107,7 +108,8 @@ export const workspaceFileDiffQuery = (
  * a linked thing's source (its blocks, a pull request's files and review
  * threads): kept while a tab shows them. An open tab reads again on Refresh
  * and on a push that names the entity (`useEntityPush`, `readSourceAgain`),
- * never on a timer, a focus or a reconnect; a closed tab's reads are marked
+ * never on a focus or a reconnect, and on no timer but the review threads'
+ * (`entityReviewThreadsQuery`); a closed tab's reads are marked
  * stale by such a push (`useSourceStaleness`) and read again when it opens.
  * None retries on its own, a tab opened again included, and a read whose
  * last attempt failed, with or without an earlier answer kept, is not read
@@ -160,7 +162,11 @@ export const entitySurfaceBlocksQuery = (client: HerculeClient, entityId: string
 /**
  * Returns the query that reads the review threads of the entity `entityId`
  * from its source (`externalEntity.readReviewThreads`). Its Review tab and
- * the Changes surface of the checkout on its branch share it.
+ * the Changes surface of the checkout on its branch share it. While a view
+ * shows it, it reads again every minute, but not in the background
+ * (`decideReviewThreadsRefetch`): not while the last read failed with the
+ * source's rate limit, so only Refresh reads again then, and only every five
+ * minutes after another failure.
  */
 export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string) =>
   queryOptions({
@@ -168,6 +174,8 @@ export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string
     queryFn: ({ signal }) =>
       client.externalEntity.readReviewThreads({ params: { id: entityId } }, { signal }),
     ...ENTITY_SOURCE_READ_OPTIONS,
+    refetchInterval: (query) => decideReviewThreadsRefetch(query.state.error),
+    refetchIntervalInBackground: false,
   });
 
 /**

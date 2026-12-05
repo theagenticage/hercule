@@ -7,6 +7,7 @@ import { ApiError } from "../errors";
 import {
   decideNextChangesCursor,
   explainEntityReadFailure,
+  isSourceRateLimited,
   explainUnreadableEntity,
   isRepeatedCursor,
   mergeChangesPages,
@@ -44,6 +45,16 @@ describe("explainEntityReadFailure", () => {
       title: "Could not read it",
       detail: "No such thing.",
     });
+  });
+});
+
+describe("isSourceRateLimited", () => {
+  it("is true for the source's rate limit only", () => {
+    const limited = new ApiError("invalid_state", "Wait.", { reason: "rate-limited" });
+    const unreadable = new ApiError("invalid_state", "No.", { reason: "source-unreadable" });
+    expect(isSourceRateLimited(limited)).toBe(true);
+    expect(isSourceRateLimited(unreadable)).toBe(false);
+    expect(isSourceRateLimited(null)).toBe(false);
   });
 });
 
@@ -97,8 +108,14 @@ describe("mergeChangesPages", () => {
   it("lists each file once, where it was first listed, across pages, an empty one among them", () => {
     const a = { path: "a.ts", revision: 1 };
     const b = { path: "b.ts", revision: 1 };
-    expect(
-      mergeChangesPages([{ files: [a] }, { files: [] }, { files: [{ ...a, revision: 2 }, b] }]),
-    ).toEqual([a, b]);
+    const pages = [
+      { head: "1".repeat(40), files: [a] },
+      { head: "2".repeat(40), files: [] },
+      { head: "3".repeat(40), files: [{ ...a, revision: 2 }, b] },
+    ];
+    expect(mergeChangesPages(pages)).toEqual([
+      { ...a, head: "1".repeat(40) },
+      { ...b, head: "3".repeat(40) },
+    ]);
   });
 });

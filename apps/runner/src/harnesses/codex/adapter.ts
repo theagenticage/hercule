@@ -1380,6 +1380,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
       paths: (itemId) => thread.fileChanges.get(itemId) ?? [],
       listRunningMcpCalls: (turnId) =>
         [...thread.runningMcpCalls.values()].filter((call) => call.turnId === turnId),
+      hasMcpGateway: thread.state.hasMcpGateway,
     });
     const park: Park = { id: frame.id, request, asked, params: frame.params };
     thread.parks.set(request.requestId, park);
@@ -1876,6 +1877,7 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
             rootThreadId: opened,
             spec,
             config: threadParams.config,
+            hasMcpGateway: mcp.hasMcpGateway,
             rpc: host.rpc,
             emit,
             dispatch: (thread, frame, cancelled) =>

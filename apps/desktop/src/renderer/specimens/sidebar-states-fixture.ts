@@ -912,7 +912,7 @@ const buildSceneRecords = (
   sidebarPreferences: SidebarPreferencesChange = {},
 ): SidebarRecords => ({
   threads,
-  sidebarPreferences,
+  userSettings: sidebarPreferences,
   assistants: [],
   projects: PROJECTS,
   workspaces: [...WORKSPACES, RESULT_WORKSPACE, THREE_DS_WORKSPACE],

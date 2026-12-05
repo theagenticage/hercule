@@ -81,6 +81,7 @@ import type {
   ReviewComment,
   Runner,
   Session,
+  SettingsState,
   SignedInUser,
   Skill,
   SkillDetail,
@@ -196,7 +197,6 @@ import { preloadHighlighter } from "@hercule/client-core/syntax";
 import { useKeepRequestDrafts } from "../app/request-drafts";
 import { AgentPage } from "../screens/thread/agent-page";
 import { ThreadSplit } from "../screens/side-pane/thread-split";
-import type { SidebarPreferencesChange } from "../shell/use-save-sidebar-preferences";
 import { Route as SettingsRoute } from "../routes/_connected/_shell/settings/route";
 import { Route as AppearanceSettingsRoute } from "../routes/_connected/_shell/settings/appearance";
 import { Route as ThreadCardSettingsRoute } from "../routes/_connected/_shell/settings/thread-card";
@@ -267,6 +267,8 @@ export interface SidebarRecords {
    * Hercule face. None when left out. A screen that reads them too sets its own.
    */
   readonly connections?: ReadonlyArray<Connection>;
+  /** The user's settings, such as the default GitHub account. None when left out. */
+  readonly userSettings?: SettingsState["user"];
   /** The installed plugins, which name each source. None when left out. */
   readonly plugins?: ReadonlyArray<PluginDetail>;
   /**
@@ -283,8 +285,6 @@ export interface SidebarRecords {
    * 0 when left out.
    */
   readonly inboxWaiting?: number;
-  /** The sidebar choices the user saved: how the rows group, which show, whether Working is open. None when left out. */
-  readonly sidebarPreferences?: SidebarPreferencesChange;
 }
 
 /** What the thread screen reads of the one thread it shows, as the thread route's loader reads it. */
@@ -686,7 +686,7 @@ const seedQueryCache = (
   }
   queryClient.setQueryData(settingsQuery(client).queryKey, {
     controller: {},
-    user: records.sidebarPreferences ?? {},
+    user: records.userSettings ?? {},
   });
   queryClient.setQueryData(profilesQuery(client).queryKey, []);
   // The Inbox's start-thread dialog starts from the user's thread settings.
@@ -1014,7 +1014,7 @@ const seedQueryCache = (
     if (layout !== undefined) {
       queryClient.setQueryData(settingsQuery(client).queryKey, {
         controller: {},
-        user: { "ui.diff.layout": layout },
+        user: { ...records.userSettings, "ui.diff.layout": layout },
       });
     }
   }

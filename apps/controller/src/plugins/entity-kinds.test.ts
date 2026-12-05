@@ -640,7 +640,7 @@ describe("registerEventSourceContribution with entity kinds", () => {
           buildSource({ entityKinds: [buildKind("change", { changeReview: true })] }),
         ),
       ).toBe(
-        "the entity kind acme/change of the event source acme/tracker is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview with the functions readFiles and readReviewThreads to read its files and review threads. Add them to the entityLookup, or leave changeReview out of the kind.",
+        "the entity kind acme/change of the event source acme/tracker is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview with the functions readFiles and readReviewThreads to read its files and review threads (and, when it has publishComment, that must be a function too). Add them to the entityLookup, or leave changeReview out of the kind.",
       );
     });
 

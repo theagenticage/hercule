@@ -19,7 +19,7 @@
 import { Schema } from "effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
-import { DiffPath } from "@hercule/protocol";
+import { CommitSha, DiffPath } from "@hercule/protocol";
 import { closedStruct } from "../closed";
 import {
   Conflict,
@@ -106,10 +106,16 @@ export const WorkspaceDiffAnchor = closedStruct({
   ...ANCHOR_LINE_FIELDS,
 }).check(refuseReversedLines);
 
-/** Lines of an External Entity's diff, such as a pull request's. */
+/**
+ * Lines of an External Entity's diff, such as a pull request's. `commit` is
+ * the head commit of the pull request page that supplied the file's patch
+ * when the comment was written: GitHub numbers lines against a commit, so
+ * posting the comment needs it.
+ */
 export const EntityDiffAnchor = closedStruct({
   kind: Schema.Literal("entityDiff"),
   entityId: Id,
+  commit: Schema.optionalKey(CommitSha),
   ...ANCHOR_LINE_FIELDS,
 }).check(refuseReversedLines);
 
@@ -143,6 +149,18 @@ export const ReviewCommentOrigin = closedStruct({
 
 export type ReviewCommentOrigin = Schema.Schema.Type<typeof ReviewCommentOrigin>;
 
+/**
+ * The receipt of a comment the user posted at its entity's source: the
+ * address of the comment there, and when it was posted. It is not `origin`,
+ * which says a comment quotes an outside thread.
+ */
+export const ReviewCommentPublication = closedStruct({
+  url: ReviewThreadUrl,
+  publishedAt: Timestamp,
+});
+
+export type ReviewCommentPublication = Schema.Schema.Type<typeof ReviewCommentPublication>;
+
 /** The text of a Review Comment. */
 const ReviewCommentBody = bounded(1, MAX_REVIEW_COMMENT_BODY_LENGTH);
 
@@ -153,6 +171,8 @@ export const ReviewComment = Schema.Struct({
   anchor: ReviewCommentAnchor,
   body: ReviewCommentBody,
   origin: Schema.optionalKey(ReviewCommentOrigin),
+  /** Present once the user posted the comment at its entity's source (`reviewComment.publish`). */
+  publication: Schema.optionalKey(ReviewCommentPublication),
   state: ReviewCommentState,
   /** The input that carried it; present exactly when `state` is `sent`. */
   sentInputId: Schema.optionalKey(Id),
@@ -165,6 +185,112 @@ export const ReviewComment = Schema.Struct({
 });
 
 export type ReviewComment = Schema.Schema.Type<typeof ReviewComment>;
+
+/** What a postable comment points at: an entity's diff, at the commit its lines are numbered against. */
+export type PostableAnchor = Schema.Schema.Type<typeof EntityDiffAnchor> & {
+  readonly commit: string;
+};
+
+/**
+ * Checks whether `comment` can be posted to its entity's source. Returns its
+ * anchor when it can, or why not, in words that say what to do. The first
+ * rule that fails speaks: it is the user's own; it quotes no outside thread;
+ * it is not posted yet; it is `open` or `included`; it is on an entity's
+ * diff; and it has the commit its lines are numbered against.
+ */
+export const checkPublishable = (
+  comment: ReviewComment,
+): { readonly anchor: PostableAnchor } | { readonly refusal: string } => {
+  if (comment.createdBy !== "user") {
+    return {
+      refusal:
+        "Only a comment you wrote yourself is posted to GitHub, not a session's finding. Write it again as your own comment.",
+    };
+  }
+  if (comment.origin !== undefined) {
+    return {
+      refusal:
+        "This comment quotes a thread from GitHub, so it is already there. Reply on GitHub instead.",
+    };
+  }
+  if (comment.publication !== undefined) {
+    return { refusal: "This Review Comment is already on GitHub." };
+  }
+  if (comment.state !== "open" && comment.state !== "included") {
+    return {
+      refusal: `This Review Comment is ${comment.state}, so it is not posted. Open it again first.`,
+    };
+  }
+  const { anchor } = comment;
+  if (anchor.kind !== "entityDiff") {
+    return {
+      refusal:
+        "Only a comment on a pull request's diff is posted to GitHub. Write it again on the pull request's diff.",
+    };
+  }
+  const { commit } = anchor;
+  if (commit === undefined) {
+    return {
+      refusal:
+        "This comment was written without the commit GitHub numbers its lines against. Write it again on the pull request's diff.",
+    };
+  }
+  return { anchor: { ...anchor, commit } };
+};
+
+/** Why a comment is not posted when neither its repository nor the user names a GitHub account. */
+export const CHOOSE_A_POSTING_ACCOUNT =
+  "Hercule cannot tell which account posts this comment. In Settings, give the pull request's repository a GitHub Connection, or choose a default GitHub account, then post again.";
+
+/** Why a comment is not posted when the account its repository names cannot post it now. */
+export const REPOSITORY_POSTING_ACCOUNT_UNUSABLE =
+  "The GitHub account of this pull request's repository cannot be used now. Fix its Connection, or set another on the repository in Settings, then post again.";
+
+/** Why a comment is not posted when the default account cannot post it now. */
+export const DEFAULT_POSTING_ACCOUNT_UNUSABLE =
+  "Your default GitHub account cannot be used now. Fix its Connection, or choose another default in Settings, then post again.";
+
+/**
+ * Who names the account a Review Comment is posted as: the Connection the
+ * pull request's repository designates (its repo Resource's `connectionId`),
+ * and the user's default GitHub account (`github.defaultConnectionId`). Each
+ * is undefined when nothing is named.
+ */
+export interface PostingChoice {
+  readonly repositoryConnectionId: string | undefined;
+  readonly defaultConnectionId: string | undefined;
+}
+
+/**
+ * Chooses the Connection a Review Comment is posted as, from the Connections
+ * that can post it now (`eligible`) and `choice`. Returns the Connection, or
+ * why none is chosen, in words that say what to do:
+ *
+ * - the repository's Connection when it names one, else the user's default,
+ *   so a work repository posts as the work account (Rogier, 2026-12-05);
+ * - that one Connection when it is eligible, else a refusal that says which
+ *   account cannot be used. No other account replaces it, not even the
+ *   default for a broken repository Connection, because whose account posts
+ *   a comment is not for Hercule to guess;
+ * - a refusal when neither names one.
+ *
+ * The controller decides with it when it posts, and a client decides with it
+ * to name the account before the user posts, so both always agree.
+ */
+export const choosePostingConnection = <C extends { readonly id: string }>(
+  eligible: ReadonlyArray<C>,
+  choice: PostingChoice,
+): { readonly connection: C } | { readonly refusal: string } => {
+  const named =
+    choice.repositoryConnectionId === undefined
+      ? choice.defaultConnectionId === undefined
+        ? undefined
+        : { id: choice.defaultConnectionId, unusable: DEFAULT_POSTING_ACCOUNT_UNUSABLE }
+      : { id: choice.repositoryConnectionId, unusable: REPOSITORY_POSTING_ACCOUNT_UNUSABLE };
+  if (named === undefined) return { refusal: CHOOSE_A_POSTING_ACCOUNT };
+  const connection = eligible.find(({ id }) => id === named.id);
+  return connection === undefined ? { refusal: named.unusable } : { connection };
+};
 
 /** The message of the issue for a comment whose `origin` does not match an `entityDiff` anchor. */
 const ORIGIN_NEEDS_ITS_ENTITY =
@@ -280,10 +406,15 @@ export const reviewComment = HttpApiGroup.make("reviewComment")
       success: ReviewComment,
       error: [Unauthenticated, Forbidden, Validation, NotFound, Conflict, InvalidState, Internal],
     }),
+    HttpApiEndpoint.post("publish", "/review-comments/:id/publish", {
+      params: { id: Id },
+      success: ReviewComment,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, Conflict, InvalidState, Internal],
+    }),
     HttpApiEndpoint.delete("delete", "/review-comments/:id", {
       params: { id: Id },
       success: Schema.Struct({}),
-      error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
+      error: [Unauthenticated, Forbidden, Validation, NotFound, Conflict, InvalidState, Internal],
     }),
   )
   .middleware(Authenticated);

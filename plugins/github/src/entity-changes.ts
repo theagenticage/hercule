@@ -18,8 +18,10 @@ import {
   MAX_REVIEW_THREADS,
   PluginError,
   type EntityChangesDraft,
+  type ChangeComment,
   type EntityReviewThreadsDraft,
   type FileDiffDraft,
+  type PublishedComment,
   type ReviewThreadDraft,
 } from "@hercule/plugin-host";
 import {
@@ -28,7 +30,8 @@ import {
   fetchGraphql,
   type FeedError,
 } from "./github-client";
-import { parseItemRef, splitRepoName } from "./subject";
+import { readGithubExplanation } from "./api";
+import { buildItemUrl, parseItemRef, splitRepoName } from "./subject";
 
 /** The most files GitHub lists for one pull request, and so the most pages. */
 const MAX_LISTED_FILES = 3000;
@@ -409,4 +412,186 @@ export const readPullRequestReviewThreads = (
       ],
       truncated: threads.totalCount > nodes.length,
     };
+  });
+
+/** The part of the comment GitHub created that the post reads. */
+const CreatedReviewComment = Schema.Struct({ html_url: Schema.String });
+
+/**
+ * Turns a refusal of GitHub's comment endpoint into a message the user can
+ * act on, with GitHub's own words after it.
+ */
+const explainCommentRefusal = (status: number, body: Schema.Json, ref: string): string => {
+  const explanation = readGithubExplanation(body);
+  const detail = explanation === "" ? "" : ` GitHub said: ${explanation}`;
+  if (status === 422 && /pending review/i.test(explanation)) {
+    return `GitHub refused the comment because this Connection's account has a pending review on ${ref}. Finish or discard your pending review on github.com first.${detail}`;
+  }
+  if (status === 422) {
+    return `GitHub refused the comment: the lines are not part of the diff of ${ref}, or the commit is not in the pull request.${detail}`;
+  }
+  return `GitHub refused the comment: this Connection's account cannot comment on this repository, or ${ref} no longer exists.${detail}`;
+};
+
+/** Returns `text` with CRLF as LF and trailing whitespace removed, to compare two bodies. */
+const normalizeCommentBody = (text: string): string => text.replaceAll("\r\n", "\n").trimEnd();
+
+/** The fields of the first comment of a thread that the duplicate check reads. */
+const PostedComment = Schema.Struct({
+  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  body: Schema.String,
+  url: Schema.String,
+});
+
+/** The fields of a review thread that the duplicate check reads: no hunk, one comment. */
+const PostedThread = Schema.Struct({
+  path: Schema.String,
+  diffSide: Schema.Literals(["LEFT", "RIGHT"]),
+  originalLine: Schema.NullOr(Schema.Int),
+  originalStartLine: Schema.NullOr(Schema.Int),
+  comments: Schema.Struct({ nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PostedComment))) }),
+});
+
+const PostedAnswer = Schema.Struct({
+  viewer: Schema.Struct({ login: Schema.String }),
+  repository: Schema.NullOr(
+    Schema.Struct({
+      pullRequest: Schema.NullOr(
+        Schema.Struct({
+          reviewThreads: Schema.Struct({
+            nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PostedThread))),
+          }),
+        }),
+      ),
+    }),
+  ),
+});
+
+/**
+ * Returns the address of a comment the token's account already wrote on the
+ * pull request `pullRequest` that is the same as `comment`, or undefined when
+ * there is none. Reads, in one GraphQL request, the login of the token's
+ * account and the newest 100 review threads. A thread matches when its first
+ * comment is by that account, on the same path and side, ending and starting
+ * on the same lines, with the same body; a comment by another account never
+ * matches. The lines are GitHub's `originalLine` and `originalStartLine`,
+ * numbered against the commit the comment was made at, as `comment` is;
+ * `line` moves with the pull request's newest commit. Fails as `fetchGraphql`
+ * fails, and with a `PluginError` when GitHub cannot find the pull request.
+ */
+const findPostedComment = (
+  token: string,
+  pullRequest: { readonly repo: string; readonly number: number },
+  ref: string,
+  comment: ChangeComment,
+): Effect.Effect<string | undefined, FeedError, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const { owner, name } = splitRepoName(pullRequest.repo);
+    const query = `query ($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviewThreads(last: ${String(MAX_REVIEW_THREADS)}) { nodes {
+      path diffSide originalLine originalStartLine
+      comments(first: 1) { nodes { author { login } body url } }
+    } }
+  } }
+}`;
+    const data = yield* fetchGraphql(
+      token,
+      query,
+      { owner, name, number: pullRequest.number },
+      { tolerateMissing: true },
+    );
+    const answer = yield* decodeGithubValue(PostedAnswer, data, "the posted comments");
+    const threads = answer.repository?.pullRequest?.reviewThreads;
+    if (threads === undefined) {
+      return yield* new PluginError({
+        message: `GitHub could not find ${ref}. It may be deleted, or this Connection's token may not see it.`,
+      });
+    }
+    const login = answer.viewer.login;
+    const startLine = comment.startLine < comment.endLine ? comment.startLine : null;
+    const side = comment.side === "old" ? "LEFT" : "RIGHT";
+    return (threads.nodes ?? []).find((thread) => {
+      const first = thread?.comments.nodes?.[0];
+      return (
+        thread !== null &&
+        first !== null &&
+        first !== undefined &&
+        first.author?.login === login &&
+        thread.path === comment.path &&
+        thread.diffSide === side &&
+        thread.originalLine === comment.endLine &&
+        thread.originalStartLine === startLine &&
+        normalizeCommentBody(first.body) === normalizeCommentBody(comment.body)
+      );
+    })?.comments.nodes?.[0]?.url;
+  });
+
+/**
+ * Posts one comment on lines of the pull request `ref` names, as the
+ * token's account and posted at once, not into a pending review, and
+ * returns its address. The threads are read first, and a thread that already
+ * starts with the same comment by the token's own account (see
+ * `findPostedComment`) makes this return that comment's address without
+ * posting. A lost response followed by a delayed read could still post
+ * twice, which is rare. Fails as `fetchFeedResponse` fails, with a
+ * `PluginError` that GitHub's message explains for a refusal, and with a
+ * `PluginError` when the address is not under the pull request's own.
+ */
+export const publishPullRequestComment = (
+  token: string,
+  ref: string,
+  comment: ChangeComment,
+): Effect.Effect<PublishedComment, FeedError, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const item = parseItemRef(ref);
+    if (item?.kind !== "pr") {
+      return yield* new PluginError({
+        message: `GitHub comments on a pull request, and ${ref} is not one.`,
+      });
+    }
+    let url = yield* findPostedComment(token, item, ref, comment);
+    if (url === undefined) {
+      const sideName = (side: "old" | "new") => (side === "old" ? "LEFT" : "RIGHT");
+      const response = yield* fetchFeedResponse(
+        {
+          method: "POST",
+          path: `/repos/${item.repo}/pulls/${String(item.number)}/comments`,
+          token,
+          body: {
+            body: comment.body,
+            commit_id: comment.commit,
+            path: comment.path,
+            line: comment.endLine,
+            side: sideName(comment.side),
+            // GitHub refuses a one-line range given as start_line equal to line.
+            ...(comment.startLine < comment.endLine
+              ? { start_line: comment.startLine, start_side: sideName(comment.side) }
+              : {}),
+          },
+        },
+        [201, 403, 404, 422],
+      );
+      if (response.status !== 201) {
+        return yield* new PluginError({
+          message: explainCommentRefusal(response.status, response.body, ref),
+        });
+      }
+      const created = yield* decodeGithubValue(
+        CreatedReviewComment,
+        response.body,
+        "the posted comment",
+      );
+      url = created.html_url;
+    }
+    // A comment on this pull request has an address under its own. The
+    // repository's case in GitHub's address is its own, so case is ignored.
+    const ownAddress = `${buildItemUrl({ ...item, kind: "pr" })}#discussion_r`;
+    if (!url.toLowerCase().startsWith(ownAddress)) {
+      return yield* new PluginError({
+        message: `GitHub answered an address that is not this pull request's: ${url}`,
+      });
+    }
+    return { url };
   });
