@@ -43,8 +43,10 @@ import { ConnectionService, ConnectionTypes, ConnectionTypesLayer } from "./conn
 import { refreshStoredStatusesOrLog } from "./external-entities";
 import {
   endStrandedInputsAndReportLostWakeUps,
+  ConnectionObserverLayer,
   ConnectionServiceWithReferencesLayer,
   IngestExecutorLayer,
+  McpServerServiceReferenceLayer,
   EntityObservationsLayer,
   OpenSignalsLayer,
   installCardWorkflowsOrLog,
@@ -58,6 +60,7 @@ import {
   WorkflowServiceWithPortsLayer,
   WorkflowValidityObserversLayer,
   type ProviderAccountProbing,
+  type McpServerServiceReference,
   type RunServiceReference,
   type DiscussionInputsReference,
 } from "./daemon";
@@ -293,6 +296,7 @@ export type ControllerServices =
   | WorkspaceService
   | WorkspaceStepActivity
   | RunServiceReference
+  | McpServerServiceReference
   | DiscussionInputsReference
   | ConnectionService
   | AgentObserver
@@ -466,7 +470,7 @@ export const bootWith = <A, E>(
      * The session service's edit observer reaches `DiscussionInputs` the same
      * way, through `DiscussionInputsReference`.
      *
-     * The plugin, connection, agent and provider account services report the
+     * The plugin, agent and provider account services report the
      * changes that can make a stored workflow invalid through their observer
      * ports, which the workflows domain's `WorkflowValidity` implements. The
      * workflows domain depends on these domains, so they are joined in the
@@ -474,6 +478,12 @@ export const bootWith = <A, E>(
      * with the operations and `WorkflowValidity` to the boot. The boot step
      * that installs the shipped workflows needs the workflow service and the
      * task service, which the HTTP routes build again for themselves.
+     *
+     * The connection service's observer is built here, not in that stack: it
+     * validates the stored workflows again after a delete, and adds a
+     * plugin's MCP server for a new Connection through
+     * `McpServerServiceReference`, which the operation layers set once they
+     * have built the MCP Server service.
      */
     const withPlugins = Layer.mergeAll(
       PluginsLayer,
@@ -484,6 +494,9 @@ export const bootWith = <A, E>(
       Layer.provideMerge(RunWorkspaceStepActivityLayer),
       Layer.provideMerge(RunServiceReferenceLayer),
       Layer.provideMerge(DiscussionInputsReferenceLayer),
+      Layer.provideMerge(
+        ConnectionObserverLayer.pipe(Layer.provideMerge(McpServerServiceReferenceLayer)),
+      ),
       Layer.provideMerge(WorkflowServiceWithPortsLayer),
       Layer.provideMerge(TaskServiceWithPortsLayer),
       Layer.provideMerge(HarnessReleasesLayer.pipe(Layer.provide(FetchHttpClient.layer))),
