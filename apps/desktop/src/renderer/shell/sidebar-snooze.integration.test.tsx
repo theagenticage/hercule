@@ -345,6 +345,33 @@ describe("the choices are worked out when pressed", () => {
   });
 });
 
+describe("keyboard focus in the choices", () => {
+  it("moves to the choice that took its place when the focused one drops out, and arrows still work", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 11, 2, 16, 30));
+    const { nav } = await start((session) => session);
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("snooze");
+    const evening = document.querySelector<HTMLElement>("[data-item='snooze:evening']")!;
+    act(() => {
+      evening.focus();
+    });
+    expect(document.activeElement).toBe(evening);
+
+    // From 17:00 the evening is under an hour away and drops out.
+    for (let minute = 0; minute < 45; minute += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+    }
+
+    expect(document.querySelector("[data-item='snooze:evening']")).toBeNull();
+    expect(document.activeElement?.getAttribute("data-item")).toBe("snooze:tomorrow");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-item")).toBe("snooze:nextWeek");
+  });
+});
+
 describe("a snoozed busy row", () => {
   it("describes the row with its wake time", async () => {
     const { nav } = await start(

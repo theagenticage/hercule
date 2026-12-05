@@ -4,7 +4,7 @@
  * the choices with a Back row over them, as the Filter menu opens a facet's
  * values (`MenuBack`).
  */
-import { useEffect, useState, type JSX, type RefObject } from "react";
+import { useEffect, useRef, useState, type JSX, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { listSnoozeChoices, type SnoozeChoice } from "@hercule/client-core";
 import { formatWake } from "../app/snooze-wake";
@@ -95,6 +95,30 @@ export function SnoozeItem({
 }
 
 /**
+ * Returns where the focus must go when the list changes from `shown` to
+ * `next`, or null when it need not move: the focused choice is gone, so the
+ * one that took its place (the next that survives), else the previous that
+ * survives, else the Back row gets it. Without this the focus would leave
+ * the menu and the arrow keys would stop working.
+ */
+const findFocusAfter = (
+  shown: readonly SnoozeChoice[],
+  next: readonly SnoozeChoice[],
+): { readonly menu: HTMLElement; readonly item: string } | null => {
+  const active = document.activeElement;
+  const menu = active?.closest<HTMLElement>('[role="menu"]');
+  const item = active?.getAttribute("data-item");
+  if (menu === null || menu === undefined || item === null || item === undefined) return null;
+  const names = shown.map((choice) => `snooze:${choice.id}`);
+  const at = names.indexOf(item);
+  const survives = (name: string): boolean => next.some((choice) => `snooze:${choice.id}` === name);
+  if (at === -1 || survives(item)) return null;
+  const target =
+    names.slice(at + 1).find(survives) ?? names.slice(0, at).reverse().find(survives) ?? "back";
+  return { menu, item: target };
+};
+
+/**
  * Renders the choices (`listSnoozeChoices`) under a Back row that calls
  * `onBack`. A choice shows when it wakes the row, in the faint ink, except
  * "Until there's news", which has no time. The list is worked out again at
@@ -115,17 +139,28 @@ export function SnoozeChoices({
     const at = new Date();
     return { now: at, choices: listSnoozeChoices(at) };
   });
+  // Where the focus goes once the list is drawn again: a menu and the name of an item in it.
+  const refocus = useRef<{ readonly menu: HTMLElement; readonly item: string } | null>(null);
   useEffect(() => {
     const timer = setTimeout(
       () => {
         const at = new Date();
-        setShown({ now: at, choices: listSnoozeChoices(at) });
+        const next = listSnoozeChoices(at);
+        refocus.current = findFocusAfter(choices, next);
+        setShown({ now: at, choices: next });
       },
       MINUTE - (now.getTime() % MINUTE),
     );
     return () => {
       clearTimeout(timer);
     };
+  }, [now, choices]);
+  useEffect(() => {
+    const target = refocus.current;
+    refocus.current = null;
+    target?.menu
+      .querySelector<HTMLElement>(`[data-item="${target.item}"]`)
+      ?.focus({ preventScroll: true });
   }, [now]);
   return (
     <>
