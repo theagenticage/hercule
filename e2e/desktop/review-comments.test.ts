@@ -6,8 +6,13 @@
  * comment on its line 2.
  *
  * - The gutter's "+" on a hovered line opens the form under the line, and
- *   ⌘↵ (⌃↵ off a Mac) saves the comment, which shows in the margin and as
- *   a chip in the composer.
+ *   ⌘↵ (⌃↵ off a Mac) saves the comment, which is kept: the margin's card
+ *   offers "Add to message" and the composer has no chip.
+ * - A kept comment survives a quit and a relaunch, still kept.
+ * - "Add to message" puts the comment in the next message, as a chip in the
+ *   composer.
+ * - Pressing the "+" and dragging down to another line picks that range,
+ *   drawn while dragging; the form names it, and Esc cancels the pick.
  * - Esc cancels a form first, before it leaves the maximized side pane.
  * - Send with an empty field sends the chip's comment alone; the message's
  *   review folds under its bubble, and the margin's card says it was sent.
@@ -16,13 +21,15 @@
  * Run `pnpm build:desktop` and `pnpm build:binary` first.
  */
 import { expect, it } from "vitest";
-import type { Locator } from "playwright";
+import type { Locator, Page } from "playwright";
+import { readSettings } from "../../apps/desktop/scripts/packaged-app";
 import { locateComposer } from "./composer-helpers";
 import {
   arrangeFleet,
   chooseMenuItem,
   chooseMenuItemWithPageFocused,
   keepWindowOnTop,
+  launchForTest,
   openSignedIn,
   openThread,
 } from "./harness";
@@ -41,7 +48,38 @@ async function hoverLine(diff: Locator, line: number): Promise<Locator> {
   return plus;
 }
 
-it("writes a comment from the gutter, cancels a form before maximize on Esc, and sends the comment alone", async () => {
+/** Starts logging the Content-Security-Policy violations the page reports. */
+async function logViolations(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const violations: string[] = [];
+    Object.assign(globalThis, { violations });
+    document.addEventListener("securitypolicyviolation", (event) => {
+      violations.push(event.effectiveDirective);
+    });
+  });
+}
+
+/**
+ * Returns the violations `logViolations` logged. It adds an inline script,
+ * which the policy refuses, as a control: Chromium reports violations in the
+ * order they happen, so once the control's arrives, any violation from
+ * drawing the comments has arrived before it.
+ */
+function readViolations(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const control = document.createElement("script");
+    const refused = new Promise<void>((resolve) => {
+      document.addEventListener("securitypolicyviolation", () => resolve(), { once: true });
+    });
+    control.textContent = "void 0;";
+    document.body.append(control);
+    await refused;
+    control.remove();
+    return (globalThis as unknown as { violations: string[] }).violations;
+  });
+}
+
+it("writes a comment from the gutter, keeps it over a relaunch, picks a dragged range, cancels a form before maximize on Esc, and sends the comment alone", async () => {
   const { url, fleet, waitForStatus } = await arrangeFleet();
   const project = await fleet.createProject("Greeter");
   const repository = await fleet.createRepository("https://github.com/example/greeter", [
@@ -59,37 +97,85 @@ it("writes a comment from the gutter, cancels a form before maximize on Esc, and
   );
   await played;
   await waitForStatus(thread.id, "idle");
-  const { app, page } = await openSignedIn(url);
-  await keepWindowOnTop(app);
-  await openThread(page, PROMPT);
-  await page.evaluate(() => {
-    const violations: string[] = [];
-    Object.assign(globalThis, { violations });
-    document.addEventListener("securitypolicyviolation", (event) => {
-      violations.push(event.effectiveDirective);
-    });
-  });
+  const first = await openSignedIn(url);
+  await keepWindowOnTop(first.app);
+  await openThread(first.page, PROMPT);
+  await logViolations(first.page);
 
-  await chooseMenuItemWithPageFocused(app, "View", "Toggle Changes");
-  const pane = page.getByRole("complementary", { name: "Side pane" });
-  const diff = pane.locator('.changes-file[data-file-path="src/greeting.ts"] diffs-container');
-  await diff.locator("[data-line]").first().waitFor();
+  await chooseMenuItemWithPageFocused(first.app, "View", "Toggle Changes");
+  const diffOf = (page: Page) =>
+    page
+      .getByRole("complementary", { name: "Side pane" })
+      .locator('.changes-file[data-file-path="src/greeting.ts"] diffs-container');
+  await diffOf(first.page).locator("[data-line]").first().waitFor();
 
   // The "+" on line 2 opens the form under it, with the focus in its field.
-  await (await hoverLine(diff, 2)).click();
-  const field = pane.getByRole("textbox", { name: "Comment" });
-  await field.waitFor();
-  expect(await field.evaluate((element) => element === document.activeElement)).toBe(true);
-  expect(await pane.getByRole("group", { name: "greeting.ts:2" }).count()).toBe(1);
-  await field.fill("Say why it says hello once.");
-  await field.press(SAVE_KEY);
+  const firstPane = first.page.getByRole("complementary", { name: "Side pane" });
+  await (await hoverLine(diffOf(first.page), 2)).click();
+  const firstField = firstPane.getByRole("textbox", { name: "Comment" });
+  await firstField.waitFor();
+  expect(await firstField.evaluate((element) => element === document.activeElement)).toBe(true);
+  expect(await firstPane.getByRole("group", { name: "line 2" }).count()).toBe(1);
+  await firstField.fill("Say why it says hello once.");
+  await firstField.press(SAVE_KEY);
 
-  // The comment is in the margin, in the next message, and a chip in the composer.
+  // The comment is kept: the margin's card offers "Add to message", and the composer has no chip.
+  const keptCard = firstPane.locator(".changes-comment", {
+    hasText: "Say why it says hello once.",
+  });
+  await keptCard.getByRole("button", { name: "Add to message" }).waitFor();
+  await firstField.waitFor({ state: "detached" });
+  expect(await readViolations(first.page)).toEqual(["script-src-elem"]);
+  const chipsOf = (page: Page) =>
+    page.getByRole("group", { name: "Review comments in the next message" });
+  expect(await chipsOf(first.page).count()).toBe(0);
+
+  // A quit and a relaunch on the same data: the comment is still kept.
+  // The page saves the token without waiting for main, so the test waits
+  // for the file: without a token the relaunch would not be signed in.
+  await expect.poll(() => readSettings(first.userDataDir)["token"]).toBeTypeOf("string");
+  await first.close();
+  const { app, page } = await launchForTest(first.userDataDir);
+  await keepWindowOnTop(app);
+  await openThread(page, PROMPT);
+  await logViolations(page);
+  const pane = page.getByRole("complementary", { name: "Side pane" });
+  const diff = diffOf(page);
+  // The side pane may reopen with the thread; the menu item toggles it.
+  if ((await pane.count()) === 0) {
+    await chooseMenuItemWithPageFocused(app, "View", "Toggle Changes");
+  }
+  await diff.locator("[data-line]").first().waitFor();
   const card = pane.locator(".changes-comment", { hasText: "Say why it says hello once." });
+  await card.getByRole("button", { name: "Add to message" }).waitFor();
+  const chips = chipsOf(page);
+  expect(await chips.count()).toBe(0);
+
+  // "Add to message" puts it in the next message, as a chip in the composer.
+  await card.getByRole("button", { name: "Add to message" }).click();
   await card.getByRole("button", { name: "In next message" }).waitFor();
-  await field.waitFor({ state: "detached" });
-  const chips = page.getByRole("group", { name: "Review comments in the next message" });
   await chips.getByText("greeting.ts:2").waitFor();
+
+  // Pressing the "+" on line 1 and dragging to the last added line picks the
+  // range, drawn while dragging; the form names it, and Esc cancels the pick.
+  const field = pane.getByRole("textbox", { name: "Comment" });
+  const picked = diff.locator("[data-selected-line]");
+  expect(await picked.count()).toBe(0);
+  await diff.locator('[data-line="1"]').first().hover();
+  const plus = diff.locator("[data-utility-button]");
+  await plus.waitFor();
+  const start = (await plus.boundingBox())!;
+  const end = (await diff.locator('[data-line="3"]').first().boundingBox())!;
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x + start.width / 2, end.y + end.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await field.waitFor();
+  await pane.getByRole("group", { name: "lines 1 to 3" }).waitFor();
+  expect(await picked.count()).toBeGreaterThan(0);
+  await field.press("Escape");
+  await field.waitFor({ state: "detached" });
+  expect(await picked.count()).toBe(0);
 
   // Maximized, a form's Esc cancels the form; the next Esc leaves maximize.
   await chooseMenuItem(app, "View", "Maximize Side Pane");
@@ -118,19 +204,5 @@ it("writes a comment from the gutter, cancels a form before maximize on Esc, and
   await card.getByText("Sent").waitFor();
   expect(await card.getByRole("button").count()).toBe(0);
 
-  // An inline script, which the policy refuses, as a control: Chromium reports
-  // violations in the order they happen, so once the control's arrives, any
-  // violation from drawing the comments has arrived before it.
-  const violations = await page.evaluate(async () => {
-    const control = document.createElement("script");
-    const refused = new Promise<void>((resolve) => {
-      document.addEventListener("securitypolicyviolation", () => resolve(), { once: true });
-    });
-    control.textContent = "void 0;";
-    document.body.append(control);
-    await refused;
-    control.remove();
-    return (globalThis as unknown as { violations: string[] }).violations;
-  });
-  expect(violations).toEqual(["script-src-elem"]);
+  expect(await readViolations(page)).toEqual(["script-src-elem"]);
 });
