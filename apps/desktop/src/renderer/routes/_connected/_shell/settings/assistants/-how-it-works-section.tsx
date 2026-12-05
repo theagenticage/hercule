@@ -2,7 +2,7 @@ import type { JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import {
-  buildAccessModeSetting,
+  buildAssistantAccessModeSetting,
   buildAssistantDraft,
   buildAssistantProviderField,
   buildAssistantUpdate,
@@ -71,7 +71,7 @@ export function HowItWorksSection({ assistant }: { readonly assistant: Assistant
   const profiles = useSuspenseQuery(profilesQuery(client)).data;
   const harnesses = useSuspenseQuery(harnessesQuery(client)).data;
   const accounts = useSuspenseQuery(providerAccountsQuery(client)).data;
-  const accessModeSetting = buildAccessModeSetting(
+  const accessModeSetting = buildAssistantAccessModeSetting(
     harnesses,
     accounts,
     assistant,

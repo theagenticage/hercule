@@ -2,7 +2,7 @@ import type { JSX } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import {
-  buildAccessModeSetting,
+  buildThreadDefaultAccessModeSetting,
   buildIdOptions,
   computeThreadDefaults,
   buildThreadModelField,
@@ -156,7 +156,12 @@ function Threads(): JSX.Element {
         <Row label="Access mode">
           <AccessModeControl
             value={defaults.accessMode}
-            setting={buildAccessModeSetting(harnesses, accounts, defaults, defaults.accessMode)}
+            setting={buildThreadDefaultAccessModeSetting(
+              harnesses,
+              accounts,
+              defaults,
+              defaults.accessMode,
+            )}
             onChange={(mode) => {
               save({ user: { "thread.accessMode": mode } });
             }}

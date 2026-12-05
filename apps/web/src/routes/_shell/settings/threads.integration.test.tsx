@@ -426,7 +426,7 @@ describe("Settings > Threads defaults", () => {
     expect(listWrites(api)[0]?.body).toEqual({ user: { "thread.accessMode": "auto" } });
   });
 
-  it("greys out a mode the default's harness does not support, says why, and does not save it", async () => {
+  it("keeps a mode the default model's harness does not support pickable, says which, and saves it", async () => {
     const user = userEvent.setup();
     const { api } = await openApp(
       { "thread.accessMode": "approval-required" },
@@ -447,12 +447,12 @@ describe("Settings > Threads defaults", () => {
 
     const group = await screen.findByRole("radiogroup", { name: /access mode/i });
     const auto = within(group).getByRole("radio", { name: "Auto" });
-    expect(auto).toHaveProperty("disabled", true);
+    expect(auto).toHaveProperty("disabled", false);
     expect(screen.getByText("Claude Code does not support Auto.")).toBeDefined();
 
     await user.click(auto);
 
-    expect(listWrites(api)).toHaveLength(0);
+    expect(listWrites(api)[0]?.body).toEqual({ user: { "thread.accessMode": "auto" } });
   });
 
   it("offers the profiles by name, and writes thread.profileId on pick", async () => {

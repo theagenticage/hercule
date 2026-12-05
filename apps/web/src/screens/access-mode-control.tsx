@@ -9,8 +9,9 @@ import { SegmentedControl, SegmentedControlItem } from "@hercule/ui";
  * `Row`. Each segment shows the mode's name, and `onChange` receives the
  * picked mode's value.
  *
- * A mode the harness does not support is greyed out and cannot be picked. The
- * setting's note, which names those modes, is drawn under the control.
+ * A row with an unsupported reason is greyed out and cannot be picked. The
+ * setting's note, which lists the modes the harness does not support, is
+ * drawn under the control.
  */
 export function AccessModeControl({
   value,

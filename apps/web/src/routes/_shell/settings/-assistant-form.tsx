@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type JSX } from "react";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import {
-  buildAccessModeSetting,
+  buildAssistantAccessModeSetting,
   buildAssistantDraft,
   buildAssistantUpdate,
   buildIdOptions,
@@ -205,7 +205,7 @@ export function AssistantForm({
         <Row label="Access mode">
           <AccessModeControl
             value={draft.accessMode}
-            setting={buildAccessModeSetting(harnesses, accounts, draft, draft.accessMode)}
+            setting={buildAssistantAccessModeSetting(harnesses, accounts, draft, draft.accessMode)}
             onChange={(accessMode) => {
               recordEdits({ accessMode });
             }}

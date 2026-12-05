@@ -650,7 +650,8 @@ export { countUsedTokens, describeTokenUsage } from "./token-usage";
 // app and the desktop app import their display helpers from here.
 export { formatAccessMode } from "@hercule/contract";
 export {
-  buildAccessModeSetting,
+  buildAssistantAccessModeSetting,
+  buildThreadDefaultAccessModeSetting,
   type AccessModeMenuItem,
   type AccessModeSetting,
 } from "./threads/access-modes";
