@@ -1865,9 +1865,22 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
 
       // Ask the adapters each time the controller asks, instead of building
       // the list when the connection was made.
-      report: Effect.flatMap(
-        Effect.forEach(adapters, (adapter) => adapter.listSessions),
-        (held) => reply({ _tag: "sessionsReport", sessions: held.flat() }),
+      //
+      // A start that an earlier connection left launching its harness is not
+      // listed by its adapter until the harness is up, and the controller
+      // ends every starting session the report leaves out. So the report
+      // waits for those harnesses first, as long as the start's deadlines
+      // allow (see `start`).
+      report: Effect.andThen(
+        Effect.suspend(() =>
+          Effect.forEach([...live.values()], (held) => Deferred.await(held.harnessReady), {
+            discard: true,
+          }),
+        ),
+        Effect.flatMap(
+          Effect.forEach(adapters, (adapter) => adapter.listSessions),
+          (held) => reply({ _tag: "sessionsReport", sessions: held.flat() }),
+        ),
       ),
 
       // Every path answers the input the frame carries exactly once: a
@@ -1884,17 +1897,15 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
       // its answer once it has begun an agent step, as
       // `sendInputAndAnswer` requires.
       //
-      // So tearing down a dropped connection, which interrupts every frame
-      // still being handled and waits for each, waits for this part too.
-      // Within the connection, only this session's later frames wait behind
-      // it, never a ping or another session. But the teardown is also the end
-      // of the connection attempt (`socket.ts` closes the connection's scope
-      // when the attempt ends), and the reconnect loop starts the next
-      // attempt, with its hello and sessions report, only after that.
-      // So the whole runner stays disconnected for as long as the slowest
-      // harness call in flight takes to answer or time out. The wait is
-      // bounded by the deadline each adapter puts on its requests to the
-      // harness:
+      // So a dropped connection, which interrupts every frame still being
+      // handled, cannot stop this part. It does not wait for it either: the
+      // part runs to its end in the runner's session lanes
+      // (`./lanes.ts`), and its answer is dropped with the connection. Three
+      // things wait for it: this session's later frames, on this connection
+      // or the next; the next connection's sessions report (see `report`),
+      // and with it the controller's dispatch of new sessions to this runner;
+      // and the runner's shutdown. Each wait is bounded by the deadline each
+      // adapter puts on its requests to the harness:
       //
       // - Codex: `RPC_DEADLINE`, 30 seconds per app-server request. A start
       //   makes two (the handshake and opening the thread). Its input makes
@@ -2010,10 +2021,9 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
           // ended.
           //
           // Uninterruptible, as `sendInputAndAnswer` requires. A closing
-          // socket interrupts the frame's work, and the close waits for this
-          // block instead, as it waits for a start's input. The deadlines
-          // each adapter puts on its requests to the harness bound that wait;
-          // the comment on `start` lists them.
+          // socket interrupts the frame's work, and this block runs to its
+          // end anyway, as a start's input does; the comment on `start` says
+          // what waits for it.
           return Effect.uninterruptible(
             Effect.andThen(
               cancelIdleUnload(held),
