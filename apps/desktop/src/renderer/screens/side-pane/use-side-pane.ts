@@ -90,6 +90,17 @@ export const changeSidePaneLayout = (
 export const SidePaneHostContext = createContext(false);
 
 /**
+ * Whether the thread's split keeps its main pane mounted but covered, which a
+ * maximized side pane does. What the main pane draws is then not on screen.
+ */
+export const MainPaneCoveredContext = createContext(false);
+
+/** Returns whether the caller's main pane is covered by a maximized side pane. */
+export function useIsMainPaneCovered(): boolean {
+  return useContext(MainPaneCoveredContext);
+}
+
+/**
  * Returns whether the caller is drawn inside a thread's split, so it shows
  * nothing that would open a pane the screen does not have.
  */

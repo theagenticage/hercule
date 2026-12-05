@@ -68,6 +68,7 @@ const insertSessionWithInput = Effect.gen(function* () {
     modelSelection: { model: "clever", options: {} },
     parentSessionId: undefined,
     createdBy: "user",
+    seenThroughAt: undefined,
     at,
   });
   const input = yield* inputs.insert({

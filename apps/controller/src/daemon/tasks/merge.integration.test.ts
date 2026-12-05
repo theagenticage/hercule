@@ -208,6 +208,7 @@ const insertThread = (taskId: string) =>
         modelSelection: { model: "clever", options: {} },
         parentSessionId: undefined,
         createdBy: "user",
+        seenThroughAt: undefined,
         at: AT,
       }),
     );

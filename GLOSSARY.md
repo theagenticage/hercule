@@ -180,6 +180,10 @@ _Avoid_: existing thread, materialized thread, live thread
 A mark the user puts on a Thread they have finished with (`session.markDone`), recording when and by whom. It is not the Task's `done` stage: the two are separate acts, and neither changes the other. A Done Thread leaves its project's list for the Done shelf; nothing about the session itself changes, and a running one keeps running. It is taken off by `session.reopen`, or by any new input to the Thread, and the Thread then sorts as if started at that moment. Only a Thread can be Done; a session spawned from an Agent cannot.
 _Avoid_: settled (a client's derived reading of a session that has exited and cannot be resumed, whoever marked it), a Task at stage `done`, archived (a separate, final state: see Archived; a Done Thread is listed, readable and takes input), closed, resolved; a Signal marked done (a different record with its own `signal.markDone`, and it leaves the Inbox rather than a project list)
 
+**Unread (Session)**:
+A session is unread when its own agent ended a turn after the point the user has seen it through (`seenThroughAt`, set by `session.markSeen`). A Thread the user starts counts as seen at its creation. A session the user never saw, such as one an agent or a run started, or any session from before the field existed, is never unread. *(Added 2026-12-05, [#1420](https://github.com/theagenticage/hercule/issues/1420).)*
+_Avoid_: unseen, new
+
 **Archived (Thread)**:
 A final state the user puts a Thread in when they want it gone (`session.archive`), recording when and by whom. An archived Thread can never be resumed, sent input or reopened; its transcript stays readable on the controller. Archiving marks the Thread Done first. Once every Thread of a workspace is archived, its Agent sessions are archived too, so a sidebar row goes whole, and automatic cleanup may remove the workspace. An archived Thread leaves the sidebar and the Done shelf. Only the user archives, and a working Thread (queued, starting or busy) cannot be archived. There is no undo.
 _Avoid_: Done (reversible and changes nothing about the session), deleted (the transcript stays), closed, hidden

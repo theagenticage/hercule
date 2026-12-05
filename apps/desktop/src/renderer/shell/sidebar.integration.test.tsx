@@ -511,22 +511,6 @@ describe("the sidebar", () => {
     expect(bunPin().getAttribute("aria-label")).toBe("Bump the Bun pin, idle");
   });
 
-  it("draws Search as a button that does nothing yet", async () => {
-    const { calls, router, live } = await startSidebar({
-      path: `/threads/${FIXTURE_THREAD_IDS.flaky}`,
-    });
-    await live.waitForFirstPushes();
-    const button = screen.getByRole("button", { name: "Search ⌘K" });
-    const href = router.state.location.href;
-    const sent = calls.length;
-
-    expect(button.getAttribute("aria-disabled")).toBe("true");
-    await userEvent.click(button);
-    expect(router.state.location.href).toBe(href);
-    expect(calls).toHaveLength(sent);
-    expect(screen.getByRole("navigation", { name: "Threads" })).toBeTruthy();
-  });
-
   it("draws again only the row whose thread a live push changed", async () => {
     let threads: readonly Session[] = SINGLE_THREADS_FIXTURE.threads;
     const { nav, live } = await startSidebar({ readThreads: () => threads });

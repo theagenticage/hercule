@@ -332,6 +332,7 @@ const withLegacyController = async (
             tainted: 0,
             kind: "thread",
             last_turn_ended_at: (row as { last_activity_at: string }).last_activity_at,
+            seen_through_at: null,
             latest_message: null,
           };
         }),

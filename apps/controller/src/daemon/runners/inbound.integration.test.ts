@@ -13,7 +13,12 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { Duration } from "effect";
-import { AdapterFailed, type ExitReason, type FrameCarryingInput } from "@hercule/protocol";
+import {
+  AdapterFailed,
+  SessionNotRunning,
+  type ExitReason,
+  type FrameCarryingInput,
+} from "@hercule/protocol";
 import type { Session } from "@hercule/contract";
 import {
   WAIT_DEADLINE_MS,
@@ -188,7 +193,8 @@ describe("an exit of a conversation's session with input waiting", () => {
     await withAgentFleet(async (arranged) => {
       const session = await startSession(arranged);
       const next = await runTurn(arranged, session.id, 2, "t1", ["hello"]);
-      // The process is going down, so the runner never answers the frame.
+      // The process is going down, so the runner answers the frame only
+      // after the exit.
       arranged.wire.answering(() => undefined);
       await sendMessage(arranged, session.conversationId!, "again");
       const sent = await waitUntil("sent the message to the runner", async () => {
@@ -198,6 +204,7 @@ describe("an exit of a conversation's session with input waiting", () => {
 
       await reportExit(arranged, session.id, next, "idle_unload");
       arranged.wire.answering(() => "opened");
+      arranged.wire.release({ error: new SessionNotRunning({ message: "the session exited" }) });
 
       const kept = (await listInputs(arranged, session.id)).find((one) => one.id === sent.id);
       expect(kept?.status).not.toBe("cancelled");
@@ -221,7 +228,8 @@ describe("an exit of a conversation's session with input waiting", () => {
       // A second delivery attempt while the first input is still on the
       // wire: the owner's next message, and every sweep pass besides.
       await sendMessage(arranged, session.conversationId!, "and again");
-      // The session is resumed once, after the first send gave up.
+      arranged.wire.release({ error: new SessionNotRunning({ message: "the session exited" }) });
+      // The session is resumed once, after the runner refused the first send.
       const frames = await waitForStartFrames(arranged, session.id, 2);
       expect(frames[1]!.spec.continue).toEqual({ mode: "resume", nativeSessionId: "native-1" });
       const first = await waitUntil("delivered the input that was on the wire", async () => {

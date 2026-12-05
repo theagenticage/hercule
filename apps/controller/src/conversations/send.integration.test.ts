@@ -10,8 +10,8 @@
  * never blocks the conversation: the next send places a new session.
  */
 import { describe, expect, it, vi } from "vitest";
-import { Duration, Effect } from "effect";
-import type { SessionInput } from "@hercule/protocol";
+import { Effect } from "effect";
+import { SessionNotRunning, type SessionInput } from "@hercule/protocol";
 import { withTransaction } from "../db";
 import { readErrorBody, send } from "../http/testing";
 import {
@@ -445,55 +445,51 @@ describe("conversation.send when the current session cannot be resumed", () => {
   });
 
   it("cancels a message held through an idle unload when the session cannot be resumed, and writes that there was a problem delivering the message", async () => {
-    await withAgentFleet(
-      async (arranged) => {
-        const { conversation } = await readDefaultConversation(arranged);
-        const session = await startConversationSession(arranged, conversation.id, "hi");
-        const next = await runTurn(arranged, session.id, 2, "t1", ["hello"]);
-        // The runner never answers the next input, so the message is still
-        // held when the runner unloads the session.
-        arranged.wire.answering(() => undefined);
-        await sendMessage(arranged, conversation.id, "again");
-        await waitUntil(
-          "sent the second message's input frame",
-          () => listInputFramesFor(arranged, session.id)[1],
-        );
-        await drainRunner(arranged);
+    await withAgentFleet(async (arranged) => {
+      const { conversation } = await readDefaultConversation(arranged);
+      const session = await startConversationSession(arranged, conversation.id, "hi");
+      const next = await runTurn(arranged, session.id, 2, "t1", ["hello"]);
+      // The runner answers the next input only once it has unloaded the
+      // session, so the message is still held at the unload.
+      arranged.wire.answering(() => undefined);
+      await sendMessage(arranged, conversation.id, "again");
+      await waitUntil(
+        "sent the second message's input frame",
+        () => listInputFramesFor(arranged, session.id)[0],
+      );
+      await drainRunner(arranged);
 
-        reportEvent(arranged.wire, next, {
-          eventId: crypto.randomUUID(),
-          sessionId: session.id,
-          at,
-          _tag: "session.exited",
-          reason: "idle_unload",
-        });
+      reportEvent(arranged.wire, next, {
+        eventId: crypto.randomUUID(),
+        sessionId: session.id,
+        at,
+        _tag: "session.exited",
+        reason: "idle_unload",
+      });
+      arranged.wire.release({ error: new SessionNotRunning({ message: "the session exited" }) });
 
-        const notice = await waitUntil("wrote the notice", async () =>
-          (await listMessages(arranged, conversation.id)).items.find(
-            (one) => one.senderRole === "notice",
-          ),
-        );
-        expect(notice).toMatchObject({
-          senderLabel: "Hercule",
-          text:
-            "There was a problem delivering your message to Hercule: the session could not be resumed " +
-            "(that runner is draining and takes no new sessions). " +
-            "Send the message again to start a new session.",
-          sessionId: session.id,
-          actor: "system",
-        });
-        const held = (await listInputs(arranged, session.id)).find((one) => one.text === "again");
-        expect(held).toMatchObject({
-          status: "cancelled",
-          reason:
-            "the session could not be resumed (that runner is draining and takes no new sessions)",
-        });
-        expect((await readSession(arranged, session.id)).status).toBe("exited");
-        // The session is only checked for a resume once the send gives up on
-        // the unanswered frame, so the send's deadline is kept short.
-      },
-      { inputDeadline: Duration.millis(300) },
-    );
+      const notice = await waitUntil("wrote the notice", async () =>
+        (await listMessages(arranged, conversation.id)).items.find(
+          (one) => one.senderRole === "notice",
+        ),
+      );
+      expect(notice).toMatchObject({
+        senderLabel: "Hercule",
+        text:
+          "There was a problem delivering your message to Hercule: the session could not be resumed " +
+          "(that runner is draining and takes no new sessions). " +
+          "Send the message again to start a new session.",
+        sessionId: session.id,
+        actor: "system",
+      });
+      const held = (await listInputs(arranged, session.id)).find((one) => one.text === "again");
+      expect(held).toMatchObject({
+        status: "cancelled",
+        reason:
+          "the session could not be resumed (that runner is draining and takes no new sessions)",
+      });
+      expect((await readSession(arranged, session.id)).status).toBe("exited");
+    });
   });
 });
 

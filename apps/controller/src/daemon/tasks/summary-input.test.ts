@@ -155,6 +155,7 @@ const buildCallFor = (fixture: TaskFixture) =>
               modelSelection: { model: "clever", options: {} },
               parentSessionId: undefined,
               createdBy: "user",
+              seenThroughAt: undefined,
               at: sessionAt,
             });
             yield* inputs.insert({
