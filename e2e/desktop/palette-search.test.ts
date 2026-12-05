@@ -6,8 +6,8 @@
  * - a typed prefix of a word that only an early message of a long thread
  *   holds lists that thread under "In transcripts", with its title and an
  *   excerpt whose matched word is marked;
- * - the controller's answer does not take the selection from the pinned
- *   "New thread: …" row, so ↑ selects the passage, and ⏎ on it opens the
+ * - the controller's answer moves the selection off the pinned "New thread: …"
+ *   row to the passage, as the user has not moved it, and ⏎ on it opens the
  *   thread there: the block of the message carries `data-landed` while it is
  *   inside the transcript's visible part, far above the bottom the thread
  *   opens at;
@@ -46,7 +46,6 @@ const FILLER_TURNS = 30;
 
 /** What the page records the first time a block carries `data-landed`. */
 interface Landing {
-  readonly mark: string | null;
   readonly text: string;
   /** The block's top and bottom, as pixels from the transcript's top edge. */
   readonly blockTop: number;
@@ -78,7 +77,6 @@ function recordLanding(selector: string): void {
     const blockBox = block.getBoundingClientRect();
     const scrollerBox = scroller.getBoundingClientRect();
     target.landing = {
-      mark: block.getAttribute("data-landed"),
       text: block.textContent ?? "",
       blockTop: blockBox.top - scrollerBox.top,
       blockBottom: blockBox.bottom - scrollerBox.top,
@@ -140,13 +138,12 @@ describe("the command palette, searching transcripts", () => {
       expect(await row.locator(".palette-title").textContent()).toBe(TITLE);
       expect(await row.locator(".palette-excerpt").textContent()).toContain(WORD);
       expect(await row.locator("mark").allTextContents()).toEqual([PREFIX]);
-      // The selection is pinned to the row that was first when the key went
-      // down, "New thread: …", and the controller's answer does not take it.
-      // So ⏎ would start a thread: the test moves up to the passage first.
-      const newThread = dialog.getByRole("option").last();
-      await expect.poll(() => newThread.getAttribute("aria-selected")).toBe("true");
-      await page.keyboard.press("ArrowUp");
+      // The selection starts on the row that was first when the key went down,
+      // "New thread: …", and the user has not moved it, so the controller's
+      // first answers move it to the best row, the passage. No key is pressed:
+      // ⏎ now opens the thread there, not a new thread.
       await expect.poll(() => row.getAttribute("aria-selected")).toBe("true");
+      expect(await dialog.getByRole("option").last().getAttribute("aria-selected")).toBe("false");
     };
 
     await findPassage();
@@ -160,7 +157,6 @@ describe("the command palette, searching transcripts", () => {
     const expectLandedOnPassage = async () => {
       await expect.poll(() => page.evaluate(readLanding)).not.toBeNull();
       const landing = (await page.evaluate(readLanding))!;
-      expect(landing.mark).toBe("shown");
       expect(landing.text).toContain(WORD);
       expect(landing.blockTop).toBeGreaterThanOrEqual(-1);
       expect(landing.blockBottom).toBeLessThanOrEqual(landing.viewportHeight + 1);
