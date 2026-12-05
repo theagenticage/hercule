@@ -12,6 +12,7 @@ export * from "./file-changes";
 export * from "./file-diff-reads";
 export * from "./file-order";
 export * from "./patch-lines";
+export * from "./read-ahead";
 export * from "./readable";
 export * from "./review-comments";
 export * from "./review-placement";
