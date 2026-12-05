@@ -11,6 +11,7 @@ import {
   buildSubagentLine,
   describeAgentLine,
   describeCardRow,
+  describeSiblingRow,
   findCheckoutChangeReviews,
   hasThreadCardRoom,
   isWebUrl,
@@ -258,7 +259,7 @@ describe("buildThreadCard", () => {
     expect(signalCardRow(second!)).toEqual({ text: "last known", tone: "quiet" });
   });
 
-  it("orders 25 agents by need, shows five and folds the rest", () => {
+  it("orders 25 agents by how recently they were active, shows five and folds the rest", () => {
     const sessions: Session[] = Array.from({ length: 24 }, (_, index) =>
       buildSession({
         id: `s-${String(index + 2)}`,
@@ -367,8 +368,8 @@ describe("buildThreadCard", () => {
       ["Rests", 0],
       ["Reviewer", 2],
     ]);
-    expect(describeCardRow(card.agents!.siblings[2]!)).toBe(
-      "Reviewer is at rest. 2 review comments wait on you.",
+    expect(describeSiblingRow(card.agents!.siblings[2]!, "Sonnet 5")).toBe(
+      "Reviewer is at rest. 2 review comments wait on you. Runs Sonnet 5.",
     );
   });
 
@@ -412,10 +413,10 @@ describe("buildThreadCard", () => {
       subagentCounts: { total: 1, running: 1 },
     });
     const [row] = build(buildInputs({ sessions: [pickCardSession(delegating)] })).agents!.siblings;
-    expect(row).toMatchObject({ state: "working", restedAt: null });
+    expect(row).toMatchObject({ state: "working", restedAt: undefined });
   });
 
-  it("names a Thread by its title with its role as the mark, and any other session by its label", () => {
+  it("names a Thread by its title with its role as the role label, and any other session by its label", () => {
     const sessions = [
       buildSession({ id: "s-2", taskId: "t-1", title: "Fix the refund flow", role: "review" }),
       buildSession({ id: "s-3", taskId: "t-1", title: "Fix the cart", role: "review" }),
@@ -431,11 +432,13 @@ describe("buildThreadCard", () => {
     ];
     const rows = build(buildInputs({ sessions: sessions.map(pickCardSession) })).agents!.siblings;
     const byId = (id: string) => rows.find((row) => row.sessionId === id)!;
-    expect([byId("s-2").name, byId("s-2").mark]).toEqual(["Fix the refund flow", "review"]);
-    expect([byId("s-3").name, byId("s-3").mark]).toEqual(["Fix the cart", "review 2"]);
-    expect([byId("s-4").name, byId("s-4").mark]).toEqual(["No role", undefined]);
-    expect([byId("s-5").name, byId("s-5").mark]).toEqual(["lint", undefined]);
-    expect(describeCardRow(byId("s-2"))).toBe("Fix the refund flow (review) is at rest.");
+    expect([byId("s-2").name, byId("s-2").roleLabel]).toEqual(["Fix the refund flow", "review"]);
+    expect([byId("s-3").name, byId("s-3").roleLabel]).toEqual(["Fix the cart", "review 2"]);
+    expect([byId("s-4").name, byId("s-4").roleLabel]).toEqual(["No role", undefined]);
+    expect([byId("s-5").name, byId("s-5").roleLabel]).toEqual(["lint", undefined]);
+    expect(describeSiblingRow(byId("s-2"), undefined)).toBe(
+      "Fix the refund flow (review) is at rest.",
+    );
   });
 
   it("says the folded threads are at rest when every one of them is", () => {
@@ -588,14 +591,14 @@ describe("pickCardSession", () => {
       status: "busy",
       lastActivityAt: "2026-12-03T10:00:00.000Z",
     });
-    expect(working.restedAt).toBeNull();
+    expect(working.restedAt).toBeUndefined();
     expect(
       pickCardSession({ ...THREAD, status: "busy", lastActivityAt: "2026-12-03T10:00:01.000Z" }),
     ).toEqual(working);
     const delegating = pickCardSession({ ...THREAD, subagentCounts: { total: 1, running: 1 } });
-    expect(delegating.restedAt).toBeNull();
+    expect(delegating.restedAt).toBeUndefined();
     const asking = { ...THREAD, openPermissionRequests: [{} as never] };
-    expect(pickCardSession(asking).restedAt).toBeNull();
+    expect(pickCardSession(asking).restedAt).toBeUndefined();
   });
 });
 
@@ -669,9 +672,9 @@ describe("agent lines", () => {
     expect(line).toMatchObject({
       kind: "thread",
       name: "Fix the refund flow",
-      mark: "review",
+      roleLabel: "review",
       signal: signalCardRow(row!),
-      model: { providerAccountId: "a-anthropic", model: "claude-sonnet-5" },
+      runsOn: { providerAccountId: "a-anthropic", model: "claude-sonnet-5" },
     });
     expect(describeAgentLine(line, "Sonnet 5")).toBe(
       "Fix the refund flow (review) is working. Runs Sonnet 5.",
@@ -691,15 +694,15 @@ describe("agent lines", () => {
     );
     expect(line).toMatchObject({
       name: "Explore the auth module",
-      mark: "Explore",
+      roleLabel: "Explore",
       signal: { text: "working", tone: "live" },
       restedAt: undefined,
-      model: {
+      runsOn: {
         providerAccountId: parent.providerAccountId,
         harnessId: parent.harnessId,
         model: "claude-haiku-4-5",
       },
-      activity: "Reading auth.ts",
+      summary: "Reading auth.ts",
     });
   });
 
@@ -726,7 +729,7 @@ describe("agent lines", () => {
     expect(buildSubagentLine(ended, asking("question")).signal).toBeUndefined();
   });
 
-  it("draws an ended subagent with its result, and no mark when the name is the agent type", () => {
+  it("draws an ended subagent with its result, and no role label when the name is the agent type", () => {
     const done = buildSubagentLine(
       buildSubagent({
         id: "a",
@@ -741,8 +744,8 @@ describe("agent lines", () => {
     expect(done).toMatchObject({
       signal: undefined,
       restedAt: "2026-10-05T09:05:00.000Z",
-      activity: "Found 3 call sites",
-      model: { model: undefined },
+      summary: "Found 3 call sites",
+      runsOn: { model: undefined },
     });
     expect(describeAgentLine(done, undefined)).toBe(
       "Explore the auth module (Explore) finished: Found 3 call sites.",
@@ -751,7 +754,11 @@ describe("agent lines", () => {
       buildSubagent({ id: "b", agentType: "Explore", status: "failed" }),
       parent,
     );
-    expect(failed).toMatchObject({ name: "Explore", mark: undefined, signal: { tone: "fail" } });
+    expect(failed).toMatchObject({
+      name: "Explore",
+      roleLabel: undefined,
+      signal: { tone: "fail" },
+    });
     expect(describeAgentLine(failed, "Opus 5.5")).toBe("Explore failed. Runs Opus 5.5.");
     const stopped = buildSubagentLine(buildSubagent({ id: "c", status: "stopped" }), parent);
     expect(stopped.signal).toEqual({ text: "stopped", tone: "quiet" });

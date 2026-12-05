@@ -12,6 +12,7 @@ import {
   buildSubagentLine,
   describeAgentLine,
   describeCardRow,
+  describeSiblingRow,
   isWebUrl,
   listSiblingSubagents,
   nestSubagents,
@@ -44,9 +45,9 @@ import { EntityStatusIcon } from "../desk/status-shape";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
 import { AgentLineBody, FoldOpenContext } from "./agent-line-body";
+import { useModelName } from "./agent-provider";
 import { useLinkedUnfolded } from "./thread-card-state";
-import { useAgentLineView } from "./use-agent-line-view";
-import { useHeldKeys, useHeldValue, useHold } from "./use-held-order";
+import { useHeldKeys, useHeldValue, useHold } from "./use-hold";
 import "./thread-card.css";
 
 /** How far one step of indent moves a row, in px. */
@@ -323,7 +324,7 @@ function SubagentRow({
   readonly actions: CardActions;
 }): JSX.Element {
   const line = buildSubagentLine(subagent, parent);
-  const { providerMark, modelName } = useAgentLineView(line);
+  const modelName = useModelName(line);
   return (
     <Row
       indent={indent}
@@ -335,7 +336,7 @@ function SubagentRow({
           title={describeAgentLine(line, modelName)}
           onClick={actions.onOpened}
         >
-          <AgentLineBody line={line} providerMark={providerMark} />
+          <AgentLineBody line={line} />
         </Link>
       }
     />
@@ -423,7 +424,7 @@ function SiblingRow({
   const unfoldRef = useRef<HTMLButtonElement>(null);
   const { total } = row.subagentCounts;
   const line = buildSiblingLine(row);
-  const { providerMark, modelName } = useAgentLineView(line);
+  const modelName = useModelName(line);
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   const queryClient = useQueryClient();
   const visible = useWindowVisible();
@@ -447,12 +448,11 @@ function SiblingRow({
             className={PRESS}
             to="/threads/$sessionId"
             params={{ sessionId: row.sessionId }}
-            title={`${describeCardRow(row)}${modelName === undefined ? "" : ` Runs ${modelName}.`}`}
+            title={describeSiblingRow(row, modelName)}
             onClick={actions.onOpened}
           >
             <AgentLineBody
               line={line}
-              providerMark={providerMark}
               before={
                 <>
                   <CommentBubble count={row.findings} />
@@ -670,13 +670,13 @@ function OwnSubagentRows({
     ...subagentsQuery(client, parent.sessionId),
     subscribed: open,
   }).data;
+  const live = subagents === undefined ? NO_SUBAGENTS : nestSubagents(subagents);
   const held = useHeldKeys(
-    (subagents === undefined ? NO_SUBAGENTS : nestSubagents(subagents)).map(
-      (each) => each.subagent.id,
-    ),
+    live.map((each) => each.subagent.id),
     holding,
   );
-  const nested = subagents === undefined ? NO_SUBAGENTS : nestSubagents(subagents, held);
+  const nested =
+    subagents === undefined || held === undefined ? live : nestSubagents(subagents, held);
   return (
     <>
       {nested.map(({ subagent, depth }) => (
@@ -693,7 +693,7 @@ function OwnSubagentRows({
   );
 }
 
-/** The Agents group: the work's other threads by need, then the thread's own subagents. */
+/** The Agents group: the work's other threads most recently active first, then the thread's own subagents. */
 function AgentsGroup({
   agents,
   actions,

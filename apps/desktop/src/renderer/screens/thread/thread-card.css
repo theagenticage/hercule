@@ -407,6 +407,3 @@
 .agent-line-end[data-tone="fail"] {
   color: var(--fail-ink);
 }
-.agent-line-end[data-tone="live"] {
-  color: var(--muted);
-}

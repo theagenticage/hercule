@@ -339,8 +339,8 @@ function MoreRow({
 
 /**
  * The rows of another thread's subagents, read when the row unfolds: the
- * running ones first, at most six, then "and N more". Each opens that
- * subagent's page.
+ * most recently active first (running ones, then ended ones), at most six,
+ * then "and N more". Each opens that subagent's page.
  */
 function SiblingSubagentRows({
   sessionId,
@@ -415,7 +415,7 @@ function SiblingRow({
             className={cn(PRESS, PRESSABLE)}
           >
             <StateDot working={row.state === "working"} />
-            <Label>{row.name}</Label>
+            <Label>{row.roleLabel ?? row.name}</Label>
             <Signal row={row} />
             <CommentBubble count={row.findings} />
             <SubagentMark total={total} running={running} />
@@ -425,7 +425,7 @@ function SiblingRow({
           total === 0 ? undefined : (
             <Unfold
               open={open}
-              label={`Subagents of ${row.name}`}
+              label={`Subagents of ${row.roleLabel ?? row.name}`}
               onToggle={() => {
                 setOpen(!open);
               }}
@@ -596,7 +596,7 @@ function OwnSubagentRows({
   );
 }
 
-/** The Agents group: the work's other threads by need, then the thread's own subagents. */
+/** The Agents group: the work's other threads most recently active first, then the thread's own subagents. */
 function AgentsGroup({
   agents,
   actions,

@@ -21,7 +21,7 @@ export const compareSubagentStarts = (a: Subagent, b: Subagent): number =>
   Date.parse(a.startedAt) - Date.parse(b.startedAt) || compareIds(a.id, b.id);
 
 /** Compares two ids, the smaller first, as the tie-break of every subagent order. */
-const compareIds = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+export const compareIds = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * Compares two subagents by how recently they were active, the most recent

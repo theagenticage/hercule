@@ -1,11 +1,12 @@
 /**
  * What one agent row of the Thread Card draws inside its press: the
  * provider's mark with the agent's state on its corner, the agent's name and
- * mark, and its end. The row is one line, and the name has the room first.
+ * role label, and its end. The row is one line, and the name has the room first.
  */
 import { createContext, useContext, type JSX, type ReactNode } from "react";
 import type { AgentLine } from "@hercule/client-core/thread-card";
 import { useAgeLabel } from "../../app/age-clock";
+import { AgentProviderMark } from "./agent-provider";
 
 /**
  * Whether the fold a row sits in is open. A fold keeps its rows drawn while
@@ -21,9 +22,8 @@ function AgentAge({ restedAt }: { readonly restedAt: string }): JSX.Element {
 }
 
 /**
- * Renders `line` inside the press that the caller gives. `providerMark` is
- * the mark of the provider it runs on. `before` is drawn ahead of the end,
- * such as a thread's findings and its subagents.
+ * Renders `line` inside the press that the caller gives. `before` is drawn
+ * ahead of the end, such as a thread's findings and its subagents.
  *
  * The end says what is not normal (a question, an approval, failed,
  * stopped), and otherwise the age since the agent came to rest. A working
@@ -31,28 +31,26 @@ function AgentAge({ restedAt }: { readonly restedAt: string }): JSX.Element {
  */
 export function AgentLineBody({
   line,
-  providerMark,
   before,
 }: {
   readonly line: AgentLine;
-  readonly providerMark: ReactNode;
   readonly before?: ReactNode;
 }): JSX.Element {
   const { signal } = line;
   return (
     <>
       <span className="agent-line-glyph">
-        {providerMark}
+        <AgentProviderMark providerAccountId={line.runsOn.providerAccountId} />
         {signal === undefined || signal.tone === "quiet" ? null : (
           <span className="agent-line-pip" data-tone={signal.tone} />
         )}
       </span>
       <span className="agent-line-text">
         <span className="agent-line-name">{line.name}</span>
-        {line.mark === undefined ? null : (
+        {line.roleLabel === undefined ? null : (
           <span className="agent-line-mark">
             <span className="agent-line-gate" />
-            <span className="agent-line-mark-text">{line.mark}</span>
+            <span className="agent-line-mark-text">{line.roleLabel}</span>
           </span>
         )}
       </span>
