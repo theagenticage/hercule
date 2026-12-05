@@ -1,0 +1,115 @@
+/* The command palette: a glass dialog (glass-dialog.css) 600px wide, 18vh
+   from the top of the window. The book draws no palette, so this is spec 17's.
+   Its rows are the look of the project picker's and the menus': `.pop-sec`,
+   `.q-h` and a row's hover colour (menus.css). */
+.palette {
+  width: 600px;
+}
+/* The dialog fades in and nothing else moves, and nothing at all under Reduce
+   motion. The `[open]` is what makes the animation start when the dialog shows. */
+@media (prefers-reduced-motion: no-preference) {
+  .palette[open] {
+    animation: palette-in var(--dur-1) var(--ease-out) both;
+  }
+}
+@keyframes palette-in {
+  from {
+    opacity: 0;
+  }
+}
+.palette-field {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding: 0 16px;
+  color: var(--muted);
+}
+.palette-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--t-14);
+  /* The dialog is the field's frame, so the input draws no ring of its own. */
+  outline: none;
+}
+.palette-input::placeholder {
+  color: var(--faint);
+}
+/* The list scrolls between the field and the dialog's end, and never grows
+   the dialog past this height. A class's `display` beats `[hidden]`, so the
+   empty list is hidden by its own rule. */
+.palette-list {
+  min-height: 0;
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+}
+.palette-list[hidden] {
+  display: none;
+}
+.palette-empty {
+  margin: 0;
+  padding: 10px 16px 10px;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+/* The headings are quieter than the book's `.q-h`, which draws them muted:
+   the rows' own text is what the eye should find. */
+.palette-list .q-h {
+  color: var(--faint);
+}
+.palette-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: var(--t-13);
+  cursor: default;
+}
+.palette-row[aria-selected="true"] {
+  background: var(--selected);
+}
+/* A 16px slot, so titles line up whether a row draws an icon, a dot or
+   nothing. */
+.palette-mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+/* A flex child needs `min-width: 0` before its text can be cut with an
+   ellipsis. */
+.palette-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette-prefix {
+  color: var(--muted);
+}
+.palette-title mark {
+  background: none;
+  color: var(--ink);
+  font-weight: var(--w-bold);
+}
+.palette-meta {
+  flex: none;
+  color: var(--faint);
+  font-size: var(--t-12);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

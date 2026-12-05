@@ -64,9 +64,7 @@ describe("the thread route", () => {
   it("remembers when the thread was opened, for the command palette", async () => {
     localStorage.clear();
     const before = Date.now();
-    await (
-      await openApp(`/threads/${sessionId}`)
-    ).app;
+    await openApp(`/threads/${sessionId}`).app;
     const opened = readThreadOpens(CONTROLLER_URL).get(sessionId);
     expect(opened).toBeGreaterThanOrEqual(before);
     expect(opened).toBeLessThanOrEqual(Date.now());

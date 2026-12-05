@@ -1023,7 +1023,7 @@ function ShellLayout(): JSX.Element {
     <SessionPresentationProvider>
       <DoneMovesProvider client={client}>
         <CleanupProvider client={client}>
-          <Shell onNewThread={() => undefined}>
+          <Shell onNewThread={() => undefined} onSearch={() => undefined}>
             <Outlet />
           </Shell>
         </CleanupProvider>

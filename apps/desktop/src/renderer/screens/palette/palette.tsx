@@ -1,0 +1,304 @@
+import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useRouteContext } from "@tanstack/react-router";
+import { findGroupRow } from "@hercule/client-core";
+import { rankPaletteItems } from "@hercule/client-core/palette";
+import { useDoneMoves } from "../../app/done-moves";
+import { projectsQuery } from "../../app/queries";
+import { readThreadOpens } from "../../app/recent-threads";
+import { useOpenSessionId, useReadSessionPresentation } from "../../app/session-presentation";
+import { SearchIcon } from "../../icons/search";
+import { GlassDialog } from "../glass-dialog";
+import { buildPaletteCommands } from "./palette-commands";
+import { buildPaletteEntries } from "./palette-items";
+import { PaletteOption, type PaletteRow } from "./palette-rows";
+import "./palette.css";
+
+/**
+ * Renders the command palette: one box that finds a thread, a project or a
+ * command, over a scrim (spec 17 §Command palette).
+ *
+ * The input is a combobox and keeps the focus the whole time. The list below
+ * it is a listbox, and the row that ⏎ runs is the input's active descendant.
+ *
+ * - ↑ and ↓ move between the rows and go round at either end. Home and End
+ *   jump to the first and the last row while the query is empty, and move the
+ *   caret otherwise.
+ * - ⏎, or a click, runs a row. ⏎ is ignored while an input method composes.
+ * - Esc, or a click on the scrim, closes the palette, and the focus goes back
+ *   to where it was.
+ * - After every keystroke the first row is selected. The pointer selects the
+ *   row it moves over, and never scrolls the list.
+ *
+ * What the palette finds is read once when it opens: a live push neither
+ * ranks again nor moves a row while it is open. With no query it lists the
+ * threads the user opened last, the open one left out, and the suggested
+ * commands. A query of `>` lists commands only. While there is a query that
+ * is not a `>` query, the last row is "New thread: …", which closes the
+ * palette and calls `onStartThread` with the text.
+ *
+ * Running a row closes the palette first, then acts, because an open modal
+ * keeps the focus inside it, so the draft or the thread could not take it.
+ * A thread calls `onOpenThread`, a project `onOpenDraft`, and a command does
+ * what the shell's own action does (see `buildPaletteCommands`), among them
+ * `onNewThread` and `onToggleSidebar`.
+ *
+ * `onClose` is called when the palette closes, whether a row ran or not. The
+ * caller then unmounts it.
+ */
+export function Palette({
+  onClose,
+  onNewThread,
+  onStartThread,
+  onOpenDraft,
+  onOpenThread,
+  onToggleSidebar,
+}: {
+  readonly onClose: () => void;
+  readonly onNewThread: () => void;
+  readonly onStartThread: (prompt: string) => void;
+  readonly onOpenDraft: (projectId: string | undefined) => void;
+  readonly onOpenThread: (sessionId: string) => void;
+  readonly onToggleSidebar: () => void;
+}): JSX.Element {
+  const { controller, bridge, appearance } = useRouteContext({ from: "/_connected" });
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const doneMoves = useDoneMoves();
+  const openId = useOpenSessionId();
+  const readPresentation = useReadSessionPresentation();
+
+  const [snapshot] = useState(() => {
+    const presentation = readPresentation();
+    const projects = queryClient.getQueryData(projectsQuery(controller.client).queryKey) ?? [];
+    const openSession = presentation.sessions.find((session) => session.id === openId);
+    const row =
+      openSession?.kind === "thread" && openSession.archived === undefined
+        ? findGroupRow(presentation.groupRows, openSession)
+        : undefined;
+    const commands = buildPaletteCommands({
+      navigate,
+      openNewThread: onNewThread,
+      toggleSidebar: onToggleSidebar,
+      saveTheme: (theme) => {
+        appearance.save({ followSystem: false, theme }).catch((error: unknown) => {
+          console.error("Could not save the theme:", error);
+        });
+      },
+      openThread:
+        row === undefined ? null : { row, markDone: doneMoves.markDone, reopen: doneMoves.reopen },
+    });
+    const entries = buildPaletteEntries({
+      sessions: presentation.sessions,
+      members: new Map(
+        presentation.groupRows.flatMap((each) => each.members).map((m) => [m.sessionId, m]),
+      ),
+      projects,
+      opens: readThreadOpens(controller.url),
+      commands,
+    });
+    return {
+      now: Date.now(),
+      entries,
+      // The open thread is where the user is, so Recent leaves it out.
+      withoutOpen: entries.filter((entry) => entry.key !== `thread:${openId ?? ""}`),
+    };
+  });
+  // The element that had the focus before the palette opened, which gets it back.
+  const [opener] = useState(() => document.activeElement);
+
+  const [query, setQuery] = useState("");
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const pointerRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
+  const ranRef = useRef(false);
+  const listId = useId();
+
+  useEffect(() => {
+    // Which element a modal dialog focuses when it opens has changed between
+    // browser versions, so the input is focused here. The dialog has opened by
+    // now: a child's effects run before its parent's.
+    inputRef.current?.focus();
+    return () => {
+      // A row that ran hands the focus to what it opens, which must keep it.
+      if (!ranRef.current && opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [opener]);
+
+  const text = query.trim();
+  const commandsOnly = text.startsWith(">");
+  const sectionGroups = rankPaletteItems(
+    text === "" ? snapshot.withoutOpen : snapshot.entries,
+    query,
+    snapshot.now,
+  ).map((section) => ({
+    label: section.heading,
+    visibleLabel: true,
+    rows: section.matches.map((match): PaletteRow => ({
+      kind: "match",
+      key: match.item.key,
+      match,
+    })),
+  }));
+  // The row that starts a thread with the text, always last, so it is never the
+  // best match while something else matches.
+  const newThreadGroups =
+    text === "" || commandsOnly
+      ? []
+      : [
+          {
+            label: "New thread",
+            visibleLabel: false,
+            rows: [{ kind: "new-thread", key: "new-thread", text } satisfies PaletteRow],
+          },
+        ];
+  const groups = [...sectionGroups, ...newThreadGroups];
+  const rows: readonly PaletteRow[] = groups.flatMap((group) => group.rows);
+  const hasMatches = sectionGroups.length > 0;
+  const selectedIndex = Math.max(
+    0,
+    rows.findIndex((row) => row.key === selectedKey),
+  );
+  const selected = rows[selectedIndex];
+  const buildRowId = (index: number): string => `${listId}-${String(index)}`;
+
+  const runRow = (row: PaletteRow): void => {
+    ranRef.current = true;
+    dialogRef.current?.close();
+    if (row.kind === "new-thread") {
+      onStartThread(row.text);
+      return;
+    }
+    const { item } = row.match;
+    switch (item.kind) {
+      case "thread":
+        onOpenThread(item.sessionId);
+        return;
+      case "project":
+        onOpenDraft(item.projectId);
+        return;
+      case "command":
+        item.command.run();
+        return;
+    }
+  };
+
+  const selectIndex = (index: number): void => {
+    const row = rows[index];
+    if (row === undefined) return;
+    setSelectedKey(row.key);
+    // The row is drawn already, so it is found before the selection renders.
+    document.getElementById(buildRowId(index))?.scrollIntoView({ block: "nearest" });
+  };
+
+  // Selects the row `key` when the pointer has moved since the last time it was
+  // seen over a row. A list that draws again under a pointer that lies still
+  // makes the browser send the same position again, which must not take the
+  // selection from the keyboard.
+  const selectOnPointerMove = (
+    event: { readonly clientX: number; readonly clientY: number },
+    key: string,
+  ): void => {
+    const last = pointerRef.current;
+    if (last?.x === event.clientX && last.y === event.clientY) return;
+    pointerRef.current = { x: event.clientX, y: event.clientY };
+    setSelectedKey(key);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.nativeEvent.isComposing) return;
+    switch (event.key) {
+      case "ArrowDown":
+      case "ArrowUp":
+        event.preventDefault();
+        if (rows.length > 0) {
+          const step = event.key === "ArrowDown" ? 1 : -1;
+          selectIndex((selectedIndex + step + rows.length) % rows.length);
+        }
+        return;
+      case "Home":
+      case "End":
+        // With text in the input, the keys move the caret as they do in any input.
+        if (query !== "") return;
+        event.preventDefault();
+        selectIndex(event.key === "Home" ? 0 : rows.length - 1);
+        return;
+      case "Enter":
+        event.preventDefault();
+        if (selected !== undefined) runRow(selected);
+        return;
+    }
+  };
+
+  return (
+    <GlassDialog dialogRef={dialogRef} className="palette" label="Search" onClose={onClose}>
+      <div className="palette-field">
+        <SearchIcon />
+        <input
+          ref={inputRef}
+          type="text"
+          role="combobox"
+          className="palette-input"
+          placeholder="Search threads, projects and commands"
+          aria-label="Search"
+          aria-autocomplete="list"
+          aria-expanded={rows.length > 0}
+          aria-controls={listId}
+          aria-activedescendant={selected === undefined ? undefined : buildRowId(selectedIndex)}
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setSelectedKey(null);
+          }}
+          onKeyDown={handleKeyDown}
+        />
+      </div>
+      {text !== "" && !hasMatches ? (
+        <p className="palette-empty">
+          {commandsOnly ? "No commands match." : "No threads, projects or commands match."}
+        </p>
+      ) : null}
+      <div
+        id={listId}
+        role="listbox"
+        aria-label="Results"
+        className="pop-sec palette-list"
+        hidden={rows.length === 0}
+      >
+        {groups.map((group) => {
+          const headingId = `${listId}-${group.label}`;
+          return (
+            <div key={group.label} role="group" aria-labelledby={headingId}>
+              {/* The New thread row's group has no visible heading, but a name. */}
+              <div id={headingId} className={group.visibleLabel ? "q-h" : "visually-hidden"}>
+                {group.label}
+              </div>
+              {group.rows.map((row) => {
+                const index = rows.indexOf(row);
+                return (
+                  <PaletteOption
+                    key={row.key}
+                    id={buildRowId(index)}
+                    row={row}
+                    selected={index === selectedIndex}
+                    platform={bridge.platform}
+                    onSelect={(event) => {
+                      selectOnPointerMove(event, row.key);
+                    }}
+                    onRun={() => {
+                      runRow(row);
+                    }}
+                  />
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+    </GlassDialog>
+  );
+}
