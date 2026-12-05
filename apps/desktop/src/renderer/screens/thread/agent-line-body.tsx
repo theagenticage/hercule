@@ -18,8 +18,9 @@ function AgentAge({ restedAt }: { readonly restedAt: string }): JSX.Element {
  * the mark of the provider it runs on. `before` is drawn ahead of the end,
  * such as a thread's findings and its subagents.
  *
- * The end says what is not normal (a question, an approval, working,
- * failed, stopped), and otherwise the age since the agent came to rest.
+ * The end says what is not normal (a question, an approval, failed,
+ * stopped), and otherwise the age since the agent came to rest. A working
+ * agent says nothing there: its pip says it.
  */
 export function AgentLineBody({
   line,
@@ -50,7 +51,7 @@ export function AgentLineBody({
       </span>
       <span className="agent-line-tail">
         {before}
-        {signal !== undefined ? (
+        {signal?.tone === "live" ? null : signal !== undefined ? (
           <span className="agent-line-end" data-tone={signal.tone}>
             {signal.text}
           </span>

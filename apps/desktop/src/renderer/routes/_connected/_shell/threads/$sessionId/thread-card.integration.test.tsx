@@ -366,6 +366,17 @@ describe("the Thread Card", () => {
       expect(row.querySelector(".agent-line-pip")?.getAttribute("data-tone")).toBe("need");
     });
 
+    it("says a working thread by the pip on its mark alone, with no word at its end", async () => {
+      const busy: Session = { ...SECOND, status: "busy", openRequests: [] };
+      await openApp(`/threads/${SESSION_ID}`, 1400, { threads: withSiblings(WAITING, busy) });
+      const card = await screen.findByRole("complementary", { name: "Thread card" });
+
+      const row = within(card).getByRole("link", { name: /Audit the retry policy/ });
+
+      expect(row.querySelector(".agent-line-pip")?.getAttribute("data-tone")).toBe("live");
+      expect(row.querySelector(".agent-line-end")).toBeNull();
+    });
+
     it("keeps the rows in their order while the pointer is over the group, and reorders when it leaves", async () => {
       const threads = withSiblings(WAITING, SECOND);
       const { live } = await openApp(`/threads/${SESSION_ID}`, 1400, { threads });

@@ -110,8 +110,7 @@
   color: var(--ink);
 }
 .thread-card-press > .ic:first-child,
-.thread-card-press > .thread-card-icon,
-.thread-card-press > .thread-card-dot {
+.thread-card-press > .thread-card-icon {
   flex: none;
   color: var(--muted);
 }
@@ -295,45 +294,22 @@
   color: var(--muted);
 }
 
-/* An agent's subagents on its row: the crew glyph and how many, and a dot
-   in the running colour while one of them works. The mark is as wide as the
-   glyph, one digit and the dot need, so the marks of the rows stand in one
-   column. */
+/* An agent's subagents on its row: the crew glyph and how many. The mark is
+   as wide as the glyph and one digit need, so the marks of the rows stand in
+   one column. */
 .thread-card-crew {
   display: inline-flex;
   align-items: center;
   flex: none;
   gap: 3px;
-  min-width: 31px;
+  min-width: 22px;
   color: var(--faint);
   font-size: var(--t-12);
-}
-.thread-card-crew[data-working] {
-  color: var(--muted);
-}
-.thread-card-crew-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--live);
-}
-
-/* An agent's state: a ring at rest, filled while it works. */
-.thread-card-dot {
-  width: 10px;
-  height: 10px;
-  margin: 3px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1.5px var(--faint);
-}
-.thread-card-dot[data-working] {
-  background: var(--live);
-  box-shadow: none;
 }
 
 /* An agent's row (agent-line-body.tsx): the provider's mark in a 16px box,
    muted until the row is hovered, with the agent's state as a 6px pip on its
-   corner, ringed in the card's glass so it reads over the mark; the name,
+   corner, cut out of the mark so it reads over it; the name,
    which has the room first; its mark, which is cut before the name is; and
    at the end what is not normal, or else the age. The pip never pulses
    (spec 17 rule 2). */
@@ -345,10 +321,17 @@
   width: 16px;
   height: 16px;
   color: var(--muted);
+}
+.agent-line-glyph > svg {
   opacity: 0.7;
 }
-.thread-card-press:hover .agent-line-glyph {
+.thread-card-press:hover .agent-line-glyph > svg {
   opacity: 1;
+}
+/* The pip's ring is a cutout in the mark, not a stroke in a colour, so it
+   reads the same on the card, on a hovered row and in every theme. */
+.agent-line-glyph:has(.agent-line-pip) > svg {
+  mask-image: radial-gradient(circle at 15px 15px, transparent 4.5px, #000 4.6px);
 }
 .agent-line-pip {
   position: absolute;
@@ -357,13 +340,12 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  box-shadow: 0 0 0 1.5px var(--glass-fill);
 }
 .agent-line-pip[data-tone="live"] {
   background: var(--live);
 }
 .agent-line-pip[data-tone="need"] {
-  background: var(--attention);
+  background: var(--you);
 }
 .agent-line-pip[data-tone="fail"] {
   background: var(--fail);
@@ -371,7 +353,7 @@
 .agent-line-text {
   display: flex;
   flex: 0 1 auto;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   min-width: 0;
 }
@@ -383,9 +365,10 @@
   white-space: nowrap;
 }
 /* The mark shrinks a thousand times faster than the name. Its gate, a box of
-   no width, and its text of 3ch at least sit in a line that wraps: with less
-   room than 3ch the text drops to a second line, which the mark's height
-   clips, so the mark goes whole rather than showing "r…". */
+   no width and one line's height, and its text, which never shrinks, sit in
+   a line that wraps: with less room than the text needs it drops to a second
+   line, which the mark's height clips, so the mark shows whole or not at
+   all. */
 .agent-line-mark {
   display: flex;
   flex: 0 1000 auto;
@@ -399,12 +382,10 @@
 .agent-line-gate {
   flex: none;
   width: 0;
+  height: 1lh;
 }
 .agent-line-mark-text {
-  flex: 1 0 3ch;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: none;
   white-space: nowrap;
 }
 .agent-line-tail {

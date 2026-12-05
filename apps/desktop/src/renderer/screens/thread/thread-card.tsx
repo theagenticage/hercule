@@ -65,13 +65,6 @@ function Signal({ row }: { readonly row: ThreadCardRow }): JSX.Element | null {
   );
 }
 
-/** The small dot of an agent: filled while it works, a ring at rest. */
-function StateDot({ working }: { readonly working: boolean }): JSX.Element {
-  return (
-    <span className="thread-card-dot" data-working={working ? "" : undefined} aria-hidden="true" />
-  );
-}
-
 /**
  * The chevron that unfolds the rows under a row: a target of its own beside
  * the row's press. It turns a quarter while `open`. `onIntent` is called when
@@ -294,23 +287,13 @@ function EntityRow({
   );
 }
 
-/**
- * How many subagents an agent has, as a mark on its row: the crew glyph and
- * the number, and a dot in the running colour while one of them works.
- */
-function SubagentMark({
-  total,
-  running,
-}: {
-  readonly total: number;
-  readonly running: number;
-}): JSX.Element | null {
+/** How many subagents an agent has, as a mark on its row: the crew glyph and the number. */
+function SubagentMark({ total }: { readonly total: number }): JSX.Element | null {
   if (total === 0) return null;
   return (
-    <span className="thread-card-crew" data-working={running > 0 ? "" : undefined}>
+    <span className="thread-card-crew">
       <CrewIcon size={12} />
       <span className="thread-card-num">{total}</span>
-      {running > 0 ? <span className="thread-card-crew-dot" /> : null}
     </span>
   );
 }
@@ -416,7 +399,7 @@ function SiblingRow({
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   const [pressed, setPressed] = useState(false);
-  const { total, running } = row.subagentCounts;
+  const { total } = row.subagentCounts;
   const line = buildSiblingLine(row);
   const { providerMark, modelName } = useAgentLineView(line);
   const { client } = useRouteContext({ from: "/_connected" }).controller;
@@ -450,7 +433,7 @@ function SiblingRow({
               before={
                 <>
                   <CommentBubble count={row.findings} />
-                  <SubagentMark total={total} running={running} />
+                  <SubagentMark total={total} />
                 </>
               }
             />
@@ -707,7 +690,12 @@ function AgentsGroup({
                   openTab(actions, SUBAGENTS_TAB);
                 }}
               >
-                <StateDot working={subagents.running > 0} />
+                <span className="agent-line-glyph">
+                  <CrewIcon size={16} />
+                  {subagents.running > 0 ? (
+                    <span className="agent-line-pip" data-tone="live" />
+                  ) : null}
+                </span>
                 <Label>
                   {subagents.total} {subagents.total === 1 ? "subagent" : "subagents"}
                 </Label>
