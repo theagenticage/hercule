@@ -310,6 +310,12 @@ const NEW_OPERATIONS = [
     path: "/api/v1/sessions/:id/move-to-task",
   },
   {
+    id: "session.markSeen",
+    requires: "session.steer",
+    method: "POST",
+    path: "/api/v1/sessions/:id/seen",
+  },
+  {
     id: "controller.update",
     requires: "infra.write",
     method: "PATCH",

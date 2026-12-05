@@ -5702,6 +5702,10 @@ export const CLI = {
         "the session is not a Thread (it was spawned from an Agent, by a run or by an assistant), or the task is done or dropped; reopen the task first, or leave --task off to move the Thread to a new task",
     },
   },
+  // Records how far the user has seen a session, which the apps do while a
+  // session is on screen. By hand it has no use: nothing in a terminal shows
+  // what the user has seen.
+  "session.markSeen": { hidden: true },
   "session.markDone": {
     command: "session done",
     help: "Marks Threads Done, as you: each leaves the project lists and waits on the Done shelf. Nothing about a Thread itself changes - a running Thread keeps running. The list is applied all or nothing: if one id is unknown or is not a Thread, none is marked. Marking a Thread that is already Done changes nothing. Undo it with `hercule session reopen`; new input to a Thread reopens it too.",

@@ -647,7 +647,7 @@ export const makeRunStart = (
      *
      * - the nesting limit, because a triggered run is 1 deep;
      * - the capable runner. A run no runner can run starts, and its first
-     *   workspace step fails with `workspace-failed`, as for a run whose
+     *   workspace step fails with `no-runner`, as for a run whose capable
      *   runners were retired after it started. Which runners exist says
      *   nothing about the workflow, so the failure is not held back like a
      *   validation error.

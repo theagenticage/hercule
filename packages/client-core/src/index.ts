@@ -336,6 +336,8 @@ export {
   describeStepDuration,
   describeStepState,
   findFailedEdge,
+  findFailureMessage,
+  findNamedFailedStep,
   findStepLineKind,
   formatElapsed,
   isRunLive,
@@ -911,6 +913,7 @@ export {
   type SessionDot,
 } from "./threads/group-row";
 export { indexRowMembers, type RowMember } from "./threads/row-members";
+export { decideMarkSeenThrough, isSessionUnread } from "./threads/unread";
 export {
   DONE_SHELF_LIMIT,
   DONE_SHELF_STEP,

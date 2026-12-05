@@ -1079,6 +1079,14 @@ const TABLE = {
     method: "POST",
     path: "/api/v1/sessions/:id/move-to-task",
   },
+  // Marking a session seen changes only the user's own reading mark, but it
+  // is still a write to a session, so it takes the same grant as the other
+  // writes the user makes. Only the user may do it.
+  "session.markSeen": {
+    requires: "session.steer",
+    method: "POST",
+    path: "/api/v1/sessions/:id/seen",
+  },
   // Archiving puts Threads away for good. The grant is the one the user
   // holds, but the operation is also refused to every session token, whatever
   // its profile holds, because an agent that archived a Thread could make the

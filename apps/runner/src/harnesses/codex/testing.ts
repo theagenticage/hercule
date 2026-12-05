@@ -23,16 +23,7 @@ import {
 } from "../testing";
 import { makeCodexAdapter, type CodexSeam } from "./adapter";
 
-export {
-  cleanupHomes,
-  CWD,
-  createLines,
-  PRIOR,
-  settle,
-  filterByTag,
-  waitUntil,
-  WAIT_MS,
-} from "../testing";
+export { cleanupHomes, CWD, createLines, PRIOR, settle, filterByTag, waitUntil } from "../testing";
 
 export const createCodexHome = (): string => createScratchHome("codex");
 

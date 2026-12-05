@@ -27,7 +27,12 @@ import { HeaderEnd, type ThreadCardToggle } from "../thread/header-end";
 import { ThreadCard } from "../thread/thread-card";
 import { useThreadCardShown } from "../thread/thread-card-state";
 import { useThreadCard } from "../thread/use-thread-card";
-import { SidePaneHostContext, changeSidePaneLayout, useSidePaneLayout } from "./use-side-pane";
+import {
+  MainPaneCoveredContext,
+  SidePaneHostContext,
+  changeSidePaneLayout,
+  useSidePaneLayout,
+} from "./use-side-pane";
 import "./thread-split.css";
 
 /**
@@ -183,7 +188,7 @@ export function ThreadSplit({
         }
       >
         <div key={sessionId} className="thread-split-main" inert={maximized}>
-          {children}
+          <MainPaneCoveredContext value={maximized}>{children}</MainPaneCoveredContext>
         </div>
         {layout.open ? (
           // Nothing is drawn while the pane's code loads, which happens once.

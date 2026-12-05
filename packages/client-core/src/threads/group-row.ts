@@ -35,6 +35,7 @@ import {
 } from "./siblings";
 import { WORKING_STATUSES } from "./status";
 import { describeThreadPlace } from "./thread-place";
+import { isSessionUnread } from "./unread";
 import { buildWorkspaceLabelParts, type WorkspaceLabel } from "./workspaces";
 
 /** How many dots a group's row shows before it folds the rest into "+n". */
@@ -73,6 +74,13 @@ export interface GroupMember extends SessionTab {
    */
   readonly working: boolean;
   readonly dot: SessionDot;
+  /**
+   * Whether the session's line is drawn with the unread mark: its agent ended
+   * a turn the user has not seen (`isSessionUnread`), it is not a Done Thread,
+   * and its row is unread. The open session is the one exception, which
+   * `selectSidebar` makes.
+   */
+  readonly unread: boolean;
   /** The oldest open Request's question, or `null` when nothing waits in this session. */
   readonly question: string | null;
 }
@@ -142,6 +150,14 @@ export interface GroupRow {
   readonly status: ThreadRowStatus;
   /** When the status's session was last active, which an `age` status counts from. */
   readonly activityAt: string;
+  /**
+   * Whether the row holds a result the user has not seen: a counted member is
+   * unread, or an ended Agent session is unread while the row still has a
+   * counted session, so a reviewer's result does not vanish when it exits. A
+   * Done Thread never counts, because the user put it away. It changes
+   * neither the status, nor the dots, nor the second line.
+   */
+  readonly unread: boolean;
   /** What waits on the user, or `null` when no counted session waits and the row's second line shows the place. */
   readonly ask: GroupAsk | null;
   /** Where the lead works, as the second line shows it when nothing asks. */
@@ -280,6 +296,7 @@ export const describeGroupRows = ({
 
   return groups.map((group): GroupRow => {
     const labels = labelWorkspaceSessions(group.sessions);
+    const rowHasCountedMember = group.sessions.some(isCounted);
     const describeMember = (session: Session): GroupMember => {
       const pose = poses.get(session.id)!;
       const counted = isCounted(session);
@@ -291,15 +308,19 @@ export const describeGroupRows = ({
         runner: runnersById.get(session.runnerId),
         account: accountsById.get(session.providerAccountId),
       });
+      const isAgent = session.kind === "agent";
       return {
         ...tab,
-        kind: session.kind === "agent" ? "agent" : "thread",
+        kind: isAgent ? "agent" : "thread",
         askerLabel: session.id === group.lead.id ? null : tab.label,
         counted,
         seated: seatedIds.has(session.id),
         working: WORKING_STATUSES.has(session.status),
         dot: decideDot(counted, pose),
         question: oldest === null ? null : formatRequestQuestion(oldest),
+        // A Thread counts only while it is counted. An Agent session, even an
+        // ended one, counts while the row still has a counted member.
+        unread: (isAgent ? rowHasCountedMember : counted) && isSessionUnread(session),
       };
     };
     // The lead is described apart, so the row can fall back to it with no lookup.
@@ -308,6 +329,7 @@ export const describeGroupRows = ({
       session.id === group.lead.id ? lead : describeMember(session),
     );
     const countedMembers = members.filter((member) => member.counted);
+    const unread = members.some((member) => member.unread);
 
     // The session that asked first is the one that has been still the longest. It decides both the
     // status and the second line, so the two never describe different sessions.
@@ -342,6 +364,7 @@ export const describeGroupRows = ({
       pose: statusMember.pose,
       status: statusMember.status,
       activityAt: statusMember.activityAt,
+      unread,
       ask:
         asker === undefined
           ? null
