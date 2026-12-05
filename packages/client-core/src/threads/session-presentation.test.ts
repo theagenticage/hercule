@@ -343,6 +343,52 @@ describe("a group's row", () => {
     });
   });
 
+  describe("unread", () => {
+    /** The fields of a session whose agent ended a turn after the user last saw it. */
+    const UNREAD = { seenThroughAt: at(2), lastTurnEndedAt: at(3) };
+
+    it("is set when a counted session is unread, and changes neither the status nor the dots", () => {
+      const read = describeOnly([thread("s-1"), thread("s-2", { createdAt: at(2) })]);
+      const row = describeOnly([thread("s-1"), thread("s-2", { createdAt: at(2), ...UNREAD })]);
+
+      expect(read.unread).toBe(false);
+      expect(row.unread).toBe(true);
+      expect(row.members.map((member) => member.unread)).toEqual([false, true]);
+      expect([row.pose, row.status, row.ask, row.summary?.dots]).toEqual([
+        read.pose,
+        read.status,
+        read.ask,
+        read.summary?.dots,
+      ]);
+    });
+
+    it("ignores an unread Done Thread", () => {
+      const row = describeOnly([thread("s-1", { ...done(30), ...UNREAD }), thread("s-2")]);
+
+      expect(row.members[0]).toMatchObject({ counted: false, unread: false });
+      expect(row.unread).toBe(false);
+    });
+
+    it("counts an unread ended Agent session while the row still has a counted session", () => {
+      const row = describeOnly([
+        thread("s-1"),
+        agent("s-gone", { status: "exited", exitedAt: at(5), ...UNREAD }),
+      ]);
+
+      expect(row.unread).toBe(true);
+      expect(row.members.map((member) => member.unread)).toEqual([false, true]);
+    });
+
+    it("does not count an unread ended Agent session when no session of the row is counted", () => {
+      const row = describeOnly([
+        thread("s-1", done(30)),
+        agent("s-gone", { status: "exited", exitedAt: at(5), ...UNREAD }),
+      ]);
+
+      expect(row.unread).toBe(false);
+    });
+  });
+
   it("lists the Threads a Done press marks: those not yet Done, never an Agent session", () => {
     const row = describeOnly([
       thread("s-lead", done(30)),
@@ -1001,6 +1047,70 @@ describe("the lines of an unfolded row", () => {
     const sessions = buildRow(3).map((session) => ({ ...session, status: "idle" as const }));
 
     expect(listLines(sessions, { selectedId: "s-q2" })).toEqual(["s-q2", "quiet:3"]);
+  });
+});
+
+describe("the unread marks of the sidebar", () => {
+  const UNREAD = { seenThroughAt: at(2), lastTurnEndedAt: at(3) };
+  const UNFOLDED = new Set(["workspace:w-1"]);
+
+  /** Returns the one row `sessions` draw, unfolded, under `selectedId`. */
+  const selectRow = (sessions: readonly Session[], selectedId: string | null = null) =>
+    select(sessions, { selectedId, unfolded: UNFOLDED }).projects[0]!.rows[0]!;
+
+  /** Returns the ids of the lines drawn unread. */
+  const unreadLines = (row: ReturnType<typeof selectRow>): string[] =>
+    row.lines.flatMap((line) =>
+      line.kind === "member" && line.unread ? [line.member.sessionId] : [],
+    );
+
+  const sessions = [
+    thread("s-lead"),
+    thread("s-partner", { createdAt: at(1) }),
+    thread("s-unread", { createdAt: at(1), ...UNREAD }),
+  ];
+
+  it("marks the row and the line of an unread session", () => {
+    const row = selectRow(sessions);
+
+    expect(row.unread).toBe(true);
+    expect(unreadLines(row)).toEqual(["s-unread"]);
+  });
+
+  it("marks the line of an ended Agent session while the row still has a counted session", () => {
+    const row = selectRow([
+      thread("s-lead"),
+      agent("s-gone", { status: "exited", exitedAt: at(5), ...UNREAD }),
+    ]);
+
+    expect(row.unread).toBe(true);
+    expect(unreadLines(row)).toEqual(["s-gone"]);
+  });
+
+  it("never marks a Done Thread, nor the row for it", () => {
+    const row = selectRow([thread("s-lead"), thread("s-done", { ...done(30), ...UNREAD })]);
+
+    expect(row.unread).toBe(false);
+    expect(unreadLines(row)).toEqual([]);
+  });
+
+  it("never marks the open session, but an unread partner marks the open row", () => {
+    expect(selectRow(sessions, "s-unread").unread).toBe(false);
+    expect(unreadLines(selectRow(sessions, "s-unread"))).toEqual([]);
+
+    const open = selectRow(sessions, "s-lead");
+    expect(open.unread).toBe(true);
+    expect(unreadLines(open)).toEqual(["s-unread"]);
+  });
+
+  it("never folds an unread session into the quiet line", () => {
+    const quiet = Array.from({ length: 3 }, (_, index) =>
+      thread(`s-q${String(index)}`, { createdAt: at(index + 1), ...(index === 1 ? UNREAD : {}) }),
+    );
+    const row = selectRow([thread("s-lead", { status: "busy" }), ...quiet]);
+
+    expect(row.lines.map((line) => line.kind)).not.toContain("quiet");
+    expect(unreadLines(row)).toEqual(["s-q1"]);
   });
 });
 

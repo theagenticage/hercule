@@ -1197,6 +1197,7 @@ describe.runIf(SPEED_TESTS_ENABLED)("what a spawned Thread's Task costs", () => 
             modelSelection: { model: "clever", options: {} },
             parentSessionId: undefined,
             createdBy: "user",
+            seenThroughAt: undefined,
             at: AT,
           });
           yield* inputs.insert({

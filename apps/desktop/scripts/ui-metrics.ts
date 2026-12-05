@@ -297,8 +297,24 @@ async function runUiMetrics(): Promise<number> {
         variant.scale === METRICS_SCALE &&
         variant.glassPercent === GLASS_PERCENTS[0],
     );
-    measurements = await captureVariants(browser, server.specimensUrl, variants, (page, variant) =>
-      measurePage(page, variant, outputDir),
+    // A shard takes minutes and prints its report only at the end, so a job
+    // that CI cancels would otherwise leave no sign of where it stood.
+    let measuredPages = 0;
+    measurements = await captureVariants(
+      browser,
+      server.specimensUrl,
+      variants,
+      async (page, variant) => {
+        const measurement = await measurePage(page, variant, outputDir);
+        measuredPages += 1;
+        if (measuredPages % 10 === 0 || measuredPages === variants.length) {
+          const seconds = ((performance.now() - startedAt) / 1000).toFixed(0);
+          process.stdout.write(
+            `Measured ${String(measuredPages)} of ${String(variants.length)} pages after ${seconds} s.\n`,
+          );
+        }
+        return measurement;
+      },
     );
   } finally {
     process.off("SIGINT", exitOnSignal);

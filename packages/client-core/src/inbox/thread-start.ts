@@ -112,10 +112,10 @@ interface ProjectChoiceNames {
   /** Whether the picked Project holds a Model Profile that the thread then uses. */
   readonly hasModelProfile?: boolean;
   /**
-   * Whether the thread starts by asking before it edits. `false` once the user
+   * Whether the thread starts with Approval required. `false` once the user
    * picked another access mode under "No project"; left out counts as `true`.
    */
-  readonly asksBeforeEdits?: boolean;
+  readonly approvalRequired?: boolean;
 }
 
 /** Returns whether a Project is picked, and so whether the thread may start. */
@@ -191,7 +191,7 @@ const describeProjectChoice = (
       return [
         { text: "No project", strong: true },
         {
-          text: `: the agent works without code or a checkout, with your own profile${names.asksBeforeEdits === false ? "" : ", and asks before it edits anything"}.`,
+          text: `: the agent works without code or a checkout, with your own profile${names.approvalRequired === false ? "" : `, and with ${formatAccessMode(NO_PROJECT_ACCESS_MODE)}`}.`,
         },
       ];
     case "matching":
@@ -286,7 +286,7 @@ export const buildPicksForProjectChoice = (
   return kept;
 };
 
-/** The access mode a thread starts with when no project is picked: it has no checkout to protect, so it asks before it edits. */
+/** The access mode a thread starts with when no project is picked: it has no checkout to protect, so it starts with Approval required. */
 const NO_PROJECT_ACCESS_MODE = "approval-required";
 
 /**
@@ -445,7 +445,7 @@ export const buildThreadStartView = ({
     ...(project === undefined ? {} : { projectName: project.name }),
     ...(resource === undefined ? {} : { repositoryName: formatRepoName(resource) }),
     hasModelProfile: project?.modelProfileId != null,
-    asksBeforeEdits: view.fields.accessMode.value === "approval-required",
+    approvalRequired: view.fields.accessMode.value === "approval-required",
     accessLabel: formatAccessMode(view.fields.accessMode.value),
     profileLabel: view.fields.model.pill.name ?? "",
   };

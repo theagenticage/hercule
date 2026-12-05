@@ -123,7 +123,7 @@ describe("the subagents of a thread", () => {
     const { page } = await openSignedIn(url);
     await openThread(page, PROMPT);
 
-    const dock = page.getByRole("group", { name: "The agent needs answers." });
+    const dock = page.getByRole("group", { name: "The agent needs an answer." });
     await dock.waitFor();
     // The gap this closes: an idle composer has no Stop, and a question has
     // no decision to turn it down with.

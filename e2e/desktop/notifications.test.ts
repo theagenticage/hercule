@@ -133,7 +133,7 @@ describe("the dock badge and the threads' notifications", () => {
     expect(await readBadgeCount(app)).toBe(1);
     await expect
       .poll(async () => (await readMenuItems(app, "Go")).map((item) => item.label))
-      .toEqual(["Office", "Inbox", "Workflows", "Thread 1"]);
+      .toEqual(["Search…", "Office", "Inbox", "Workflows", "Thread 1"]);
 
     await chooseMenuItem(app, "Hercule", "Sign Out");
 
@@ -143,6 +143,7 @@ describe("the dock badge and the threads' notifications", () => {
       { title: "Thread 1", body: "Run pnpm test?", state: "closed" },
     ]);
     expect(await readMenuItems(app, "Go")).toEqual([
+      { label: "Search…", accelerator: "CmdOrCtrl+K", enabled: false },
       { label: "Office", accelerator: "CmdOrCtrl+Shift+O", enabled: false },
       { label: "Inbox", accelerator: "CmdOrCtrl+Shift+I", enabled: false },
       { label: "Workflows", accelerator: "CmdOrCtrl+Shift+W", enabled: false },

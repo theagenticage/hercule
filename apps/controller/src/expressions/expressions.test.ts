@@ -7,7 +7,7 @@
  * the limit that was exceeded and that the message carries a number, never the
  * number itself.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { Cause, Duration, Effect, Exit, Option } from "effect";
 import {
   validateCondition,
@@ -324,6 +324,49 @@ describe("evaluateExpression over the wall-clock budget", () => {
     // An overrun leaves the shared environment usable for everything else:
     // the same source, with no budget, answers.
     expect(Effect.runSync(provideUnlimitedBudget(evaluateExpression(source, context)))).toBe(true);
+  });
+});
+
+describe("evaluateExpression when one clock reading is over the budget", () => {
+  const context = { event: { payload: { items: [0, 1, 2] } } };
+  const source = "event.payload.items[0] == 0";
+  const provideBudget = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    Effect.provideService(effect, ExpressionBudget, Duration.millis(50));
+
+  /** Makes the clock read these times in turn: two reads per evaluation. */
+  const readClock = (...times: ReadonlyArray<number>): MockInstance<() => number> => {
+    const remaining = [...times];
+    return vi.spyOn(performance, "now").mockImplementation(() => remaining.shift() ?? 0);
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("answers when the first reading is over the budget and the second is under it", () => {
+    // 82 ms between the first two reads, 1 ms between the next two. The event
+    // router hands over a compiled program, so this runs one.
+    readClock(0, 82, 100, 101);
+    const program = Effect.runSync(parseExpression(source));
+
+    expect(Effect.runSync(provideBudget(evaluateExpression(program, context)))).toBe(true);
+  });
+
+  it("fails with the second reading when both are over the budget", () => {
+    readClock(0, 82, 100, 190);
+    const program = Effect.runSync(parseExpression(source));
+
+    const message = readFailureMessage(provideBudget(evaluateExpression(program, context)));
+
+    expect(message).toContain("90 ms");
+    expect(message.toLowerCase()).toContain("budget");
+  });
+
+  it("evaluates once when the first reading is under the budget", () => {
+    const clock = readClock(0, 1);
+
+    expect(Effect.runSync(provideBudget(evaluateExpression(source, context)))).toBe(true);
+    expect(clock).toHaveBeenCalledTimes(2);
   });
 });
 

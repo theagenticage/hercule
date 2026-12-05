@@ -75,6 +75,7 @@ const FAILURE_SENTENCES: Record<FailureReason, string> = {
   "workspace-failed": "The run's workspace could not be set up.",
   "schema-failure": "An agent step's turn ended without a value that matches its output schema.",
   "session-failed": "An agent step's session failed before its turn ended.",
+  "no-runner": "No machine could take the run.",
 };
 
 /** The outcome of a run that failed. */
@@ -83,7 +84,8 @@ type FailedOutcome = Extract<RunOutcome, { readonly status: "failed" }>;
 /**
  * Returns a sentence saying why a run failed: the failed edge's message, or
  * the error of the step record that failed, or else the sentence for the
- * failure reason.
+ * failure reason. The error of a run no machine could take stands alone:
+ * its step never ran, and the error already says no machine could take it.
  */
 const describeRunFailure = (run: StoredRun, outcome: FailedOutcome): string => {
   if (outcome.failureReason === "validation-error") {
@@ -97,9 +99,10 @@ const describeRunFailure = (run: StoredRun, outcome: FailedOutcome): string => {
     (record): record is Extract<StepRecord, { readonly status: "failed" }> =>
       record.stepId === stepId && record.status === "failed",
   );
-  return failed !== undefined
-    ? `Step \`${stepId}\` failed: ${failed.error.message}`
-    : FAILURE_SENTENCES[outcome.failureReason];
+  if (failed === undefined) return FAILURE_SENTENCES[outcome.failureReason];
+  return outcome.failureReason === "no-runner"
+    ? failed.error.message
+    : `Step \`${stepId}\` failed: ${failed.error.message}`;
 };
 
 /**

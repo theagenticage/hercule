@@ -7,8 +7,10 @@ import { mkdirSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import { locateCompiledBinary, locateRunnerDir, locateRunnerFile } from "@hercule/home";
 import { IDENTITY_PORT, type ForwardingPointer } from "@hercule/protocol";
 import {
@@ -27,7 +29,7 @@ import { serveIdentity } from "./identity";
 import { buildThisMachine, probeFacts } from "./probe";
 import { harnessLogins, removeStaleSetupTokenFolders } from "./harnesses";
 import { deleteArchivedSessionFiles } from "./harnesses/archived-session-files";
-import { sessions } from "./sessions";
+import { makeSessionLanes, sessions } from "./sessions";
 import { makeSessionSkillsFolders } from "./skills";
 import { HERCULE_SKILL, SESSION_ORIENTATION } from "./sessions/skill";
 import { prepareTooling, type Tooling } from "./sessions/tooling";
@@ -312,6 +314,10 @@ export const runDaemon = (
       // a connection is up. Forked before the first connection, so no event of
       // a session is published before the watch listens.
       yield* Effect.forkScoped(sessions.watch);
+      // The sessions' frames run in lanes that outlive each connection, so a
+      // dropped connection does not wait for a harness call in flight.
+      const lanesScope = yield* Scope.make();
+      const sessionLanes = yield* Scope.provide(makeSessionLanes, lanesScope);
       return yield* reconnect({
         // Re-read runner.json on every attempt so a re-point that rewrote
         // controllerUrl is used on the next dial, including A's local runner.
@@ -347,6 +353,7 @@ export const runDaemon = (
             githubTokenCopies,
             harnessLogins,
             sessions,
+            sessionLanes,
             binDir,
             herculeTool,
             recordedFolders,
@@ -366,9 +373,13 @@ export const runDaemon = (
         //   the watch sees the session's exit, so a session that exits just as
         //   the controller retires the runner keeps it too.
         //
+        // Closing the lanes first waits for the session work still in them.
+        // A start that was handing its input over when the stop signal came
+        // may have launched a harness after the stop signal's own shutdown,
+        // and this shutdown stops it.
+        Effect.ensuring(Scope.close(lanesScope, Exit.void)),
         // The watch above is still running here, which is what lets the
-        // shutdown wait for each exit and cancel its timers. After the stop
-        // signal's own shutdown there is nothing left for this one to stop.
+        // shutdown wait for each exit and cancel its timers.
         Effect.ensuring(sessions.shutdown("runner_restart")),
       );
     }),
