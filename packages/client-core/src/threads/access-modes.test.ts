@@ -41,10 +41,10 @@ describe("buildAccessModeMenu", () => {
       "Full access",
     ]);
     expect(items.map((item) => item.meaning)).toEqual([
-      "asks for every side-effecting action",
-      "allows file edits, asks for the rest",
-      "lets a harness-side reviewer judge routine actions",
-      "allows everything",
+      "approval for actions",
+      "edits allowed, approval for the rest",
+      "routine actions judged automatically",
+      "everything allowed",
     ]);
     expect(items.every((item) => item.dimmed === null)).toBe(true);
   });
