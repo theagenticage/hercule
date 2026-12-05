@@ -10,10 +10,14 @@ let stopWaiting: (() => void) | null = null;
  * press closed at once. A keyboard's menu key or a press already released
  * (`buttons` is 0, as on Windows) opens at once.
  *
- * Only the release of that button opens. A cancelled pointer, the window losing
- * the focus, and Escape while the button is held end the wait and open nothing,
- * and so does a second `contextmenu` before the release. Nothing stays listening
- * after the wait ends, whichever way it ends.
+ * The wait ends with the next `pointerup`, which a mouse sends only when its last
+ * button is released. It is not matched by `pointerId`: the `contextmenu` event of a
+ * press does not always carry the id of the press's pointer. It opens only if that button is the one that raised the
+ * menu: after a chord (right down, left down, right up, left up) the last release is
+ * the left button's, and the request is dropped. A cancelled pointer, the window
+ * losing the focus, and Escape end the wait and open nothing, and so does a second
+ * `contextmenu`; they still do between the release and the open. Nothing stays
+ * listening after the wait ends, whichever way it ends.
  */
 export const openAfterRelease = (event: MouseEvent<HTMLElement>, open: () => void): void => {
   stopWaiting?.();
@@ -35,10 +39,18 @@ export const openAfterRelease = (event: MouseEvent<HTMLElement>, open: () => voi
     if (keyEvent.key === "Escape") stop();
   };
   const release = (pointerEvent: PointerEvent): void => {
-    if (pointerEvent.button !== button) return;
-    stop();
-    // After the release's own dispatch, which is where the light dismiss runs.
-    timer = setTimeout(open, 0);
+    window.removeEventListener("pointerup", release, true);
+    window.removeEventListener("pointercancel", stop, true);
+    if (pointerEvent.button !== button) {
+      stop();
+      return;
+    }
+    // After the release's own dispatch, which is where the light dismiss runs. The blur and
+    // Escape handlers and the ownership stay until then, so they can still cancel it.
+    timer = setTimeout(() => {
+      stop();
+      open();
+    }, 0);
   };
   stopWaiting = stop;
   window.addEventListener("pointerup", release, true);

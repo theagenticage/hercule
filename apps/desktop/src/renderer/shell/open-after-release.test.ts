@@ -6,6 +6,7 @@ import { openAfterRelease } from "./open-after-release";
 const contextMenu = (buttons: number, button = 2) =>
   ({ buttons, button }) as MouseEvent<HTMLElement>;
 
+/** The `pointerup` a mouse sends when its last button, `button`, is released. */
 const release = (button = 2): void => {
   window.dispatchEvent(new PointerEvent("pointerup", { button, bubbles: true }));
 };
@@ -37,15 +38,29 @@ describe("openAfterRelease", () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps waiting when another button is released", () => {
+  it("drops the request when the last button released is not the one that raised the menu, and opens nothing later", () => {
     const open = vi.fn();
     openAfterRelease(contextMenu(2), open);
+    // Right down, left down, right up, left up: the mouse sends one pointerup, of the left button.
     release(0);
     vi.advanceTimersByTime(0);
     expect(open).not.toHaveBeenCalled();
     release(2);
     vi.advanceTimersByTime(0);
-    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the window losing the focus", () => window.dispatchEvent(new Event("blur"))],
+    ["Escape", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))],
+    ["a second press", () => openAfterRelease(contextMenu(2), vi.fn())],
+  ])("opens nothing after %s between the release and the open", (_name, end) => {
+    const open = vi.fn();
+    openAfterRelease(contextMenu(2), open);
+    release();
+    end();
+    vi.advanceTimersByTime(0);
+    expect(open).not.toHaveBeenCalled();
   });
 
   it.each([
