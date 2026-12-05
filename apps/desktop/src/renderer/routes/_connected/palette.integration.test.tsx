@@ -177,6 +177,50 @@ describe("the command palette", () => {
     });
   });
 
+  describe("opened again before the dialog's close event arrives", () => {
+    // A browser fires a dialog's `close` event in a later task than the
+    // `close()` that caused it, and a menu command from main can arrive in
+    // between. The test setup fires it at once, so these tests hold it back
+    // until the command has been handled.
+    const holdCloseEvents = (): (() => void) => {
+      const held: Array<() => void> = [];
+      HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+        if (!this.open) return;
+        this.open = false;
+        held.push(() => this.dispatchEvent(new Event("close")));
+      };
+      return () => {
+        held.splice(0).forEach((fire) => {
+          fire();
+        });
+      };
+    };
+
+    it("opens it from the menu's Search… right after a row ran", async () => {
+      const { search, fake } = await openApp();
+      const fireHeldCloseEvents = holdCloseEvents();
+      await openPalette(search);
+
+      await userEvent.keyboard(">inbox{Enter}");
+      fake.sendMenuCommand("openPalette");
+      fireHeldCloseEvents();
+
+      expect(await screen.findByRole("dialog", { name: "Search" })).toBeTruthy();
+    });
+
+    it("opens it from the Search button right after Esc", async () => {
+      const { search } = await openApp();
+      const fireHeldCloseEvents = holdCloseEvents();
+      await openPalette(search);
+
+      await userEvent.keyboard("{Escape}");
+      await userEvent.click(search);
+      fireHeldCloseEvents();
+
+      expect(await screen.findByRole("dialog", { name: "Search" })).toBeTruthy();
+    });
+  });
+
   it("lists the threads opened last with no query, leaving out the open one, then the suggested commands", async () => {
     const { search } = await openApp({
       opens: [FIXTURE_THREAD_IDS.runbook, FIXTURE_THREAD_IDS.bunPin],
