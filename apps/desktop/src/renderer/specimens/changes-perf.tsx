@@ -4,9 +4,10 @@
  * large change (changes-perf-world.ts). Nothing is seeded into the query
  * cache, so the app's own reads, and their cost, are what gets timed.
  *
- * The address takes `?listMs=<n>` and `?fileMs=<n>`: how long the stubbed
- * runner takes to answer the list of files and each file's diff, in
- * milliseconds (both 0 by default).
+ * The address takes `?listMs=<n>`, `?fileMs=<n>` and `?pathMs=<n>`: how long
+ * the stubbed runner takes to answer the list of files, a file's diff, and
+ * each further file of a read of several, in milliseconds (all 0 by default;
+ * see `ChangesPerfDelays`).
  *
  * The clock is stopped (./fixed-clock) as on the counts page, so no age label
  * or staleness check changes while a step is timed. `performance.now()` still
@@ -26,6 +27,8 @@ import { mountProductionApp } from "./production-page";
 interface ChangesPerfPage {
   /** The requests the app sent, oldest first, as `METHOD /path`. */
   readonly listRequests: () => readonly string[];
+  /** How many file paths the app has asked diffs for, in single and in batched reads. */
+  readonly countPathsRead: () => number;
   /** Checks whether no read or write is running. */
   readonly isIdle: () => boolean;
 }
@@ -54,6 +57,7 @@ const { calls, context } = await mountProductionApp({
     ...buildChangesPerfWorld({
       listMs: readDelay("listMs"),
       fileMs: readDelay("fileMs"),
+      pathMs: readDelay("pathMs"),
     }),
   },
   path: `/threads/${CHANGES_PERF_THREAD.id}`,
@@ -63,5 +67,13 @@ const { calls, context } = await mountProductionApp({
 
 window.changesPerf = {
   listRequests: () => calls.map((call) => `${call.method} ${call.path}`),
+  countPathsRead: () =>
+    calls.reduce((sum, call) => {
+      if (call.path.endsWith("/file-diff")) return sum + 1;
+      if (call.path.endsWith("/file-diffs")) {
+        return sum + (call.body as { readonly paths: readonly string[] }).paths.length;
+      }
+      return sum;
+    }, 0),
   isIdle: () => context.queryClient.isFetching() === 0 && context.queryClient.isMutating() === 0,
 };

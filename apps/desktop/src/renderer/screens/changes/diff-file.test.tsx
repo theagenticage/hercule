@@ -19,7 +19,7 @@ const read = vi.hoisted(() => ({ diff: vi.fn() }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useRouteContext: () => ({
-    controller: { client: { workspace: { readFileDiff: read.diff } } },
+    controller: { client: { workspace: { readFileDiffs: read.diff } } },
   }),
 }));
 
@@ -41,6 +41,9 @@ const FILE: ChangedFile = {
 const PATCH = "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n";
 
 const buildDiff = (): FileDiff => ({ ...FILE, patch: PATCH, truncated: false }) as FileDiff;
+
+/** The answer of `workspace.readFileDiffs` for the one file. */
+const buildAnswer = () => ({ results: [{ _tag: "read", file: buildDiff() }] });
 
 /** Makes the media query for Reduce motion match, or not, for the next renders. */
 const setMotionReduced = (reduced: boolean): void => {
@@ -95,7 +98,7 @@ const findArrivingBody = (container: HTMLElement): HTMLElement | null =>
 
 describe("DiffFile arrival", () => {
   it("marks a diff that arrives on screen, until its last animation ends", async () => {
-    read.diff.mockResolvedValue(buildDiff());
+    read.diff.mockResolvedValue(buildAnswer());
     const { container } = render(buildElement(new QueryClient()));
     await screen.findByTestId("diff");
     const body = findArrivingBody(container)!;
@@ -110,14 +113,14 @@ describe("DiffFile arrival", () => {
 
   it("clears the mark at once when the body starts no animation", async () => {
     setAnimationPlaying(false);
-    read.diff.mockResolvedValue(buildDiff());
+    read.diff.mockResolvedValue(buildAnswer());
     const { container } = render(buildElement(new QueryClient()));
     await screen.findByTestId("diff");
     expect(findArrivingBody(container)).toBeNull();
   });
 
   it("does not mark a diff that arrives off screen, nor when it scrolls in later", async () => {
-    read.diff.mockResolvedValue(buildDiff());
+    read.diff.mockResolvedValue(buildAnswer());
     const client = new QueryClient();
     const { container, rerender } = render(buildElement(client, { onScreen: false }));
     await screen.findByTestId("diff");
@@ -142,7 +145,7 @@ describe("DiffFile arrival", () => {
 
   it("does not mark an arrival while Reduce motion is on, nor play it when motion is turned on", async () => {
     setMotionReduced(true);
-    read.diff.mockResolvedValue(buildDiff());
+    read.diff.mockResolvedValue(buildAnswer());
     const client = new QueryClient();
     const { container, rerender } = render(buildElement(client));
     await screen.findByTestId("diff");
@@ -153,7 +156,7 @@ describe("DiffFile arrival", () => {
   });
 
   it("does not play again when the file is folded and unfolded", async () => {
-    read.diff.mockResolvedValue(buildDiff());
+    read.diff.mockResolvedValue(buildAnswer());
     const client = new QueryClient();
     const { container, rerender } = render(buildElement(client));
     await screen.findByTestId("diff");

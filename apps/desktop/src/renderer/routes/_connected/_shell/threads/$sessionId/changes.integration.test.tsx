@@ -14,7 +14,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { buildErrorBody, type Handler } from "@hercule/client-core/testing";
+import { buildErrorBody, buildFileDiffsHandler, type Handler } from "@hercule/client-core/testing";
 import type { FileDiff, WorkspaceChanges } from "@hercule/contract";
 import {
   buildNextRows,
@@ -46,7 +46,7 @@ const SESSION_ID = THREAD.session.id;
 const WORKSPACE = FIXTURE_WORLD.THREAD_3F1;
 const CHECKOUT_ID = WORKSPACE.checkouts[0]!.checkoutId;
 const CHANGES_PATH = `/api/v1/workspaces/${WORKSPACE.id}/changes`;
-const FILE_DIFF_PATH = `/api/v1/workspaces/${WORKSPACE.id}/file-diff`;
+const FILE_DIFF_PATH = `/api/v1/workspaces/${WORKSPACE.id}/file-diffs`;
 
 /** Returns the File Diff of `path` at `revision`, with a one-line patch that names the revision. */
 const buildDiff = (path: string, revision: string): FileDiff => ({
@@ -116,14 +116,9 @@ const openChanges = async (
     ...buildThreadHandlers(THREAD),
     ...more,
     [`GET ${CHANGES_PATH}`]: answerChanges,
-    [`GET ${FILE_DIFF_PATH}`]: (call) => {
-      const answer = () => {
-        const path = new URLSearchParams(call.search).get("path");
-        const diff = diffs().find((each) => each.path === path);
-        return diff === undefined
-          ? { status: 404, body: buildErrorBody("not_found", `no file ${String(path)}`) }
-          : { body: diff };
-      };
+    [`POST ${FILE_DIFF_PATH}`]: (call) => {
+      const answer = () =>
+        buildFileDiffsHandler((path) => diffs().find((each) => each.path === path))(call);
       return holdDiffsUntil === undefined ? answer() : holdDiffsUntil.then(answer);
     },
   });
@@ -145,6 +140,12 @@ const listReads = (
   calls
     .filter((call) => call.path === path)
     .map((call) => new URLSearchParams(call.search).get("path") ?? "list");
+
+/** Returns the paths the app asked file diffs for, in order, across all its batched reads. */
+const listFileDiffReads = (calls: readonly { readonly path: string; readonly body: unknown }[]) =>
+  calls
+    .filter((call) => call.path === FILE_DIFF_PATH)
+    .flatMap((call) => (call.body as { readonly paths: readonly string[] }).paths);
 
 /** Returns the scope of each list read in `calls`, in order: `default` when it named none. */
 const listScopes = (calls: readonly { readonly path: string; readonly search: string }[]) =>
@@ -180,7 +181,7 @@ describe("the Changes surface", () => {
     expect((await screen.findByTestId("patch")).textContent).toContain("+retry-1");
     // The lockfile starts folded, so its diff is never read.
     expect(listReads(calls, CHANGES_PATH)).toEqual(["list"]);
-    expect(listReads(calls, FILE_DIFF_PATH)).toEqual(["src/retry.ts"]);
+    expect(listFileDiffReads(calls)).toEqual(["src/retry.ts"]);
     expect(
       within(pane)
         .getByRole("button", { name: "Modified pnpm-lock.yaml" })
@@ -296,7 +297,7 @@ describe("the Changes surface", () => {
       { timeout: 4000 },
     );
     expect(listReads(calls, CHANGES_PATH)).toEqual(["list", "list"]);
-    expect(listReads(calls, FILE_DIFF_PATH)).toEqual(["src/retry.ts", "src/retry.ts"]);
+    expect(listFileDiffReads(calls)).toEqual(["src/retry.ts", "src/retry.ts"]);
   });
 
   it("folds a file marked Viewed, and takes the mark off when the file changes", async () => {
@@ -444,18 +445,16 @@ describe("the Changes surface's focus in a long list", () => {
     expect(drawn.length).toBeLessThanOrEqual(8);
     const expected = MANY.slice(0, last + 3).map((each) => each.path);
     await waitFor(() => {
-      expect(listReads(calls, FILE_DIFF_PATH).toSorted()).toEqual(expected);
+      expect(listFileDiffReads(calls).toSorted()).toEqual(expected);
     });
   });
 
   /**
-   * Opens the long list with every file diff read held, so the 4 reads the
-   * limit lets through are sent and the rest wait in the queue. Returns the
-   * reads sent so far, the paths of the 2 files read ahead while the first
-   * screen was drawn, which wait behind the drawn files' reads, and a
-   * function that answers every read.
+   * Opens the long list with every file diff read held, so the first read, of
+   * the drawn files and the 2 read ahead, is out and unanswered. Returns the
+   * paths that read named, and a function that answers every read.
    */
-  const openWithQueuedReads = async () => {
+  const openWithFirstReadOut = async () => {
     let answerReads!: () => void;
     const held = new Promise<void>((resolve) => {
       answerReads = resolve;
@@ -468,52 +467,67 @@ describe("the Changes surface's focus in a long list", () => {
       { holdDiffsUntil: held },
     );
     await waitFor(() => {
-      expect(listReads(opened.calls, FILE_DIFF_PATH)).toHaveLength(4);
+      expect(listFileDiffReads(opened.calls).length).toBeGreaterThan(0);
     });
-    // The drawn files queued their reads first, so the 4 sent are the first 4 files in order.
-    expect(listReads(opened.calls, FILE_DIFF_PATH)).toEqual(
-      MANY.slice(0, 4).map((each) => each.path),
-    );
-    const waiting = MANY.slice(4, readDrawn().last + 3).map((each) => each.path);
-    // At least one drawn file and both files read ahead wait in the queue.
-    expect(waiting.length).toBeGreaterThanOrEqual(3);
-    return { ...opened, waiting, answerReads };
+    const first = listFileDiffReads(opened.calls);
+    expect(first).toEqual(MANY.slice(0, readDrawn().last + 3).map((each) => each.path));
+    return { ...opened, first, answerReads };
   };
 
-  /** Lets the app act on reads that were answered: a read taken off the queue is sent by then. */
-  const waitForQueueToRun = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50));
-
-  it("never sends a read-ahead read still waiting in the queue after its file leaves the window", async () => {
-    const { calls, waiting, answerReads } = await openWithQueuedReads();
-
+  /** Scrolls the list to `top` pixels. */
+  const scrollListTo = (top: number): void => {
     const scroller = screen.getByLabelText("Changed files' diffs");
     act(() => {
-      scroller.scrollTop = 40_000;
+      scroller.scrollTop = top;
       fireEvent.scroll(scroller);
     });
+  };
+
+  /** Lets the app act on reads that were answered: the next read is sent by then. */
+  const waitForNextReadToRun = (): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, 50));
+
+  /**
+   * Scrolls the list until files 7 to 15 are drawn. File 7 is one the first
+   * read still holds, so that read stays out, and the files after the first
+   * read wait behind it to be asked for.
+   */
+  const scrollBehindFirstRead = async (): Promise<void> => {
+    scrollListTo(2000);
     await waitFor(() => {
-      expect(findFold("src/file-59.ts")).not.toBeNull();
+      expect(findFold("src/file-15.ts")).not.toBeNull();
+    });
+  };
+
+  it("never sends a read still waiting behind the one out after its file leaves the window", async () => {
+    const { calls, first, answerReads } = await openWithFirstReadOut();
+
+    await scrollBehindFirstRead();
+    scrollListTo(1000);
+    await waitFor(() => {
+      expect(findFold("src/file-15.ts")).toBeNull();
     });
     answerReads();
-    // The files at the end of the list are drawn now, and read once the queue is free again.
-    await waitFor(() => {
-      expect(listReads(calls, FILE_DIFF_PATH)).toContain("src/file-59.ts");
-    });
-    await waitForQueueToRun();
-    const sent = listReads(calls, FILE_DIFF_PATH);
-    for (const path of waiting) expect(sent).not.toContain(path);
+    await waitForNextReadToRun();
+    const sent = listFileDiffReads(calls);
+    expect(sent.slice(0, first.length)).toEqual(first);
+    // Files 13 to 15 were drawn at 2000 and are out of the window at 1000.
+    for (const left of ["src/file-13.ts", "src/file-14.ts", "src/file-15.ts"]) {
+      expect(sent).not.toContain(left);
+    }
   });
 
-  it("never sends a read still waiting in the queue after the tab closes", async () => {
-    const { calls, fake, answerReads } = await openWithQueuedReads();
+  it("never sends a read still waiting behind the one out after the tab closes", async () => {
+    const { calls, fake, first, answerReads } = await openWithFirstReadOut();
 
+    await scrollBehindFirstRead();
     act(() => {
       fake.sendMenuCommand("toggleChanges");
     });
     expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
     answerReads();
-    await waitForQueueToRun();
-    expect(listReads(calls, FILE_DIFF_PATH)).toHaveLength(4);
+    await waitForNextReadToRun();
+    expect(listFileDiffReads(calls)).toEqual(first);
   });
 
   it("moves the focus to a far file picked from the file list, once the list draws it", async () => {

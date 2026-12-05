@@ -15,6 +15,7 @@ import { Suspense, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { buildFileDiffsHandler } from "@hercule/client-core/testing";
 import {
   MAX_REVIEW_COMMENTS_PER_INPUT,
   type EntityChanges,
@@ -446,7 +447,7 @@ const renderOverlay = (
         [`GET /api/v1/tasks/${TASK_ID}/external-entities`]: { body: { items: linked } },
         ...buildReviewCommentHandlers(THREAD.session.id, comments),
         [`GET /api/v1/workspaces/${WORKSPACE.id}/changes`]: { body: CHECKOUT_CHANGES },
-        [`GET /api/v1/workspaces/${WORKSPACE.id}/file-diff`]: { body: DIFF },
+        [`POST /api/v1/workspaces/${WORKSPACE.id}/file-diffs`]: buildFileDiffsHandler(() => DIFF),
         ...handlers,
       },
     },

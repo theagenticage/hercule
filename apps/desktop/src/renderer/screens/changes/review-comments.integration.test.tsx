@@ -16,6 +16,7 @@ import { Suspense, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { buildFileDiffsHandler } from "@hercule/client-core/testing";
 import type { FileDiff, ReviewComment, WorkspaceChanges } from "@hercule/contract";
 import {
   buildCreatedCommentId,
@@ -235,11 +236,9 @@ const renderSurface = async ({
         [`GET /api/v1/workspaces/${shown}/changes`]: {
           body: { ...(changes ?? CHANGES), checkoutId },
         },
-        [`GET /api/v1/workspaces/${shown}/file-diff`]: (call) => ({
-          body: (diffs ?? [DIFF]).find(
-            (each) => each.path === new URLSearchParams(call.search).get("path"),
-          ),
-        }),
+        [`POST /api/v1/workspaces/${shown}/file-diffs`]: buildFileDiffsHandler((path) =>
+          (diffs ?? [DIFF]).find((each) => each.path === path),
+        ),
         ...buildReviewCommentHandlers(THREAD.session.id, held, createdState),
         [`GET /api/v1/sessions/${SIBLING.id}`]: { body: SIBLING },
         [`GET /api/v1/sessions/${SIBLING.id}/review-comments`]: { body: { items: [] } },
@@ -259,7 +258,9 @@ const renderSurface = async ({
   });
   await screen.findByRole("region", { name: "Changes" });
   await waitFor(() => {
-    expect(document.querySelector(".stub-diff, .changes-file-note")).not.toBeNull();
+    const drawn = document.querySelector(".stub-diff, .changes-file-note");
+    expect(drawn).not.toBeNull();
+    expect(drawn?.textContent).not.toContain("Reading the diff");
   });
   return { ...rendered, held };
 };
@@ -698,7 +699,7 @@ describe("the Changes surface's Review Comments", () => {
     const strip = await screen.findByRole("group", { name: "Outdated comments" });
     expect(strip.textContent).toContain("1 comment cannot be shown on this diff.");
     expect(within(strip).getByText("Use the SVG.")).not.toBeNull();
-    expect(calls.filter((call) => call.path.endsWith("/file-diff"))).toEqual([]);
+    expect(calls.filter((call) => call.path.includes("/file-diff"))).toEqual([]);
   });
 
   it("places comments on the section a file whose type changed draws, and the rest in its strip", async () => {

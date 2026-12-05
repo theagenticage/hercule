@@ -16,6 +16,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { buildFileDiffsHandler } from "@hercule/client-core/testing";
 import {
   MAX_REVIEW_COMMENTS_PER_INPUT,
   type EntityChanges,
@@ -426,7 +427,7 @@ const openThread = async ({
           body: { blocks: [{ type: "text", markdown: "TypeError at **cart.ts:3**" }] },
         },
         [`GET /api/v1/workspaces/${WORKSPACE_ID}/changes`]: { body: CHECKOUT_CHANGES },
-        [`GET /api/v1/workspaces/${WORKSPACE_ID}/file-diff`]: { body: DIFF },
+        [`POST /api/v1/workspaces/${WORKSPACE_ID}/file-diffs`]: buildFileDiffsHandler(() => DIFF),
         ...buildReviewCommentHandlers(session.id, comments),
         ...handlers,
       },

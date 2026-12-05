@@ -4,7 +4,14 @@
  * harnesses and Provider Accounts the plugins' shipped definitions give.
  * No app code imports them.
  */
-export { buildErrorBody, createApiStub, type Answer, type Call, type Handler } from "./api-stub";
+export {
+  buildErrorBody,
+  buildFileDiffsHandler,
+  createApiStub,
+  type Answer,
+  type Call,
+  type Handler,
+} from "./api-stub";
 export {
   STUB_SERVER_VERSION,
   StubSocket,
