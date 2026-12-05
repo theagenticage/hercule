@@ -147,6 +147,7 @@ import checkoutChangeTotals from "./0139-checkout-change-totals";
 import reviewComments from "./0140-review-comments";
 import reviewGrants from "./0141-review-grants";
 import sessionSeen from "./0142-session-seen";
+import checkoutBranchLists from "./0143-checkout-branch-lists";
 import sessionSearch from "./0145-session-search";
 import transcriptPrefixIndex from "./0149-transcript-prefix-index";
 
@@ -290,6 +291,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [140, "review-comments", Effect.succeed(reviewComments)],
   [141, "review-grants", Effect.succeed(reviewGrants)],
   [142, "session-seen", Effect.succeed(sessionSeen)],
+  [143, "checkout-branch-lists", Effect.succeed(checkoutBranchLists)],
   [145, "session-search", Effect.succeed(sessionSearch)],
   [149, "transcript-prefix-index", Effect.succeed(transcriptPrefixIndex)],
 ];

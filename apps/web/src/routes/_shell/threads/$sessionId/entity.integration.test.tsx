@@ -118,9 +118,7 @@ const WORKSPACE: Workspace = {
       form: "worktree",
       subdirectory: null,
       branch: BRANCH,
-      branches: [BRANCH],
       defaultBranch: "main",
-      remoteBranches: [],
       headCommit: null,
       baseCommit: null,
       startingRevision: null,
@@ -685,7 +683,7 @@ describe("Entity: Review Threads", () => {
         readCalls(calls, "POST", COMMENTS_PATH).map(
           (call) => (call.body as ReviewComment).origin?.externalThreadId,
         ),
-      ).toEqual(["tax", "gone"]);
+      ).toEqual(["tax"]);
     });
     await waitFor(() => {
       expect(readCalls(calls, "PATCH", `/api/v1/review-comments/${QUOTE_ID}`)).toHaveLength(1);

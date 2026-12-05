@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
+import type * as Statement from "effect/sql/Statement";
 import {
   WorkspaceRemoval,
   WorkspaceProvision,
@@ -79,14 +80,12 @@ export interface StoredCheckout {
   readonly form: CheckoutForm;
   readonly subdirectory: string | null;
   readonly branch: string | null;
-  readonly branches: ReadonlyArray<string>;
   readonly defaultBranch: string | null;
   /** The branch a new branch was asked to start from; `null` means the resource's default. */
   readonly baseBranch: string | null;
   readonly startingRevision: StartingRevision | null;
   readonly baseCommit: string | null;
   readonly headCommit: string | null;
-  readonly remoteBranches: ReadonlyArray<string>;
   /** The Change Totals of the runner's latest report, or null when none are known. */
   readonly changeTotals: ChangeTotals | null;
 }
@@ -229,13 +228,11 @@ interface CheckoutRow {
   readonly form: string;
   readonly subdirectory: string | null;
   readonly branch: string | null;
-  readonly branches: string;
   readonly default_branch: string | null;
   readonly base_branch: string | null;
   readonly starting_revision: string | null;
   readonly base_commit: string | null;
   readonly head_commit: string | null;
-  readonly remote_branches: string;
   readonly changed_files: number | null;
   readonly changed_additions: number | null;
   readonly changed_deletions: number | null;
@@ -253,7 +250,7 @@ const WORKSPACE_COLUMNS = COLUMNS.split(", ")
   .join(", ");
 
 const CHECKOUT_COLUMNS =
-  "id, workspace_id, resource_id, form, subdirectory, branch, branches, default_branch, base_branch, starting_revision, base_commit, head_commit, remote_branches, " +
+  "id, workspace_id, resource_id, form, subdirectory, branch, default_branch, base_branch, starting_revision, base_commit, head_commit, " +
   "changed_files, changed_additions, changed_deletions, changed_unpushed";
 
 const toWorkspace = (row: WorkspaceRow): StoredWorkspace => ({
@@ -289,6 +286,36 @@ const toWorkspace = (row: WorkspaceRow): StoredWorkspace => ({
   diskUsageError: row.disk_usage_error,
 });
 
+/**
+ * Returns whether a reported checkout's branch is on its remote, as 1 or 0:
+ * what the runner says, or, from a runner older than
+ * `BRANCH_LIST_CAPABILITY`, whether the branch is among the remote branches
+ * it listed. Null when the report says neither.
+ */
+const decideBranchOnRemote = (checkout: CheckoutReport): 0 | 1 | null => {
+  const onRemote =
+    checkout.branchOnRemote ??
+    (checkout.remoteBranches === undefined
+      ? undefined
+      : checkout.branch !== null && checkout.remoteBranches.includes(checkout.branch));
+  return onRemote === undefined ? null : onRemote ? 1 : 0;
+};
+
+/**
+ * Builds the new value of `branch_on_remote` for a reported checkout: what
+ * the report says, else the stored flag while the branch is unchanged. A
+ * report that moves the checkout to another branch and says nothing about
+ * the remote leaves it at 0, because the stored flag was about the old
+ * branch.
+ */
+const buildBranchOnRemoteUpdate = (
+  sql: SqlClient.SqlClient,
+  checkout: CheckoutReport,
+): Statement.Fragment => sql`
+  CASE WHEN ${decideBranchOnRemote(checkout)} IS NOT NULL THEN ${decideBranchOnRemote(checkout)}
+       WHEN branch IS ${checkout.branch} THEN branch_on_remote
+       ELSE 0 END`;
+
 const toCheckout = (row: CheckoutRow): StoredCheckout => ({
   id: uuidToString(row.id),
   workspaceId: uuidToString(row.workspace_id),
@@ -296,14 +323,12 @@ const toCheckout = (row: CheckoutRow): StoredCheckout => ({
   form: row.form as CheckoutForm,
   subdirectory: row.subdirectory,
   branch: row.branch,
-  branches: JSON.parse(row.branches) as ReadonlyArray<string>,
   defaultBranch: row.default_branch,
   baseBranch: row.base_branch,
   startingRevision:
     row.starting_revision === null ? null : (JSON.parse(row.starting_revision) as StartingRevision),
   baseCommit: row.base_commit,
   headCommit: row.head_commit,
-  remoteBranches: JSON.parse(row.remote_branches) as ReadonlyArray<string>,
   // The four columns are written together, so `changed_files` alone says
   // whether totals are known.
   changeTotals:
@@ -771,10 +796,10 @@ const make = Effect.gen(function* () {
           const id = mintUuid();
           yield* sql`
             INSERT INTO checkouts (id, workspace_id, resource_id, form, subdirectory, branch,
-                                   base_branch, branches, default_branch, position, created_at, starting_revision)
+                                   base_branch, default_branch, position, created_at, starting_revision)
             VALUES (${id}, ${uuidFromString(workspaceId)}, ${uuidFromString(checkout.resourceId)},
                     ${checkout.form}, ${checkout.subdirectory}, ${checkout.branch},
-                    ${checkout.baseBranch}, '[]', NULL, ${position}, ${at}, ${checkout.startingRevision === undefined ? null : JSON.stringify(checkout.startingRevision)})
+                    ${checkout.baseBranch}, NULL, ${position}, ${at}, ${checkout.startingRevision === undefined ? null : JSON.stringify(checkout.startingRevision)})
           `;
           yield* announceChange(workspaceId);
           return {
@@ -784,13 +809,11 @@ const make = Effect.gen(function* () {
             form: checkout.form,
             subdirectory: checkout.subdirectory,
             branch: checkout.branch,
-            branches: [],
             defaultBranch: null,
             baseBranch: checkout.baseBranch,
             startingRevision: checkout.startingRevision ?? null,
             baseCommit: null,
             headCommit: null,
-            remoteBranches: [],
             changeTotals: null,
           } satisfies StoredCheckout;
         }),
@@ -846,7 +869,7 @@ const make = Effect.gen(function* () {
      * Records successful preparation once and returns whether preparation settled.
      * A newer observation of missing files keeps the effective status failed.
      * Timestamped facts are written separately through recordObservation; legacy
-     * reports may update branches only before the first timestamped observation.
+     * reports may update the branch facts only before the first timestamped observation.
      */
     markReady: (
       id: string,
@@ -868,8 +891,8 @@ const make = Effect.gen(function* () {
           (checkout) =>
             sql`
               UPDATE checkouts SET branch = ${checkout.branch},
-                                   branches = ${JSON.stringify(checkout.branches)},
-                                   default_branch = ${checkout.defaultBranch}
+                                   default_branch = ${checkout.defaultBranch},
+                                   branch_on_remote = ${buildBranchOnRemoteUpdate(sql, checkout)}
               WHERE id = ${uuidFromString(checkout.checkoutId)}
                 AND workspace_id = ${uuidFromString(id)}
                 AND EXISTS (SELECT 1 FROM workspaces w
@@ -917,10 +940,10 @@ const make = Effect.gen(function* () {
           const keepTotals = checkout.changeTotals === undefined;
           const totals = checkout.changeTotals ?? null;
           yield* sql`UPDATE checkouts SET branch = ${checkout.branch},
-            branches = ${JSON.stringify(checkout.branches)}, default_branch = ${checkout.defaultBranch},
+            default_branch = ${checkout.defaultBranch},
             form = COALESCE(${checkout.form ?? null}, form),
             head_commit = CASE WHEN ${checkout.headCommit === undefined} THEN head_commit ELSE ${checkout.headCommit ?? null} END,
-            remote_branches = COALESCE(${checkout.remoteBranches === undefined ? null : JSON.stringify(checkout.remoteBranches)}, remote_branches),
+            branch_on_remote = ${buildBranchOnRemoteUpdate(sql, checkout)},
             changed_files = CASE WHEN ${keepTotals} THEN changed_files ELSE ${totals?.files ?? null} END,
             changed_additions = CASE WHEN ${keepTotals} THEN changed_additions ELSE ${totals?.additions ?? null} END,
             changed_deletions = CASE WHEN ${keepTotals} THEN changed_deletions ELSE ${totals?.deletions ?? null} END,

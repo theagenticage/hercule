@@ -490,6 +490,13 @@ const TABLE = {
 
   "resource.query": { requires: "resource.read", method: "GET", path: "/api/v1/resources" },
   "resource.read": { requires: "resource.read", method: "GET", path: "/api/v1/resources/:id" },
+  // Reads the repo's main workspace on the runner, so it needs the grant that
+  // reads workspaces.
+  "resource.listBranches": {
+    requires: "workspace.read",
+    method: "GET",
+    path: "/api/v1/resources/:id/branches",
+  },
   "resource.create": { requires: "resource.write", method: "POST", path: "/api/v1/resources" },
   "resource.update": {
     requires: "resource.write",

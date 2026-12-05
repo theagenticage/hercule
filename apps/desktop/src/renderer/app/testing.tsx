@@ -1261,8 +1261,8 @@ const CREATED_COMMENT_SLOTS = 5;
 /**
  * Plays the controller's Review Comments of the session `sessionId`, which
  * hold `comments` at first: the list answers what the writes left; a create
- * stores a comment of its anchor, body and origin, `createdState` (the user's
- * `included` unless given), with the id `buildCreatedCommentId` gives it, or
+ * stores an `open` comment of its anchor, body and origin, as the controller
+ * does for the user's too, with the id `buildCreatedCommentId` gives it, or
  * answers the active comment that already quotes the same outside thread; an
  * update changes the comment; and a delete removes it. `comments` is the live
  * array, so a test can read or change what the controller holds.
@@ -1270,7 +1270,6 @@ const CREATED_COMMENT_SLOTS = 5;
 export const buildReviewCommentHandlers = (
   sessionId: string,
   comments: ReviewComment[],
-  createdState: ReviewComment["state"] = "included",
 ): Readonly<Record<string, Handler>> => {
   const at = "2026-09-10T09:20:00.000Z";
   let createdCount = 0;
@@ -1324,7 +1323,7 @@ export const buildReviewCommentHandlers = (
         anchor: payload.anchor,
         body: payload.body,
         ...(payload.origin === undefined ? {} : { origin: payload.origin }),
-        state: createdState,
+        state: "open",
         createdAt: at,
         createdBy: "user",
         updatedAt: at,

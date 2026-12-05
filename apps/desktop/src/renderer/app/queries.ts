@@ -25,12 +25,15 @@ import {
   detectLocalRunner,
   findTranscriptAfterPosition,
   isNotFound,
+  isBranchReadOf,
+  MENU_BRANCHES_PER_KIND,
   mergeNewestMessagePage,
   mergeSentMessage,
   mergeTranscript,
   queryKeys,
   readEveryPage,
   readSenderSession,
+  type BranchSearch,
   type HerculeClient,
   type MessagePage,
   type MessagePages,
@@ -508,6 +511,32 @@ export const previewSkillsQuery = (client: HerculeClient, filter: SkillsPreviewF
     queryKey: queryKeys.previewSkills(filter),
     queryFn: () => client.session.previewSkills({ query: filter }),
     ...OPEN_LIST_READ_OPTIONS,
+  });
+
+/**
+ * Reads the branches of `search`'s repo on its runner whose name contains
+ * `text`, for the starting revision menu while it is open. The runner reads
+ * them from its disk and no live topic covers them, so they are read again
+ * each time the menu opens, never on window focus or reconnect. While a new
+ * text is read, the menu keeps the previous answer of the same repo and
+ * runner, never another runner's. A failed read is not
+ * retried: the menu says so at once, and opening it again reads again.
+ */
+export const resourceBranchesQuery = (client: HerculeClient, search: BranchSearch, text: string) =>
+  queryOptions({
+    queryKey: queryKeys.resourceBranches({ ...search, text }),
+    queryFn: () =>
+      client.resource.listBranches({
+        params: { id: search.resourceId },
+        query: { runnerId: search.runnerId, text, maxBranches: MENU_BRANCHES_PER_KIND },
+      }),
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery !== undefined && isBranchReadOf(previousQuery.queryKey, search)
+        ? previous
+        : undefined,
   });
 
 /**

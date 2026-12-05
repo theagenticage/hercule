@@ -96,16 +96,18 @@ export interface CardWaitingComment {
 }
 
 /**
- * Returns the thread's Review Comments that wait on the user (`open`), with
- * the fields the card counts them by. A selector built on it returns an equal
- * value while no waiting comment comes or goes, so editing a comment's text
- * or sending one draws nothing.
+ * Returns the thread's Review Comments that wait on the user: the findings,
+ * comments a session wrote, that are `open`; the user's own `open` comments
+ * are kept on the diff and never wait. Each comes with the fields the card
+ * counts it by. A selector built on it returns an equal value while no
+ * waiting comment comes or goes, so editing a comment's text or sending one
+ * draws nothing.
  */
 export const pickWaitingComments = (
   comments: readonly ReviewComment[],
 ): readonly CardWaitingComment[] =>
   comments
-    .filter((comment) => comment.state === "open")
+    .filter((comment) => comment.state === "open" && comment.createdBy !== "user")
     .map((comment) => ({
       createdBy: comment.createdBy,
       checkoutId: comment.anchor.kind === "workspaceDiff" ? comment.anchor.checkoutId : undefined,

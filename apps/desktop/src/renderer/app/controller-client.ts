@@ -9,6 +9,7 @@
  * window blank.
  */
 import {
+  BRANCH_LIST_WAIT_MS,
   createClient,
   MAX_INPUT_ANSWER_WAIT_MS,
   type FetchLike,
@@ -53,6 +54,15 @@ export const BODY_SILENCE_MS = 5000;
  * telling them apart would mean parsing the request's body here.
  */
 const RUNNER_WAIT_HEADER_WAIT_MS = MAX_INPUT_ANSWER_WAIT_MS + 5000;
+
+/**
+ * How long a branch listing (`resource.listBranches`) waits for the
+ * controller to start its answer: the controller's wait for the runner, plus
+ * 5 seconds for the answer to travel. A shorter limit would give up on a slow
+ * runner's list, and on the reason the controller sends when the runner does
+ * not answer.
+ */
+const BRANCH_LIST_HEADER_WAIT_MS = BRANCH_LIST_WAIT_MS + 5000;
 
 /**
  * The operations whose answer waits on the runner: sending a message to a
@@ -106,6 +116,7 @@ const SLOW_ROUTES = [
     operation,
     headerWait: UPLOAD_HEADER_WAIT_MS,
   })),
+  { operation: api.groups.resource.endpoints.listBranches, headerWait: BRANCH_LIST_HEADER_WAIT_MS },
 ].map(({ operation, headerWait }) => ({
   method: operation.method,
   pattern: buildPathPattern(operation.path),
