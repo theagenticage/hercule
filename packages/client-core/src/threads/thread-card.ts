@@ -36,6 +36,12 @@ import { nameTaskStage } from "../work/stage-names";
 import { labelWorkspaceSessions } from "./siblings";
 import { formatRepoName } from "./workspaces";
 
+/** What a subagent asks of the user: its id and what the open Request is. */
+export interface SubagentAsk {
+  readonly subagentId: string;
+  readonly asks: "question" | "approval";
+}
+
 /** What the card reads of a session: the fields it draws, so a push of any other field changes nothing. */
 export interface CardSession {
   readonly id: string;
@@ -61,6 +67,8 @@ export interface CardSession {
   readonly restedAt: string | null;
   /** What the session asks of the user, oldest first: a question, an approval, or nothing. */
   readonly asks: "question" | "approval" | null;
+  /** What its subagents ask of the user, in the order of the Requests; an agent with two Requests appears once, with its first. */
+  readonly subagentAsks: readonly SubagentAsk[];
   readonly subagentCounts: Session["subagentCounts"];
   readonly archived: boolean;
 }
@@ -102,6 +110,17 @@ export const pickCardSession = (session: Session): CardSession => {
         ? session.lastActivityAt
         : null,
     asks,
+    subagentAsks: session.openRequests.flatMap((open, index, all): SubagentAsk[] =>
+      open.subagentId === undefined ||
+      all.findIndex((each) => each.subagentId === open.subagentId) !== index
+        ? []
+        : [
+            {
+              subagentId: open.subagentId,
+              asks: open.kind === "question" ? "question" : "approval",
+            },
+          ],
+    ),
     subagentCounts: session.subagentCounts,
     archived: session.archived !== undefined,
   };
@@ -257,6 +276,7 @@ export interface SiblingCardRow {
   readonly restedAt: string | null;
   readonly state: "waiting" | "working" | "resting";
   readonly asks: CardSession["asks"];
+  readonly subagentAsks: CardSession["subagentAsks"];
   readonly subagentCounts: Session["subagentCounts"];
   /** How many of the thread's Review Comments it wrote that wait on the user: its findings. */
   readonly findings: number;
@@ -269,6 +289,7 @@ export interface SubagentsCardRow {
   /** The account and harness the thread, and so its subagents, run on. */
   readonly providerAccountId: string;
   readonly harnessId: string;
+  readonly subagentAsks: CardSession["subagentAsks"];
   readonly total: number;
   readonly running: number;
   /** Whether its rows start unfolded (`ui.threadCard.subagents`). */
@@ -544,6 +565,7 @@ const buildAgents = (
         restedAt: each.restedAt,
         state: decideSiblingState(each),
         asks: each.asks,
+        subagentAsks: each.subagentAsks,
         subagentCounts: each.subagentCounts,
         findings: waitingComments.filter((comment) => comment.createdBy === `session:${each.id}`)
           .length,
@@ -558,6 +580,7 @@ const buildAgents = (
           sessionId: session.id,
           providerAccountId: session.providerAccountId,
           harnessId: session.harnessId,
+          subagentAsks: session.subagentAsks,
           total,
           running,
           startsUnfolded: settings.subagents,
@@ -576,33 +599,70 @@ export interface SplitSiblings {
   readonly foldedLabel: string | undefined;
 }
 
-/** Splits `siblings`, in the order the card shows them, into its rows and its folded ones. */
-export const splitSiblings = (siblings: readonly SiblingCardRow[]): SplitSiblings => {
-  const folded = siblings.slice(SIBLING_ROWS);
+/** The ids of the rows a list shows and of the rows it folds, as they were when a hold began. */
+export interface HeldSplit {
+  readonly shown: readonly string[];
+  readonly folded: readonly string[];
+}
+
+/**
+ * Returns `split`'s rows as ids, the form `splitList` and `splitSiblings`
+ * take as `held`.
+ */
+export const pickSplitIds = <T>(
+  split: { readonly shown: readonly T[]; readonly folded: readonly T[] },
+  keyOf: (item: T) => string,
+): HeldSplit => ({ shown: split.shown.map(keyOf), folded: split.folded.map(keyOf) });
+
+/**
+ * Returns `items`, in the order given, split into the first `limit` and the
+ * rest. With `held`, the split is the held one instead:
+ *
+ * - a held id that has an item stays in its list, in its place, and one with
+ *   no item leaves a gap, so no folded item moves up into the shown rows;
+ * - an item that was not held comes last: in the folded list when anything
+ *   is folded, and otherwise in the shown one while it has fewer than
+ *   `limit`, so a list never shows more than `limit`.
+ *
+ * It keeps a list still, and focus inside the folded part where it is,
+ * while the user's hand is on it.
+ */
+export const splitList = <T>(
+  items: readonly T[],
+  keyOf: (item: T) => string,
+  limit: number,
+  held?: HeldSplit,
+): { readonly shown: readonly T[]; readonly folded: readonly T[] } => {
+  if (held === undefined) return { shown: items.slice(0, limit), folded: items.slice(limit) };
+  const byKey = new Map(items.map((item) => [keyOf(item), item]));
+  const shown: T[] = held.shown.flatMap((key) => (byKey.has(key) ? [byKey.get(key) as T] : []));
+  const folded: T[] = held.folded.flatMap((key) => (byKey.has(key) ? [byKey.get(key) as T] : []));
+  const heldKeys = new Set([...held.shown, ...held.folded]);
+  for (const item of items) {
+    if (heldKeys.has(keyOf(item))) continue;
+    if (folded.length === 0 && shown.length < limit) shown.push(item);
+    else folded.push(item);
+  }
+  return { shown, folded };
+};
+
+/**
+ * Splits `siblings`, in the order the card shows them, into its rows and its
+ * folded ones. `held` is the split to keep (`splitList`).
+ */
+export const splitSiblings = (
+  siblings: readonly SiblingCardRow[],
+  held?: HeldSplit,
+): SplitSiblings => {
+  const { shown, folded } = splitList(siblings, (row) => row.sessionId, SIBLING_ROWS, held);
   return {
-    shown: siblings.slice(0, SIBLING_ROWS),
+    shown,
     folded,
     foldedLabel:
       folded.length === 0
         ? undefined
         : `${String(folded.length)} ${folded.every((each) => each.state === "resting") ? "at rest" : "more"}`,
   };
-};
-
-/**
- * Returns `items` in the order of `heldKeys`: an item whose key is not held
- * comes after, in its own order, and a held key with no item is dropped. It
- * keeps a list still while the user's pointer is on it.
- */
-export const keepOrder = <T>(
-  items: readonly T[],
-  keyOf: (item: T) => string,
-  heldKeys: readonly string[],
-): readonly T[] => {
-  const byKey = new Map(items.map((item) => [keyOf(item), item]));
-  const held = heldKeys.flatMap((key) => byKey.get(key) ?? []);
-  const heldSet = new Set(heldKeys);
-  return [...held, ...items.filter((item) => !heldSet.has(keyOf(item)))];
 };
 
 /**
@@ -782,20 +842,27 @@ export const buildSiblingLine = (row: SiblingCardRow): AgentLine => ({
   activity: undefined,
 });
 
-/** Returns the line of `subagent`, which runs on the account and harness of its session `parent`. */
+/**
+ * Returns the line of `subagent`, which runs on the account and harness of
+ * its session `parent`. A running subagent that has an open Request of
+ * `parent`'s ends with "Question" or "Approval" instead of working.
+ */
 export const buildSubagentLine = (
   subagent: Subagent,
-  parent: Pick<CardSession, "providerAccountId" | "harnessId">,
+  parent: Pick<CardSession, "providerAccountId" | "harnessId" | "subagentAsks">,
 ): AgentLine => {
   const name = nameSubagent(subagent);
   const running = subagent.status === "running";
+  const asks = parent.subagentAsks.find((each) => each.subagentId === subagent.id)?.asks;
   return {
     kind: "subagent",
     name,
     mark: subagent.agentType === name ? undefined : subagent.agentType,
     signal:
       subagent.status === "running"
-        ? { text: "working", tone: "live" }
+        ? asks === undefined
+          ? { text: "working", tone: "live" }
+          : { text: asks === "question" ? "Question" : "Approval", tone: "need" }
         : subagent.status === "failed"
           ? { text: "failed", tone: "fail" }
           : subagent.status === "stopped"
@@ -938,18 +1005,20 @@ export const nestSubagents = (
 
 /**
  * Returns the rows another thread's subagents unfold into: at most
- * `SIBLING_SUBAGENT_ROWS`, the most recently active first (running
- * ones, then ended ones), and how many more it has.
+ * `SIBLING_SUBAGENT_ROWS` shown, the most recently active first (running
+ * ones, then ended ones), and the rest as `folded`, which the row counts as
+ * "and N more". `held` is the split to keep (`splitList`).
  */
 export const listSiblingSubagents = (
   subagents: readonly Subagent[],
-): { readonly shown: readonly Subagent[]; readonly more: number } => {
-  const ordered = subagents.toSorted(compareSubagentActivity);
-  return {
-    shown: ordered.slice(0, SIBLING_SUBAGENT_ROWS),
-    more: Math.max(0, ordered.length - SIBLING_SUBAGENT_ROWS),
-  };
-};
+  held?: HeldSplit,
+): { readonly shown: readonly Subagent[]; readonly folded: readonly Subagent[] } =>
+  splitList(
+    subagents.toSorted(compareSubagentActivity),
+    (subagent) => subagent.id,
+    SIBLING_SUBAGENT_ROWS,
+    held,
+  );
 
 /** One entity kind a plugin declares, as Settings › Thread card lists it. */
 export interface CardKindChoice {

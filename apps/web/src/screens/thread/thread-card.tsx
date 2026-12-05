@@ -357,7 +357,8 @@ function SiblingSubagentRows({
     refetchOnMount: "always",
   }).data;
   if (subagents === undefined) return null;
-  const { shown, more } = listSiblingSubagents(subagents);
+  const { shown, folded } = listSiblingSubagents(subagents);
+  const more = folded.length;
   return (
     <>
       {shown.map((subagent) => (

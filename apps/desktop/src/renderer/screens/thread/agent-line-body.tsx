@@ -3,13 +3,20 @@
  * provider's mark with the agent's state on its corner, the agent's name and
  * mark, and its end. The row is one line, and the name has the room first.
  */
-import type { JSX, ReactNode } from "react";
+import { createContext, useContext, type JSX, type ReactNode } from "react";
 import type { AgentLine } from "@hercule/client-core/thread-card";
 import { useAgeLabel } from "../../app/age-clock";
 
-/** The age since an agent came to rest, on the app's age clock. */
+/**
+ * Whether the fold a row sits in is open. A fold keeps its rows drawn while
+ * it is closed, and their ages stop counting then. Outside a fold it is true.
+ */
+export const FoldOpenContext = createContext(true);
+
+/** The age since an agent came to rest, on the app's age clock, counting only while its fold is open. */
 function AgentAge({ restedAt }: { readonly restedAt: string }): JSX.Element {
-  const age = useAgeLabel(restedAt, true);
+  const foldOpen = useContext(FoldOpenContext);
+  const age = useAgeLabel(restedAt, foldOpen);
   return <span className="agent-line-end">{age}</span>;
 }
 

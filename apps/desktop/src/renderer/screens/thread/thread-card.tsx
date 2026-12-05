@@ -3,7 +3,7 @@
  * drawn beside the transcript or floating over it. Each row is one line; its
  * tooltip and accessible description are `describeCardRow`'s sentence.
  */
-import { useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouteContext } from "@tanstack/react-router";
 import { SUBAGENTS_TAB, openSidePaneTab, type SidePaneTab } from "@hercule/client-core";
@@ -13,9 +13,9 @@ import {
   describeAgentLine,
   describeCardRow,
   isWebUrl,
-  keepOrder,
   listSiblingSubagents,
   nestSubagents,
+  pickSplitIds,
   signalCardRow,
   splitSiblings,
   type ChangesCardRow,
@@ -43,10 +43,10 @@ import { CommentBubble } from "../changes/comment-bubble";
 import { EntityStatusIcon } from "../desk/status-shape";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
-import { AgentLineBody } from "./agent-line-body";
+import { AgentLineBody, FoldOpenContext } from "./agent-line-body";
 import { useLinkedUnfolded } from "./thread-card-state";
 import { useAgentLineView } from "./use-agent-line-view";
-import { useHeldKeys, useHold } from "./use-held-order";
+import { useHeldKeys, useHeldValue, useHold } from "./use-held-order";
 import "./thread-card.css";
 
 /** How far one step of indent moves a row, in px. */
@@ -76,14 +76,18 @@ function Unfold({
   label,
   onToggle,
   onIntent,
+  triggerRef,
 }: {
   readonly open: boolean;
   readonly label: string;
   readonly onToggle: () => void;
   readonly onIntent?: () => void;
+  /** Set to the button, for the fold's body to return the focus to it. */
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
 }): JSX.Element {
   return (
     <button
+      ref={triggerRef}
       type="button"
       className="thread-card-unfold"
       aria-expanded={open}
@@ -104,16 +108,18 @@ function Unfold({
  * is at once. `thread-card.css` grows and shrinks its height. Closed, the
  * body is inert at once, so no row takes the keyboard or is read out while
  * the last pixels of the close play. Focus inside a body that closes goes to
- * the fold's trigger, which is the `aria-expanded` button in the row before
- * the body. A fold that is open when it is drawn, remembered or set so, shows
+ * the fold's trigger, `triggerRef`. A fold that is open when it is drawn, remembered or set so, shows
  * open at once: only a body of a pressed fold grows from 0 when it is inserted.
  */
 function FoldBody({
   open,
   pressed,
+  triggerRef,
   children,
 }: {
   readonly open: boolean;
+  /** The fold's trigger, the button that opens and closes it. */
+  readonly triggerRef: RefObject<HTMLElement | null>;
   /** Whether the user has pressed the fold's trigger: only a press moves a fold. */
   readonly pressed: boolean;
   readonly children: ReactNode;
@@ -123,8 +129,8 @@ function FoldBody({
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (open || body.current === null || !body.current.contains(document.activeElement)) return;
-    body.current.previousElementSibling?.querySelector<HTMLElement>("[aria-expanded]")?.focus();
-  }, [open]);
+    triggerRef.current?.focus();
+  }, [open, triggerRef]);
   return opened ? (
     <div
       ref={body}
@@ -133,7 +139,7 @@ function FoldBody({
       data-pressed={pressed ? "" : undefined}
       inert={!open}
     >
-      {children}
+      <FoldOpenContext value={open}>{children}</FoldOpenContext>
     </div>
   ) : null;
 }
@@ -312,7 +318,7 @@ function SubagentRow({
 }: {
   readonly subagent: Subagent;
   readonly sessionId: string;
-  readonly parent: Pick<SiblingCardRow, "providerAccountId" | "harnessId">;
+  readonly parent: Pick<SiblingCardRow, "providerAccountId" | "harnessId" | "subagentAsks">;
   readonly indent: number;
   readonly actions: CardActions;
 }): JSX.Element {
@@ -338,21 +344,30 @@ function SubagentRow({
 
 /**
  * The rows of another thread's subagents, which its row read as it unfolded:
- * the running ones first, at most six, then "and N more". Each opens that
- * subagent's page.
+ * the most recently active first, at most six, then "and N more". While
+ * `holding`, the rows and the cut-off stay as they were when the hold began.
+ * Each opens that subagent's page.
  */
 function SiblingSubagentRows({
   parent,
   subagents,
   indent,
+  holding,
   actions,
 }: {
   readonly parent: SiblingCardRow;
   readonly subagents: readonly Subagent[];
   readonly indent: number;
+  /** Whether the group holds its rows still. */
+  readonly holding: boolean;
   readonly actions: CardActions;
 }): JSX.Element {
-  const { shown, more } = listSiblingSubagents(subagents);
+  const live = listSiblingSubagents(subagents);
+  const held = useHeldValue(
+    pickSplitIds(live, (subagent) => subagent.id),
+    holding,
+  );
+  const { shown, folded } = held === undefined ? live : listSiblingSubagents(subagents, held);
   return (
     <>
       {shown.map((subagent) => (
@@ -365,7 +380,9 @@ function SiblingSubagentRows({
           actions={actions}
         />
       ))}
-      {more === 0 ? null : <MoreRow indent={indent} text={`and ${String(more)} more`} />}
+      {folded.length === 0 ? null : (
+        <MoreRow indent={indent} text={`and ${String(folded.length)} more`} />
+      )}
     </>
   );
 }
@@ -391,14 +408,19 @@ function MoreRow({
 function SiblingRow({
   row,
   indent,
+  group,
   actions,
 }: {
   readonly row: SiblingCardRow;
   readonly indent: number;
+  readonly group: GroupState;
   readonly actions: CardActions;
 }): JSX.Element {
-  const [open, setOpen] = useState(false);
-  const [pressed, setPressed] = useState(false);
+  // The group keeps the fold, so it stays open when the thread moves between
+  // the shown rows and the folded ones and this row is drawn anew.
+  const open = group.siblingFolds.get(row.sessionId) === true;
+  const pressed = group.siblingFolds.has(row.sessionId);
+  const unfoldRef = useRef<HTMLButtonElement>(null);
   const { total } = row.subagentCounts;
   const line = buildSiblingLine(row);
   const { providerMark, modelName } = useAgentLineView(line);
@@ -414,7 +436,8 @@ function SiblingRow({
   const readAgain = (): void => {
     void queryClient.prefetchQuery({ ...read, staleTime: 5_000 });
   };
-  const subagents = useQuery({ ...read, enabled: open, subscribed: open && visible }).data;
+  const subagentsRead = useQuery({ ...read, enabled: open, subscribed: open && visible });
+  const subagents = subagentsRead.data;
   return (
     <>
       <Row
@@ -446,23 +469,30 @@ function SiblingRow({
               label={`Subagents of ${row.name}`}
               onToggle={() => {
                 if (!open) readAgain();
-                setPressed(true);
-                setOpen(!open);
+                group.toggleSiblingFold(row.sessionId);
               }}
               onIntent={readAgain}
+              triggerRef={unfoldRef}
             />
           )
         }
       />
-      {/* The body comes once its rows are read, and only while the fold is open, so it opens with them. */}
-      {subagents === undefined ? null : (
-        <FoldBody open={open} pressed={pressed}>
-          <SiblingSubagentRows
-            parent={row}
-            subagents={subagents}
-            indent={indent + 1}
-            actions={actions}
-          />
+      {/* The body comes once its rows are read, or the read failed, and only while the fold is open, so it opens with them. */}
+      {subagents === undefined && !subagentsRead.isError ? null : (
+        <FoldBody open={open} pressed={pressed} triggerRef={unfoldRef}>
+          {subagents === undefined ? (
+            <MoreRow indent={indent + 1} text="Could not read the subagents" />
+          ) : subagents.length === 0 ? (
+            <MoreRow indent={indent + 1} text="No subagents" />
+          ) : (
+            <SiblingSubagentRows
+              parent={row}
+              subagents={subagents}
+              indent={indent + 1}
+              holding={group.holding}
+              actions={actions}
+            />
+          )}
         </FoldBody>
       )}
     </>
@@ -492,11 +522,13 @@ function Fold({
   readonly children: ReactNode;
 }): JSX.Element {
   const [pressed, setPressed] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   return (
     <>
       <Row
         press={
           <button
+            ref={triggerRef}
             type="button"
             className={PRESS}
             aria-expanded={open}
@@ -515,7 +547,7 @@ function Fold({
           </button>
         }
       />
-      <FoldBody open={open} pressed={pressed}>
+      <FoldBody open={open} pressed={pressed} triggerRef={triggerRef}>
         {children}
       </FoldBody>
     </>
@@ -571,14 +603,30 @@ function LinkedFold({
   );
 }
 
+/** What the Agents group keeps for the rows drawn inside it. */
+interface GroupState {
+  /** Whether the group holds its rows still. */
+  readonly holding: boolean;
+  /**
+   * The sibling threads whose subagent fold the user pressed, with whether it
+   * is open now. Kept here, not in the row, because a thread that changes
+   * state moves between the shown rows and the folded ones, and its row is
+   * then drawn anew.
+   */
+  readonly siblingFolds: ReadonlyMap<string, boolean>;
+  readonly toggleSiblingFold: (sessionId: string) => void;
+}
+
 /** The work's other threads past the first five, behind one fold. */
 function FoldedSiblings({
   folded,
   label,
+  group,
   actions,
 }: {
   readonly folded: readonly SiblingCardRow[];
   readonly label: string;
+  readonly group: GroupState;
   readonly actions: CardActions;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
@@ -593,7 +641,7 @@ function FoldedSiblings({
       }}
     >
       {folded.map((row) => (
-        <SiblingRow key={row.sessionId} row={row} indent={1} actions={actions} />
+        <SiblingRow key={row.sessionId} row={row} indent={1} group={group} actions={actions} />
       ))}
     </Fold>
   );
@@ -661,22 +709,31 @@ function AgentsGroup({
   // The rows hold still, with the split between shown and folded, while the
   // pointer is over the group, a press is on it or the keyboard is in it.
   const { holding, handlers } = useHold();
-  const heldSiblings = useHeldKeys(
-    agents.siblings.map((row) => row.sessionId),
+  const live = splitSiblings(agents.siblings);
+  const heldSplit = useHeldValue(
+    pickSplitIds(live, (row) => row.sessionId),
     holding,
   );
-  const { shown, folded, foldedLabel } = splitSiblings(
-    heldSiblings === undefined
-      ? agents.siblings
-      : keepOrder(agents.siblings, (row) => row.sessionId, heldSiblings),
-  );
+  const { shown, folded, foldedLabel } =
+    heldSplit === undefined ? live : splitSiblings(agents.siblings, heldSplit);
+  const [siblingFolds, setSiblingFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const group: GroupState = {
+    holding,
+    siblingFolds,
+    toggleSiblingFold: (sessionId) => {
+      setSiblingFolds((current) =>
+        new Map(current).set(sessionId, current.get(sessionId) !== true),
+      );
+    },
+  };
+  const ownUnfoldRef = useRef<HTMLButtonElement>(null);
   return (
     <section className="thread-card-group" {...handlers}>
       {shown.map((row) => (
-        <SiblingRow key={row.sessionId} row={row} indent={0} actions={actions} />
+        <SiblingRow key={row.sessionId} row={row} indent={0} group={group} actions={actions} />
       ))}
       {foldedLabel === undefined ? null : (
-        <FoldedSiblings folded={folded} label={foldedLabel} actions={actions} />
+        <FoldedSiblings folded={folded} label={foldedLabel} group={group} actions={actions} />
       )}
       {subagents === undefined ? null : (
         <>
@@ -709,10 +766,11 @@ function AgentsGroup({
                 onToggle={() => {
                   setUnfolded(!subagentsOpen);
                 }}
+                triggerRef={ownUnfoldRef}
               />
             }
           />
-          <FoldBody open={subagentsOpen} pressed={unfolded !== undefined}>
+          <FoldBody open={subagentsOpen} pressed={unfolded !== undefined} triggerRef={ownUnfoldRef}>
             <OwnSubagentRows
               parent={subagents}
               open={subagentsOpen}

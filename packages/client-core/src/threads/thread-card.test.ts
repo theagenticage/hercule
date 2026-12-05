@@ -14,14 +14,15 @@ import {
   findCheckoutChangeReviews,
   hasThreadCardRoom,
   isWebUrl,
-  keepOrder,
   listSiblingSubagents,
   nestSubagents,
   pickCardSession,
+  pickSplitIds,
   pickWaitingComments,
   signalCardRow,
   splitSiblings,
   type CardWorkspace,
+  type SiblingCardRow,
   type ThreadCardInputs,
   type ThreadCardSettings,
 } from "./thread-card";
@@ -307,6 +308,7 @@ describe("buildThreadCard", () => {
       total: 4,
       running: 2,
       startsUnfolded: true,
+      subagentAsks: [],
     });
     expect(describeCardRow(agents.subagents!)).toBe("This thread has 4 subagents, 2 working.");
     expect(signalCardRow(agents.subagents!)).toEqual({ text: "2 working", tone: "quiet" });
@@ -543,6 +545,36 @@ describe("pickCardSession", () => {
     expect(pickCardSession(later)).toEqual(pickCardSession(working));
   });
 
+  it("carries what its subagents ask, and stays equal while a push changes nothing else", () => {
+    const request = (subagentId: string | undefined, kind: "question" | "approval") =>
+      ({
+        requestId: `r-${String(subagentId)}-${kind}`,
+        itemId: "i",
+        kind,
+        questions: [],
+        ...(subagentId === undefined ? {} : { subagentId }),
+      }) as never;
+    const asking = {
+      ...THREAD,
+      status: "busy",
+      openRequests: [
+        request("a-1", "question"),
+        request("a-1", "approval"),
+        request(undefined, "approval"),
+        request("a-2", "approval"),
+      ],
+    } as const;
+    const picked = pickCardSession(asking);
+
+    expect(picked.subagentAsks).toEqual([
+      { subagentId: "a-1", asks: "question" },
+      { subagentId: "a-2", asks: "approval" },
+    ]);
+    expect(
+      pickCardSession({ ...asking, toolCalls: 9, lastActivityAt: "2026-12-03T10:00:09.000Z" }),
+    ).toEqual(picked);
+  });
+
   it("carries the model and the account, and rests only while the session is at rest", () => {
     const resting = pickCardSession(THREAD);
     expect(resting).toMatchObject({
@@ -585,14 +617,37 @@ describe("listSiblingSubagents", () => {
         startedAt: `2026-10-05T09:0${String(index)}:00.000Z`,
       }),
     );
-    const { shown, more } = listSiblingSubagents(subagents);
+    const { shown, folded } = listSiblingSubagents(subagents);
     expect(shown.map((each) => each.id)).toEqual(["a-8", "a-5", "a-2", "a-7", "a-6", "a-4"]);
-    expect(more).toBe(3);
+    expect(folded).toHaveLength(3);
+  });
+
+  it("keeps the held rows while one ends, and puts a new subagent last", () => {
+    const at = (index: number): string => `2026-10-05T09:0${String(index)}:00.000Z`;
+    const subagents = Array.from({ length: 8 }, (_, index) =>
+      buildSubagent({ id: `a-${String(index)}`, status: "completed", startedAt: at(index) }),
+    );
+    const held = pickSplitIds(listSiblingSubagents(subagents), (each) => each.id);
+    expect(held.shown).toEqual(["a-7", "a-6", "a-5", "a-4", "a-3", "a-2"]);
+
+    // A shown one is gone and a new one runs, which would sort first.
+    const now = [
+      ...subagents.filter((each) => each.id !== "a-6"),
+      buildSubagent({ id: "a-new", status: "running", startedAt: "2026-10-05T09:09:00.000Z" }),
+    ];
+    const { shown, folded } = listSiblingSubagents(now, held);
+    // The gap stays: a-1 does not move up, and the new one joins the folded rows.
+    expect(shown.map((each) => each.id)).toEqual(["a-7", "a-5", "a-4", "a-3", "a-2"]);
+    expect(folded.map((each) => each.id)).toEqual(["a-1", "a-0", "a-new"]);
   });
 });
 
 describe("agent lines", () => {
-  const parent = { providerAccountId: "a-anthropic", harnessId: "claude-code/claude-code" };
+  const parent = {
+    providerAccountId: "a-anthropic",
+    harnessId: "claude-code/claude-code",
+    subagentAsks: [],
+  };
 
   it("draws a sibling Thread and its signal from one source", () => {
     const [row] = build(
@@ -639,9 +694,36 @@ describe("agent lines", () => {
       mark: "Explore",
       signal: { text: "working", tone: "live" },
       restedAt: undefined,
-      model: { ...parent, model: "claude-haiku-4-5" },
+      model: {
+        providerAccountId: parent.providerAccountId,
+        harnessId: parent.harnessId,
+        model: "claude-haiku-4-5",
+      },
       activity: "Reading auth.ts",
     });
+  });
+
+  it("ends a running subagent that has an open Request with what it asks, in the amber tone", () => {
+    const running = buildSubagent({ id: "a", activity: "Reading auth.ts" });
+    const asking = (asks: "question" | "approval") => ({
+      ...parent,
+      subagentAsks: [{ subagentId: "a", asks }],
+    });
+
+    expect(buildSubagentLine(running, asking("question")).signal).toEqual({
+      text: "Question",
+      tone: "need",
+    });
+    expect(buildSubagentLine(running, asking("approval")).signal).toEqual({
+      text: "Approval",
+      tone: "need",
+    });
+    expect(buildSubagentLine(buildSubagent({ id: "b" }), asking("question")).signal).toEqual({
+      text: "working",
+      tone: "live",
+    });
+    const ended = buildSubagent({ id: "a", status: "completed" });
+    expect(buildSubagentLine(ended, asking("question")).signal).toBeUndefined();
   });
 
   it("draws an ended subagent with its result, and no mark when the name is the agent type", () => {
@@ -676,24 +758,43 @@ describe("agent lines", () => {
   });
 });
 
-describe("keepOrder", () => {
-  const items = ["a", "b", "c", "d"];
-  const keep = (held: string[]): readonly string[] => keepOrder(items, (item) => item, held);
+describe("splitSiblings while held", () => {
+  const rows = (...ids: string[]) =>
+    ids.map((id) => ({ sessionId: id, state: "resting" }) as SiblingCardRow);
+  const ids = (list: readonly SiblingCardRow[]): string[] => list.map((row) => row.sessionId);
+  const six = rows("a", "b", "c", "d", "e", "f");
+  const held = pickSplitIds(splitSiblings(six), (row) => row.sessionId);
 
-  it("returns the items in the held order", () => {
-    expect(keep(["c", "a", "d", "b"])).toEqual(["c", "a", "d", "b"]);
+  it("splits at the limit while nothing is held", () => {
+    expect(held).toEqual({ shown: ["a", "b", "c", "d", "e"], folded: ["f"] });
+    expect(splitSiblings(six, undefined).foldedLabel).toBe("1 at rest");
   });
 
-  it("puts an item that was not held after the held ones, in its own order", () => {
-    expect(keep(["c", "a"])).toEqual(["c", "a", "b", "d"]);
+  it("leaves a gap where a shown thread went, and folds the rest as they were", () => {
+    const split = splitSiblings(rows("a", "c", "d", "e", "f"), held);
+    expect(ids(split.shown)).toEqual(["a", "c", "d", "e"]);
+    expect(ids(split.folded)).toEqual(["f"]);
   });
 
-  it("drops a held key that has no item now", () => {
-    expect(keep(["x", "d", "y", "b"])).toEqual(["d", "b", "a", "c"]);
+  it("keeps the held order over the live one", () => {
+    const split = splitSiblings(rows("f", "e", "d", "c", "b", "a"), held);
+    expect(ids(split.shown)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(ids(split.folded)).toEqual(["f"]);
   });
 
-  it("keeps the order of the items when nothing is held", () => {
-    expect(keep([])).toEqual(items);
+  it("puts a new thread last among the folded ones while any is folded", () => {
+    const split = splitSiblings(rows("x", ...ids(six)), held);
+    expect(ids(split.shown)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(ids(split.folded)).toEqual(["f", "x"]);
+  });
+
+  it("puts a new thread in the shown ones only while none is folded and there is room", () => {
+    const fewer = pickSplitIds(splitSiblings(rows("a", "b", "c")), (row) => row.sessionId);
+    expect(ids(splitSiblings(rows("x", "a", "b", "c"), fewer).shown)).toEqual(["a", "b", "c", "x"]);
+    const full = pickSplitIds(splitSiblings(rows("a", "b", "c", "d", "e")), (row) => row.sessionId);
+    const split = splitSiblings(rows("x", "a", "b", "c", "d", "e"), full);
+    expect(ids(split.shown)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(ids(split.folded)).toEqual(["x"]);
   });
 });
 

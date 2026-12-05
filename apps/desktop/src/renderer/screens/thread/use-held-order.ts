@@ -17,7 +17,9 @@ interface HoldReasons {
 /**
  * Returns whether the group is held, and the handlers to spread on its
  * element. A press holds until the pointer is released, wherever it is
- * released, so a press dragged out of the group holds too. Focus holds only
+ * released, so a press dragged out of the group holds too. Another window
+ * taking the focus (a native menu, a window switch) may leave no
+ * `pointerup` or `pointerleave`, so it ends the press and the pointer's hold. Focus holds only
  * while it is a keyboard's (`:focus-visible`): a press on a button leaves
  * focus there, and that is no wish to keep the rows still.
  */
@@ -40,6 +42,15 @@ export const useHold = () => {
       window.removeEventListener("pointercancel", release);
     };
   }, [pressing]);
+  useEffect(() => {
+    const release = (): void => {
+      setReasons((current) => ({ ...current, over: false, pressing: false }));
+    };
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("blur", release);
+    };
+  }, []);
   return {
     holding: reasons.over || reasons.pressing || reasons.focused,
     handlers: {
@@ -65,15 +76,22 @@ export const useHold = () => {
 };
 
 /**
- * Returns the keys `keys` had when `holding` began, and undefined while it is
- * false. The caller orders its rows by them (`keepOrder`, `nestSubagents`).
+ * Returns the value `value` had when `holding` began, and undefined while it
+ * is false. The caller keeps its rows as that value says (`splitSiblings`,
+ * `listSiblingSubagents`, `nestSubagents`).
+ */
+export const useHeldValue = <T>(value: T, holding: boolean): T | undefined => {
+  const [held, setHeld] = useState<{ readonly value: T } | null>(null);
+  if (holding && held === null) setHeld({ value });
+  if (!holding && held !== null) setHeld(null);
+  return holding && held !== null ? held.value : undefined;
+};
+
+/**
+ * Returns the keys `keys` had when `holding` began, and undefined while it
+ * is false. The caller orders its rows by them (`nestSubagents`).
  */
 export const useHeldKeys = (
   keys: readonly string[],
   holding: boolean,
-): readonly string[] | undefined => {
-  const [heldKeys, setHeldKeys] = useState<readonly string[] | null>(null);
-  if (holding && heldKeys === null) setHeldKeys(keys);
-  if (!holding && heldKeys !== null) setHeldKeys(null);
-  return holding && heldKeys !== null ? heldKeys : undefined;
-};
+): readonly string[] | undefined => useHeldValue(keys, holding);

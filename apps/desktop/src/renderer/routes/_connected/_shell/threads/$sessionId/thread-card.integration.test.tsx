@@ -13,6 +13,7 @@ import { nameSubagent, resolveWorkKey } from "@hercule/client-core";
 import type { ReviewComment, Session, Task, Workspace } from "@hercule/contract";
 import type { Handler } from "@hercule/client-core/testing";
 import {
+  buildErrorBody,
   buildSidebarHandlers,
   buildThreadHandlers,
   CONTROLLER_URL,
@@ -89,10 +90,13 @@ const openApp = async (
     threads: threadsOption,
     session: sessionOption,
     handlers,
+    retryFailedReads,
   }: {
     readonly threads?: Session[];
     readonly session?: Session;
     readonly handlers?: Readonly<Record<string, Handler>>;
+    /** False shows a failed read at once, instead of after the app's retries. */
+    readonly retryFailedReads?: boolean;
   } = {},
 ) => {
   stubElementSize(width, 800);
@@ -113,7 +117,10 @@ const openApp = async (
     ...handlers,
   });
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
-  const app = await renderApp(fake, { path });
+  const app = await renderApp(fake, {
+    path,
+    ...(retryFailedReads === undefined ? {} : { retryFailedReads }),
+  });
   return {
     ...app,
     calls,
@@ -410,6 +417,155 @@ describe("the Thread Card", () => {
       });
     });
 
+    describe("held still", () => {
+      const AT = ["2026-12-05T09:00:00.000Z", "2026-12-05T08:00:00.000Z"] as const;
+      /** The two threads at rest with the runbook first; `change` lets the audit ask, which moves it to the top. */
+      const startHeld = async () => {
+        const threads = withSiblings({ ...RESTING_WAITING, lastActivityAt: AT[0] }, SECOND);
+        const { live } = await openApp(`/threads/${SESSION_ID}`, 1400, { threads });
+        const card = await screen.findByRole("complementary", { name: "Thread card" });
+        await live.waitForFirstPushes();
+        expect(names(card)).toEqual(["Write the retry runbook", "Audit the retry policy"]);
+        const group = card.querySelector<HTMLElement>(".thread-card-group:last-child")!;
+        const change = async (): Promise<void> => {
+          threads[threads.findIndex((each) => each.id === SECOND.id)] = {
+            ...SECOND,
+            openRequests: [FIXTURE_APPROVAL_REQUEST],
+          };
+          act(() => {
+            live.pushInvalidation("session", [SECOND.id]);
+          });
+          // What a row says is live, so it shows at once, in the old place.
+          await waitFor(() => {
+            expect(
+              within(card)
+                .getByRole("link", { name: /Audit the retry policy/ })
+                .querySelector(".agent-line-end")?.textContent,
+            ).toBe("Approval");
+          });
+        };
+        const link = within(card).getByRole("link", { name: /Write the retry runbook/ });
+        return { card, group, change, link };
+      };
+      const expectReordered = async (card: HTMLElement): Promise<void> => {
+        await waitFor(() => {
+          expect(names(card)).toEqual(["Audit the retry policy", "Write the retry runbook"]);
+        });
+      };
+
+      /** Answers `:focus-visible` as a browser would: true for what a key moved, false for a press. */
+      const stubFocusVisible = (visible: boolean): void => {
+        // oxlint-disable-next-line typescript/unbound-method -- called with `this` below
+        const matches = Element.prototype.matches;
+        vi.spyOn(Element.prototype, "matches").mockImplementation(function (
+          this: Element,
+          selector: string,
+        ) {
+          return selector === ":focus-visible"
+            ? visible && this === document.activeElement
+            : matches.call(this, selector);
+        });
+      };
+
+      it("reorders when the window loses the focus, which may leave no pointerleave", async () => {
+        const { card, group, change } = await startHeld();
+        await userEvent.hover(group);
+        await change();
+        expect(names(card)).toEqual(["Write the retry runbook", "Audit the retry policy"]);
+
+        fireEvent.blur(window);
+
+        await expectReordered(card);
+      });
+
+      it("holds while the keyboard focus is inside the group, and reorders when it leaves", async () => {
+        stubFocusVisible(true);
+        const { card, change, link } = await startHeld();
+        act(() => {
+          link.focus();
+        });
+        await change();
+        expect(names(card)).toEqual(["Write the retry runbook", "Audit the retry policy"]);
+
+        act(() => {
+          link.blur();
+        });
+
+        await expectReordered(card);
+      });
+
+      it("does not hold for the focus a press left on a row", async () => {
+        stubFocusVisible(false);
+        const { card, change, link } = await startHeld();
+        fireEvent.pointerDown(link);
+        act(() => {
+          link.focus();
+        });
+        fireEvent.pointerUp(link);
+        expect(document.activeElement).toBe(link);
+
+        await change();
+
+        await expectReordered(card);
+      });
+
+      it("holds a press that is dragged out of the group until it is released", async () => {
+        const { card, group, change, link } = await startHeld();
+        await userEvent.hover(link);
+        fireEvent.pointerDown(link);
+        await userEvent.unhover(group);
+        await change();
+        expect(names(card)).toEqual(["Write the retry runbook", "Audit the retry policy"]);
+
+        fireEvent.pointerUp(document.body);
+
+        await expectReordered(card);
+      });
+
+      it("keeps a thread that leaves a shown place empty instead of folding up the next one", async () => {
+        const rested = (index: number): Session => ({
+          ...SECOND,
+          id: `01a23c00-0000-7000-8000-0000000000c${String(index)}`,
+          title: `Agent ${String(index)}`,
+          role: null,
+          lastActivityAt: `2026-12-05T09:0${String(9 - index)}:00.000Z`,
+        });
+        const six = [1, 2, 3, 4, 5, 6].map(rested);
+        const threads = withSiblings(...six);
+        const { live } = await openApp(`/threads/${SESSION_ID}`, 1400, { threads });
+        const card = await screen.findByRole("complementary", { name: "Thread card" });
+        await live.waitForFirstPushes();
+        const agents = (): string[] =>
+          within(card)
+            .queryAllByRole("link", { name: /^Agent \d/ })
+            .map((link) => link.querySelector(".agent-line-name")?.textContent ?? "");
+        expect(agents()).toEqual(["Agent 1", "Agent 2", "Agent 3", "Agent 4", "Agent 5"]);
+        expect(within(card).getByRole("button", { name: "1 at rest" })).toBeTruthy();
+
+        await userEvent.hover(card.querySelector(".thread-card-group:last-child")!);
+        threads.splice(
+          threads.findIndex((each) => each.id === six[1]!.id),
+          1,
+        );
+        act(() => {
+          live.pushInvalidation("session", [six[1]!.id]);
+        });
+
+        await waitFor(() => {
+          expect(agents()).toEqual(["Agent 1", "Agent 3", "Agent 4", "Agent 5"]);
+        });
+        // Agent 6 stays behind its fold.
+        expect(within(card).getByRole("button", { name: "1 at rest" })).toBeTruthy();
+
+        await userEvent.unhover(card.querySelector(".thread-card-group:last-child")!);
+
+        await waitFor(() => {
+          expect(agents()).toEqual(["Agent 1", "Agent 3", "Agent 4", "Agent 5", "Agent 6"]);
+        });
+        expect(within(card).queryByRole("button", { name: /at rest/ })).toBeNull();
+      });
+    });
+
     it("opens the page of one of the thread's own subagents, not the Subagents tab", async () => {
       await openApp(`/threads/${SESSION_ID}`, 1400, {
         handlers: {
@@ -530,6 +686,89 @@ describe("the Thread Card", () => {
     await userEvent.click(chevron);
     await userEvent.click(chevron);
     expect(card.querySelector(".thread-card-fold")!.hasAttribute("data-pressed")).toBe(true);
+  });
+
+  describe("a sibling's subagent fold", () => {
+    const sibling: Session = {
+      ...THREAD_FIXTURES.waiting.session,
+      subagentCounts: { total: 1, running: 0 },
+    };
+    const openWith = async (answer: Handler) => {
+      const threads = SIDEBAR_FIXTURE.threads.map((each) =>
+        each.id === sibling.id ? sibling : each,
+      );
+      const app = await openApp(`/threads/${SESSION_ID}`, 1400, {
+        threads,
+        retryFailedReads: false,
+        handlers: {
+          [`GET /api/v1/sessions/${sibling.id}`]: { body: sibling },
+          [`GET /api/v1/sessions/${sibling.id}/subagents`]: answer,
+        },
+      });
+      const card = await screen.findByRole("complementary", { name: "Thread card" });
+      const chevron = within(card).getByRole("button", { name: /^Subagents of / });
+      const reads = (): number =>
+        app.calls.filter((call) => call.path === `/api/v1/sessions/${sibling.id}/subagents`).length;
+      return { card, chevron, reads };
+    };
+
+    it("says so, faintly, when the read fails, and reads again when it opens again", async () => {
+      let failing = true;
+      const { card, chevron, reads } = await openWith(() =>
+        failing
+          ? { status: 500, body: buildErrorBody("internal", "The database is locked.") }
+          : { body: { items: [FIXTURE_SUBAGENT] } },
+      );
+
+      await userEvent.click(chevron);
+
+      expect(await within(card).findByText("Could not read the subagents")).toBeTruthy();
+      expect(chevron.getAttribute("aria-expanded")).toBe("true");
+      await userEvent.click(chevron);
+      expect(chevron.getAttribute("aria-expanded")).toBe("false");
+      expect(
+        within(card)
+          .getByText("Could not read the subagents")
+          .closest(".thread-card-fold")!
+          .hasAttribute("inert"),
+      ).toBe(true);
+
+      failing = false;
+      const before = reads();
+      await userEvent.click(chevron);
+
+      expect(
+        await within(card).findByRole("link", { name: new RegExp(nameSubagent(FIXTURE_SUBAGENT)) }),
+      ).toBeTruthy();
+      expect(reads()).toBeGreaterThan(before);
+    });
+
+    it("says there are none when the read is empty, instead of opening a blank fold", async () => {
+      const { card, chevron } = await openWith({ body: { items: [] } });
+
+      await userEvent.click(chevron);
+
+      expect(await within(card).findByText("No subagents")).toBeTruthy();
+      expect(chevron.getAttribute("aria-expanded")).toBe("true");
+    });
+
+    it("gives the focus back to the chevron when the fold closes around it", async () => {
+      const { card, chevron } = await openWith({ body: { items: [FIXTURE_SUBAGENT] } });
+      await userEvent.click(chevron);
+      const row = await within(card).findByRole("link", {
+        name: new RegExp(nameSubagent(FIXTURE_SUBAGENT)),
+      });
+      act(() => {
+        row.focus();
+      });
+      expect(document.activeElement).toBe(row);
+
+      // A click event only: a pointer press would move the focus to the chevron itself.
+      fireEvent.click(chevron);
+
+      expect(chevron.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(chevron);
+    });
   });
 
   it("never opens a fold that was closed again before its rows came", async () => {
