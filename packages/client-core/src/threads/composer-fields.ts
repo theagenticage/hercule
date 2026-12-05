@@ -367,7 +367,11 @@ export const buildComposerFields = (
       rows:
         harness === undefined
           ? []
-          : buildAccessModeMenu(harness.declared.accessModes, harness.displayName),
+          : buildAccessModeMenu(
+              harness.declared.accessModes,
+              harness.displayName,
+              config.accessMode,
+            ),
     },
     model: {
       pill: {

@@ -1,6 +1,7 @@
 /**
  * Tests the access-mode menu: it lists the modes with their meaning, checks
- * the current one, and hands a picked mode to `onPick`.
+ * the current one, hands a picked mode to `onPick`, and greys out a mode the
+ * harness does not support so it cannot be picked.
  */
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
@@ -16,32 +17,34 @@ describe("the access-mode menu", () => {
       mode: "approval-required",
       label: "Approval required",
       meaning: "asks for every side-effecting action",
-      dimmed: null,
+      unsupported: null,
     },
     {
       mode: "auto",
       label: "Auto",
       meaning: "lets a harness-side reviewer judge routine actions",
-      dimmed: "runs as Approval required on Claude Code",
+      unsupported: "not supported by Claude Code",
     },
   ];
 
-  it("lists the modes with their meaning, checks the current one, and keeps a mode the harness lacks pickable", async () => {
+  it("lists the modes with their meaning, checks the current one, and greys out a mode the harness lacks", async () => {
     const onPick = vi.fn<(mode: AccessMode) => void>();
-    render(<AccessModeMenu value="approval-required" rows={ROWS} onPick={onPick} />);
+    render(<AccessModeMenu value="auto-accept-edits" rows={ROWS} onPick={onPick} />);
 
     expect(readMenuLines()).toEqual([
-      ["Approval required" + "asks for every side-effecting action", true],
+      ["Approval required" + "asks for every side-effecting action", false],
       [
         "Auto" +
           "lets a harness-side reviewer judge routine actions" +
-          "runs as Approval required on Claude Code",
+          "not supported by Claude Code",
         false,
       ],
     ]);
-    await userEvent.click(screen.getByRole("button", { name: /harness-side reviewer/ }));
+    expect(screen.queryByRole("button", { name: /harness-side reviewer/ })).toBeNull();
+    await userEvent.click(screen.getByText("Auto"));
+    await userEvent.click(screen.getByRole("button", { name: /side-effecting/ }));
 
-    expect(onPick.mock.calls).toEqual([["auto"]]);
+    expect(onPick.mock.calls).toEqual([["approval-required"]]);
   });
 
   it("draws the reason above the rows when there is one, and no line otherwise", () => {

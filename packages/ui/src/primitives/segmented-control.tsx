@@ -61,6 +61,8 @@ export function SegmentedControlItem({
         "hover:text-ink",
         "data-[state=on]:bg-raised data-[state=on]:text-ink data-[state=on]:font-emph data-[state=on]:shadow-card",
         "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live",
+        // A segment that cannot be picked is dimmed with its reason, never hidden.
+        "disabled:cursor-default disabled:opacity-50 disabled:hover:text-muted",
         className,
       )}
       {...props}

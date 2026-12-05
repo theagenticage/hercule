@@ -2,17 +2,16 @@ import type { JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import {
+  buildAccessModeSetting,
   buildAssistantDraft,
   buildAssistantProviderField,
   buildAssistantUpdate,
   buildIdOptions,
   describeWhenAssistantChangesApply,
-  formatAccessMode,
   setDisallowedTool,
   type AssistantDraft,
 } from "@hercule/client-core";
 import {
-  ACCESS_MODE_CHAIN,
   MAX_AGENT_NAME_LENGTH,
   type AccessMode,
   type Assistant,
@@ -20,6 +19,7 @@ import {
   type DisallowedTool,
 } from "@hercule/contract";
 import {
+  harnessesQuery,
   modelProfilesQuery,
   profilesQuery,
   providerAccountsQuery,
@@ -69,6 +69,14 @@ export function HowItWorksSection({ assistant }: { readonly assistant: Assistant
     },
   );
   const profiles = useSuspenseQuery(profilesQuery(client)).data;
+  const harnesses = useSuspenseQuery(harnessesQuery(client)).data;
+  const accounts = useSuspenseQuery(providerAccountsQuery(client)).data;
+  const accessModeSetting = buildAccessModeSetting(
+    harnesses,
+    accounts,
+    assistant,
+    accessMode.value,
+  );
   const profileOptions = buildIdOptions(
     profiles.map(({ id, name: label }) => ({ id, label })),
     profile.value,
@@ -133,9 +141,11 @@ export function HowItWorksSection({ assistant }: { readonly assistant: Assistant
               value={accessMode.value}
               onChange={(event) => accessMode.save(event.target.value as AccessMode)}
             >
-              {ACCESS_MODE_CHAIN.map((mode) => (
-                <option key={mode} value={mode}>
-                  {formatAccessMode(mode)}
+              {/* A mode the harness does not support stays listed, greyed
+                  out with its reason in brackets, and cannot be picked. */}
+              {accessModeSetting.rows.map((row) => (
+                <option key={row.mode} value={row.mode} disabled={row.unsupported !== null}>
+                  {row.unsupported === null ? row.label : `${row.label} (${row.unsupported})`}
                 </option>
               ))}
             </select>
