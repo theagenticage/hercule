@@ -367,6 +367,7 @@ const COMMANDS: Record<string, string> = {
   "reviewComment.query": "review-comment list",
   "reviewComment.read": "review-comment read",
   "reviewComment.update": "review-comment update",
+  "reviewComment.publish": "review-comment publish",
   "reviewComment.delete": "review-comment delete",
 
   "transcript.read": "transcript read",
@@ -765,6 +766,7 @@ describe("the resolvers", () => {
       "input.update inputId",
       "reviewComment.read id",
       "reviewComment.update id",
+      "reviewComment.publish id",
       "reviewComment.delete id",
       "discussion.query resourceId",
       "discussion.query sessionId",

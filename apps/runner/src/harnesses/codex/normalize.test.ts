@@ -55,6 +55,13 @@ const normalizeNotes = (
 const normalizeFromStart = (notes: ReadonlyArray<Note>): ReadonlyArray<HarnessEvent> =>
   normalizeNotes(buildTestState(), notes);
 
+/** Normalizes notifications against a fresh state of a thread that was given the MCP Gateway. */
+const normalizeWithGateway = (notes: ReadonlyArray<Note>): ReadonlyArray<HarnessEvent> => {
+  const state = buildTestState();
+  state.hasMcpGateway = true;
+  return normalizeNotes(state, notes);
+};
+
 const listEventTags = (events: ReadonlyArray<HarnessEvent>): ReadonlyArray<string> =>
   events.map((event) => event._tag);
 
@@ -763,7 +770,7 @@ describe("the detail a surface shows for an item without opening it", () => {
   });
 
   it("includes the MCP Server and the tool of a call through the MCP Gateway, like Claude Code's item", () => {
-    const gateway = normalizeFromStart([
+    const gateway = normalizeWithGateway([
       buildItemCompleted({
         type: "mcpToolCall",
         id: "i7",
@@ -781,7 +788,7 @@ describe("the detail a surface shows for an item without opening it", () => {
   });
 
   it("keeps a tool name that holds a double underscore whole after the MCP Server", () => {
-    const gateway = normalizeFromStart([
+    const gateway = normalizeWithGateway([
       buildItemCompleted({
         type: "mcpToolCall",
         id: "i7",
@@ -799,7 +806,7 @@ describe("the detail a surface shows for an item without opening it", () => {
   });
 
   it("names a gateway tool with no server part as the call to the entry, as for any other server", () => {
-    const gateway = normalizeFromStart([
+    const gateway = normalizeWithGateway([
       buildItemCompleted({
         type: "mcpToolCall",
         id: "i7",

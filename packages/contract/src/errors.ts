@@ -186,6 +186,10 @@ export class Conflict extends Schema.Error<Conflict>("hercule/Conflict")(
  * - `rate-limited`: the system the thing lives in asked to wait before it is
  *   read again, such as GitHub's rate limit. The message says how long.
  *   Trying again after that works.
+ * - `publish-timed-out`: the system a comment was posted to did not answer in
+ *   time, so the comment may already be posted there. Posting again is safe:
+ *   it first looks for the same comment by the same account and does not post
+ *   it again when it finds it.
  * - `no-change-review`: the thing is not a change someone reviews (its kind
  *   does not declare `changeReview`, or its plugin is not active), so it has
  *   no files or review threads to read.
@@ -211,6 +215,7 @@ export const InvalidStateDetails = Schema.Struct({
     "blocker-cycle",
     "source-unreadable",
     "rate-limited",
+    "publish-timed-out",
     "no-change-review",
     "sign-in-unsupported",
     "sign-in-expired",

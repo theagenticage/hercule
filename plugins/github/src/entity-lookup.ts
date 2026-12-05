@@ -20,7 +20,11 @@ import {
   type IngestConnection,
 } from "@hercule/plugin-host";
 import { readItemBlocks } from "./entity-blocks";
-import { readPullRequestFiles, readPullRequestReviewThreads } from "./entity-changes";
+import {
+  publishPullRequestComment,
+  readPullRequestFiles,
+  readPullRequestReviewThreads,
+} from "./entity-changes";
 import { ISSUE_KIND, PULL_REQUEST_KIND } from "./entity-kinds";
 import {
   buildFoundObservation,
@@ -229,6 +233,8 @@ export const buildGithubEntityLookup = (
         withToken(connection, context, (token) => readPullRequestFiles(token, ref, cursor)),
       readReviewThreads: (connection, context, ref) =>
         withToken(connection, context, (token) => readPullRequestReviewThreads(token, ref)),
+      publishComment: (connection, context, ref, comment) =>
+        withToken(connection, context, (token) => publishPullRequestComment(token, ref, comment)),
     },
     refreshRefs: (connection, context, refs) =>
       withToken(connection, context, (token) =>

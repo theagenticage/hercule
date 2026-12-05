@@ -194,7 +194,8 @@ const MAX_CHANGE_PAGES = 100;
 /**
  * Reads the pages of the files of the change `entityId`
  * (`externalEntity.readChanges`) from the first, and returns the file `path`
- * from the first page that holds it, or `moved` when the change's base or
+ * from the first page that holds it with the head commit of that page (the
+ * commit GitHub numbers the file's lines against), or `moved` when the change's base or
  * head commit moved between two pages: the files of the earlier pages then
  * belong to another diff. Throws a `UsageError` when the path is in no page, or
  * when the pages never end or a cursor repeats; and the client's `ApiError`
@@ -205,7 +206,7 @@ const scanEntityFiles = async (
   entityId: string,
   path: string,
   help: string,
-): Promise<FileDiff | "moved"> => {
+): Promise<{ readonly file: FileDiff; readonly head: string } | "moved"> => {
   let commits: { readonly base: string; readonly head: string } | undefined;
   let cursor: string | undefined;
   const cursors = new Set<string>();
@@ -218,7 +219,7 @@ const scanEntityFiles = async (
     // A push moves the head; a new target branch moves the base alone.
     if (page.base !== commits.base || page.head !== commits.head) return "moved";
     const file = page.files.find((candidate) => candidate.path === path);
-    if (file !== undefined) return file;
+    if (file !== undefined) return { file, head: page.head };
     if (page.nextCursor === undefined) {
       throw new UsageError(
         `${path} is not in the change's diff${page.truncated ? ", as far as the source lists its files: it stopped listing before the change's end" : ""}; \`hercule entity changes ${entityId}\` lists the files`,
@@ -237,7 +238,7 @@ const scanEntityFiles = async (
 };
 
 /**
- * Returns the file `path` of the change `entityId` (`scanEntityFiles`),
+ * Returns the file `path` of the change `entityId` and its head commit (`scanEntityFiles`),
  * reading the pages again from the first when the change's base or head
  * moved, at most `MAX_CHANGE_READS` times in all. Throws a `UsageError` when
  * the change kept moving, and as `scanEntityFiles` throws.
@@ -247,7 +248,7 @@ const findEntityFile = async (
   entityId: string,
   path: string,
   help: string,
-): Promise<FileDiff> => {
+): Promise<{ readonly file: FileDiff; readonly head: string }> => {
   for (let read = 1; read <= MAX_CHANGE_READS; read++) {
     const file = await scanEntityFiles(client, entityId, path, help);
     if (file !== "moved") return file;
@@ -256,6 +257,23 @@ const findEntityFile = async (
     `the change moved to a new commit while its files were read, ${MAX_CHANGE_READS} times; try again once it settles`,
     help,
   );
+};
+
+/** Returns the entityDiff anchor of `lines` in the change `entityId`, with the commit they are numbered at. */
+const quoteEntityLines = async (
+  client: HerculeClient,
+  entityId: string,
+  lines: QuotedLines,
+  help: string,
+) => {
+  const { file, head } = await findEntityFile(client, entityId, lines.path, help);
+  return {
+    kind: "entityDiff" as const,
+    entityId,
+    commit: head,
+    ...lines,
+    excerpt: quoteLines(file, lines, `hercule entity changes ${entityId}`, help),
+  };
 };
 
 /**
@@ -352,17 +370,7 @@ export const addReviewComment = async (
           kind: "workspaceDiff" as const,
           ...(await quoteCheckoutLines(client, sessionId, anchor.checkout!, lines, help)),
         }
-      : {
-          kind: "entityDiff" as const,
-          entityId: anchor.entity,
-          ...lines,
-          excerpt: quoteLines(
-            await findEntityFile(client, anchor.entity, lines.path, help),
-            lines,
-            `hercule entity changes ${anchor.entity}`,
-            help,
-          ),
-        };
+      : await quoteEntityLines(client, anchor.entity, lines, help);
 
   // A comment written here quotes no outside review thread: only the user
   // does that, from the apps, so `origin` is never sent.
