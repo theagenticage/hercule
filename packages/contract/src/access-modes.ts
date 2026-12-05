@@ -3,10 +3,10 @@
  * `unsupported`, a session asking for it runs in the nearest less permissive
  * mode the harness declares `native`, never in a more permissive one.
  *
- * The controller uses this function when it spawns a session, and the
- * composer's menu uses it to dim modes. Because both use the same function,
- * the mode the menu shows as available is always the mode the controller
- * grants.
+ * The controller uses this function when it spawns a session, and a menu
+ * whose current mode the harness does not support uses it to say what that
+ * mode runs as. Because both use the same function, the menu's words are
+ * always what the controller grants.
  */
 import type { DeclaredCapabilities } from "@hercule/plugin-host";
 import type { AccessMode } from "@hercule/protocol";

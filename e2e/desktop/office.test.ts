@@ -39,8 +39,8 @@ describe("the Office", () => {
   it("opens from Go › Office, which carries ⌘⇧O", async () => {
     const { url } = await arrangeFleet();
     const { app, page } = await openSignedIn(url);
-    const [first] = await readMenuItems(app, "Go");
-    expect(first).toEqual({ label: "Office", accelerator: "CmdOrCtrl+Shift+O", enabled: true });
+    const [, office] = await readMenuItems(app, "Go");
+    expect(office).toEqual({ label: "Office", accelerator: "CmdOrCtrl+Shift+O", enabled: true });
 
     await chooseMenuItem(app, "Go", "Office");
 

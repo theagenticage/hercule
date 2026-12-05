@@ -83,6 +83,12 @@ import { useHasSidePane } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
 
 /**
+ * The id of a thread's message field. The shell focuses the field by this id
+ * when a thread opens from the command palette.
+ */
+export const THREAD_MESSAGE_ID = "thread-message";
+
+/**
  * Whether the `+` menu's MCP servers row works while the composer answers an
  * agent's question. It edits the thread's list, not the answer, so it does.
  * Set it to `false` to draw the row off, as the attach row is while
@@ -390,6 +396,7 @@ export function ThreadComposer({
 
   return (
     <ComposerFrame
+      fieldId={THREAD_MESSAGE_ID}
       text={answer?.text ?? pending.message.text}
       onTextChange={
         answer?.onTextChange ??

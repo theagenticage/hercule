@@ -83,6 +83,7 @@ export function MenuLine({
     return (
       <div
         className={action === null ? "line line--dimmed" : "line line--dimmed line--acting"}
+        aria-current={multiple ? undefined : current || undefined}
         data-account-id={entry?.providerAccountId}
         data-model={entry?.model}
       >

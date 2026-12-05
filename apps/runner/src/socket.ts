@@ -45,6 +45,7 @@ import {
   FILES_EDITED_CAPABILITY,
   SKILLS_CAPABILITY,
   REPOSITORY_SKILLS_CAPABILITY,
+  BRANCH_LIST_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
   FOLDER_PROBLEMS_CAPABILITY,
@@ -62,6 +63,8 @@ import {
   type LoginStart,
   type ProbeRequest,
   type ProbeResult,
+  type BranchListReport,
+  type BranchListRequest,
   type RepositorySkillsInspection,
   type RunnerFacts,
   MAX_MESSAGE_LENGTH,
@@ -134,6 +137,8 @@ const NONCE_BYTES = 16;
  *   gives them to the session.
  * - `REPOSITORY_SKILLS_CAPABILITY`: this runner lists the skills in the
  *   checkouts of a workspace.
+ * - `BRANCH_LIST_CAPABILITY`: this runner lists the branches of a main
+ *   workspace when the controller asks.
  * - `ARCHIVED_SESSION_FILES_CAPABILITY`: this runner deletes the harness
  *   files of the archived sessions a workspace dispose lists.
  * - `DISK_USAGE_CAPABILITY`: this runner measures the disk usage of its
@@ -157,6 +162,7 @@ const CAPABILITIES: ReadonlyArray<string> = [
   TEXT_GENERATION_CAPABILITY,
   SKILLS_CAPABILITY,
   REPOSITORY_SKILLS_CAPABILITY,
+  BRANCH_LIST_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
   FOLDER_PROBLEMS_CAPABILITY,
@@ -596,6 +602,31 @@ export const connect = (
       const answer = (result: RepositorySkillsInspection["outcome"]) =>
         write(encodeFrameText(fitRepositorySkillsInspection(buildFrame(result))));
       return outcome.pipe(
+        Effect.flatMap(answer),
+        Effect.catchCause((cause) =>
+          answer({ status: "failed", message: describeCause(cause, MAX_MESSAGE_LENGTH) }),
+        ),
+        // The socket closed or the failure frame cannot be encoded either: nothing is left to send.
+        Effect.catchCause(() => Effect.void),
+      );
+    };
+
+    /**
+     * Lists the branches a request asks for and sends them as the matching
+     * `BranchListReport`. A failure becomes a `failed` outcome, because a
+     * runner that stays silent makes the controller wait out its deadline.
+     */
+    const answerBranchList = (request: BranchListRequest): Effect.Effect<void> => {
+      const answer = (outcome: BranchListReport["outcome"]) =>
+        write(
+          encodeFrameText({
+            _tag: "branchListReport",
+            requestId: request.requestId,
+            workspaceId: request.workspaceId,
+            outcome,
+          }),
+        );
+      return options.workspaces.listBranches(request).pipe(
         Effect.flatMap(answer),
         Effect.catchCause((cause) =>
           answer({ status: "failed", message: describeCause(cause, MAX_MESSAGE_LENGTH) }),
@@ -1123,6 +1154,8 @@ export const connect = (
                 connection,
               ),
             );
+          case "branchListRequest":
+            return yield* Effect.asVoid(Effect.forkIn(answerBranchList(message), connection));
           case "repositorySkillsInspect":
             return yield* Effect.asVoid(
               Effect.forkIn(

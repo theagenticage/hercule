@@ -7,9 +7,9 @@ import { MenuLine } from "../thread/menu-line";
  * Renders the content of a Draft Thread's access-mode menu: one row per mode,
  * with what the mode means under its name, and the current mode checked.
  *
- * A mode the harness does not support keeps its row and can still be
- * picked: the controller runs the nearest mode the harness supports. The
- * row says so on a line of its own, so the fallback is never silent.
+ * A mode the harness does not support keeps its row, greyed out, and cannot
+ * be picked. Its reason is drawn on a line of its own, so the mode is never
+ * hidden.
  */
 export function AccessModeMenu({
   value,
@@ -32,8 +32,9 @@ export function AccessModeMenu({
             key={row.mode}
             name={row.label}
             sub={row.meaning}
-            warning={row.dimmed}
+            warning={row.unsupportedReason}
             current={row.mode === value}
+            inert={row.unsupportedReason !== null}
             onPick={() => {
               onPick(row.mode);
             }}

@@ -39,6 +39,7 @@ import {
   GITHUB_TOKEN_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
   REPOSITORY_SKILLS_CAPABILITY,
+  BRANCH_LIST_CAPABILITY,
   SKILLS_CAPABILITY,
   TEXT_GENERATION_CAPABILITY,
   WORKSPACE_LIFECYCLE_CAPABILITY,
@@ -127,6 +128,8 @@ const RETIRED = "this runner was retired; run `hercule runner join` to join the 
  *   says why.
  * - `REPOSITORY_SKILLS_CAPABILITY`: this controller asks a runner to list the
  *   skills in a workspace's checkouts, and only a runner that negotiated it.
+ * - `BRANCH_LIST_CAPABILITY`: this controller asks a runner to list the
+ *   branches of a main workspace, and only a runner that negotiated it.
  * - `ARCHIVED_SESSION_FILES_CAPABILITY`: this controller lists the archived
  *   sessions of a workspace it asks a runner to remove, so the runner deletes
  *   their harness files too. A runner that did not negotiate it gets the
@@ -156,6 +159,7 @@ const FIXED_CAPABILITIES: ReadonlyArray<string> = [
   GITHUB_TOKEN_CAPABILITY,
   SKILLS_CAPABILITY,
   REPOSITORY_SKILLS_CAPABILITY,
+  BRANCH_LIST_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
   FOLDER_PROBLEMS_CAPABILITY,
@@ -378,6 +382,7 @@ const holdConnection = (runnerId: string, socket: Socket.Socket) =>
             return yield* connections.reportedFolderProblems(runnerId, mine, message.problems);
           case "workspaceInspection":
           case "repositorySkillsInspection":
+          case "branchListReport":
           case "workspaceChangesReport":
           case "workspaceFileDiffReport":
           case "probeReport":

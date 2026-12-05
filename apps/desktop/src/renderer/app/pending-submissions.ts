@@ -113,6 +113,14 @@ export const buildDraftKey = (projectId: string | null, workspaceId: string | nu
   `draft:${projectId ?? "-"}:${workspaceId ?? "-"}`;
 
 /**
+ * Returns the store key of the Draft Thread that opens in `projectId`, or in
+ * no project when it is `null`: the draft `/?project=<id>` shows, which joins
+ * no workspace.
+ */
+export const buildProjectDraftKey = (projectId: string | null): string =>
+  buildDraftKey(projectId, null);
+
+/**
  * Returns the store key of the Message Draft in the Conversation of the
  * assistant `assistantId`, such as `assistant:<assistant id>`. The draft is
  * kept per assistant rather than per session, because the session behind a
