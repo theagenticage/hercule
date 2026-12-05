@@ -149,7 +149,7 @@ describe("the Work screen", () => {
     ).toBeTruthy();
   });
 
-  it("shows a card's summary, or says it is being written, and Find reaches the summary", async () => {
+  it("shows a card's summary, or says it is being written when one is due, and Find reaches the summary", async () => {
     const user = userEvent.setup();
     await openWork({
       board: () =>
@@ -162,7 +162,8 @@ describe("the Work screen", () => {
               stale: true,
             }),
           }),
-          buildCard(buildTaskId(2), { title: "Tidy the depot labels" }),
+          buildCard(buildTaskId(2), { title: "Tidy the depot labels", summaryDue: true }),
+          buildCard(buildTaskId(3), { title: "Weekly flake report" }),
         ),
     });
 
@@ -173,6 +174,10 @@ describe("the Work screen", () => {
     const pending = getCard("Tidy the depot labels");
     expect(pending.textContent).toContain("Writing a summary");
     expect(pending.getAttribute("aria-label")).toContain("Summary being written");
+    // A Task whose work has not changed since before summaries existed gets none, so its card promises none.
+    const bare = getCard("Weekly flake report");
+    expect(bare.textContent).not.toContain("Writing a summary");
+    expect(bare.getAttribute("aria-label")).not.toContain("Summary being written");
 
     await user.type(screen.getByRole("combobox", { name: "Find on the board" }), "carrier quote");
     expect(screen.queryByRole("button", { name: /^Tidy the depot labels/ })).toBeNull();
@@ -188,7 +193,7 @@ describe("the Work screen", () => {
             title: "Plan the depot move",
             summary: buildSummary("Three designs, depots worried."),
           }),
-          buildCard(buildTaskId(2), { title: "Tidy the depot labels" }),
+          buildCard(buildTaskId(2), { title: "Tidy the depot labels", summaryDue: true }),
         ),
     });
 

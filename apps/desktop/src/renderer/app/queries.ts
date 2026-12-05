@@ -391,12 +391,18 @@ const READ_ON_OPEN_OPTIONS = {
   refetchOnReconnect: false,
 } as const;
 
-/** Reads the controller's settings, whose user part holds the defaults of a new thread. */
+/**
+ * Reads the controller's settings, whose user part holds the defaults of a new
+ * thread and the user's sidebar choices. The shell loads it, because the
+ * sidebar draws from it on every screen, so it is kept in the cache for the
+ * life of the window like the other reads the shell loads.
+ */
 export const settingsQuery = (client: HerculeClient) =>
   queryOptions({
     queryKey: queryKeys.settings(),
     queryFn: () => client.settings.read(),
     ...READ_ON_OPEN_OPTIONS,
+    gcTime: Infinity,
   });
 
 /**
@@ -2164,7 +2170,8 @@ export const queuedInputsQuery = (client: HerculeClient, sessionId: string) =>
  * Reads everything the shell shows into `queryClient`: the sidebar's records,
  * the live sessions an Agent spawned, for "From runs" in Waiting on you, the
  * assistants and the current session of each one's main conversation, the
- * Connections, the signed-in user, the open signals, whose urgent ones the
+ * Connections, the signed-in user, the settings, whose sidebar choices decide
+ * the sidebar's grouping and filter, the open signals, whose urgent ones the
  * app notifies, the Inbox's counts, which the Work segment and the Inbox's
  * row show, whether a run failed on a live Task, for the sidebar's dot, and
  * the plugins that name each signal's source.
@@ -2202,6 +2209,7 @@ export const ensureShellData = async (
     queryClient.ensureQueryData(harnessesQuery(client)),
     queryClient.ensureQueryData(connectionsQuery(client)),
     queryClient.ensureQueryData(userQuery(client)),
+    queryClient.ensureQueryData(settingsQuery(client)),
     queryClient.ensureQueryData(openSignalsQuery(client)),
     queryClient.ensureQueryData(inboxCountQuery(client)),
     queryClient.ensureQueryData(taskAttentionQuery(client)),

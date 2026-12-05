@@ -124,7 +124,7 @@ export interface LaunchedApp {
  * Starts the test package for the current test, waits for its first window to
  * load and to be on screen for 200 ms, and quits the app when the test
  * finishes. Without a `userDataDir`, the app gets a fresh one. Fails if the
- * window is not on screen within the poll timeout.
+ * window is not on screen within 30 seconds.
  *
  * The page loads while the window is still hidden: main shows the window once
  * the page reports that its first screen has reached the window, or 3 seconds
@@ -210,7 +210,12 @@ export async function launchForTest(
       { cause: error },
     );
   }
-  await expect.poll(() => isWindowVisible(app), { message: "the window did not show" }).toBe(true);
+  // Main may show the window only 3 seconds after the first paint, and a busy
+  // macOS runner can be slow to get there, so this waits as long as
+  // `launchPlainAppForTest` does for the same window.
+  await expect
+    .poll(() => isWindowVisible(app), { timeout: 30_000, message: "the window did not show" })
+    .toBe(true);
   await sleep(200);
   return { app, page, userDataDir, readMainOutput: () => mainOutput, close };
 }
@@ -341,6 +346,9 @@ export interface ArrangedFleet {
  * find a real agent on this machine. The controller stops its own runner
  * as it shuts down, so keeping it does not slow a restart.
  *
+ * The user's sidebar is set to group by project (see the end of the function),
+ * unless `groupByState` is true: the test then sees the default grouping.
+ *
  * `controllerEnv` is added to the environment of the controller and of the
  * runner it starts for itself, at the first start and again after every
  * restart. It does not change whether the runner is kept.
@@ -349,6 +357,7 @@ export async function arrangeFleet(
   options: {
     readonly controllerEnv?: Readonly<Record<string, string>>;
     readonly keepOwnRunner?: boolean;
+    readonly groupByState?: boolean;
   } = {},
 ): Promise<ArrangedFleet> {
   const { home, remove } = createTemporaryHome();
@@ -372,6 +381,13 @@ export async function arrangeFleet(
   if (options.keepOwnRunner !== true) {
     const [own] = await readRunners();
     await client.runner.retire({ params: { id: own!.id }, payload: {} });
+  }
+  // The sidebar groups by state by default, which folds the rows of working
+  // threads into a shelf. These tests look for a thread's row by its title
+  // and read the project sections, so they group by project, as the sidebar
+  // did before the choice existed. The component tests cover the default.
+  if (options.groupByState !== true) {
+    await client.settings.update({ payload: { user: { "ui.sidebar.grouping": "project" } } });
   }
   return {
     url: controller.url,

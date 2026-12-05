@@ -1,6 +1,6 @@
 /**
- * Plain text helpers for the controller: cutting a text to a length, and
- * keeping the end of a text. They know nothing of any domain, so any domain
+ * Plain text helpers for the controller: cutting a text to a length, taking
+ * its first line, and keeping the end of a text. They know nothing of any domain, so any domain
  * may import this file. Lengths count characters as a string's `length`
  * does (UTF-16 code units), and no cut leaves half of an emoji behind.
  */
@@ -68,4 +68,24 @@ export const takeTail = (text: string, max: number): string => {
   const start = text.length - max;
   const startsInsidePair = /[\uDC00-\uDFFF]/.test(text.charAt(start));
   return text.slice(startsInsidePair ? start + 1 : start);
+};
+
+/**
+ * The longest first line `truncateToFirstLine` keeps. A line of this length
+ * fits one row of a list, and the full text, when there is one, is in the
+ * transcript.
+ */
+export const MAX_FIRST_LINE_LENGTH = 200;
+
+/**
+ * Returns the first line of `text`, at most `MAX_FIRST_LINE_LENGTH`
+ * characters and ending in an ellipsis when it was cut. Returns `undefined`
+ * when the first line is blank, so a record never stores an empty line.
+ */
+export const truncateToFirstLine = (text: string): string | undefined => {
+  const line = (text.trimStart().split("\n")[0] ?? "").trimEnd();
+  if (line === "") return undefined;
+  return line.length > MAX_FIRST_LINE_LENGTH
+    ? `${dropSplitPairEnd(line.slice(0, MAX_FIRST_LINE_LENGTH - 1))}${ELLIPSIS}`
+    : line;
 };

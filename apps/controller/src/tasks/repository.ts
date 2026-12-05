@@ -29,7 +29,13 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
-import { BOARD_STAGES, type BoardStage, FINISHED_STAGES, isFinishedStage } from "@hercule/contract";
+import {
+  BOARD_STAGES,
+  type BoardStage,
+  FINISHED_STAGES,
+  isFinishedStage,
+  WORKING_SESSION_STATUSES,
+} from "@hercule/contract";
 import type { SqlError } from "effect/sql/SqlError";
 import type {
   ExternalRef,
@@ -175,6 +181,8 @@ export interface BoardTask {
   readonly stageRevision: number;
   /** What the Task's summary says, or `undefined` while it has no written summary. */
   readonly summary: TaskSummary | undefined;
+  /** Whether a summary is coming: the Task's summary row is dirty. */
+  readonly summaryDue: boolean;
 }
 
 /** The fields of a new task row, with the defaults already applied. */
@@ -478,7 +486,8 @@ const readStoredUndo = (row: {
 const BOARD_SUMMARY_COLUMNS =
   "s.line AS summary_line, s.standing_text AS summary_standing, s.left_text AS summary_left, " +
   "s.generated_at AS summary_generated_at, " +
-  "s.dirty_at IS NOT NULL OR s.failed_at IS NOT NULL AS summary_stale";
+  "s.dirty_at IS NOT NULL OR s.failed_at IS NOT NULL AS summary_stale, " +
+  "s.dirty_at IS NOT NULL AS summary_due";
 
 interface BoardSummaryColumns {
   readonly summary_line: string | null;
@@ -486,6 +495,8 @@ interface BoardSummaryColumns {
   readonly summary_left: string | null;
   readonly summary_generated_at: string | null;
   readonly summary_stale: number | null;
+  /** 1 while the summary row is dirty; 0 when it is clean or the Task has none. */
+  readonly summary_due: number;
 }
 
 /**
@@ -565,6 +576,7 @@ const readBoardTaskRow = (row: BoardTaskRow): BoardTask => ({
     row.stage_cause_session_id === null ? undefined : uuidToString(row.stage_cause_session_id),
   stageRevision: row.stage_revision,
   summary: readBoardSummary(row),
+  summaryDue: row.summary_due === 1,
 });
 
 /** Returns true if the stage is one of the board's five stages. */
@@ -609,6 +621,18 @@ const make = Effect.gen(function* () {
    */
   const taskCanBeSummarized = sql`${buildLiveTaskSql("t")}
                                   AND t.stage NOT IN ${sql.in(FINISHED_STAGES)}`;
+
+  /**
+   * The condition a Task with a summary row is working under: one of its
+   * sessions is `queued`, `starting` or `busy`, or one of its runs is
+   * running. The summary row is named `s`. Each half is one lookup on the
+   * Task's sessions (`sessions_task_id`) or runs (`runs_task_id`).
+   */
+  const taskIsWorking = sql`(EXISTS (SELECT 1 FROM sessions
+                                      WHERE sessions.task_id = s.task_id
+                                        AND sessions.status IN ${sql.in(WORKING_SESSION_STATUSES)})
+                             OR EXISTS (SELECT 1 FROM runs
+                                        WHERE runs.task_id = s.task_id AND runs.status = 'running'))`;
 
   /**
    * Builds the expression for the id a Task id stands for: the id of the Task
@@ -2002,19 +2026,19 @@ const make = Effect.gen(function* () {
      * model calls.
      *
      * Does nothing for a Task that is deleted, merged or finished. Returns
-     * `marked` (a row was written) and `becameStale`: the mark started a
-     * dirty cycle on a Task that has a written summary, so a card that shows
-     * the summary as current is out of date now. Later marks in the same
-     * cycle, and a Task with no summary yet, leave `becameStale` false.
+     * `marked` (a row was written) and `startedCycle`: the mark started a
+     * dirty cycle, because the Task had no row or a clean one. A card reads
+     * that: its summary is due now, and a written summary is stale. Later
+     * marks in the same cycle leave `startedCycle` false.
      */
     markSummaryDirty: (
       taskId: string,
       at: string,
-    ): Effect.Effect<{ readonly marked: boolean; readonly becameStale: boolean }, SqlError> =>
+    ): Effect.Effect<{ readonly marked: boolean; readonly startedCycle: boolean }, SqlError> =>
       Effect.gen(function* () {
         const key = uuidFromString(taskId);
-        const held = yield* sql<{ readonly dirty_at: string | null; readonly line: string | null }>`
-          SELECT dirty_at, line FROM task_summaries WHERE task_id = ${key}`;
+        const held = yield* sql<{ readonly dirty_at: string | null }>`
+          SELECT dirty_at FROM task_summaries WHERE task_id = ${key}`;
         const rows = yield* sql`
           INSERT INTO task_summaries (task_id, input_revision, dirty_revision, dirty_at, attempt_count)
           SELECT t.id, 0, 1, ${at}, 0 FROM tasks t
@@ -2023,12 +2047,7 @@ const make = Effect.gen(function* () {
                                               dirty_at = COALESCE(dirty_at, excluded.dirty_at)
           RETURNING task_id`;
         const marked = rows.length > 0;
-        const before = held[0];
-        return {
-          marked,
-          becameStale:
-            marked && before !== undefined && before.dirty_at === null && before.line !== null,
-        };
+        return { marked, startedCycle: marked && (held[0]?.dirty_at ?? null) === null };
       }),
 
     /**
@@ -2046,8 +2065,10 @@ const make = Effect.gen(function* () {
      * Returns the Tasks whose summary is due, oldest change first, at most
      * `limit` of them, and records an attempt on each: `last_attempt_at` is
      * `at` and `next_attempt_at` is `nextAttemptAt`. A Task is due when it is
-     * live, has been dirty since `quietBefore` or earlier, and its
-     * `next_attempt_at` is empty or not after `at`.
+     * live, has been dirty since `quietBefore` or earlier, its
+     * `next_attempt_at` is empty or not after `at`, and, while it is working
+     * (`taskIsWorking`), neither its `last_attempt_at` nor its `dirty_at` is
+     * after `workingAttemptBefore`.
      *
      * The read walks `task_summaries_dirty`, which holds only the dirty rows
      * in `dirty_at` order (ties by the order the rows were made), so it sorts
@@ -2058,6 +2079,7 @@ const make = Effect.gen(function* () {
       readonly limit: number;
       readonly at: string;
       readonly quietBefore: string;
+      readonly workingAttemptBefore: string;
       readonly nextAttemptAt: string;
     }): Effect.Effect<ReadonlyArray<SummaryAttempt>, SqlError> =>
       Effect.gen(function* () {
@@ -2069,6 +2091,8 @@ const make = Effect.gen(function* () {
            WHERE s.dirty_at IS NOT NULL AND s.dirty_at <= ${input.quietBefore}
              AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= ${input.at})
              AND ${taskCanBeSummarized}
+             AND (MAX(COALESCE(s.last_attempt_at, ''), s.dirty_at) <= ${input.workingAttemptBefore}
+                  OR NOT ${taskIsWorking})
            ORDER BY s.dirty_at, s.rowid
            LIMIT ${input.limit}`;
         if (due.length === 0) return [];
@@ -2083,17 +2107,29 @@ const make = Effect.gen(function* () {
 
     /**
      * Returns the time the first dirty Task becomes due, or none when no live
-     * Task is dirty: the least, over the dirty rows, of the later of
-     * `dirty_at` plus `quietSeconds` and `next_attempt_at`. That is the time
-     * `claimSummaryAttempts` would first pick a Task, when it is given the same
-     * quiet time. Walks `task_summaries_dirty`, so it reads only dirty rows; the
-     * planner would otherwise start from the status index of all Tasks.
+     * Task is dirty: the least, over the dirty rows, of the latest of
+     * `dirty_at` plus `quietSeconds`, `next_attempt_at`, and, for a Task that
+     * is working (`taskIsWorking`), the later of `last_attempt_at` and
+     * `dirty_at` plus `workingIntervalSeconds`. That is the time
+     * `claimSummaryAttempts` would first pick a Task, when it is given the
+     * same times, as long as no Task starts or stops working meanwhile. Walks
+     * `task_summaries_dirty`, so it reads only dirty rows; the planner would
+     * otherwise start from the status index of all Tasks. The working check
+     * costs two indexed lookups per dirty row.
      */
-    readNextSummaryDueAt: (quietSeconds: number): Effect.Effect<Option.Option<string>, SqlError> =>
+    readNextSummaryDueAt: (
+      quietSeconds: number,
+      workingIntervalSeconds: number,
+    ): Effect.Effect<Option.Option<string>, SqlError> =>
       Effect.map(
         sql<{ readonly due_at: string | null }>`
           SELECT MIN(MAX(strftime('%Y-%m-%dT%H:%M:%fZ', s.dirty_at, ${`+${String(quietSeconds)} seconds`}),
-                         COALESCE(s.next_attempt_at, ''))) AS due_at
+                         COALESCE(s.next_attempt_at, ''),
+                         CASE WHEN ${taskIsWorking}
+                              THEN strftime('%Y-%m-%dT%H:%M:%fZ',
+                                            MAX(COALESCE(s.last_attempt_at, ''), s.dirty_at),
+                                            ${`+${String(workingIntervalSeconds)} seconds`})
+                              ELSE '' END)) AS due_at
           FROM task_summaries s INDEXED BY task_summaries_dirty JOIN tasks t ON t.id = s.task_id
           WHERE s.dirty_at IS NOT NULL AND ${taskCanBeSummarized}`,
         (rows) => Option.fromNullishOr(rows[0]?.due_at),

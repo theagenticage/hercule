@@ -81,6 +81,8 @@ describe("the heights of the default Text size", () => {
       "waiting-assistant-row": 38,
       "waiting-runs-label": 16,
       "waiting-run-row": 38,
+      "threads-header": 24,
+      "working-header": 24,
       "project-header": 24,
       "group-row": 52,
       "group-line": 32,

@@ -25,11 +25,13 @@ export interface CardColleague {
 
 /**
  * How the second line of a card reads: `summary` is the Task's summary in
- * `--muted`, `pending` is "Writing a summary" in `--faint`, `question` is what
- * a Thread asks, in `--you-ink`, `failed` is what a run broke, in ink after
- * the failed mark, and `blocked` is what the Task waits on, after a small lock.
+ * `--muted`, `working` is what the working agent said last, in `--muted` on
+ * one line cut with an ellipsis, `pending` is "Writing a summary" in
+ * `--faint`, `question` is what a Thread asks, in `--you-ink`, `failed` is
+ * what a run broke, in ink after the failed mark, and `blocked` is what the
+ * Task waits on, after a small lock.
  */
-export type CardNowTone = "summary" | "pending" | "question" | "failed" | "blocked";
+export type CardNowTone = "summary" | "working" | "pending" | "question" | "failed" | "blocked";
 
 /** What each watched title calls with whether it takes two lines. */
 const titleListeners = new Map<Element, (isLong: boolean) => void>();

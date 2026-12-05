@@ -8,6 +8,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { queryKeys } from "@hercule/client-core";
 import type { Session } from "@hercule/contract";
 import {
   buildErrorBody,
@@ -396,16 +397,25 @@ describe("the archive confirmation's retention", () => {
     expect(dialog.textContent).toContain("once nobody has used it for 1 day, files");
   });
 
-  it("shows the failure, and no dialog, when the settings cannot be read", async () => {
-    const { nav } = await startApp([buildDoneThread(1)], {
+  it("shows the failure, and no dialog, when the settings can no longer be read", async () => {
+    // The shell reads the settings as it loads, so they fail on a later read.
+    let readable = true;
+    const { nav, context } = await startApp([buildDoneThread(1)], {
       handlers: {
-        "GET /api/v1/settings": {
-          status: 500,
-          body: buildErrorBody("internal", "The settings are unreadable."),
-        },
+        "GET /api/v1/settings": () =>
+          readable
+            ? { body: { controller: {}, user: {} } }
+            : { status: 500, body: buildErrorBody("internal", "The settings are unreadable.") },
       },
     });
     await openShelf(nav);
+    readable = false;
+    const defaults = context.queryClient.getDefaultOptions();
+    context.queryClient.setDefaultOptions({
+      ...defaults,
+      queries: { ...defaults.queries, retry: false },
+    });
+    await context.queryClient.invalidateQueries({ queryKey: queryKeys.settings() });
 
     await userEvent.click(within(nav).getByRole("button", { name: "Archive" }));
 

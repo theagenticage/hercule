@@ -183,6 +183,22 @@ export {
   type DeviceFlowWatcher,
   type SignInEnding,
 } from "./connection-device-flow";
+export { describePasteRefusal } from "./browser-return-words";
+export { readChecklist, type ChecklistBlock, type ChecklistInline } from "./checklist-text";
+export {
+  decideOAuthReturnPath,
+  readClientValues,
+  readFinishFailure,
+  readPastedReturn,
+  readTypedValue,
+  startLocalReturnSignIn,
+  type FinishFailure,
+  type LocalReturn,
+  type LocalReturnSignIn,
+  type OAuthReturnApp,
+  type OAuthReturnPath,
+  type PastedReturn,
+} from "./connection-oauth-return";
 export {
   SUGGESTED_TOPICS,
   describeConnectionHealth,
@@ -892,7 +908,7 @@ export {
 } from "./threads/archive";
 export { isMarkedDone } from "./threads/status";
 export { buildThreadRows, type ThreadRow } from "./threads/rows";
-export { describeAgent } from "./threads/model-name";
+export { describeAgent, findModelName } from "./threads/model-name";
 export {
   buildThreadGroups,
   type DraftPlace,
@@ -920,6 +936,11 @@ export {
 export { indexRowMembers, type RowMember } from "./threads/row-members";
 export { decideMarkSeenThrough, isSessionUnread } from "./threads/unread";
 export {
+  DEFAULT_SIDEBAR_PREFERENCES,
+  readSidebarPreferences,
+  type SidebarPreferences,
+} from "./threads/sidebar-order";
+export {
   DONE_SHELF_LIMIT,
   DONE_SHELF_STEP,
   selectSidebar,
@@ -927,11 +948,14 @@ export {
   type DoneShelfRow,
   type ExpandedSections,
   type ProjectSection,
+  type SidebarBody,
   type SidebarChoices,
   type SidebarLine,
   type SidebarRow,
   type SidebarView,
+  type ThreadsSection,
   type WaitingSection,
+  type WorkingShelf,
 } from "./threads/sidebar-sections";
 export {
   buildSiblingTabs,

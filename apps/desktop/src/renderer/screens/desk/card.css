@@ -269,6 +269,14 @@
 .card-now.card-pending {
   color: var(--faint);
 }
+/* What the working agent said last: one quiet line, cut with an ellipsis, as a
+   subagent's row says it. It changes with each finished message, so it never
+   takes a second line that would come and go. */
+.card-now.card-working {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 /* What was asked or what broke always gets two lines. The title gives one up. */
 .desk-card[data-now="failed"] .card-title,
 .desk-card[data-now="question"] .card-title {

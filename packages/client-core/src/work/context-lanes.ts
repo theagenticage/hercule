@@ -17,14 +17,13 @@ import {
 import { lowerFirst } from "../text";
 import { parsePluginId } from "../plugin-id";
 import { buildLane, type CardPlaces, type WorkLane } from "./lanes";
+import { compareText } from "../compare-text";
 
 /** One row of the "From your sources" part of Group by. */
 export interface BoardGrouping extends EntityGrouping {
   /** The plugin that owns the kind, for the mark in front of the row. */
   readonly pluginId: string | null;
 }
-
-const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * Returns the kinds of outside place this board can be grouped by: the

@@ -6,7 +6,8 @@ import { PROJECT_FACET_ID } from "./facets";
 
 /**
  * Returns a card of the given id and title at Exploring, in no Project, with
- * no question, no failure and no live session. `overrides` change any field.
+ * no question, no failure, no live session and no summary coming.
+ * `overrides` change any field.
  */
 export const buildCard = (id: string, overrides: Partial<WorkCard> = {}): WorkCard => ({
   id,
@@ -22,6 +23,7 @@ export const buildCard = (id: string, overrides: Partial<WorkCard> = {}): WorkCa
   contextRefs: [],
   blockedBy: [],
   blockedByCount: 0,
+  summaryDue: false,
   ...overrides,
 });
 
