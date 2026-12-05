@@ -2728,7 +2728,7 @@ Spec 14's Settings › Threads row says that a Thread a session starts copies th
 
 ### 17.10 A thread keeps its account and harness
 
-A session's `providerAccountId` and `harnessId` are fixed when it starts. Within them, the model may change as the harness's `modelSwitch` allows (section 2). In a running thread, the composer offers only the entries with the same account and harness, as one flat list, and says "Other models start a new thread." Changing account inside a session would be a capability the harness declares, never one that is probed. No harness declares it in v1.
+A session's `providerAccountId` and `harnessId` are fixed when it starts. Within them, the model may change as the harness's `modelSwitch` allows (section 2). In a running thread, the composer offers only the entries with the same account and harness, as one flat list, and, when some profile holds an entry with another account or harness, says "Other models start a new thread." Changing account inside a session would be a capability the harness declares, never one that is probed. No harness declares it in v1.
 
 ## 18. Account Usage and expiry
 

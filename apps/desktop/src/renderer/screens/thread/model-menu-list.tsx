@@ -345,7 +345,7 @@ export function ModelMenuList({
             <p className="menu-note">{menu.empty}</p>
           )}
         </div>
-        <p className="pop-foot">{menu.note}</p>
+        {menu.note === null ? null : <p className="pop-foot">{menu.note}</p>}
       </>
     );
   }
