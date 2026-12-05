@@ -93,22 +93,24 @@ const buildLaneKey = (target: FileDiffTarget, kind: FileDiffReadKind): string =>
 /**
  * Returns the function that reads File Diffs for `client`, many to a request.
  *
- * A call of kind `asked` is a file the user jumped to. It goes at once, alone,
- * as one `workspace.readFileDiff`, ahead of every other kind: the files drawn
- * around it must neither delay it nor share its answer, or the first frame of
- * the file waits for the siblings to be drawn too.
+ * A file the user jumped to (kind `asked`) goes at once, alone, as one
+ * `workspace.readFileDiff`, ahead of every other kind: the files drawn around
+ * it must neither delay it nor share its answer, or its first frame waits for
+ * the others to be drawn too. The first drawn call of a task goes the same
+ * way, for the same reason: the diffs the user waits for at the opening of a
+ * list are not held back by the patches of the rest.
  *
- * Calls for one target (workspace, checkout and scope) and one other kind
+ * The other calls for one target (workspace, checkout and scope) and one kind
  * (drawn or read-ahead) that arrive in the same task go out as one
  * `workspace.readFileDiffs` request, in the order they were made, at most
  * `MAX_FILE_DIFFS_PER_READ` paths to a request. A request never holds drawn
  * and read-ahead calls together, so a file the user waits for is never read
- * with the files read before they are wanted. Calls of a later task go in a
- * request of their own, as soon as fewer than `MAX_FILE_DIFF_READS` requests
- * are out across all targets; a target may have several out, so a call never
- * waits for an earlier request to end. When several requests may go, drawn
- * ones go first. Paths the runner left unanswered (it answers a prefix) go
- * first in the next request.
+ * with the files read before they are wanted. Calls of a later task start
+ * over, each in a request of its own, as soon as fewer than
+ * `MAX_FILE_DIFF_READS` requests are out across all targets; a target may
+ * have several out, so a call never waits for an earlier request to end. When
+ * several requests may go, `asked` ones go first, then drawn ones. Paths the
+ * runner left unanswered (it answers a prefix) go first in the next request.
  *
  * Calls never join: a request names each path once, so a call for a path
  * that is already waiting or out goes in a later request. A read made after
@@ -302,19 +304,43 @@ export const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatch
     }
   };
 
+  /** Returns the lane of `target` and `kind`, made when there is none. */
+  const takeLane = (target: FileDiffTarget, kind: FileDiffReadKind): Lane => {
+    const key = buildLaneKey(target, kind);
+    let lane = lanes.get(key);
+    if (lane === undefined) {
+      lane = { target, kind, queue: [], active: 0, timer: undefined };
+      lanes.set(key, lane);
+    }
+    return lane;
+  };
+
+  /** Opens the window in which the calls of one task are gathered into `lane`'s request. */
+  const openWindow = (lane: Lane): void => {
+    lane.timer = setTimeout(() => {
+      lane.timer = undefined;
+      sendReady();
+    }, 0);
+  };
+
   return (target, path, signal, kind = "drawn") =>
     new Promise<ReadFileDiff>((resolve, reject) => {
       if (signal.aborted) {
         reject(signal.reason as Error);
         return;
       }
-      const key = buildLaneKey(target, kind);
-      let lane = lanes.get(key);
-      if (lane === undefined) {
-        lane = { target, kind, queue: [], active: 0, timer: undefined };
-        lanes.set(key, lane);
+      // The first drawn call of a task goes alone and at once, as a file the user
+      // asked for does: its diff is not delayed by the others' patches. The
+      // rest of the task's drawn calls gather behind it.
+      let readKind = kind;
+      if (kind === "drawn") {
+        const drawn = takeLane(target, "drawn");
+        if (drawn.timer === undefined) {
+          openWindow(drawn);
+          readKind = "asked";
+        }
       }
-      const ownLane = lane;
+      const ownLane = takeLane(target, readKind);
       let settled = false;
       const finish = (settle: () => void): void => {
         if (settled) return;
@@ -348,19 +374,15 @@ export const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatch
       };
       signal.addEventListener("abort", leave, { once: true });
       ownLane.queue.push(read);
-      // A file the user asked for goes at once, without waiting for the
-      // calls of its task: the files drawn around it must not delay it.
-      if (kind === "asked") {
+      // A file read alone goes at once, without waiting for the calls of its
+      // task: the files drawn around it must not delay it.
+      if (readKind === "asked") {
         sendReady();
         return;
       }
       // The calls of one task are gathered before their request goes. Calls
       // of a later task start a window of their own, whatever is out.
-      if (ownLane.timer !== undefined) return;
-      ownLane.timer = setTimeout(() => {
-        ownLane.timer = undefined;
-        sendReady();
-      }, 0);
+      if (ownLane.timer === undefined) openWindow(ownLane);
     });
 };
 

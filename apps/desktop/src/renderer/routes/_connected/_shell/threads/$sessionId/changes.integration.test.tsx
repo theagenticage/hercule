@@ -14,7 +14,12 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { buildErrorBody, buildFileDiffsHandler, type Handler } from "@hercule/client-core/testing";
+import {
+  buildErrorBody,
+  buildFileDiffHandler,
+  buildFileDiffsHandler,
+  type Handler,
+} from "@hercule/client-core/testing";
 import type { FileDiff, WorkspaceChanges } from "@hercule/contract";
 import {
   buildNextRows,
@@ -47,6 +52,7 @@ const WORKSPACE = FIXTURE_WORLD.THREAD_3F1;
 const CHECKOUT_ID = WORKSPACE.checkouts[0]!.checkoutId;
 const CHANGES_PATH = `/api/v1/workspaces/${WORKSPACE.id}/changes`;
 const FILE_DIFF_PATH = `/api/v1/workspaces/${WORKSPACE.id}/file-diffs`;
+const SINGLE_FILE_DIFF_PATH = `/api/v1/workspaces/${WORKSPACE.id}/file-diff`;
 
 /** Returns the File Diff of `path` at `revision`, with a one-line patch that names the revision. */
 const buildDiff = (path: string, revision: string): FileDiff => ({
@@ -116,6 +122,11 @@ const openChanges = async (
     ...buildThreadHandlers(THREAD),
     ...more,
     [`GET ${CHANGES_PATH}`]: answerChanges,
+    [`GET ${SINGLE_FILE_DIFF_PATH}`]: (call) => {
+      const answer = () =>
+        buildFileDiffHandler((path) => diffs().find((each) => each.path === path))(call);
+      return holdDiffsUntil === undefined ? answer() : holdDiffsUntil.then(answer);
+    },
     [`POST ${FILE_DIFF_PATH}`]: (call) => {
       const answer = () =>
         buildFileDiffsHandler((path) => diffs().find((each) => each.path === path))(call);
@@ -141,11 +152,21 @@ const listReads = (
     .filter((call) => call.path === path)
     .map((call) => new URLSearchParams(call.search).get("path") ?? "list");
 
-/** Returns the paths the app asked file diffs for, in order, across all its batched reads. */
-const listFileDiffReads = (calls: readonly { readonly path: string; readonly body: unknown }[]) =>
-  calls
-    .filter((call) => call.path === FILE_DIFF_PATH)
-    .flatMap((call) => (call.body as { readonly paths: readonly string[] }).paths);
+/** Returns the paths the app asked file diffs for, in order, across all its reads, alone or batched. */
+const listFileDiffReads = (
+  calls: readonly {
+    readonly path: string;
+    readonly search: string;
+    readonly body: unknown;
+  }[],
+) =>
+  calls.flatMap((call) =>
+    call.path === FILE_DIFF_PATH
+      ? (call.body as { readonly paths: readonly string[] }).paths
+      : call.path === SINGLE_FILE_DIFF_PATH
+        ? [new URLSearchParams(call.search).get("path") ?? ""]
+        : [],
+  );
 
 /** Returns the scope of each list read in `calls`, in order: `default` when it named none. */
 const listScopes = (calls: readonly { readonly path: string; readonly search: string }[]) =>

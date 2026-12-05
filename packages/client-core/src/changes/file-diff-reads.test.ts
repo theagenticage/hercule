@@ -15,6 +15,9 @@ import {
   type ReadFileDiff,
 } from "./file-diff-reads";
 
+/** A signal that never aborts. */
+const never = new AbortController().signal;
+
 const TARGET: FileDiffTarget = { workspaceId: "ws1", checkoutId: "co1", scope: undefined };
 
 /** One `workspace.readFileDiffs` request the fake controller received, waiting for the test's answer. */
@@ -64,6 +67,9 @@ const buildClient = () => {
     readFileDiff: vi.fn(
       (request: { query: { path: string } }, options: { signal: AbortSignal }): Promise<unknown> =>
         new Promise((resolve, reject) => {
+          options.signal.addEventListener("abort", () => {
+            reject(options.signal.reason as Error);
+          });
           singles.push({
             path: request.query.path,
             signal: options.signal,
@@ -93,91 +99,94 @@ describe("createFileDiffBatcher", () => {
     vi.useRealTimers();
   });
 
-  it("sends the calls of one task as one request, in the order they were made", async () => {
-    const { client, requests } = buildClient();
+  it("reads the first drawn call of a task alone and at once, and the rest of the task as one request, in the order made", async () => {
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
-    const calls = ["b", "a", "c"].map((path) => read(TARGET, path, new AbortController().signal));
+    const calls = ["lead", "b", "a", "c"].map((path) => read(TARGET, path, never));
+    expect(singles.map((single) => single.path)).toEqual(["lead"]);
     expect(requests).toHaveLength(0);
 
     await gather();
     expect(requests.map((request) => request.paths)).toEqual([["b", "a", "c"]]);
+    singles[0]!.resolve();
     requests[0]!.answer(["b", "a", "c"]);
-    expect((await Promise.all(calls)).map((diff) => diff.path)).toEqual(["b", "a", "c"]);
+    expect((await Promise.all(calls)).map((diff) => diff.path)).toEqual(["lead", "b", "a", "c"]);
   });
 
-  it("splits the calls of one task into requests of at most 16 paths", async () => {
-    const { client, requests } = buildClient();
+  it("splits the rest of a task into requests of at most 16 paths", async () => {
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
-    const calls = buildPaths(20).map((path) => read(TARGET, path, new AbortController().signal));
+    const calls = ["lead", ...buildPaths(20)].map((path) => read(TARGET, path, never));
     await gather();
     expect(requests.map((request) => request.paths)).toEqual([buildPaths(16), buildPaths(4, 17)]);
+    singles[0]!.resolve();
     for (const request of requests) request.answer(request.paths.slice());
     await Promise.all(calls);
   });
 
-  it("sends the calls of a later task at once in a request of their own, while one is out for the target", async () => {
-    const { client, requests } = buildClient();
+  it("starts a task of its own when a call comes after another task, whatever is out for the target", async () => {
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
-    const first = read(TARGET, "a", new AbortController().signal);
+    const first = read(TARGET, "a", never);
     await gather();
-    expect(requests).toHaveLength(1);
+    expect(singles.map((single) => single.path)).toEqual(["a"]);
 
-    const second = read(TARGET, "b", new AbortController().signal);
-    const third = read(TARGET, "c", new AbortController().signal);
+    const later = ["b", "c", "d"].map((path) => read(TARGET, path, never));
+    expect(singles.map((single) => single.path)).toEqual(["a", "b"]);
     await gather();
-    expect(requests.map((request) => request.paths)).toEqual([["a"], ["b", "c"]]);
+    expect(requests.map((request) => request.paths)).toEqual([["c", "d"]]);
 
-    requests[1]!.answer(["b", "c"]);
-    await Promise.all([second, third]);
-    requests[0]!.answer(["a"]);
-    await first;
+    for (const single of singles) single.resolve();
+    requests[0]!.answer(["c", "d"]);
+    await Promise.all([first, ...later]);
   });
 
   it("reads different targets at once, but never more than 4 requests across all of them", async () => {
-    const { client, requests } = buildClient();
+    const { client, singles } = buildClient();
     const read = createFileDiffBatcher(client);
     const calls = ["c1", "c2", "c3", "c4", "c5"].map((checkoutId) =>
-      read({ ...TARGET, checkoutId }, "a", new AbortController().signal),
+      read({ ...TARGET, checkoutId }, "a", never),
     );
     await gather();
-    expect(requests.map((request) => request.paths)).toHaveLength(4);
+    expect(singles).toHaveLength(4);
 
-    requests[1]!.answer(["a"]);
+    singles[1]!.resolve();
     await gather();
-    expect(requests).toHaveLength(5);
-    for (const request of requests.filter((one) => !one.signal.aborted)) {
-      if (request !== requests[1]) request.answer(["a"]);
-    }
+    expect(singles).toHaveLength(5);
+    for (const single of singles) single.resolve();
     await Promise.all(calls);
   });
 
   it("sends a path twice when it is asked for twice, never joining a read made after a Refresh to an older one", async () => {
-    const { client, requests } = buildClient();
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
-    const older = read(TARGET, "a", new AbortController().signal);
-    const newer = read(TARGET, "a", new AbortController().signal);
+    const older = read(TARGET, "a", never);
+    const newer = read(TARGET, "a", never);
     await gather();
-    expect(requests.map((request) => request.paths)).toEqual([["a"], ["a"]]);
+    expect(singles.map((single) => single.path)).toEqual(["a"]);
+    expect(requests.map((request) => request.paths)).toEqual([["a"]]);
+    singles[0]!.resolve();
     requests[0]!.answer(["a"]);
-    requests[1]!.answer(["a"]);
     await Promise.all([older, newer]);
   });
 
   it("leaves a path whose call aborted before sending out of the request, and sends none when none is left", async () => {
-    const { client, requests } = buildClient();
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
+    const lead = read(TARGET, "lead", never);
     const gone = new AbortController();
     const leaving = read(TARGET, "a", gone.signal);
-    const staying = read(TARGET, "b", new AbortController().signal);
+    const staying = read(TARGET, "b", never);
     gone.abort(new Error("The file left the screen."));
     await expect(leaving).rejects.toThrow("The file left the screen.");
     await gather();
     expect(requests.map((request) => request.paths)).toEqual([["b"]]);
+    singles[0]!.resolve();
     requests[0]!.answer(["b"]);
-    await staying;
+    await Promise.all([lead, staying]);
 
     const alone = new AbortController();
-    const dropped = read(TARGET, "c", alone.signal);
+    const dropped = read(TARGET, "c", alone.signal, "readAhead");
     alone.abort(new Error("Closed."));
     await expect(dropped).rejects.toThrow("Closed.");
     await gather();
@@ -185,23 +194,25 @@ describe("createFileDiffBatcher", () => {
   });
 
   it("refuses a call whose signal has already aborted, without sending anything", async () => {
-    const { client, requests } = buildClient();
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
     const aborted = new AbortController();
     aborted.abort(new Error("Gone."));
     await expect(read(TARGET, "a", aborted.signal)).rejects.toThrow("Gone.");
     await gather();
     expect(requests).toHaveLength(0);
+    expect(singles).toHaveLength(0);
   });
 
   it("rejects a call that aborts after sending at once, and aborts the request only when every call has", async () => {
-    const { client, requests } = buildClient();
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
     const first = new AbortController();
     const second = new AbortController();
+    const lead = read(TARGET, "lead", never);
     const firstCall = read(TARGET, "a", first.signal);
     const secondCall = read(TARGET, "b", second.signal);
-    const thirdCall = read(TARGET, "c", new AbortController().signal);
+    const thirdCall = read(TARGET, "c", never);
     await gather();
 
     first.abort(new Error("First left."));
@@ -212,50 +223,64 @@ describe("createFileDiffBatcher", () => {
     await expect(secondCall).rejects.toThrow("Second left.");
     expect(requests[0]!.signal.aborted).toBe(false);
 
+    singles[0]!.resolve();
     requests[0]!.answer(["a", "b", "c"]);
     expect((await thirdCall).path).toBe("c");
+    await lead;
   });
 
-  it("aborts the request when its only call aborts, and not another request of the target", async () => {
-    const { client, requests } = buildClient();
+  it("aborts the request of a call that aborts when it is the only one in it, and not another request of the target", async () => {
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
     const only = new AbortController();
     const call = read(TARGET, "a", only.signal);
     await gather();
-    const other = read(TARGET, "b", new AbortController().signal);
+    const other = read(TARGET, "b", never);
     await gather();
 
     only.abort(new Error("Left."));
     await expect(call).rejects.toThrow("Left.");
-    expect(requests.map((request) => request.signal.aborted)).toEqual([true, false]);
-    requests[1]!.answer(["b"]);
+    expect(singles.map((single) => single.signal.aborted)).toEqual([true, false]);
+    singles[1]!.resolve();
     await other;
+
+    const batched = new AbortController();
+    const ahead = read(TARGET, "c", batched.signal, "readAhead");
+    const otherAhead = read(TARGET, "d", never, "readAhead");
+    await gather();
+    batched.abort(new Error("Left too."));
+    await expect(ahead).rejects.toThrow("Left too.");
+    expect(requests[0]!.signal.aborted).toBe(false);
+    requests[0]!.answer(["c", "d"]);
+    await otherAhead;
   });
 
   it("sends the paths the runner left unanswered first in the next request", async () => {
-    const { client, requests } = buildClient();
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
-    const calls = ["a", "b", "c"].map((path) => read(TARGET, path, new AbortController().signal));
+    const calls = ["lead", "a", "b", "c"].map((path) => read(TARGET, path, never));
     const gone = new AbortController();
     const abandoned = read(TARGET, "d", gone.signal);
     await gather();
+    singles[0]!.resolve();
 
     gone.abort(new Error("Left."));
     await expect(abandoned).rejects.toThrow("Left.");
     requests[0]!.answer(["a"]);
-    await calls[0];
+    await calls[1];
     await gather();
     // `b` and `c` were not answered; `d` aborted meanwhile, so it is not sent again.
     expect(requests[1]!.paths).toEqual(["b", "c"]);
     requests[1]!.answer(["b", "c"]);
-    await Promise.all([calls[1], calls[2]]);
+    await Promise.all(calls);
   });
 
   it("rejects only the call of a path that failed, with the runner's message", async () => {
     const { client, requests } = buildClient();
     const read = createFileDiffBatcher(client);
-    const ok = read(TARGET, "a", new AbortController().signal);
-    const bad = read(TARGET, "b", new AbortController().signal);
+    void read(TARGET, "lead", never);
+    const ok = read(TARGET, "a", never);
+    const bad = read(TARGET, "b", never);
     await gather();
     requests[0]!.answer(["a"], ["b"]);
     expect((await ok).path).toBe("a");
@@ -265,87 +290,93 @@ describe("createFileDiffBatcher", () => {
   it("rejects every call of a request that failed as a whole", async () => {
     const { client, requests } = buildClient();
     const read = createFileDiffBatcher(client);
-    const calls = ["a", "b"].map((path) => read(TARGET, path, new AbortController().signal));
+    void read(TARGET, "lead", never);
+    const calls = ["a", "b"].map((path) => read(TARGET, path, never));
     await gather();
     requests[0]!.reject(new ApiError("forbidden", "You may not read this."));
     for (const call of calls) await expect(call).rejects.toThrow("You may not read this.");
   });
 
-  it("stamps requestedAt with the time its request was sent", async () => {
-    const { client, requests } = buildClient();
+  it("stamps requestedAt with the time its request was sent, for a call read alone and one in a request", async () => {
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
     vi.setSystemTime(1_000);
-    const first = read(TARGET, "a", new AbortController().signal);
+    const alone = read(TARGET, "a", never);
     await gather();
     vi.setSystemTime(6_000);
-    const second = read(TARGET, "b", new AbortController().signal);
+    const lead = read(TARGET, "lead", never);
+    const batched = read(TARGET, "b", never);
     await gather();
     vi.setSystemTime(9_000);
-    requests[0]!.answer(["a"]);
-    requests[1]!.answer(["b"]);
-    expect((await first).requestedAt).toBe(1_000);
-    expect((await second).requestedAt).toBe(6_000);
+    for (const single of singles) single.resolve();
+    requests[0]!.answer(["b"]);
+    expect((await alone).requestedAt).toBe(1_000);
+    expect((await lead).requestedAt).toBe(6_000);
+    expect((await batched).requestedAt).toBe(6_000);
   });
 
   it("reads drawn calls in requests apart from read-ahead calls, even when made in one task", async () => {
-    const { client, requests } = buildClient();
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
-    const never = new AbortController().signal;
     const calls = [
       read(TARGET, "ahead1", never, "readAhead"),
       read(TARGET, "a", never),
       read(TARGET, "ahead2", never, "readAhead"),
       read(TARGET, "b", never),
+      read(TARGET, "c", never),
     ];
     await gather();
+    expect(singles.map((single) => single.path)).toEqual(["a"]);
     expect(requests.map((request) => request.paths)).toEqual([
-      ["a", "b"],
+      ["b", "c"],
       ["ahead1", "ahead2"],
     ]);
+    singles[0]!.resolve();
     for (const request of requests) request.answer(request.paths.slice());
     await Promise.all(calls);
   });
 
   it("sends a drawn request before the read-ahead requests waiting for a free place", async () => {
-    const { client, requests } = buildClient();
+    const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
-    const never = new AbortController().signal;
     const busy = ["c1", "c2", "c3", "c4"].map((checkoutId) =>
       read({ ...TARGET, checkoutId }, "a", never),
     );
     await gather();
-    expect(requests).toHaveLength(4);
+    expect(singles).toHaveLength(4);
 
     const ahead = read(TARGET, "ahead", never, "readAhead");
     const drawn = read(TARGET, "drawn", never);
     await gather();
-    expect(requests).toHaveLength(4);
+    expect(singles).toHaveLength(4);
+    expect(requests).toHaveLength(0);
 
-    requests[0]!.answer(["a"]);
+    singles[0]!.resolve();
     await gather();
-    expect(requests.slice(4).map((request) => request.paths)).toEqual([["drawn"]]);
+    expect(singles.slice(4).map((single) => single.path)).toEqual(["drawn"]);
+    expect(requests).toHaveLength(0);
 
-    requests[1]!.answer(["a"]);
+    singles[1]!.resolve();
     await gather();
-    expect(requests.slice(5).map((request) => request.paths)).toEqual([["ahead"]]);
-    for (const request of requests.slice(2)) request.answer(request.paths.slice());
-    await Promise.all([...busy.slice(0, 2), ahead, drawn]);
+    expect(requests.map((request) => request.paths)).toEqual([["ahead"]]);
+    for (const single of singles) single.resolve();
+    requests[0]!.answer(["ahead"]);
+    await Promise.all([...busy, ahead, drawn]);
   });
 
-  it("reads a file the user asked for at once and alone, as a single read, before the files drawn around it", async () => {
+  it("reads a file the user asked for at once and alone, ahead of the files drawn in the same task", async () => {
     const { client, requests, singles } = buildClient();
     const read = createFileDiffBatcher(client);
-    const never = new AbortController().signal;
-    const drawn = [read(TARGET, "a", never), read(TARGET, "b", never)];
-    // Asked for in the same task, after the drawn calls: no wait for the task's other calls.
+    const drawn = [read(TARGET, "a", never), read(TARGET, "b", never), read(TARGET, "c", never)];
+    // Asked for after the drawn calls, in the same task: no wait for the task's other calls.
     const asked = read(TARGET, "target", never, "asked");
-    expect(singles.map((single) => single.path)).toEqual(["target"]);
+    expect(singles.map((single) => single.path)).toEqual(["a", "target"]);
     expect(requests).toHaveLength(0);
 
     await gather();
-    expect(requests.map((request) => request.paths)).toEqual([["a", "b"]]);
-    singles[0]!.resolve();
-    requests[0]!.answer(["a", "b"]);
+    expect(requests.map((request) => request.paths)).toEqual([["b", "c"]]);
+    for (const single of singles) single.resolve();
+    requests[0]!.answer(["b", "c"]);
     expect((await asked).path).toBe("target");
     await Promise.all(drawn);
   });
@@ -354,9 +385,10 @@ describe("createFileDiffBatcher", () => {
     const changedWhileRead = () => new ApiError("invalid_state", "a.ts changed while it was read.");
 
     it("sends each path again alone, and rejects only the path that fails alone", async () => {
-      const { client, requests } = buildClient();
+      const { client, requests, singles } = buildClient();
       const read = createFileDiffBatcher(client);
-      const calls = ["a", "b", "c"].map((path) => read(TARGET, path, new AbortController().signal));
+      const lead = read(TARGET, "lead", never);
+      const calls = ["a", "b", "c"].map((path) => read(TARGET, path, never));
       const settled = Promise.allSettled(calls);
       await gather();
       requests[0]!.reject(changedWhileRead());
@@ -373,16 +405,19 @@ describe("createFileDiffBatcher", () => {
         "fulfilled",
       ]);
       expect(requests).toHaveLength(4);
+      singles[0]!.resolve();
+      await lead;
     });
 
-    it("does not send a path again that was asked for alone", async () => {
-      const { client, requests } = buildClient();
+    it("does not send a path again that was read alone", async () => {
+      const { client, requests, singles } = buildClient();
       const read = createFileDiffBatcher(client);
-      const call = read(TARGET, "a", new AbortController().signal);
-      await gather();
-      requests[0]!.reject(changedWhileRead());
+      const call = read(TARGET, "a", never);
+      singles[0]!.reject(changedWhileRead());
       await expect(call).rejects.toThrow("a.ts changed while it was read.");
-      expect(requests).toHaveLength(1);
+      await gather();
+      expect(singles).toHaveLength(1);
+      expect(requests).toHaveLength(0);
     });
 
     it.each([
@@ -391,12 +426,15 @@ describe("createFileDiffBatcher", () => {
     ])("fails the calls at once for another error: %s", async (_case, error) => {
       const { client, requests, singles } = buildClient();
       const read = createFileDiffBatcher(client);
-      const calls = ["a", "b"].map((path) => read(TARGET, path, new AbortController().signal));
+      const lead = read(TARGET, "lead", never);
+      const calls = ["a", "b"].map((path) => read(TARGET, path, never));
       const settled = Promise.allSettled(calls);
       await gather();
+      singles[0]!.resolve();
+      await lead;
       requests[0]!.reject(error);
       await gather();
-      singles.forEach((single) => {
+      singles.slice(1).forEach((single) => {
         single.reject(error);
       });
       const outcomes = await settled;
@@ -411,17 +449,18 @@ describe("createFileDiffBatcher", () => {
     it("reads one path alone to find out, then the same paths one by one, at most 4 at a time, and keeps doing so", async () => {
       const { client, requests, singles } = buildClient();
       const read = createFileDiffBatcher(client);
-      const calls = buildPaths(6).map((path) => read(TARGET, path, new AbortController().signal));
-      await gather();
-      requests[0]!.reject(noSuchRoute());
+      const calls = buildPaths(6).map((path) => read(TARGET, path, never));
       await gather();
       expect(singles.map((single) => single.path)).toEqual(["f1"]);
+      requests[0]!.reject(noSuchRoute());
+      await gather();
+      expect(singles.map((single) => single.path)).toEqual(["f1", "f2"]);
 
-      singles[0]!.resolve();
+      singles[1]!.resolve();
       await gather();
       expect(singles.map((single) => single.path)).toEqual(buildPaths(5));
 
-      singles.slice(1).forEach((single) => {
+      singles.forEach((single) => {
         single.resolve();
       });
       await gather();
@@ -430,7 +469,7 @@ describe("createFileDiffBatcher", () => {
       const diffs = await Promise.all(calls);
       expect(diffs.map((diff) => diff.revision)).toEqual(buildPaths(6).map((p) => `single-${p}`));
 
-      const later = read(TARGET, "x", new AbortController().signal);
+      const later = read(TARGET, "x", never);
       await gather();
       expect(requests).toHaveLength(1);
       singles.at(-1)!.resolve();
@@ -442,42 +481,45 @@ describe("createFileDiffBatcher", () => {
       const read = createFileDiffBatcher(client);
       const first = { ...TARGET, checkoutId: "c1" };
       const second = { ...TARGET, checkoutId: "c2" };
-      void [1, 2, 3].map((n) => read(first, `f${n}`, new AbortController().signal));
-      void [4, 5, 6].map((n) => read(second, `f${n}`, new AbortController().signal));
+      void [1, 2, 3].map((n) => read(first, `f${n}`, never));
+      void [4, 5, 6].map((n) => read(second, `f${n}`, never));
       await gather();
+      expect(singles.map((single) => single.path)).toEqual(["f1", "f4"]);
       requests.forEach((request) => {
         request.reject(noSuchRoute());
       });
       await gather();
-      // Each target's request reads its first path alone to find out; the 4 places then go to singles.
-      expect(singles.map((single) => single.path)).toEqual(["f1", "f4"]);
+      // Each target's request reads its first path alone to find out; that fills the 4 places.
+      expect(singles.map((single) => single.path)).toEqual(["f1", "f4", "f2", "f5"]);
       singles.forEach((single) => {
         single.resolve();
       });
       await gather();
-      expect(singles).toHaveLength(2 + 4);
+      expect(singles.slice(4).map((single) => single.path)).toEqual(["f3", "f6"]);
     });
 
     it("fails the calls with the failure of the path read alone, when that is not about the route, and stays with batches", async () => {
       const { client, requests, singles } = buildClient();
       const read = createFileDiffBatcher(client);
-      const calls = ["a", "b"].map((path) => read(TARGET, path, new AbortController().signal));
+      void read(TARGET, "lead", never);
+      const calls = ["a", "b"].map((path) => read(TARGET, path, never));
       const settled = Promise.allSettled(calls);
       await gather();
       requests[0]!.reject(new ApiError("not_found", "no such route"));
       await gather();
-      expect(singles.map((single) => single.path)).toEqual(["a"]);
-      singles[0]!.reject(new ApiError("not_found", "Workspace ws1 not found."));
+      expect(singles.map((single) => single.path)).toEqual(["lead", "a"]);
+      singles[1]!.reject(new ApiError("not_found", "Workspace ws1 not found."));
       const outcomes = await settled;
       expect(outcomes.map((outcome) => outcome.status)).toEqual(["rejected", "rejected"]);
       expect(
         outcomes.map((outcome) => ((outcome as PromiseRejectedResult).reason as Error).message),
       ).toEqual(["Workspace ws1 not found.", "Workspace ws1 not found."]);
 
-      const later = read(TARGET, "c", new AbortController().signal);
+      void read(TARGET, "c", never);
+      const later = read(TARGET, "d", never);
       await gather();
-      expect(requests.map((request) => request.paths)).toEqual([["a", "b"], ["c"]]);
-      requests[1]!.answer(["c"]);
+      expect(requests.map((request) => request.paths)).toEqual([["a", "b"], ["d"]]);
+      requests[1]!.answer(["d"]);
       await later;
     });
   });
@@ -516,14 +558,12 @@ describe("createFileDiffBatcher against the real client", () => {
     const read = createFileDiffBatcher(createClient({ baseUrl: "http://controller.test", fetch }));
     const target = { workspaceId: WORKSPACE_ID, checkoutId: CHECKOUT_ID, scope: undefined };
 
-    const diffs = await Promise.all(
-      ["a.ts", "b.ts"].map((path) => read(target, path, new AbortController().signal)),
-    );
+    const diffs = await Promise.all(["a.ts", "b.ts"].map((path) => read(target, path, never)));
 
     expect(diffs.map((diff) => diff.path)).toEqual(["a.ts", "b.ts"]);
     expect(seen).toEqual([
-      `POST /api/v1/workspaces/${WORKSPACE_ID}/file-diffs`,
       `GET /api/v1/workspaces/${WORKSPACE_ID}/file-diff`,
+      `POST /api/v1/workspaces/${WORKSPACE_ID}/file-diffs`,
       `GET /api/v1/workspaces/${WORKSPACE_ID}/file-diff`,
     ]);
   });

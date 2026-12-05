@@ -57,6 +57,20 @@ export const buildFileDiffsHandler =
     };
   };
 
+/**
+ * Returns the handler of `GET /workspaces/:id/file-diff`, the read of one
+ * file: it answers the path of the query with the File Diff `find` returns
+ * for it, or with a `not_found` error when `find` returns `undefined`.
+ */
+export const buildFileDiffHandler =
+  (find: (path: string) => FileDiff | undefined): ((call: Call) => Answer) =>
+  (call) => {
+    const file = find(new URLSearchParams(call.search).get("path") ?? "");
+    return file === undefined
+      ? { status: 404, body: buildErrorBody("not_found", "It did not change in this scope.") }
+      : { body: file };
+  };
+
 /** Builds the error body the API sends. Only a `validation` error includes issues. */
 export const buildErrorBody = (code: string, message: string): { error: unknown } => ({
   error: {

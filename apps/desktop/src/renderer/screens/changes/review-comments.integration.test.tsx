@@ -16,7 +16,7 @@ import { Suspense, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { buildFileDiffsHandler } from "@hercule/client-core/testing";
+import { buildFileDiffHandler, buildFileDiffsHandler } from "@hercule/client-core/testing";
 import type { FileDiff, ReviewComment, WorkspaceChanges } from "@hercule/contract";
 import {
   buildCreatedCommentId,
@@ -234,6 +234,9 @@ const renderSurface = async ({
         [`GET /api/v1/workspaces/${shown}/changes`]: {
           body: { ...(changes ?? CHANGES), checkoutId },
         },
+        [`GET /api/v1/workspaces/${shown}/file-diff`]: buildFileDiffHandler((path) =>
+          (diffs ?? [DIFF]).find((each) => each.path === path),
+        ),
         [`POST /api/v1/workspaces/${shown}/file-diffs`]: buildFileDiffsHandler((path) =>
           (diffs ?? [DIFF]).find((each) => each.path === path),
         ),

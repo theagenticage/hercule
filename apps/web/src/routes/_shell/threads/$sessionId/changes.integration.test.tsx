@@ -15,7 +15,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { buildFileDiffsHandler } from "@hercule/client-core/testing";
+import { buildFileDiffHandler, buildFileDiffsHandler } from "@hercule/client-core/testing";
 import {
   formatReviewContext,
   type FileDiff,
@@ -348,7 +348,11 @@ const openThread = async ({
         [`GET /api/v1/workspaces/${OTHER_WORKSPACE_ID}/changes`]: {
           body: buildChanges(OTHER_CHECKOUT_ID),
         },
+        [`GET /api/v1/workspaces/${WORKSPACE_ID}/file-diff`]: buildFileDiffHandler(() => DIFF),
         [`POST /api/v1/workspaces/${WORKSPACE_ID}/file-diffs`]: buildFileDiffsHandler(() => DIFF),
+        [`GET /api/v1/workspaces/${OTHER_WORKSPACE_ID}/file-diff`]: buildFileDiffHandler(
+          () => DIFF,
+        ),
         [`POST /api/v1/workspaces/${OTHER_WORKSPACE_ID}/file-diffs`]: buildFileDiffsHandler(
           () => DIFF,
         ),

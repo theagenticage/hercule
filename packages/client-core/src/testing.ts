@@ -6,6 +6,7 @@
  */
 export {
   buildErrorBody,
+  buildFileDiffHandler,
   buildFileDiffsHandler,
   createApiStub,
   type Answer,
