@@ -101,8 +101,9 @@ export const makeGatewayToolNaming = Effect.gen(function* () {
      * writes the same detail shape. It is mapped only if a server of that name
      * is in the session's list and stores a tool whose changed name matches,
      * which a real server's own tool name does not do in practice. The same
-     * holds for an approval of a server the harness set up itself under the
-     * gateway's entry name, `tools`.
+     * holds for an Antigravity name that a server of the repository's own
+     * joins to look like a gateway tool's, and for the title Antigravity's
+     * card falls back to (spec 21 section 3.4).
      */
     restoreGatewayToolName: (event: HarnessEvent): Effect.Effect<HarnessEvent, SqlError> =>
       Effect.gen(function* () {

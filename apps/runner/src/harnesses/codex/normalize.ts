@@ -138,6 +138,14 @@ export interface Normalizing {
    * one is about to start.
    */
   isTurnPending: () => boolean;
+  /**
+   * Whether the thread was given the MCP Gateway. Only then is a call to a
+   * server named `tools` a call through the gateway: when Codex's own
+   * configuration already names a server `tools`, the thread gets no gateway,
+   * and that server is the repository's or the user's own. The thread's owner
+   * sets it; until then it is false.
+   */
+  hasMcpGateway: boolean;
   /** The turn whose oversized plan was already warned about, so a plan that stays too long warns once. */
   oversizedPlanTurnId: string | undefined;
   readonly reasoning: Map<string, ReasoningStream>;
@@ -190,6 +198,7 @@ export const buildNormalizingState = (
   todoList: undefined,
   reports,
   isTurnPending: () => false,
+  hasMcpGateway: false,
   oversizedPlanTurnId: undefined,
   reasoning: new Map(),
   streamedMessages: new Set(),
@@ -306,7 +315,8 @@ const truncateResultBlock = (block: unknown): unknown => {
  * `<server>__<tool>` as the tool. The detail shows the MCP Server behind the
  * tool and the tool's own name instead, like Claude Code's item does. A call to
  * any other MCP server is named `<server>/<tool>`, as is a gateway tool whose
- * name has no server part.
+ * name has no server part, and a call to a server named `tools` in a thread
+ * that was not given the gateway (see `Normalizing.hasMcpGateway`).
  *
  * A completed item also shows what the call returned in `content`, as Claude
  * Code's tool result does: the blocks of the result, or the error's message
@@ -314,11 +324,14 @@ const truncateResultBlock = (block: unknown): unknown => {
  * it gets here (see `removeMediaBytes`).
  */
 const buildMcpToolCallDetail = (
+  state: Normalizing,
   item: Extract<ThreadItem, { type: "mcpToolCall" }>,
   phase: "started" | "completed",
 ): Schema.Json => {
   const gateway =
-    item.server === MCP_GATEWAY_ENTRY_NAME ? splitGatewayToolName(item.tool) : undefined;
+    state.hasMcpGateway && item.server === MCP_GATEWAY_ENTRY_NAME
+      ? splitGatewayToolName(item.tool)
+      : undefined;
   const content =
     phase === "started"
       ? undefined
@@ -362,7 +375,7 @@ const buildDetail = (
       return fields === undefined ? {} : { detail: fields };
     }
     case "mcpToolCall":
-      return { detail: buildMcpToolCallDetail(item, phase) };
+      return { detail: buildMcpToolCallDetail(state, item, phase) };
     case "dynamicToolCall":
       return { detail: { name: truncateFact(item.tool), kind: "native" } };
     case "functionCallOutput":
