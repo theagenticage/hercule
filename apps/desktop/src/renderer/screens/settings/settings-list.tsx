@@ -87,6 +87,13 @@ const SETTINGS_GROUPS: ReadonlyArray<{
   },
 ];
 
+/** The rows of the Settings list whose section is built, in the list's order, for what opens a section by name. */
+export const BUILT_SETTINGS_ROWS: ReadonlyArray<
+  SettingsListRow & { readonly to: SettingsSectionPath }
+> = SETTINGS_GROUPS.flatMap((group) =>
+  group.rows.flatMap((row) => (row.to === null ? [] : [{ ...row, to: row.to }])),
+);
+
 /**
  * Renders the Settings list beside a section's body: the book's four groups
  * of rows (spec 17 §Settings, The frame).

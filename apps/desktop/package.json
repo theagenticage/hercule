@@ -15,6 +15,7 @@
     "build": "vite build --config vite.renderer.config.ts && vite build --config vite.main.config.ts && vite build --config vite.preload.config.ts",
     "package": "node scripts/package.ts",
     "perf": "node scripts/perf.ts",
+    "perf:changes": "node scripts/perf-changes.ts",
     "perf:composer-skills": "node scripts/perf-composer-skills.ts",
     "perf:counts": "node scripts/perf-counts.ts",
     "perf:counts:container": "node container/run.ts --bring-back apps/desktop/out/perf-counts -- pnpm --filter @hercule/desktop perf:counts",

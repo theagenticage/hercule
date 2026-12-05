@@ -71,11 +71,11 @@ const make = Effect.gen(function* () {
    * session and its input go back to the queue (`SessionService.requeue`), so
    * the next change to this runner's capacity tries again.
    *
-   * Otherwise the wait has no deadline, unlike a `sessionInput`'s. The answer
-   * comes only after the harness has started, and a start can take a while:
-   * a cold harness, a large checkout. The wait still ends when the connection
-   * does, so a runner that stops answering pings ends it, and the answer is
-   * then recorded as missing, as for any input on the wire. A refused or
+   * Otherwise the wait has no deadline, as for any input on the wire. The
+   * answer comes only after the harness has started, and a start can take a
+   * while: a cold harness, a large checkout. The wait still ends when the
+   * connection does, so a runner that stops answering pings ends it, and the
+   * answer is then recorded as missing. A refused or
    * missing answer puts the input back to waiting with the reason, for the
    * next send of the session's input. There are two exceptions:
    *

@@ -17,7 +17,8 @@
  * - work.tsx, which opens the Work board;
  * - run.tsx, which opens a run's page;
  * - discussions.tsx and wiki.tsx, which open Discussions and the Wiki, a
- *   list with an open Discussion or page.
+ *   list with an open Discussion or page;
+ * - palette.tsx, which opens the command palette over the Draft Thread.
  *
  * The page builds a router whose routes have the app's route ids, so the
  * sidebar and the screens find the controller in their route context, and
@@ -36,7 +37,7 @@
  * because the app's age clock reads the time as soon as its module loads.
  */
 import "../styles/base-layer.css";
-import type { JSX } from "react";
+import { lazy, Suspense, useState, type JSX } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { hashKey, QueryClientProvider, type QueryClient } from "@tanstack/react-query";
@@ -1019,19 +1020,66 @@ const seedQueryCache = (
   }
 };
 
+// Loaded the first time a dialog opens, as the app's shell loads them, so a specimen that opens
+// one shows what the first open costs.
+const Palette = lazy(() =>
+  import("../screens/palette/palette").then((module) => ({ default: module.Palette })),
+);
+const ProjectPicker = lazy(() =>
+  import("../screens/new-thread/project-picker").then((module) => ({
+    default: module.ProjectPicker,
+  })),
+);
+
+/** Does nothing, for the actions of a dialog that the page cannot carry out. */
+const doNothing = (): void => undefined;
+
 /**
  * Renders the shell around the matched screen, as the app's `_shell` layout
- * route does. New thread does nothing: the page has no project picker.
+ * route does. The Search button opens the command palette and New thread the
+ * project picker, which close again. What a row of either does is left out:
+ * the page has no draft to open and no thread to start.
  */
 function ShellLayout(): JSX.Element {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const [dialog, setDialog] = useState<"palette" | "picker" | null>(null);
   return (
     <SessionPresentationProvider>
       <DoneMovesProvider client={client}>
         <CleanupProvider client={client}>
-          <Shell onNewThread={() => undefined}>
+          <Shell
+            onNewThread={() => {
+              setDialog("picker");
+            }}
+            onSearch={() => {
+              setDialog("palette");
+            }}
+          >
             <Outlet />
           </Shell>
+          <Suspense fallback={null}>
+            {dialog === "palette" ? (
+              <Palette
+                onNewThread={doNothing}
+                onStartThread={doNothing}
+                onOpenDraft={doNothing}
+                onOpenThread={doNothing}
+                onToggleSidebar={doNothing}
+                onClose={() => {
+                  setDialog((current) => (current === "palette" ? null : current));
+                }}
+              />
+            ) : null}
+            {dialog === "picker" ? (
+              <ProjectPicker
+                onPick={doNothing}
+                onNewProject={doNothing}
+                onClose={() => {
+                  setDialog((current) => (current === "picker" ? null : current));
+                }}
+              />
+            ) : null}
+          </Suspense>
         </CleanupProvider>
       </DoneMovesProvider>
     </SessionPresentationProvider>

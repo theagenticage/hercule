@@ -46,7 +46,7 @@ import { WorkspaceService } from "../../workspaces";
 import { absorbFailures, forkAndAbsorbFailures } from "../../absorbing";
 import { DiscussionInputs } from "../discussions";
 import { ProviderAccountProbing } from "../provider-accounts";
-import { Dispatch, Live, makeGithubTokenAnswers } from "../sessions";
+import { Dispatch, Live, makeGatewayToolNaming, makeGithubTokenAnswers } from "../sessions";
 import { BranchLinks, BranchLinksLayer } from "../tasks";
 import { TextGenerationTargetChanges } from "../text-generation";
 
@@ -66,6 +66,7 @@ const make = Effect.gen(function* () {
   const { tellSession } = yield* DiscussionInputs;
   const { answerGithubTokenRequest } = yield* makeGithubTokenAnswers;
   const branchLinks = yield* BranchLinks;
+  const { restoreGatewayToolName } = yield* makeGatewayToolNaming;
 
   const applyFleetTraffic = (traffic: FleetTraffic): Effect.Effect<void, SqlError> => {
     switch (traffic._tag) {
@@ -269,7 +270,10 @@ const make = Effect.gen(function* () {
           sessions.applyInputResult(traffic.runnerId, traffic.frame),
         );
       }
-      const { seq, event } = traffic.frame;
+      const { seq } = traffic.frame;
+      // A gateway tool the harness knows by a changed name is stored under
+      // its own name, so no client has to map it back.
+      const event = yield* restoreGatewayToolName(traffic.frame.event);
       // The fold reads and publishes but writes nothing, so it runs outside
       // the transaction. A browser watching the session gets the delta
       // whether or not the write succeeds.

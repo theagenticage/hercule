@@ -17,6 +17,7 @@ import {
   readSidebarPreferences,
 } from "@hercule/client-core";
 import { Link, useLocation, useMatch, useRouteContext } from "@tanstack/react-router";
+import { formatAccelerator, MENU_ACCELERATORS } from "../../ipc/menu-accelerators";
 import { useAssistantRows } from "../app/assistant-rows";
 import { useDoneMoves } from "../app/done-moves";
 import { useDraftThread } from "../app/draft-thread";
@@ -93,8 +94,8 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  * Threads and View › Work in the menu, change it without leaving the
  * screen.
  *
- * Search is drawn but does nothing yet, and carries `aria-disabled` to say
- * so. The open thread is marked in the list by its
+ * Search calls `onSearch`, which opens the command palette. The open thread
+ * is marked in the list by its
  * links, which the router marks as the current page. The Office button is
  * marked the same way while the Office is open, and the Settings button
  * while Settings is open.
@@ -123,8 +124,10 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  */
 export const Sidebar = memo(function Sidebar({
   onNewThread,
+  onSearch,
 }: {
   readonly onNewThread: () => void;
+  readonly onSearch: () => void;
 }): JSX.Element {
   const { bridge, controller } = useRouteContext({ from: "/_connected" });
   const { client } = controller;
@@ -353,7 +356,12 @@ export const Sidebar = memo(function Sidebar({
           <ComposeIcon />
           <span>New thread</span> <kbd>⌘N</kbd>
         </button>
-        <button type="button" className="icon-btn" title="Search ⌘K" aria-disabled="true">
+        <button
+          type="button"
+          className="icon-btn"
+          title={`Search ${formatAccelerator(MENU_ACCELERATORS.openPalette, bridge.platform)}`}
+          onClick={onSearch}
+        >
           <SearchIcon />
         </button>
         <Link

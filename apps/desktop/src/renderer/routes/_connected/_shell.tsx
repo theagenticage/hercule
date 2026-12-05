@@ -1,24 +1,26 @@
 import { useCallback, useEffect, useState, type JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Outlet, redirect, useNavigate } from "@tanstack/react-router";
-import { listUrgentSignals } from "@hercule/client-core";
+import { appendToMessage, listUrgentSignals } from "@hercule/client-core";
 import { CleanupProvider } from "../../app/cleanup";
 import { DoneMovesProvider, useDoneMoves } from "../../app/done-moves";
 import { LOGIN_PATH } from "../../app/entry-guard";
 import { useLiveConnection } from "../../app/live";
+import { buildProjectDraftKey } from "../../app/pending-submissions";
 import { useSendOnChange } from "../../app/send-on-change";
 import { SessionPresentationProvider } from "../../app/session-presentation";
 import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../../app/queries";
 import { useWaiting } from "../../app/waiting";
 import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
-import { Shell } from "../../shell";
+import { THREAD_MESSAGE_ID } from "../../screens/thread/composer";
+import { Shell, toggleSidebar } from "../../shell";
 import {
   buildWaitingRequest,
   useOpenAppLinkDestination,
   useOpenDestination,
 } from "./-destinations";
 import { AppLinkNavigationProvider } from "../../screens/app-link-navigation";
-import { NewThreadDialogs, type NewThreadDialog } from "./-new-thread-dialogs";
+import { ShellDialogs, type ShellDialog } from "./-shell-dialogs";
 import { useUndoAnywhere } from "./-undo-anywhere";
 
 /**
@@ -30,9 +32,13 @@ import { useUndoAnywhere } from "./-undo-anywhere";
  * opens the account scope of the signed-in user (see `AccountScope`). While the
  * shell is mounted, the live connection runs and keeps those reads current.
  *
- * The shell also owns the project picker, which File > New Thread (⌘N) and
- * the sidebar's New thread open, and the New project dialog that the
- * picker's last row opens. A project added there opens a Draft Thread in it.
+ * The shell also owns its dialogs, of which one is open at a time: the
+ * command palette, which Go > Search… (⌘K) toggles and the sidebar's Search
+ * opens, the project picker, which File > New Thread (⌘N) and the sidebar's
+ * New thread open, and the New project dialog that the picker's last row
+ * opens. A project added there opens a Draft Thread in it. The picker and the
+ * New project dialog can carry a prompt from the palette, which the Draft
+ * Thread then holds as its message.
  * Go > Office (⌘⇧O) opens the Office, and Settings… (⌘,) opens Settings.
  *
  * The shell listens for Undo (⌘Z) on the screens that have no gestures of
@@ -105,25 +111,52 @@ function ShellScreen(): JSX.Element {
   const waiting = useWaiting();
   const openDestination = useOpenDestination();
   const openAppLink = useOpenAppLinkDestination();
-  const [dialog, setDialog] = useState<NewThreadDialog | null>(null);
+  const [dialog, setDialog] = useState<ShellDialog | null>(null);
 
   // Opens the Draft Thread in `projectId`, or in no project when it is
   // `undefined`, with the focus in its message field. A draft that mounts
   // takes the focus itself, but the draft that is already open does not mount
   // again, and the focus would stay on the New thread button the user
-  // pressed.
+  // pressed. A `prompt` is added to the draft's message first, after a blank
+  // line when the draft already holds text, so nothing the user wrote is lost.
+  const { pendingSubmissions } = controller;
   const openDraft = useCallback(
-    (projectId: string | undefined) => {
+    (projectId: string | undefined, prompt?: string) => {
+      if (prompt !== undefined) {
+        const key = buildProjectDraftKey(projectId ?? null);
+        pendingSubmissions.writeText(
+          key,
+          appendToMessage(pendingSubmissions.read(key).message.text, prompt),
+        );
+      }
       const search = projectId === undefined ? {} : { project: projectId };
       void navigate({ to: "/", search }).then(() => {
         document.getElementById(DRAFT_MESSAGE_ID)?.focus();
       });
     },
-    [navigate],
+    [navigate, pendingSubmissions],
   );
 
   const openNewThread = useCallback(() => {
-    setDialog("picker");
+    setDialog({ kind: "picker" });
+  }, []);
+  // Opens the palette unless another dialog is open: replacing it would lose
+  // what the user typed there.
+  const openPalette = useCallback(() => {
+    setDialog((current) => current ?? { kind: "palette" });
+  }, []);
+  const openThread = useCallback(
+    (sessionId: string) => {
+      // The palette's thread row puts the focus in the thread's message
+      // field, which the sidebar row it was pressed from would keep.
+      void openDestination({ kind: "thread", sessionId }).then(() => {
+        document.getElementById(THREAD_MESSAGE_ID)?.focus();
+      });
+    },
+    [openDestination],
+  );
+  const startThreadWith = useCallback((prompt: string) => {
+    setDialog({ kind: "picker", prompt });
   }, []);
 
   // Main shows the badge and the notifications, and keeps which it has
@@ -145,15 +178,22 @@ function ShellScreen(): JSX.Element {
     "Could not update the urgent signal notifications:",
   );
 
-  // Only a signed-in user can start a thread, open the Office, Inbox,
+  // Only a signed-in user can start a thread, search, open the Office, Inbox,
   // Workflows or Settings, so only the shell listens for File > New Thread,
-  // Go > Office, Go > Inbox, Go > Workflows and the app menu's Settings. The
-  // Office, Inbox, Workflows and Settings, like a thread opened from the
-  // menu, replace whatever the user was doing, the project picker included.
+  // Go > Search, Go > Office, Go > Inbox, Go > Workflows and the app menu's
+  // Settings. Go > Search closes the palette while it is open, and does
+  // nothing while another dialog is. The Office, Inbox, Workflows and
+  // Settings, like a thread opened from the menu, replace whatever the user
+  // was doing, the project picker included.
   useEffect(
     () =>
       bridge.menu.onCommand((command) => {
         if (command === "newThread") openNewThread();
+        if (command === "openPalette") {
+          setDialog((current) =>
+            current === null ? { kind: "palette" } : current.kind === "palette" ? null : current,
+          );
+        }
         if (command === "openOffice") {
           setDialog(null);
           void navigate({ to: "/office" });
@@ -180,17 +220,25 @@ function ShellScreen(): JSX.Element {
     () =>
       bridge.destination.onOpen((destination) => {
         setDialog(null);
-        openDestination(destination);
+        void openDestination(destination);
       }),
     [bridge, openDestination],
   );
 
   return (
     <AppLinkNavigationProvider onOpen={openAppLink}>
-      <Shell onNewThread={openNewThread}>
+      <Shell onNewThread={openNewThread} onSearch={openPalette}>
         <Outlet />
       </Shell>
-      <NewThreadDialogs dialog={dialog} setDialog={setDialog} onDraft={openDraft} />
+      <ShellDialogs
+        dialog={dialog}
+        setDialog={setDialog}
+        onDraft={openDraft}
+        onNewThread={openNewThread}
+        onStartThread={startThreadWith}
+        onOpenThread={openThread}
+        onToggleSidebar={toggleSidebar}
+      />
     </AppLinkNavigationProvider>
   );
 }

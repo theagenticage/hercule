@@ -180,8 +180,12 @@ export type ModelMenu =
       readonly filterable: boolean;
       /** Every model the thread can switch to, each once. */
       readonly rows: readonly ModelMenuRow[];
-      /** The line shown under the list. */
-      readonly note: string;
+      /**
+       * The line shown under the list: that other models start a new thread.
+       * `null` when no profile holds an entry the thread's account and harness
+       * leave out, because the line would promise models that are not there.
+       */
+      readonly note: string | null;
       /** What to draw in place of the list when `rows` is empty; `null` otherwise. */
       readonly empty: string | null;
     };
@@ -457,11 +461,14 @@ const buildActiveMenu = (context: MenuContext, current: ModelMenuCurrent): Model
     account === undefined ? null : resolveThreadHarnessId(account, current.harnessId);
   const rows: ModelMenuRow[] = [];
   let entryCount = 0;
+  // Whether a profile holds an entry that only a new thread can run.
+  let hasLockedOutEntry = false;
   if (account !== undefined && harnessId !== null) {
     for (const profile of catalogs.modelProfiles) {
       for (const placed of listPlacedEntries(profile, catalogs.accounts)) {
         const { entry } = placed;
         if (entry.providerAccountId !== account.id || entry.resolvedHarnessId !== harnessId) {
+          hasLockedOutEntry = true;
           continue;
         }
         if (rows.some((row) => row.model === entry.model)) continue;
@@ -488,7 +495,7 @@ const buildActiveMenu = (context: MenuContext, current: ModelMenuCurrent): Model
     kind: "active",
     filterable: entryCount > FILTER_THRESHOLD,
     rows: shown,
-    note: OTHER_MODELS_NOTE,
+    note: hasLockedOutEntry ? OTHER_MODELS_NOTE : null,
     empty: shown.length === 0 ? describeEmptyList(filter) : null,
   };
 };
