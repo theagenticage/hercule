@@ -17,27 +17,27 @@ describe("the access-mode menu", () => {
       mode: "approval-required",
       label: "Approval required",
       meaning: "asks for every side-effecting action",
-      unsupported: null,
+      unsupportedReason: null,
     },
     {
       mode: "auto",
       label: "Auto",
       meaning: "lets a harness-side reviewer judge routine actions",
-      unsupported: "not supported by Claude Code",
+      unsupportedReason: "not supported by Claude Code · runs as Approval required",
     },
   ];
 
-  it("lists the modes with their meaning, checks the current one, and greys out a mode the harness lacks", async () => {
+  it("lists the modes with their meaning, and greys out a mode the harness lacks while still checking it as current", async () => {
     const onPick = vi.fn<(mode: AccessMode) => void>();
-    render(<AccessModeMenu value="auto-accept-edits" rows={ROWS} onPick={onPick} />);
+    render(<AccessModeMenu value="auto" rows={ROWS} onPick={onPick} />);
 
     expect(readMenuLines()).toEqual([
       ["Approval required" + "asks for every side-effecting action", false],
       [
         "Auto" +
           "lets a harness-side reviewer judge routine actions" +
-          "not supported by Claude Code",
-        false,
+          "not supported by Claude Code · runs as Approval required",
+        true,
       ],
     ]);
     expect(screen.queryByRole("button", { name: /harness-side reviewer/ })).toBeNull();

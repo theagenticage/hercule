@@ -131,7 +131,9 @@ export function HowItWorksSection({ assistant }: { readonly assistant: Assistant
       />
       <SettingRow
         label="Access mode"
-        hint="How much its sessions do without asking you first."
+        hint={["How much its sessions do without asking you first.", accessModeSetting.note]
+          .filter((part) => part !== null)
+          .join(" ")}
         error={accessMode.error}
         control={(labels) => (
           <span className="field field--select">
@@ -144,8 +146,10 @@ export function HowItWorksSection({ assistant }: { readonly assistant: Assistant
               {/* A mode the harness does not support stays listed, greyed
                   out with its reason in brackets, and cannot be picked. */}
               {accessModeSetting.rows.map((row) => (
-                <option key={row.mode} value={row.mode} disabled={row.unsupported !== null}>
-                  {row.unsupported === null ? row.label : `${row.label} (${row.unsupported})`}
+                <option key={row.mode} value={row.mode} disabled={row.unsupportedReason !== null}>
+                  {row.unsupportedReason === null
+                    ? row.label
+                    : `${row.label} (${row.unsupportedReason})`}
                 </option>
               ))}
             </select>

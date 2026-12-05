@@ -4,12 +4,13 @@
  *
  * Every place the user picks an access mode lists the four modes, always in
  * the same order. A mode the harness does not declare `native` is greyed out
- * with its reason and cannot be picked, so a mode picked from a menu always
- * runs as picked. A mode reaches a session without a menu too (a stored
- * default, `hercule session spawn --access-mode`, an Agent's mode), and the
- * controller then runs it in the nearest less permissive mode,
- * `findNearestSupportedAccessMode`, and says so. When the current value is
- * such a mode, its row says what it runs as. Spec 06 §8.4 owns the rule.
+ * with its reason and cannot be picked. A mode can still reach a harness that
+ * does not support it: from a stored default, from a harness picked after the
+ * mode, or with no menu at all (`hercule session spawn --access-mode`, an
+ * Agent's mode). The controller then runs the session in the nearest less
+ * permissive mode, `findNearestSupportedAccessMode`, and writes a Runtime
+ * Notice. When the current value is such a mode, its row's reason names the
+ * mode it runs as. Spec 06 §8.4 owns the rule.
  */
 import {
   ACCESS_MODE_CHAIN,
@@ -32,7 +33,7 @@ export interface AccessModeMenuItem {
    * Why the harness cannot run this mode, such as "not supported by pi", or
    * `null` when it can. A row with a reason is greyed out and cannot be picked.
    */
-  readonly unsupported: string | null;
+  readonly unsupportedReason: string | null;
 }
 
 const MEANINGS: Readonly<Record<AccessMode, string>> = {
@@ -44,26 +45,25 @@ const MEANINGS: Readonly<Record<AccessMode, string>> = {
 
 /**
  * Returns the rows of the access mode menu, in order from the most asking mode
- * to the least. `value` is the mode the menu shows as current: when the harness
+ * to the least. `value` is the mode the menu shows as current: when `harness`
  * does not support it, its reason adds the mode it runs as, such as "not
- * supported by pi · runs as Auto-accept edits".
+ * supported by pi · runs as Auto-accept edits". When `harness` is `undefined`,
+ * no row has a reason, because nothing is known about what it supports.
  */
 export const buildAccessModeMenu = (
-  declared: DeclaredCapabilities["accessModes"],
-  /** The harness's display name, which the reason names. */
-  harnessName: string,
+  harness: Pick<Harness, "displayName" | "declared"> | undefined,
   value: AccessMode,
 ): readonly AccessModeMenuItem[] =>
   ACCESS_MODE_CHAIN.map((mode) => ({
     mode,
     label: formatAccessMode(mode),
     meaning: MEANINGS[mode],
-    unsupported:
-      declared[mode] === "native"
+    unsupportedReason:
+      harness === undefined || harness.declared.accessModes[mode] === "native"
         ? null
         : [
-            `not supported by ${harnessName}`,
-            mode === value ? describeRunsAs(mode, declared) : null,
+            `not supported by ${harness.displayName}`,
+            mode === value ? describeRunsAs(mode, harness.declared.accessModes) : null,
           ]
             .filter((part) => part !== null)
             .join(" · "),
@@ -98,14 +98,12 @@ export const buildAccessModeSetting = (
   const harnessId =
     account === undefined ? entry.harnessId : resolveThreadHarnessId(account, entry.harnessId);
   const harness = harnesses.find((each) => each.id === harnessId);
-  if (harness === undefined) {
-    return { rows: buildAccessModeMenu(ALL_NATIVE, "", value), note: null };
-  }
+  if (harness === undefined) return { rows: buildAccessModeMenu(undefined, value), note: null };
   const declared = harness.declared.accessModes;
   const unsupported = ACCESS_MODE_CHAIN.filter((mode) => declared[mode] !== "native");
   const runsAs = declared[value] === "native" ? null : describeRunsAs(value, declared);
   return {
-    rows: buildAccessModeMenu(declared, harness.displayName, value),
+    rows: buildAccessModeMenu(harness, value),
     note:
       unsupported.length === 0
         ? null
@@ -116,13 +114,6 @@ export const buildAccessModeSetting = (
             .filter((part) => part !== null)
             .join(" "),
   };
-};
-
-const ALL_NATIVE: DeclaredCapabilities["accessModes"] = {
-  "approval-required": "native",
-  "auto-accept-edits": "native",
-  auto: "native",
-  "full-access": "native",
 };
 
 /** Returns "runs as <mode>" for the mode `mode` falls back to, or `null` when there is none. */

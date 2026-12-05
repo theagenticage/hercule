@@ -364,14 +364,7 @@ export const buildComposerFields = (
     accessMode: {
       locked: findLockedReason(kind, "access mode"),
       value: config.accessMode,
-      rows:
-        harness === undefined
-          ? []
-          : buildAccessModeMenu(
-              harness.declared.accessModes,
-              harness.displayName,
-              config.accessMode,
-            ),
+      rows: harness === undefined ? [] : buildAccessModeMenu(harness, config.accessMode),
     },
     model: {
       pill: {

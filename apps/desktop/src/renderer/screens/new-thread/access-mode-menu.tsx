@@ -8,7 +8,7 @@ import { MenuLine } from "../thread/menu-line";
  * with what the mode means under its name, and the current mode checked.
  *
  * A mode the harness does not support keeps its row, greyed out, and cannot
- * be picked. The row says why on a line of its own, so the mode is never
+ * be picked. Its reason is drawn on a line of its own, so the mode is never
  * hidden.
  */
 export function AccessModeMenu({
@@ -32,9 +32,9 @@ export function AccessModeMenu({
             key={row.mode}
             name={row.label}
             sub={row.meaning}
-            warning={row.unsupported}
+            warning={row.unsupportedReason}
             current={row.mode === value}
-            inert={row.unsupported !== null}
+            inert={row.unsupportedReason !== null}
             onPick={() => {
               onPick(row.mode);
             }}

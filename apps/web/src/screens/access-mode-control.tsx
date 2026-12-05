@@ -9,8 +9,8 @@ import { SegmentedControl, SegmentedControlItem } from "@hercule/ui";
  * `Row`. Each segment shows the mode's name, and `onChange` receives the
  * picked mode's value.
  *
- * A mode the harness does not support is greyed out and cannot be picked, and
- * the setting's note under the control says which modes those are.
+ * A mode the harness does not support is greyed out and cannot be picked. The
+ * setting's note, which names those modes, is drawn under the control.
  */
 export function AccessModeControl({
   value,
@@ -35,14 +35,14 @@ export function AccessModeControl({
           <SegmentedControlItem
             key={row.mode}
             value={row.mode}
-            disabled={row.unsupported !== null}
-            title={row.unsupported ?? undefined}
+            disabled={row.unsupportedReason !== null}
+            title={row.unsupportedReason ?? undefined}
           >
             {row.label}
           </SegmentedControlItem>
         ))}
       </SegmentedControl>
-      {setting.note === null ? null : <p className="pt-1.5 text-fine text-faint">{setting.note}</p>}
+      {setting.note === null ? null : <p className="pt-1 text-fine text-faint">{setting.note}</p>}
     </div>
   );
 }

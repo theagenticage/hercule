@@ -9,7 +9,7 @@ import { SelectorShell } from "./selector-shell";
  * mode names are clear on their own.
  *
  * A mode the harness does not support keeps its row, greyed out, and cannot
- * be picked. The row says why in the attention hue below the mode's
+ * be picked. Its reason is drawn in the attention hue below the mode's
  * description, so the mode is never hidden.
  */
 export function AccessModeSelector({
@@ -42,12 +42,12 @@ export function AccessModeSelector({
           sub={
             <>
               <span className="block">{item.meaning}</span>
-              {item.unsupported === null ? null : (
-                <span className="block text-attn">{item.unsupported}</span>
+              {item.unsupportedReason === null ? null : (
+                <span className="block text-attn">{item.unsupportedReason}</span>
               )}
             </>
           }
-          inert={item.unsupported !== null}
+          inert={item.unsupportedReason !== null}
           onPick={() => {
             onPick(item.mode);
             onOpenChange(false);

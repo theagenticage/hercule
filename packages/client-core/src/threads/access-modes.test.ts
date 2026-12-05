@@ -19,14 +19,23 @@ const ALL_NATIVE: Record<AccessMode, "native" | "unsupported"> = {
 
 const NO_AUTO = { ...ALL_NATIVE, auto: "unsupported" } as const;
 
+/** Returns a harness named `displayName` that declares `accessModes`. */
+const buildHarness = (
+  displayName: string,
+  accessModes: Harness["declared"]["accessModes"],
+): Pick<Harness, "displayName" | "declared"> => ({
+  displayName,
+  declared: { ...HARNESSES[0]!.declared, accessModes },
+});
+
 const readReasons = (rows: ReturnType<typeof buildAccessModeMenu>) =>
-  rows.map((row) => [row.mode, row.unsupported]);
+  rows.map((row) => [row.mode, row.unsupportedReason]);
 
 describe("buildAccessModeMenu", () => {
   it("lists the four modes in order with their name and fixed meaning, none greyed out when every mode is native", () => {
-    const rows = buildAccessModeMenu(ALL_NATIVE, "Claude Code", "approval-required");
+    const rows = buildAccessModeMenu(buildHarness("Claude Code", ALL_NATIVE), "approval-required");
 
-    expect(rows.map((row) => [row.mode, row.label, row.meaning, row.unsupported])).toEqual([
+    expect(rows.map((row) => [row.mode, row.label, row.meaning, row.unsupportedReason])).toEqual([
       ["approval-required", "Approval required", "asks for every side-effecting action", null],
       ["auto-accept-edits", "Auto-accept edits", "allows file edits, asks for the rest", null],
       ["auto", "Auto", "lets a harness-side reviewer judge routine actions", null],
@@ -36,8 +45,7 @@ describe("buildAccessModeMenu", () => {
 
   it("greys out each mode the harness does not support, naming the harness", () => {
     const rows = buildAccessModeMenu(
-      { ...NO_AUTO, "approval-required": "unsupported" },
-      "pi",
+      buildHarness("pi", { ...NO_AUTO, "approval-required": "unsupported" }),
       "full-access",
     );
 
@@ -51,8 +59,7 @@ describe("buildAccessModeMenu", () => {
 
   it("says what the current mode runs as when the harness does not support it, walking past unsupported modes", () => {
     const rows = buildAccessModeMenu(
-      { ...NO_AUTO, "full-access": "unsupported" },
-      "Antigravity",
+      buildHarness("Antigravity", { ...NO_AUTO, "full-access": "unsupported" }),
       "full-access",
     );
 
@@ -111,7 +118,7 @@ describe("buildAccessModeSetting", () => {
     );
 
     expect(setting.note).toBeNull();
-    expect(setting.rows.every((row) => row.unsupported === null)).toBe(true);
+    expect(setting.rows.every((row) => row.unsupportedReason === null)).toBe(true);
   });
 
   it("lets every mode be picked when the account is unknown, because nothing says what it supports", () => {
@@ -123,6 +130,6 @@ describe("buildAccessModeSetting", () => {
     );
 
     expect(setting.note).toBeNull();
-    expect(setting.rows.every((row) => row.unsupported === null)).toBe(true);
+    expect(setting.rows.every((row) => row.unsupportedReason === null)).toBe(true);
   });
 });

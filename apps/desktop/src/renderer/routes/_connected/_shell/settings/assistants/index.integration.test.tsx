@@ -303,7 +303,7 @@ describe("Settings > Assistants", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("greys out an access mode the assistant's harness does not support, with the reason", async () => {
+  it("greys out an access mode the assistant's harness does not support, and says which under the row", async () => {
     await openAssistants({
       "GET /api/v1/harnesses": {
         body: HARNESSES.map((harness) =>
@@ -324,6 +324,11 @@ describe("Settings > Assistants", () => {
       screen.getByRole("combobox", { name: "Access mode" }),
     ).getByRole<HTMLOptionElement>("option", { name: "Auto (not supported by Claude Code)" });
     expect(auto.disabled).toBe(true);
+    expect(
+      screen.getByText(
+        "How much its sessions do without asking you first. Claude Code does not support Auto.",
+      ),
+    ).toBeDefined();
   });
 
   it("deletes an assistant only once the dialog confirms it, then picks another", async () => {
