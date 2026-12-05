@@ -1339,7 +1339,7 @@ describe("session.spawn: the title built from the prompt", () => {
     });
   });
 
-  it("cuts a first line over 80 characters to 80 and drops a space left at the cut", async () => {
+  it("cuts a first line over 80 characters at the end of a word, with an ellipsis", async () => {
     await withFleet(async (arranged) => {
       const longLine =
         "the bug is somewhere in the login flow and nobody can pin down exactly where it is";
@@ -1350,9 +1350,11 @@ describe("session.spawn: the title built from the prompt", () => {
       });
 
       const title = (session as unknown as { title: string }).title;
-      // The cut falls after a space, which the title does not keep.
-      expect(title).toBe(longLine.slice(0, 80).trimEnd());
-      expect(title).toHaveLength(79);
+      // The word "it" ends at character 79, so the ellipsis is the 80th.
+      expect(title).toBe(
+        "the bug is somewhere in the login flow and nobody can pin down exactly where it…",
+      );
+      expect(title).toHaveLength(80);
     });
   });
 

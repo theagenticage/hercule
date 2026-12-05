@@ -91,6 +91,22 @@ describe("buildApprovalCard", () => {
     expect(card.subject).toEqual([]);
   });
 
+  it("says answers, plural, when a request asks more than one question", () => {
+    const ask = (question: string) => ({
+      question,
+      header: "Ask",
+      options: [{ label: "Yes", description: "" }],
+      multiSelect: false,
+    });
+    const card = buildApprovalCard({
+      ...IDENTITY,
+      kind: "question",
+      detail: { questions: [ask("First?"), ask("Second?")] },
+    });
+
+    expect(card.title).toBe("The agent needs answers.");
+  });
+
   it("shows a question request's questions with no decisions, and no note", () => {
     const request: OpenRequest = {
       ...IDENTITY,
@@ -116,7 +132,7 @@ describe("buildApprovalCard", () => {
     expect(card.rows).toEqual([]);
     // A question asks for answers rather than permission, so its title says
     // that instead of using an approval's "Run this?".
-    expect(card.title).toBe("The agent needs answers.");
+    expect(card.title).toBe("The agent needs an answer.");
     // The questions hold all the content, so the subject has nothing to
     // repeat, and a question is the agent's prose rather than code.
     expect(card.subject).toEqual([]);

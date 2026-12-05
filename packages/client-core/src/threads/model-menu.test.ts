@@ -1100,6 +1100,31 @@ describe("buildModelMenu for a running thread", () => {
     });
   });
 
+  it("has no note when every entry of the profiles can run in the thread, because no model needs a new thread", () => {
+    const sameAccount = buildModelProfile([
+      buildProfileSection(ANTHROPIC_IDENTITY, [SONNET, OPUS]),
+    ]);
+
+    const menu = readActive(buildModelMenu(buildCatalogs([sameAccount]), ACTIVE, view));
+
+    expect(menu.rows.map((row) => row.name)).toEqual(["Sonnet 5", "Opus 5"]);
+    expect(menu.note).toBeNull();
+  });
+
+  it("has the note when the only other entry is of another account, and keeps it while a filter hides every row", () => {
+    const profile = buildModelProfile([
+      buildProfileSection(ANTHROPIC_IDENTITY, [SONNET]),
+      buildProfileSection(OPENAI_IDENTITY, [GPT]),
+    ]);
+
+    expect(readActive(buildModelMenu(buildCatalogs([profile]), ACTIVE, view)).note).toBe(
+      "Other models start a new thread.",
+    );
+    expect(
+      readActive(buildModelMenu(buildCatalogs([profile]), ACTIVE, { ...view, filter: "zzz" })).note,
+    ).toBe("Other models start a new thread.");
+  });
+
   it("says that no profile has a model yet when the thread's account is unknown and there is no filter", () => {
     const menu = buildModelMenu(
       buildCatalogs([MAIN]),

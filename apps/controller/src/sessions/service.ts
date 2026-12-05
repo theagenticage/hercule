@@ -196,7 +196,7 @@ import {
 } from "./stream";
 import { subagentRepository } from "./subagent-repository";
 import { sessionTaint } from "../taint";
-import { cutText } from "../text";
+import { cutText, cutTextAtWord } from "../text";
 import {
   collectSubagentTree,
   computeSubagentsAfter,
@@ -848,17 +848,23 @@ const describeExited = (reason: string): string =>
 const findNativeId = (event: HarnessEvent): string | undefined =>
   event._tag === "session.started" ? event.harnessRefs?.nativeSessionId : undefined;
 
-/** The maximum length of a session title, as shown in a sidebar row. */
+/** The maximum length of a session title, in code points. */
 const MAX_TITLE_LENGTH = 80;
 
 /**
- * Trims a title and cuts it to `MAX_TITLE_LENGTH` characters, counted by code
- * point so the cut never splits an emoji or another character outside the
- * Basic Multilingual Plane. The cut can land right after a space, so the end
- * is trimmed again: a title never ends in whitespace.
+ * Trims a title and, when it is longer than `MAX_TITLE_LENGTH`, cuts it at the
+ * end of a word and ends it with "…" (`cutTextAtWord`). A single word longer
+ * than the limit is cut inside the word. The length is
+ * counted by code point, so a title that fits is kept whole even when it holds
+ * emoji; the cut itself is at most 80 UTF-16 units, ellipsis included. A
+ * screen that is narrower than the title cuts it again by its width.
  */
-const cutTitle = (title: string): string =>
-  Array.from(title.trim()).slice(0, MAX_TITLE_LENGTH).join("").trimEnd();
+const cutTitle = (title: string): string => {
+  const trimmed = title.trim();
+  return Array.from(trimmed).length <= MAX_TITLE_LENGTH
+    ? trimmed
+    : cutTextAtWord(trimmed, MAX_TITLE_LENGTH);
+};
 
 /**
  * Cleans text a model generated: line breaks and repeated spaces become
