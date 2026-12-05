@@ -26,6 +26,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -491,21 +492,25 @@ const run = <A, E>(
 const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
 
 /**
- * Builds a listener of committed changes that tells the test a commit is done
- * and then holds for a moment, so the test can interrupt a request at a real
- * commit boundary: after the commit, before the work registered with
- * `runAfterCommitUninterruptibly` runs.
+ * Builds a listener of committed changes that interrupts the fiber that
+ * publishes the commit of a Connection, the finish's own, and only that one.
+ * The publication runs after the commit and before the work registered with
+ * `runAfterCommitUninterruptibly`, and that fiber is uninterruptible there, so
+ * the interrupt lands at the first point after the commit where a request that
+ * is hung up can be stopped.
  */
-const buildCommitLatch = () => {
-  const committed = Promise.withResolvers<void>();
+const buildCommitInterrupter = () => {
   const afterCommit: AfterCommitListener = {
-    publish: () =>
-      Effect.andThen(
-        Effect.sync(() => committed.resolve()),
-        settle,
-      ),
+    publish: (changes) =>
+      changes.some((change) => change._tag === "record" && change.topic === "connection")
+        ? Effect.withFiber<void>((fiber) =>
+            Effect.sync(() => {
+              fiber.interruptUnsafe();
+            }),
+          )
+        : Effect.void,
   };
-  return { committed: committed.promise, afterCommit };
+  return { afterCommit };
 };
 
 /** The `state` of an authorization URL. */
@@ -566,6 +571,21 @@ const dumpDatabase = Effect.flatMap(SqlClient.SqlClient, (sql) =>
     return dumps.join("\n");
   }),
 );
+
+/** An observer that records the Connections it is told about. */
+const buildRecordingObserver = () => {
+  const told: Array<string> = [];
+  const actors: Array<Actor["_tag"]> = [];
+  const observer = {
+    connectionCreated: (created: { readonly connectionId: string; readonly actor: Actor }) =>
+      Effect.sync(() => {
+        told.push(created.connectionId);
+        actors.push(created.actor._tag);
+      }),
+    connectionDeleted: () => Effect.void,
+  };
+  return { told, actors, observer };
+};
 
 describe("creating a Connection with a client the plugin creates", () => {
   it("signs in with the created client at the exact redirect URI, stores its id, and refreshes with it", async () => {
@@ -1727,33 +1747,35 @@ describe("a plugin that is not running", () => {
     expect(setups).toEqual([]);
   });
 
-  it("refuses to finish a sign-in that began while it ran, deletes the app it created, and stores nothing", async () => {
+  it("refuses a new device flow before it calls the provider", async () => {
     const token = startProvider();
-    const { type, log } = buildCreatedClientType(token.base);
-    const pluginActive = { current: true };
+    const { type } = buildCreatedClientType(token.base);
+    const deviceType: RegisteredConnectionType = {
+      ...type,
+      contribution: {
+        ...type.contribution,
+        device: {
+          clientId: "forge-device",
+          deviceCodeUrl: `${token.base}/device/code`,
+          tokenUrl: `${token.base}/token`,
+          scopes: ["read"],
+        },
+      },
+    };
+    const pluginActive = { current: false };
 
-    const { failure, stored } = await run(
-      [type],
+    const failure = await run(
+      [deviceType],
       Effect.gen(function* () {
         const service = yield* ConnectionService;
-        const started = yield* service.startOAuth(startInput());
-        pluginActive.current = false;
-        const failure = yield* Effect.flip(
-          service.finishOAuth({
-            callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
-          }),
-        );
-        yield* settle;
-        return { failure, stored: yield* readStoredClientIds };
+        return yield* Effect.flip(service.startDeviceFlow({ type: "forge/forge" }));
       }),
       { stack: { pluginActive } },
     );
 
     expect(failure).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(failure)).toContain("is not running");
+    expect(readMessage(failure)).toContain("the plugin forge is not running");
     expect(token.requests).toEqual([]);
-    expect(stored).toEqual([]);
-    expect(log.deleted).toEqual(["made-1"]);
   });
 });
 
@@ -1826,6 +1848,26 @@ describe("the controller's callback for a flow that returns to the controller", 
     expect(blank).toBe(`/connections?oauth=${outcome}`);
     expect(real).toBe("/connections?oauth=ok");
     expect(exchanges).toBe(1);
+  });
+
+  it("tells the observer the actor of the Connection it created is unknown", async () => {
+    const token = startProvider();
+    const { type } = buildCreatedClientType(token.base);
+    const { actors, observer } = buildRecordingObserver();
+
+    await run(
+      [type],
+      Effect.gen(function* () {
+        const service = yield* ConnectionService;
+        const started = yield* service.startOAuth(
+          startInput({ redirectUri: undefined, origin: ORIGIN }),
+        );
+        yield* service.completeOAuth(`state=${readState(started.authorizationUrl)}&code=the-code`);
+      }),
+      { stack: { observer } },
+    );
+
+    expect(actors).toEqual(["none"]);
   });
 
   it("still ends the flow when the provider denies it with an error and a state", async () => {
@@ -1985,9 +2027,9 @@ describe("the clean-up of a created client, when the finish is cut short or the 
   it("keeps the client of a committed Connection, although a read snapshot older than the commit is open", async () => {
     const token = startProvider();
     const { type, log } = buildCreatedClientType(token.base);
-    const { committed, afterCommit } = buildCommitLatch();
+    const { afterCommit } = buildCommitInterrupter();
 
-    const stored = await run(
+    const { stored, exit } = await run(
       [type],
       Effect.gen(function* () {
         const service = yield* ConnectionService;
@@ -2013,16 +2055,16 @@ describe("the clean-up of a created client, when the finish is cut short or the 
             callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
           }),
         );
-        yield* Effect.promise(() => committed);
-        yield* Fiber.interrupt(finish);
+        const exit = yield* Fiber.await(finish);
         yield* settle;
         yield* Deferred.succeed(releaseSnapshot, undefined);
         yield* settle;
-        return yield* readStoredClientIds;
+        return { stored: yield* readStoredClientIds, exit };
       }),
       { stack: { afterCommit } },
     );
 
+    expect(Exit.hasInterrupts(exit)).toBe(true);
     expect(stored).toEqual(["made-1"]);
     expect(log.deleted).toEqual([]);
   });
@@ -2144,26 +2186,13 @@ describe("the clean-up of a created client, when the finish is cut short or the 
 });
 
 describe("what the observer is told about a created Connection", () => {
-  /** An observer that records the Connections it is told about. */
-  const buildRecordingObserver = () => {
-    const told: Array<string> = [];
-    const observer = {
-      connectionCreated: (created: { readonly connectionId: string }) =>
-        Effect.sync(() => {
-          told.push(created.connectionId);
-        }),
-      connectionDeleted: () => Effect.void,
-    };
-    return { told, observer };
-  };
-
   it("is told once, and the client is kept, although the request is interrupted just after the commit", async () => {
     const token = startProvider();
     const { type, log } = buildCreatedClientType(token.base);
     const { told, observer } = buildRecordingObserver();
-    const { committed, afterCommit } = buildCommitLatch();
+    const { afterCommit } = buildCommitInterrupter();
 
-    const stored = await run(
+    const { stored, exit } = await run(
       [type],
       Effect.gen(function* () {
         const service = yield* ConnectionService;
@@ -2173,14 +2202,14 @@ describe("what the observer is told about a created Connection", () => {
             callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
           }),
         );
-        yield* Effect.promise(() => committed);
-        yield* Fiber.interrupt(finish);
+        const exit = yield* Fiber.await(finish);
         yield* settle;
-        return yield* readStoredClientIds;
+        return { stored: yield* readStoredClientIds, exit };
       }),
       { stack: { observer, afterCommit } },
     );
 
+    expect(Exit.hasInterrupts(exit)).toBe(true);
     expect(stored).toEqual(["made-1"]);
     expect(told).toHaveLength(1);
     expect(log.deleted).toEqual([]);
@@ -2190,33 +2219,36 @@ describe("what the observer is told about a created Connection", () => {
     const token = startProvider();
     const { type, log } = buildCreatedClientType(token.base);
     const { told, observer } = buildRecordingObserver();
-    const holder: { fiber?: Fiber.Fiber<unknown, unknown> } = {};
-    // The tokens are written inside the transaction. The interrupt arrives while
-    // the write waits here, so it lands before the commit.
+    // The tokens are written inside the transaction. The write waits here until
+    // the test has interrupted the finish, so the interrupt lands before the commit.
+    const atWrite = Promise.withResolvers<void>();
     const onTokenWrite = {
-      current: Effect.suspend(() => {
-        Effect.runFork(Fiber.interrupt(holder.fiber as Fiber.Fiber<unknown, unknown>));
-        return settle;
-      }) as Effect.Effect<void> | undefined,
+      current: Effect.andThen(
+        Effect.sync(() => atWrite.resolve()),
+        Effect.never,
+      ) as Effect.Effect<void> | undefined,
     };
 
-    const stored = await run(
+    const { stored, exit } = await run(
       [type],
       Effect.gen(function* () {
         const service = yield* ConnectionService;
         const started = yield* service.startOAuth(startInput());
-        holder.fiber = yield* Effect.forkChild(
+        const finish = yield* Effect.forkChild(
           service.finishOAuth({
             callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
           }),
         );
-        yield* Fiber.await(holder.fiber);
+        yield* Effect.promise(() => atWrite.promise);
+        yield* Fiber.interrupt(finish);
+        const exit = yield* Fiber.await(finish);
         yield* settle;
-        return yield* readStoredClientIds;
+        return { stored: yield* readStoredClientIds, exit };
       }),
       { stack: { observer, onTokenWrite } },
     );
 
+    expect(Exit.hasInterrupts(exit)).toBe(true);
     expect(stored).toEqual([]);
     expect(told).toEqual([]);
     expect(log.deleted).toEqual(["made-1"]);

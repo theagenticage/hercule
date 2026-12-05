@@ -6,6 +6,7 @@
  * image shows as its alternative text), and no link to anything but a web
  * address.
  */
+import { formatAppLinkUri } from "./app-link";
 import { parseMarkdown } from "./markdown";
 import type { MarkdownBlock, MarkdownInline } from "./markdown-tree";
 
@@ -63,7 +64,7 @@ const readInlines = (inlines: ReadonlyArray<MarkdownInline>): ChecklistInline[] 
           : readInlines(inline.children);
       case "appLink":
         return [
-          { type: "text", text: inline.label ?? `hercule://${inline.kind}/${inline.target}` },
+          { type: "text", text: inline.label ?? formatAppLinkUri(inline.kind, inline.target) },
         ];
       case "image":
         return inline.alt === "" ? [] : [{ type: "text", text: inline.alt }];

@@ -402,8 +402,6 @@ const describeMissingClient = (
  *   started with. Nothing was claimed.
  * - `connection-changed`: the Connection being reconnected was deleted, or its
  *   credentials were replaced, while the user was at the provider.
- * - `plugin-not-running`: the type's plugin was disabled, or failed to start,
- *   by the time the answer arrived. The provider was not called.
  * - The other four are the `Outcome` words of the same name.
  */
 type FinishFailure =
@@ -412,7 +410,6 @@ type FinishFailure =
   | "connection-changed"
   | "denied"
   | "exchange-failed"
-  | "plugin-not-running"
   | "rejected"
   | "other-account";
 
@@ -444,9 +441,7 @@ interface AccountCheckFailed {
 const decideCallbackOutcome = (failure: FinishFailure): Outcome =>
   failure === "no-live-attempt" || failure === "wrong-address" || failure === "connection-changed"
     ? "expired"
-    : failure === "plugin-not-running"
-      ? "exchange-failed"
-      : failure;
+    : failure;
 
 /**
  * Returns the sentence that tells the user what to do when the app a
@@ -511,12 +506,6 @@ const buildFinishRefusal = (
       return createInvalidStateError(
         "the provider did not accept the code, or could not be reached, so nothing was " +
           `changed. Start the sign-in again.${appHint}`,
-      );
-    case "plugin-not-running":
-      return createInvalidStateError(
-        "the plugin of this Connection type is not running (disabled, or failed to start), so " +
-          "the sign-in was not finished and nothing was changed. Enable the plugin, or see why " +
-          "it failed in Settings › Plugins, then start the sign-in again",
       );
     case "rejected":
       return createInvalidStateError(
@@ -706,6 +695,12 @@ type TokenFlowWriteResult =
 /** The actor of a caller nobody knows. It holds no grant. */
 const NO_ACTOR: Actor = { _tag: "none" };
 
+/** The refusal for work a plugin that is not running cannot do. */
+const createPluginNotRunningError = (pluginId: string, cannot: string): InvalidState =>
+  createInvalidStateError(
+    `the plugin ${pluginId} is not running (disabled, or failed to start), so it cannot ${cannot}: enable it, or see why it failed in Settings › Plugins`,
+  );
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const connections = yield* connectionRepository;
@@ -752,9 +747,7 @@ const make = Effect.gen(function* () {
       const registered = yield* readTypeOrFail(type);
       if (!(yield* activePlugins.isActive(registered.pluginId))) {
         return yield* Effect.fail(
-          createInvalidStateError(
-            `the plugin ${registered.pluginId} is not running (disabled, or failed to start), so it cannot start a sign-in: enable it, or see why it failed in Settings › Plugins`,
-          ),
+          createPluginNotRunningError(registered.pluginId, "start a sign-in"),
         );
       }
       return registered;
@@ -1112,7 +1105,6 @@ const make = Effect.gen(function* () {
     actor,
     oauthClientId,
     credentialsGeneration,
-    observedActor,
     onCommitted,
   }: {
     readonly setup: StoredSetupTarget;
@@ -1123,11 +1115,6 @@ const make = Effect.gen(function* () {
     readonly actor: string;
     readonly oauthClientId: string | undefined;
     readonly credentialsGeneration: number | undefined;
-    /**
-     * The actor `ConnectionObserver` is told created a new Connection. Defaults
-     * to the current actor.
-     */
-    readonly observedActor?: Actor;
     /**
      * Runs once the transaction that writes the connection has committed, and
      * never when it rolls back. The caller learns from it that the write is
@@ -1202,7 +1189,7 @@ const make = Effect.gen(function* () {
             observer.connectionCreated({
               connectionId: id,
               type: setup.type,
-              actor: observedActor ?? (yield* CurrentActor),
+              actor: yield* CurrentActor,
             }),
           );
         }
@@ -1424,11 +1411,6 @@ const make = Effect.gen(function* () {
           if (callback.error !== undefined || callback.code === undefined) {
             return yield* Effect.fail("denied" as const);
           }
-          // A plugin that is not running starts no new work, and the provider is
-          // not called. The cleanup below deletes the client the flow created.
-          if (registered !== undefined && !(yield* activePlugins.isActive(registered.pluginId))) {
-            return yield* Effect.fail("plugin-not-running" as const);
-          }
           const oauth = registered?.contribution.oauth;
           const client =
             registered === undefined || oauth === undefined
@@ -1487,10 +1469,6 @@ const make = Effect.gen(function* () {
               actor: setup.actor ?? USER_ACTOR,
               oauthClientId: setup.clientId,
               credentialsGeneration: setup.credentialsGeneration,
-              // The controller's callback has no credential, so nobody's grants
-              // can be checked there: the observer is told the actor is unknown.
-              // The starter's own finish passes its own.
-              ...(claimant.kind === "controller" ? { observedActor: NO_ACTOR } : {}),
               onCommitted: () => {
                 connectionCommitted = true;
               },
@@ -1814,11 +1792,7 @@ const make = Effect.gen(function* () {
           return yield* Effect.fail(createValidationError([{ path: ["field"], message }], message));
         }
         if (!(yield* activePlugins.isActive(row.pluginId))) {
-          return yield* Effect.fail(
-            createInvalidStateError(
-              `the plugin ${row.pluginId} is not running (disabled, or failed to start), so it cannot load choices: enable it, or see why it failed in Settings › Plugins`,
-            ),
-          );
+          return yield* Effect.fail(createPluginNotRunningError(row.pluginId, "load choices"));
         }
         const credentials = yield* types
           .runtimeFor(row.pluginId)
@@ -1889,7 +1863,8 @@ const make = Effect.gen(function* () {
      * setup row, the audit log, a log line, an error or the answer.
      *
      * Fails with `validation` when the client values do not match what the
-     * type declares. Fails with `invalid_state` when the redirect URI is not one
+     * type declares. Fails with `invalid_state` when the plugin is not running
+     * (disabled, or failed to start), when the redirect URI is not one
      * the client registered, when the plugin has no client of its own set up,
      * when a reconnect has no client and no values to create one, or when the
      * plugin could not create the client. In each case nothing is stored.
@@ -2066,6 +2041,9 @@ const make = Effect.gen(function* () {
               ? "denied"
               : "expired"
             : yield* finishSetup(parsed, { kind: "controller" }).pipe(
+                // The callback has no credential: nobody's grants can be checked
+                // here, and the observer is told the actor is unknown.
+                Effect.provideService(CurrentActor, NO_ACTOR),
                 Effect.as("ok" as const),
                 Effect.catch((error) => Effect.succeed(decideCallbackOutcome(error.failure))),
               );
@@ -2118,8 +2096,9 @@ const make = Effect.gen(function* () {
      * expired.
      *
      * Fails with `validation` when the type has no device flow or the input
-     * does not suit it, and with `invalid_state` when the provider refuses to
-     * start a flow or cannot be reached. The provider is called before the
+     * does not suit it, and with `invalid_state` when the plugin is not running
+     * (disabled, or failed to start) or the provider refuses to start a flow or
+     * cannot be reached. The provider is called before the
      * transaction, never inside it.
      *
      * The flow's lifetime is capped at 30 minutes and the poll interval at 60
@@ -2137,7 +2116,7 @@ const make = Effect.gen(function* () {
           decodeDeviceStart(input),
           createDecodeValidationError,
         );
-        const { contribution } = yield* readTypeOrFail(decoded.type);
+        const { contribution } = yield* readActiveTypeOrFail(decoded.type);
         const device = contribution.device;
         if (device === undefined) {
           const message =

@@ -470,7 +470,7 @@ export const bootWith = <A, E>(
      * The session service's edit observer reaches `DiscussionInputs` the same
      * way, through `DiscussionInputsReference`.
      *
-     * The plugin, connection, agent and provider account services report the
+     * The plugin, agent and provider account services report the
      * changes that can make a stored workflow invalid through their observer
      * ports, which the workflows domain's `WorkflowValidity` implements. The
      * workflows domain depends on these domains, so they are joined in the
