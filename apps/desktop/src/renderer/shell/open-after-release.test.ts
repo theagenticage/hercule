@@ -6,6 +6,7 @@ import { openAfterRelease } from "./open-after-release";
 const contextMenu = (buttons: number, button = 2) =>
   ({ buttons, button }) as MouseEvent<HTMLElement>;
 
+/** The `pointerup` a mouse sends when its last button, `button`, is released. */
 const release = (button = 2): void => {
   window.dispatchEvent(new PointerEvent("pointerup", { button, bubbles: true }));
 };
@@ -15,6 +16,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A request a test left waiting ends here, so none leaks into the next test.
+  window.dispatchEvent(new Event("pointercancel"));
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -37,15 +40,39 @@ describe("openAfterRelease", () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps waiting when another button is released", () => {
+  it("drops the request when the last button released is not the one that raised the menu, and opens nothing later", () => {
     const open = vi.fn();
     openAfterRelease(contextMenu(2), open);
+    // Right down, left down, right up, left up: the mouse sends one pointerup, of the left button.
     release(0);
     vi.advanceTimersByTime(0);
     expect(open).not.toHaveBeenCalled();
     release(2);
     vi.advanceTimersByTime(0);
-    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the window losing the focus", () => window.dispatchEvent(new Event("blur")), false],
+    ["Escape", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), false],
+    ["a second press, whose own release opens its menu", () => undefined, true],
+  ])("opens nothing after %s between the release and the open", (_name, end, replaced) => {
+    const open = vi.fn();
+    const replacement = vi.fn();
+    openAfterRelease(contextMenu(2), open);
+    release();
+    end();
+    if (replaced) openAfterRelease(contextMenu(2), replacement);
+    vi.advanceTimersByTime(0);
+    expect(open).not.toHaveBeenCalled();
+    expect(replacement).not.toHaveBeenCalled();
+
+    if (replaced) {
+      release();
+      vi.advanceTimersByTime(0);
+      expect(replacement).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+    }
   });
 
   it.each([
