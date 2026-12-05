@@ -127,6 +127,9 @@ export function useMarkUnread(session: Session): () => void {
       whenMarked: readWatermarksWhenMarked(queryClient, client, id),
     }),
     onSuccess: ({ seenThroughAt: rewind }, _variables, { change, whenMarked }) => {
+      // The point the controller wrote can differ from the guess (a turn ended since), and
+      // the seen tracker compares its writes with it.
+      pendingSessionChanges.revise(change, { seenThroughAt: rewind });
       retireWhenCopiesShowMark(queryClient, pendingSessionChanges, change, client, id, {
         rewind,
         whenMarked,

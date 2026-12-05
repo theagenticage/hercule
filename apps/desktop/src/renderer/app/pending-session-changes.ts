@@ -33,6 +33,8 @@ export interface PendingSessionChanges {
    * two changes of different fields (unread, snooze) never remove each other.
    */
   readonly add: (sessionId: string, patch: Partial<Session>) => symbol;
+  /** Replaces the patch the change `token` owns, keeping its token. Does nothing when it is gone. */
+  readonly revise: (token: symbol, patch: Partial<Session>) => void;
   /** Removes the change `token` owns. Does nothing when it was replaced or is gone. */
   readonly remove: (token: symbol) => void;
 }
@@ -66,6 +68,9 @@ export const createPendingSessionChanges = (): PendingSessionChanges => {
         { sessionId, token, patch },
       ]);
       return token;
+    },
+    revise: (token, patch) => {
+      set(changes.map((each) => (each.token === token ? { ...each, patch } : each)));
     },
     remove: (token) => {
       if (changes.some((each) => each.token === token)) {

@@ -421,9 +421,11 @@ describe("the seen tracker", () => {
    */
   const markThenSeeOnRevisit = async (
     answerSeen: (seenThroughAt: string) => Answer,
-    { rewinds }: { readonly rewinds: boolean },
+    {
+      rewinds,
+      rewind = new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString(),
+    }: { readonly rewinds: boolean; readonly rewind?: string },
   ) => {
-    const rewind = new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString();
     const pending = holdAnswer();
     const opened = await openThread(
       { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
@@ -469,6 +471,17 @@ describe("the seen tracker", () => {
     const { pending } = await markThenSeeOnRevisit(() => ({ body: { seenThroughAt: rewind } }), {
       rewinds: false,
     });
+    expect(pending.getSnapshot()).toHaveLength(1);
+  });
+
+  it("keeps the mark when the rewind the controller made is later than the one the app guessed and the seen write moves nothing", async () => {
+    // A turn ended after the app last read the session, so the controller rewound further.
+    const actual = "2026-09-10T09:19:59.999Z";
+    const { written, pending } = await markThenSeeOnRevisit(
+      () => ({ body: { seenThroughAt: actual } }),
+      { rewinds: false, rewind: actual },
+    );
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
     expect(pending.getSnapshot()).toHaveLength(1);
   });
 
