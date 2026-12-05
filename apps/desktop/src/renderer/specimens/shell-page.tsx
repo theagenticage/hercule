@@ -282,6 +282,12 @@ export interface SidebarRecords {
    * 0 when left out.
    */
   readonly inboxWaiting?: number;
+  /**
+   * The Threads the stand-in controller answers the palette's text search
+   * with, the Done ones from before the sidebar's 14 days. None when left out,
+   * and the search is refused like every other request.
+   */
+  readonly olderThreads?: ReadonlyArray<Session>;
 }
 
 /** What the thread screen reads of the one thread it shows, as the thread route's loader reads it. */
@@ -1592,7 +1598,8 @@ async function mountShellSpecimen(
     Promise.resolve(
       new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
     );
-  const fetchRecords: FetchLike =
+  const olderThreads = records.olderThreads;
+  const fetchRecordsOnly: FetchLike =
     created !== undefined
       ? // The add-account sheet creates an account, and the page then reads the list again.
         // A model picker reads the account's catalog.
@@ -1605,6 +1612,18 @@ async function mountShellSpecimen(
               ? answerJson(catalog)
               : refuseRequest(url, init)
       : refuseRequest;
+  // The palette's "Older threads" search is the one `session.query` with `text`.
+  const fetchRecords: FetchLike =
+    olderThreads === undefined
+      ? fetchRecordsOnly
+      : (url, init) => {
+          const address = new URL(url);
+          return (init?.method ?? "GET") === "GET" &&
+            address.pathname === "/api/v1/sessions" &&
+            address.searchParams.has("text")
+            ? answerJson({ items: olderThreads })
+            : fetchRecordsOnly(url, init);
+        };
   const inbox = screens.inbox;
   const fetchWithInbox: FetchLike =
     inbox === undefined
