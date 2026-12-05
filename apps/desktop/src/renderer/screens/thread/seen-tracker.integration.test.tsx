@@ -120,11 +120,17 @@ const openThread = async (
       held.session = { ...held.session, seenThroughAt };
       return answerWrite(seenThroughAt, written.length);
     },
-    [`POST /api/v1/sessions/${SESSION_ID}/unread`]: () => {
+    [`POST /api/v1/sessions/${SESSION_ID}/unread`]: async () => {
       unmarked.push(true);
-      const seenThroughAt = new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString();
-      held.session = { ...held.session, seenThroughAt };
-      return answerUnread();
+      const answer = await answerUnread();
+      // The controller rewinds the mark only when it accepts the request.
+      if (answer.status === undefined || answer.status < 400) {
+        held.session = {
+          ...held.session,
+          seenThroughAt: new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString(),
+        };
+      }
+      return answer;
     },
     [`GET /api/v1/sessions/${SESSION_ID}`]: () => ({ body: held.session }),
   });
@@ -318,6 +324,58 @@ describe("the seen tracker", () => {
     await settle();
     await wait(300);
     expect(written).toEqual([{ seenThroughAt: later }]);
+  });
+
+  it("offers Mark as unread once while the first mark is on its way", async () => {
+    const pending = holdAnswer();
+    const { unmarked } = await openThread(
+      { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
+      undefined,
+      pending.handler,
+    );
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+    expect(unmarked).toHaveLength(1);
+
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("menuitem", { name: "Mark as unread", hidden: true })).toBeNull();
+    pending.answer({ body: { seenThroughAt: TURN_ENDED_AT } });
+  });
+
+  it("marks the thread seen when it is reopened and left again before the mark as unread is answered", async () => {
+    const pending = holdAnswer();
+    const { written, router } = await openThread(
+      { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
+      undefined,
+      pending.handler,
+    );
+    setWindowFocus(true);
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+
+    const visit = async (to: "/" | "/threads/$sessionId") => {
+      await act(async () => {
+        await router.navigate(to === "/" ? { to } : { to, params: { sessionId: SESSION_ID } });
+      });
+    };
+    await visit("/");
+    await visit("/threads/$sessionId");
+    // The dwell passes on the revisit, which then ends before the controller answers the mark.
+    await wait(300);
+    await visit("/");
+    expect(written).toEqual([]);
+
+    // The seen write was queued behind the mark and goes out once it is answered.
+    pending.answer({
+      body: { seenThroughAt: new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString() },
+    });
+    await settle();
+    await wait(10);
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
   });
 
   // Last: the split stays open after it, which the layout keeps for the rest of the file.

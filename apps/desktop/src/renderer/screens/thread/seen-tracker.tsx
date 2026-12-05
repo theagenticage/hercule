@@ -12,6 +12,7 @@ import {
   startTranscriptVisit,
   useUnreadVisitId,
 } from "../../app/mark-unread";
+import { applyPendingChanges, usePendingSessionChanges } from "../../app/pending-session-changes";
 import { sessionQuery } from "../../app/queries";
 import { isWindowVisible, useWindowVisible } from "../../app/window-visibility";
 
@@ -59,13 +60,16 @@ const isWindowFocused = (): boolean => document.hasFocus();
  * the session, as for every other change of a session.
  */
 export function SeenTracker({ sessionId }: { readonly sessionId: string }): null {
-  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const { client, pendingSessionChanges } = useRouteContext({ from: "/_connected" }).controller;
+  const pending = usePendingSessionChanges(pendingSessionChanges);
   const visible = useWindowVisible();
   const focused = useSyncExternalStore(subscribeToFocus, isWindowFocused);
   const attended = focused && visible;
   const { data: through } = useQuery({
     ...sessionQuery(client, sessionId),
-    select: decideMarkSeenThrough,
+    // The session as presented: a mark as unread the controller has not answered yet
+    // counts, so a visit that starts before it ends still marks the turn seen, behind it.
+    select: (session) => decideMarkSeenThrough(applyPendingChanges([session], pending)[0]!),
     subscribed: visible,
   });
   const lastWritten = useRef<string | null>(null);

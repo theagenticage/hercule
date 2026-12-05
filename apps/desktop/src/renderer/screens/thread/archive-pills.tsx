@@ -16,6 +16,7 @@ import {
 import type { Session } from "@hercule/contract";
 import { useDoneMoves } from "../../app/done-moves";
 import { useMarkUnread } from "../../app/mark-unread";
+import { useSessionPresentation } from "../../app/session-presentation";
 import { ArchiveIcon } from "../../icons/archive";
 import { CheckIcon } from "../../icons/check";
 import { EyeIcon } from "../../icons/eye";
@@ -54,7 +55,10 @@ export function ThreadMorePill({
 }): JSX.Element {
   const { triggerProps, menuProps, buildItemProps, close } = usePopoverMenu();
   const { markDone, reopen } = useDoneMoves();
-  const markUnread = useMarkUnread(session);
+  // The session as presented, so a mark that is on its way counts: the entry is not offered twice.
+  const presented =
+    useSessionPresentation().sessions.find((each) => each.id === session.id) ?? session;
+  const markUnread = useMarkUnread(presented);
   // The plan the open confirmation asks about, fixed when it opens.
   const [confirmPlan, setConfirmPlan] = useState<ArchivePlan | null>(null);
   const blockReason = findArchiveBlockReason(row);
@@ -83,7 +87,7 @@ export function ThreadMorePill({
           {marksDone ? <CheckIcon size={14} /> : <UndoIcon size={14} />}
           <span>{marksDone ? "Mark done" : "Reopen"}</span>
         </button>
-        {canMarkUnread(session) ? (
+        {canMarkUnread(presented) ? (
           <button
             type="button"
             {...buildItemProps("unread")}

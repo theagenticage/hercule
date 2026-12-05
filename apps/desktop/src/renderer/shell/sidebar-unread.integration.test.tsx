@@ -121,13 +121,20 @@ const UNREAD_PATH = `/api/v1/sessions/${FIXTURE_THREAD_IDS.bunPin}/unread`;
  * seen through its latest turn, and `handler` answering `session.markUnread`.
  * `held.threads` is what the controller lists; a test replaces it and pushes.
  */
-const startWithSeen = async (change: (session: Session) => Session, handler: Handler) => {
+const startWithSeen = async (
+  change: (session: Session) => Session,
+  handler: Handler,
+  { retryFailedReads = true }: { readonly retryFailedReads?: boolean } = {},
+) => {
   const held = {
     threads: SIDEBAR_FIXTURE.threads.map((thread) =>
       thread.id === FIXTURE_THREAD_IDS.bunPin ? change({ ...thread, ...SEEN }) : thread,
     ),
+    // While set, the list's reads fail.
+    failing: false,
   };
-  const listed = (call: Parameters<Extract<Handler, (...args: never[]) => unknown>>[0]) => {
+  const listed = async (call: Parameters<Extract<Handler, (...args: never[]) => unknown>>[0]) => {
+    if (held.failing) return { status: 500, body: buildErrorBody("internal", "boom") };
     const answer = buildSidebarHandlers({ ...SIDEBAR_FIXTURE, threads: held.threads })[
       "GET /api/v1/sessions"
     ]!;
@@ -144,6 +151,7 @@ const startWithSeen = async (change: (session: Session) => Session, handler: Han
   });
   const { live } = await renderApp(
     createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
+    { retryFailedReads },
   );
   const nav = await screen.findByRole("navigation", { name: "Threads" });
   const row = within(nav).getByRole("link", { name: /^Bump the Bun pin/ });
@@ -197,6 +205,39 @@ describe("a row's context menu", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Couldn't mark as unread: The turn is too close");
     expect(nav.querySelector(".side-unread")).toBeNull();
+  });
+
+  it("keeps the dot while the list cannot be read after the answer, and until it is read again", async () => {
+    const { nav, row, held, live } = await startWithSeen(
+      (session) => session,
+      () => ({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } }),
+      { retryFailedReads: false },
+    );
+    held.failing = true;
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
+    await waitFor(() => {
+      expect(findMarkUnread()).not.toBeNull();
+    });
+    await userEvent.click(findMarkUnread()!);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
+
+    // The controller lists the rewind once it can be read, and the real mark stays.
+    held.failing = false;
+    held.threads = held.threads.map((thread) =>
+      thread.id === FIXTURE_THREAD_IDS.bunPin
+        ? { ...thread, seenThroughAt: "2026-09-10T09:09:59.999Z" }
+        : thread,
+    );
+    act(() => {
+      live.pushInvalidation("session", [FIXTURE_THREAD_IDS.bunPin]);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
   });
 
   it("opens no menu on a row that is unread already", async () => {

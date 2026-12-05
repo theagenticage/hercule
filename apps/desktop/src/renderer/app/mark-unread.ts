@@ -89,13 +89,15 @@ export const buildSeenScopeId = (sessionId: string): string => `markSeen:${sessi
  * Returns the function that marks `session` unread. The unread mark shows at
  * once as a pending change: `seenThroughAt` one millisecond before the end of
  * the latest turn, the point the controller will write. It stays until the
- * controller has answered and the cached reads are refreshed. When the
+ * controller has answered and the cached list holds a read made after the
+ * answer. While a mark of the session is pending, the function does nothing. When the
  * session's transcript is on screen, the function also latches its visit,
  * before anything is sent, so the seen tracker does not mark it seen again.
  * The write waits for a seen write of the same session that is in flight.
  *
  * When the write fails, the pending change and the latch end and the
- * sidebar's toast says why.
+ * sidebar's toast says why. `session` is the presented one, with pending
+ * changes applied, so the menus offer the mark only while it can be made.
  */
 export function useMarkUnread(session: Session): () => void {
   const { client, pendingSessionChanges } = useRouteContext({ from: "/_connected" }).controller;
@@ -115,12 +117,22 @@ export function useMarkUnread(session: Session): () => void {
         seenThroughAt: new Date(Date.parse(session.lastTurnEndedAt!) - 1).toISOString(),
       }),
     onSuccess: (_answer, _visit, change) => {
-      // Not awaited: the mutation holds the scope of the seen writes. If the
-      // refresh fails the mark can disappear until the next read, which a push triggers.
-      void Promise.all([
-        queryClient.invalidateQueries({ queryKey: threadAndAgentSessionsQuery(client).queryKey }),
-        queryClient.invalidateQueries({ queryKey: sessionQuery(client, id).queryKey }),
-      ]).finally(() => {
+      // The invalidation is not awaited: the mutation holds the scope of the seen writes.
+      const succeededAt = Date.now();
+      const listKey = threadAndAgentSessionsQuery(client).queryKey;
+      void queryClient.invalidateQueries({ queryKey: listKey });
+      void queryClient.invalidateQueries({ queryKey: sessionQuery(client, id).queryKey });
+      // The patch stays until the list holds a read made after the answer. A push can
+      // replace the refetch above, and the replaced one settles first with the old list.
+      const cache = queryClient.getQueryCache();
+      const unsubscribe = cache.subscribe(() => {
+        const stillPending = pendingSessionChanges
+          .getSnapshot()
+          .some((each) => each.token === change);
+        const fresh =
+          (cache.find({ queryKey: listKey, exact: true })?.state.dataUpdatedAt ?? 0) > succeededAt;
+        if (stillPending && !fresh) return;
+        unsubscribe();
         pendingSessionChanges.remove(change);
       });
     },
@@ -131,6 +143,10 @@ export function useMarkUnread(session: Session): () => void {
     },
   });
   return () => {
-    mutate(latchUnreadVisit(id));
+    // One mark at a time: a second would replace the latch the first holds.
+    const isMarking = pendingSessionChanges
+      .getSnapshot()
+      .some((each) => each.sessionId === id && "seenThroughAt" in each.patch);
+    if (!isMarking) mutate(latchUnreadVisit(id));
   };
 }
