@@ -261,8 +261,16 @@ button.changes-scope:hover {
 }
 /* Each file sits in a slot of the virtual list, which measures the slot: the
    room under a file is the slot's padding, not a margin, so it is measured
-   with it. */
+   with it.
+   The slot's height is rounded up to a whole pixel. Text lines are often a
+   fraction of a pixel tall (line-height 1.45), so without the rounding a file
+   header can start between two pixels. Chromium draws a sticky header on its
+   own layer on some page loads and not on others, and for a header between
+   pixels the layered and the unlayered drawing place its text a pixel apart.
+   The rounding keeps each header's offset inside the list whole; it does not
+   help when the list itself starts between pixels. */
 .changes-file-slot {
+  height: calc-size(auto, round(up, size, 1px));
   padding-bottom: 10px;
 }
 /* The header sticks to the list's top while its diff scrolls under it. */
