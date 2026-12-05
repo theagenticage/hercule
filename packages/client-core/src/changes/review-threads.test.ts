@@ -30,6 +30,7 @@ import {
   placeReviewThreads,
   planQuoteAll,
   readThreadExcerpt,
+  standsForThread,
 } from "./review-threads";
 
 /** The hunk GitHub gives a comment on line 12 of the new side: from its header to that line. */
@@ -180,6 +181,35 @@ const quoting = (
   createdAt: "2026-12-03T10:00:00.000Z",
   createdBy: "user",
   updatedAt: "2026-12-03T10:00:00.000Z",
+});
+
+describe("standsForThread", () => {
+  const posted = (state: ReviewComment["state"]): ReviewComment => ({
+    ...quoting("p1", "pr-87", undefined, state),
+    publication: {
+      url: "https://github.com/acme/shop/pull/87#discussion_r1",
+      publishedAt: "2026-12-04T10:00:00.000Z",
+    },
+  });
+
+  it("matches a quote by its thread's id and a posted comment by its thread's first comment, on the entity's diff", () => {
+    expect(standsForThread(quoting("c1", "pr-87", "t1", "dismissed"), "pr-87", thread("t1"))).toBe(
+      true,
+    );
+    expect(standsForThread(posted("open"), "pr-87", thread("t1"))).toBe(true);
+    expect(standsForThread(quoting("c1", "pr-87", "t2", "open"), "pr-87", thread("t1"))).toBe(
+      false,
+    );
+    expect(standsForThread(quoting("c1", "pr-87", undefined, "open"), "pr-87", thread("t1"))).toBe(
+      false,
+    );
+    expect(standsForThread(posted("open"), "pr-88", thread("t1"))).toBe(false);
+  });
+
+  it("matches a sent, posted comment whose thread has replies, which the thread's card does not offer", () => {
+    expect(standsForThread(posted("sent"), "pr-87", thread("t1"))).toBe(true);
+    expect(findThreadComment([posted("sent")], "pr-87", thread("t1"))).toBeUndefined();
+  });
 });
 
 describe("findThreadComment", () => {

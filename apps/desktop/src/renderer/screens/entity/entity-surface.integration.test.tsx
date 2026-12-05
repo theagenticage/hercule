@@ -532,6 +532,35 @@ describe("Posting a Review Comment to GitHub", () => {
     expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(0);
   });
 
+  it("shows a chip's sent, posted comment by its GitHub thread's card, though the card offers to quote the replies", async () => {
+    const sent: ReviewComment = { ...PUBLISHED, state: "sent" };
+    const replied: ReviewThread = {
+      ...POSTED,
+      comments: [
+        ...POSTED.comments,
+        {
+          author: { name: "marta-vos" },
+          body: "Agreed.",
+          createdAt: "2026-09-10T10:00:00.000Z",
+          url: `${POSTED_URL}-reply`,
+        },
+      ],
+    };
+    revealReviewComment(sent.id);
+    await renderEntity(PULL_REQUEST, [sent], {
+      [`GET ${SOURCE}/review-threads`]: { body: { threads: [TAX, replied], truncated: false } },
+    });
+
+    await waitFor(() => {
+      expect((document.activeElement as HTMLElement | null)?.getAttribute("data-thread-id")).toBe(
+        "posted",
+      );
+    });
+    expect(
+      within(document.activeElement as HTMLElement).getByRole("button", { name: "Add to message" }),
+    ).toBeTruthy();
+  });
+
   it("says why a post failed, offers Retry, and posts again on it", async () => {
     const user = userEvent.setup();
     let attempts = 0;

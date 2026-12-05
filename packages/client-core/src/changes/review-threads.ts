@@ -20,7 +20,7 @@ import {
   MAX_EXTERNAL_THREAD_ID_LENGTH,
   MAX_REVIEW_COMMENT_BODY_LENGTH,
   MAX_REVIEW_COMMENTS_PER_INPUT,
-  explainUnpublishable,
+  checkPublishable,
   isReviewThreadUrl,
 } from "@hercule/contract";
 import { isSourceRateLimited } from "./entity-reads";
@@ -158,17 +158,39 @@ export const groupThreadsByPath = <Item extends { readonly thread: Pick<ReviewTh
 };
 
 /**
- * Returns the Review Comment of `comments` that stands for the outside
- * thread `thread` of the entity `entityId`, so the thread offers its state
- * and never a second copy. In this order:
+ * Checks whether `comment` stands for the outside thread `thread` of the
+ * entity `entityId`: it is on that entity's diff, and either quotes the
+ * thread (its `origin.externalThreadId` is the thread's id) or was posted on
+ * GitHub as the thread (its `publication.url` is the thread's first
+ * comment's `url`). A thread's card shows such a comment, so it never draws
+ * a card of its own. A quote's anchor is always on its `origin.entityId`
+ * (the contract refuses any other), so the anchor alone settles the entity.
+ */
+export const standsForThread = (
+  comment: ReviewComment,
+  entityId: string,
+  thread: Pick<ReviewThread, "id" | "comments">,
+): boolean => {
+  if (comment.anchor.kind !== "entityDiff" || comment.anchor.entityId !== entityId) return false;
+  const url = thread.comments[0]?.url;
+  return (
+    comment.origin?.externalThreadId === thread.id ||
+    (url !== undefined && comment.publication?.url === url)
+  );
+};
+
+/**
+ * Returns the Review Comment of `comments` the card of the outside thread
+ * `thread` of the entity `entityId` offers, so the thread shows its state
+ * and "Add to message" never makes a second copy. Of the comments that stand
+ * for the thread (`standsForThread`), in this order:
  *
- * 1. One that quotes the thread (`origin`, matched by `(entityId,
- *    externalThreadId)`): the active one (`open` or `included`) when there
- *    is one, else the last one sent.
- * 2. Else the user's comment posted on GitHub as the thread (its
- *    `publication.url` is the thread's first comment's `url`). Not when it
- *    is `sent` and the thread has replies: they came after it was sent, so
- *    the thread offers "Add to message" and quotes the whole conversation.
+ * 1. One that quotes it (`origin`): the active one (`open` or `included`)
+ *    when there is one, else the last one sent.
+ * 2. Else the user's comment posted on GitHub as the thread, never a
+ *    dismissed one. Not when it is `sent` and the thread has replies: they
+ *    came after it was sent, so the thread offers "Add to message" and
+ *    quotes the whole conversation.
  * 3. Else none.
  */
 export const findThreadComment = (
@@ -176,22 +198,14 @@ export const findThreadComment = (
   entityId: string,
   thread: Pick<ReviewThread, "id" | "comments">,
 ): ReviewComment | undefined => {
-  const quoting = comments.filter(
-    (comment) =>
-      comment.origin?.entityId === entityId && comment.origin.externalThreadId === thread.id,
-  );
+  const standing = comments.filter((comment) => standsForThread(comment, entityId, thread));
+  const quoting = standing.filter((comment) => comment.origin !== undefined);
   const quote =
     quoting.find((comment) => comment.state === "open" || comment.state === "included") ??
     quoting.findLast((comment) => comment.state === "sent");
   if (quote !== undefined) return quote;
-  const url = thread.comments[0]?.url;
-  const posted = comments.find(
-    (comment) =>
-      url !== undefined &&
-      comment.publication?.url === url &&
-      comment.anchor.kind === "entityDiff" &&
-      comment.anchor.entityId === entityId &&
-      comment.state !== "dismissed",
+  const posted = standing.find(
+    (comment) => comment.publication !== undefined && comment.state !== "dismissed",
   );
   return posted?.state === "sent" && thread.comments.length > 1 ? undefined : posted;
 };
@@ -199,33 +213,22 @@ export const findThreadComment = (
 /**
  * Returns the comments of `comments` the Review mode of the entity
  * `entityId` draws in its margin: those on its diff, never a dismissed one,
- * and never one a thread of `threads` already shows, so no thread shows
- * twice: any comment quoting a shown thread (`origin`, matched by
- * `(entityId, externalThreadId)`), whatever its state, and one posted on
- * GitHub as a shown thread (its `publication.url` is the thread's first
- * comment's `url`). A comment whose thread is not in `threads` yet still
- * shows.
+ * and never one that stands for a thread of `threads` (`standsForThread`),
+ * whatever its state, so no thread shows twice. A comment whose thread is
+ * not in `threads` yet still shows.
  */
 export const listEntityComments = (
   comments: readonly ReviewComment[],
   entityId: string,
   threads: readonly Pick<ReviewThread, "id" | "comments">[],
-): readonly ReviewComment[] => {
-  const shownIds = new Set(threads.map((thread) => thread.id));
-  const shownUrls = new Set(threads.map((thread) => thread.comments[0]?.url));
-  return comments.filter(
+): readonly ReviewComment[] =>
+  comments.filter(
     (comment) =>
       comment.anchor.kind === "entityDiff" &&
       comment.anchor.entityId === entityId &&
       comment.state !== "dismissed" &&
-      !(
-        comment.origin?.entityId === entityId &&
-        comment.origin.externalThreadId !== undefined &&
-        shownIds.has(comment.origin.externalThreadId)
-      ) &&
-      !(comment.publication !== undefined && shownUrls.has(comment.publication.url)),
+      !threads.some((thread) => standsForThread(comment, entityId, thread)),
   );
-};
 
 /** How often the review threads of a shown pull request are read again: an inline comment written on GitHub reaches no poll of the pull request's metadata reliably. */
 export const REVIEW_THREADS_REFETCH_MS = 60_000;
@@ -250,10 +253,10 @@ export const decideReviewThreadsRefetch = (error: unknown): number | false => {
 /**
  * Checks whether `comment` may be posted on its pull request on GitHub, so
  * its card offers "Post to GitHub": by the rules the controller enforces
- * (`explainUnpublishable`).
+ * (`checkPublishable`).
  */
 export const isPublishable = (comment: ReviewComment): boolean =>
-  explainUnpublishable(comment) === undefined;
+  "anchor" in checkPublishable(comment);
 
 /**
  * Returns why `thread` cannot be quoted in a message, in words a card shows

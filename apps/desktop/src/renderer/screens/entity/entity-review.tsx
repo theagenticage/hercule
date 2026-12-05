@@ -20,6 +20,7 @@ import {
   mergeChangesPages,
   orderChangedFiles,
   splitReviewBlocks,
+  standsForThread,
   startsFolded,
 } from "@hercule/client-core/changes";
 import type { FileDiff, ReviewComment, ReviewThread, TaskLinkedEntity } from "@hercule/contract";
@@ -288,7 +289,8 @@ export function EntityReview({
 
   // A chip asked to show one of the thread's comments on this change: once the first page
   // and the threads have answered, its card is shown, once per press, and the press is
-  // taken. A comment that quotes a thread shown here is shown by its thread's card.
+  // taken. A comment that stands for a thread shown here (`standsForThread`) is shown by
+  // its thread's card, whichever comment that card offers to send.
   const wanted = useWantedReviewComment();
   const wantedComment = sessionComments.find((each) => each.id === wanted?.commentId);
   const [revealedPress, setRevealedPress] = useState<number | undefined>(undefined);
@@ -303,12 +305,7 @@ export function EntityReview({
     setRevealedPress(wanted.press);
     // The source may have moved the thread to another file since it was quoted: its card is
     // where the thread is now.
-    const threadId = wantedComment.origin?.externalThreadId;
-    const live =
-      threads.find((thread) => thread.id === threadId) ??
-      threads.find(
-        (thread) => findThreadComment(sessionComments, entity.id, thread) === wantedComment,
-      );
+    const live = threads.find((thread) => standsForThread(wantedComment, entity.id, thread));
     if (live === undefined) reveal(`comment:${wantedComment.id}`, wantedComment.anchor.path);
     else reveal(`thread:${live.id}`, live.path);
   }
