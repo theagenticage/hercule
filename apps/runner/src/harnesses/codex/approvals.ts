@@ -61,6 +61,8 @@ export interface Arrival {
   readonly paths: (itemId: string) => ReadonlyArray<string>;
   /** Returns the MCP tool call items of the thread that are running in this turn. */
   readonly listRunningMcpCalls: (turnId: string) => ReadonlyArray<RunningMcpCall>;
+  /** Whether the thread was given the MCP Gateway (see `Normalizing.hasMcpGateway`). */
+  readonly hasMcpGateway: boolean;
 }
 
 export interface Asked {
@@ -155,15 +157,19 @@ const readToolName = (params: McpServerElicitationRequestParams): string | undef
  * unambiguous: the tool's name already holds the MCP Server behind it, and a
  * repository's own server named `tools__sentry` with a tool `whoami` would
  * otherwise look the same. A call to any other server is shown as
- * `<server>/<tool>`, as its item is. Any other elicitation, and a tool call
+ * `<server>/<tool>`, as its item is, and so is a call to a server named `tools`
+ * in a thread that was not given the gateway. Any other elicitation, and a tool call
  * whose `_meta` has no `tool_name`, is shown as its server, and a server with
  * an empty name as the request method.
  */
-const buildElicitationToolName = (params: McpServerElicitationRequestParams): string => {
+const buildElicitationToolName = (
+  params: McpServerElicitationRequestParams,
+  arrival: Arrival,
+): string => {
   const toolName = readToolName(params);
   if (toolName !== undefined) {
     return truncateFact(
-      params.serverName === MCP_GATEWAY_ENTRY_NAME
+      arrival.hasMcpGateway && params.serverName === MCP_GATEWAY_ENTRY_NAME
         ? `${MCP_GATEWAY_HARNESS_PREFIX}${toolName}`
         : `${params.serverName}/${toolName}`,
     );
@@ -270,7 +276,7 @@ export const ASKED: Readonly<Record<string, Asked>> = {
       // The reply has no "accept for this session", so `allow_always` is not
       // offered: the adapter would have to replace it with something else.
       decisions: ["allow", "deny", "cancel"],
-      detail: { toolName: buildElicitationToolName(params) },
+      detail: { toolName: buildElicitationToolName(params, arrival) },
     }),
     replies: (decision) => ({
       result: {
