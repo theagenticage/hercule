@@ -24,6 +24,7 @@
   gap: 10px;
   height: 48px;
   padding: 0 16px;
+  border-bottom: 1px solid var(--divider);
   color: var(--muted);
 }
 .palette-input {
@@ -44,9 +45,16 @@
 }
 /* The list scrolls between the field and the dialog's end, and never grows
    the dialog past this height. A class's `display` beats `[hidden]`, so the
-   empty list is hidden by its own rule. */
+   empty list is hidden by its own rule. The rule under the field is the
+   field's own, so it stays under the field when the "No ... match." line sits
+   between the field and the list. */
 .palette-list {
+  /* The group headings that only name a group are `visually-hidden`, which is
+     absolutely positioned. Without a containing block here, one sits past the
+     end of the list's scrolled content and makes the whole dialog scroll. */
+  position: relative;
   min-height: 0;
+  border-top: 0;
   max-height: min(420px, 60vh);
   overflow-y: auto;
 }
@@ -106,10 +114,14 @@
   color: var(--ink);
   font-weight: var(--w-bold);
 }
+/* A flex box, so a keycap in it is a flex item and takes its full line height,
+   as the keycaps in the project picker's rows do. As inline content its
+   background would be a few pixels shorter than the picker's. */
 .palette-meta {
+  display: flex;
   flex: none;
+  align-items: center;
   color: var(--faint);
   font-size: var(--t-12);
-  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
