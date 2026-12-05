@@ -445,6 +445,25 @@ describe("the file diff batcher", () => {
     expect((await Promise.all(ahead)).map((diff) => diff.revision)).toEqual(["single-x", "r-y"]);
   });
 
+  it("reads a file the user jumped to as a focused one when its request in flight comes back without it", async () => {
+    const { client, requests, singles } = buildClient();
+    const batcher = getFileDiffBatcher(client);
+    const read = buildReader(client);
+    const ahead = ["a", "b"].map((path) => read(TARGET, path, never, "readAhead"));
+    await gather();
+    expect(requests.map((request) => request.paths)).toEqual([["a", "b"]]);
+
+    // The jump to b comes while its request is out, and the runner answers a prefix without b.
+    batcher.focus(TARGET, "b");
+    expect(singles).toHaveLength(0);
+    requests[0]!.answer(["a"]);
+    await gather();
+    expect(singles.map((single) => single.path)).toEqual(["b"]);
+    expect(requests).toHaveLength(1);
+    singles[0]!.resolve();
+    expect((await Promise.all(ahead)).map((diff) => diff.revision)).toEqual(["r-a", "single-b"]);
+  });
+
   it("makes a read that waits for a free place a focused one that goes before the drawn ones", async () => {
     const { client, singles } = buildClient();
     const batcher = getFileDiffBatcher(client);
@@ -495,6 +514,22 @@ describe("the file diff batcher", () => {
       expect(requests).toHaveLength(4);
       singles[0]!.resolve();
       await lead;
+    });
+
+    it("sends a path the user jumped to meanwhile as a focused read, not as a read of its own", async () => {
+      const { client, requests, singles } = buildClient();
+      const read = buildReader(client);
+      void read(TARGET, "lead", never);
+      const calls = ["a", "b"].map((path) => read(TARGET, path, never));
+      await gather();
+      getFileDiffBatcher(client).focus(TARGET, "b");
+      requests[0]!.reject(changedWhileRead());
+      await gather();
+      expect(requests.slice(1).map((request) => request.paths)).toEqual([["a"]]);
+      expect(singles.map((single) => single.path)).toEqual(["lead", "b"]);
+      requests[1]!.answer(["a"]);
+      singles[1]!.resolve();
+      expect((await Promise.all(calls)).map((diff) => diff.revision)).toEqual(["r-a", "single-b"]);
     });
 
     it("does not send a path again that was read alone", async () => {

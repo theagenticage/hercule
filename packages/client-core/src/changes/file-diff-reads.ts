@@ -47,7 +47,8 @@ export interface FileDiffBatcher {
   /**
    * Makes the reads of `path` in `target` that are waiting to be sent focused
    * ones: the user jumped to the file, which another read had already asked
-   * for. A read already sent is not sent again; its answer is the file's.
+   * for. A read already sent is not sent again; its answer is the file's, and
+   * when its request comes back without one, it is read again as a focused one.
    */
   readonly focus: (target: FileDiffTarget, path: string) => void;
 }
@@ -63,6 +64,8 @@ interface PendingRead {
   readonly path: string;
   /** The lane whose queue holds this read while it waits to be sent. */
   lane: Lane;
+  /** Whether the user jumped to the file while this read was out: what comes back of it is focused. */
+  focused: boolean;
   /** Whether this path goes in a request of its own, because a request of several paths failed as a whole. */
   alone: boolean;
   /** The request this read was sent in, or `undefined` while it waits to be sent. */
@@ -108,7 +111,8 @@ interface Lane {
   readonly target: FileDiffTarget;
   readonly kind: LaneKind;
   queue: PendingRead[];
-  active: number;
+  /** The requests of this lane that are out. */
+  readonly out: Set<SentRequest>;
   /** Whether the calls of one task are still being gathered: the lane sends nothing until they are. */
   gathering: boolean;
 }
@@ -134,7 +138,9 @@ const KINDS_BY_PRIORITY = ["focused", "lead", "drawn", "readAhead"] as const;
  * it must neither delay it nor share its answer, or its first frame waits for
  * the others to be drawn too. A read of the file that was already waiting
  * (read ahead, say) becomes a focused one through `focus`; one already sent is
- * not sent again, and its answer is the file's.
+ * not sent again, and its answer is the file's, but when its request comes back
+ * without an answer for it (the runner answers a prefix), it is read again as a
+ * focused one.
  *
  * The first drawn call of a task, its lead, is read alone the same way, for
  * the same reason: the diffs the user waits for at the opening of a list are
@@ -249,11 +255,21 @@ const createFileDiffBatcher = (client: FileDiffClient): FileDiffBatcher => {
     }
   };
 
-  /** Puts the reads that are still waiting for an answer back at the front of the queue, in order. */
+  /**
+   * Puts the reads that are still waiting for an answer back at the front of
+   * the queue, in order, except those the user jumped to meanwhile, which go to
+   * the focused lane.
+   */
   const returnToQueue = (lane: Lane, reads: readonly PendingRead[]): void => {
     const waiting = reads.filter((read) => !read.isSettled());
     for (const read of waiting) read.request = undefined;
-    lane.queue.unshift(...waiting);
+    const jumped = waiting.filter((read) => read.focused);
+    if (jumped.length > 0) {
+      const focused = takeLane(lane.target, "focused");
+      for (const read of jumped) read.lane = focused;
+      focused.queue.push(...jumped);
+    }
+    lane.queue.unshift(...waiting.filter((read) => !read.focused));
   };
 
   /** Sends the request of `plan` and settles its reads with the answer. Never rejects. */
@@ -261,6 +277,7 @@ const createFileDiffBatcher = (client: FileDiffClient): FileDiffBatcher => {
     const { reads } = plan;
     const request: SentRequest = { controller: new AbortController(), reads };
     for (const read of reads) read.request = request;
+    lane.out.add(request);
     try {
       const { requestedAt, outcomes } = await send(lane.target, plan, request.controller.signal);
       reads.forEach((read, index) => {
@@ -277,6 +294,8 @@ const createFileDiffBatcher = (client: FileDiffClient): FileDiffBatcher => {
       } else {
         for (const read of reads) read.fail(error as Error);
       }
+    } finally {
+      lane.out.delete(request);
     }
   };
 
@@ -338,16 +357,14 @@ const createFileDiffBatcher = (client: FileDiffClient): FileDiffBatcher => {
       const key = buildLaneKey(lane.target, lane.kind);
       lanes.delete(key);
       lanes.set(key, lane);
-      lane.active += 1;
       running += 1;
       void sendRequest(lane, takePlan(lane)).finally(() => {
-        lane.active -= 1;
         running -= 1;
         sendReady();
       });
     }
     for (const [key, lane] of lanes) {
-      if (lane.queue.length === 0 && lane.active === 0 && !lane.gathering) {
+      if (lane.queue.length === 0 && lane.out.size === 0 && !lane.gathering) {
         lanes.delete(key);
       }
     }
@@ -358,7 +375,7 @@ const createFileDiffBatcher = (client: FileDiffClient): FileDiffBatcher => {
     const key = buildLaneKey(target, kind);
     let lane = lanes.get(key);
     if (lane === undefined) {
-      lane = { target, kind, queue: [], active: 0, gathering: false };
+      lane = { target, kind, queue: [], out: new Set(), gathering: false };
       lanes.set(key, lane);
     }
     return lane;
@@ -381,12 +398,21 @@ const createFileDiffBatcher = (client: FileDiffClient): FileDiffBatcher => {
     else setTimeout(close, 0);
   };
 
-  /** Moves the reads of `path` that wait in a lane of `target` to its focused lane, and sends. */
+  /**
+   * Moves the reads of `path` that wait in a lane of `target` to its focused
+   * lane, and sends. A read of it that is out is marked: if its request comes
+   * back without an answer for it, it goes to the focused lane too.
+   */
   const focus = (target: FileDiffTarget, path: string): void => {
     const targetKey = buildTargetKey(target);
     const focused = takeLane(target, "focused");
     for (const lane of lanes.values()) {
       if (lane === focused || buildTargetKey(lane.target) !== targetKey) continue;
+      for (const request of lane.out) {
+        for (const read of request.reads) {
+          if (read.path === path) read.focused = true;
+        }
+      }
       const moving = lane.queue.filter((read) => read.path === path);
       if (moving.length === 0) continue;
       lane.queue = lane.queue.filter((read) => read.path !== path);
@@ -424,6 +450,7 @@ const createFileDiffBatcher = (client: FileDiffClient): FileDiffBatcher => {
       const pending: PendingRead = {
         path,
         lane,
+        focused: false,
         alone: false,
         request: undefined,
         isSettled: () => settled,
