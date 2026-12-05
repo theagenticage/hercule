@@ -292,7 +292,7 @@ describe("a pending snooze", () => {
     const row = within(nav).getByRole("link", { name: BUN_ROW });
 
     // Linux and macOS raise the contextmenu on the press, with the button still down.
-    fireEvent.contextMenu(row, { clientX: 40, clientY: 90, buttons: 2 });
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 90, button: 2, buttons: 2 });
     await settle();
     expect(document.querySelector(".session-menu")).toBeNull();
 
