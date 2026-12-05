@@ -26,7 +26,7 @@ import { Forbidden, Internal, NotFound, Unauthenticated, Validation } from "../e
 import { Id, Timestamp } from "../ids";
 import { page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
-import { bounded } from "../strings";
+import { MAX_SEARCH_TEXT_LENGTH, bounded } from "../strings";
 import {
   EVENT_SORT_FIELDS,
   Event,
@@ -38,7 +38,6 @@ import {
 } from "./event-record";
 import { SignalKind, SignalStatus } from "./signal";
 import { SubscriptionHolder } from "./subscription";
-import { MAX_SEARCH_TEXT_LENGTH } from "./task";
 
 /**
  * The audit kinds a machine's activity shows: the changes to a runner, to a

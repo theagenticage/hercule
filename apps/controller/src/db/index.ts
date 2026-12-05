@@ -28,7 +28,7 @@ export {
   type ChangeTopic,
   type RecordChange,
 } from "./record-changes";
-export { buildMatchExpression } from "./full-text";
+export { buildMatchExpression, buildPrefixMatchExpression } from "./full-text";
 export { mintUuid, uuidFromString, uuidHexToString, uuidToString, UUID_PATTERN } from "./id";
 export {
   CursorError,
@@ -42,11 +42,13 @@ export {
   encodeOffsetCursor,
   encodeOwnedCursor,
   buildKeyset,
+  buildRelevanceScope,
   buildPageInputFields,
   buildPage,
   hasSortKeys,
   prepareKeysetListing,
   refuseCursor,
+  refuseSortedSearch,
   resolveSortDirection,
   resolveSortKeys,
   type CursorScope,

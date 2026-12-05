@@ -3,11 +3,14 @@
  * closes it, what it lists with no query and for a query, how the keys move
  * through it, and what its rows do.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import type { Session } from "@hercule/contract";
 import { recordThreadOpen } from "../../app/recent-threads";
 import {
+  buildErrorBody,
   buildSidebarHandlers,
   buildThreadHandlers,
   CONTROLLER_URL,
@@ -18,6 +21,7 @@ import {
   SIDEBAR_FIXTURE,
   stubApi,
   THREAD_FIXTURES,
+  type Call,
   type Handler,
 } from "../../app/testing";
 import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
@@ -81,6 +85,49 @@ const readSelected = (dialog: HTMLElement): HTMLElement => {
   const id = within(dialog).getByRole("combobox").getAttribute("aria-activedescendant")!;
   return document.getElementById(id)!;
 };
+
+const SESSIONS_PATH = "/api/v1/sessions";
+
+/** Returns a Done thread from before the sidebar's 14 days, which the sidebar does not load. */
+const buildOlderThread = (suffix: string, title: string): Session => ({
+  ...THREAD_FIXTURES.finished.session,
+  id: `01a06d02-7400-7000-8000-0000000000${suffix}`,
+  title,
+  createdAt: "2026-06-01T09:00:00.000Z",
+  lastActivityAt: "2026-06-01T09:00:00.000Z",
+  done: { at: "2026-06-01T10:00:00.000Z", by: "user" },
+});
+
+/** The Done thread most tests look for. */
+const BILLING_THREAD = buildOlderThread("a1", "Migrate the billing webhooks");
+
+/**
+ * Returns the controller's handler for the sessions list: the sidebar's own
+ * reads as ever, and a search (`text`) answered by `answerSearch`, so a test
+ * decides what the controller says to it.
+ */
+const buildSearchHandlers = (answerSearch: Handler): Readonly<Record<string, Handler>> => {
+  const sidebar = buildSidebarHandlers(SIDEBAR_FIXTURE)[`GET ${SESSIONS_PATH}`] as (
+    call: Call,
+  ) => ReturnType<Extract<Handler, (call: Call) => unknown>>;
+  return {
+    [`GET ${SESSIONS_PATH}`]: (call) =>
+      new URLSearchParams(call.search).has("text")
+        ? typeof answerSearch === "function"
+          ? answerSearch(call)
+          : answerSearch
+        : sidebar(call),
+    ...buildThreadHandlers({
+      ...THREAD_FIXTURES.finished,
+      session: BILLING_THREAD,
+      transcript: [],
+    }),
+  };
+};
+
+/** Returns the searches (`session.query` with `text`) the app sent. */
+const readSearches = (calls: readonly Call[]): Call[] =>
+  calls.filter((call) => call.path === SESSIONS_PATH && call.search.includes("text="));
 
 describe("the command palette", () => {
   // A browser's `close()` gives the focus back to the element that had it
@@ -581,5 +628,289 @@ describe("the command palette", () => {
         { name: "Project name" },
       ).value,
     ).toBe("Atlas");
+  });
+
+  describe("for threads the sidebar does not hold", () => {
+    it("finds a Done older thread by a word of its title after typing pauses, and ⏎ opens it", async () => {
+      const { search, router, calls } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [BILLING_THREAD] } }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing");
+      // Nothing is sent while the user may still be typing.
+      expect(readSearches(calls)).toHaveLength(0);
+
+      const older = await within(dialog).findByRole("group", { name: "Older threads" });
+      expect(within(older).getByText("billing").tagName).toBe("MARK");
+      expect(older.querySelector(".side-check")).not.toBeNull();
+      // The answer does not take the selection: New thread was selected when it came.
+      expect(readSelected(dialog).textContent).toContain("New thread");
+      const params = new URLSearchParams(readSearches(calls)[0]!.search);
+      expect(params.getAll("kind")).toEqual(["thread"]);
+      expect(params.get("text")).toBe("billing");
+      expect(params.get("done")).toBe("true");
+      // The sidebar holds the Threads Done since its cutoff; the palette asks for the ones before it.
+      const sidebarCutoff = calls
+        .map((call) => new URLSearchParams(call.search).get("doneSince"))
+        .find((cutoff) => cutoff !== null);
+      expect(params.get("doneBefore")).toBe(sidebarCutoff);
+      expect(params.get("archived")).toBe("false");
+      expect(params.get("limit")).toBe("20");
+
+      await userEvent.keyboard("{ArrowUp}");
+      expect(readSelected(dialog).textContent).toContain("Migrate the billing webhooks");
+      await userEvent.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/threads/${BILLING_THREAD.id}`);
+      });
+    });
+
+    it("sends one request for a burst of keystrokes, and none for a > query", async () => {
+      const { search, live, calls } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [BILLING_THREAD] } }),
+      });
+      await live.waitForFirstPushes();
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing webh");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+      expect(readSearches(calls)).toHaveLength(1);
+
+      await userEvent.clear(within(dialog).getByRole("combobox"));
+      await userEvent.keyboard(">mark");
+      // Fake timers hang the app's own waits here, so this is a real wait: longer than the typing pause.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(readSearches(calls)).toHaveLength(1);
+    });
+
+    it("adds the section below the local rows without moving them or the selection, and never shows a thread twice", async () => {
+      const localRunbook = SIDEBAR_FIXTURE.threads.find(
+        (thread) => thread.id === FIXTURE_THREAD_IDS.runbook,
+      )!;
+      const older = buildOlderThread("a2", "Runbook for the billing migration");
+      const { search } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [localRunbook, older] } }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("runbook");
+      const before = readOptions(dialog);
+      expect(before).toHaveLength(2);
+      expect(before[0]).toContain("Write the retry runbook");
+      expect(readSelected(dialog).textContent).toContain("Write the retry runbook");
+
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      const after = readOptions(dialog);
+      expect(after).toHaveLength(3);
+      expect(after[0]).toBe(before[0]);
+      expect(after[1]).toContain("Runbook for the billing migration");
+      expect(after[2]).toBe(before[1]);
+      expect(after.filter((option) => option.includes("Write the retry runbook"))).toHaveLength(1);
+      expect(readSelected(dialog).textContent).toContain("Write the retry runbook");
+    });
+
+    it("keeps the selection where it was when the answer arrives, and ↑ reaches the last older row", async () => {
+      const first = buildOlderThread("a2", "Billing migration, the first");
+      const last = buildOlderThread("a3", "Billing migration, the last");
+      const { search, router } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [first, last] } }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing");
+      expect(readSelected(dialog).textContent).toContain("New thread");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+      expect(readSelected(dialog).textContent).toContain("New thread");
+
+      await userEvent.keyboard("{ArrowUp}");
+      expect(readSelected(dialog).textContent).toContain("the last");
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/threads/${last.id}`);
+      });
+    });
+
+    it("does not search again when the window gets the focus back", async () => {
+      const { search, calls } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [BILLING_THREAD] } }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await act(async () => {});
+
+      expect(readSearches(calls)).toHaveLength(1);
+    });
+
+    it("shows nothing wrong when the controller ignores the text and answers every thread", async () => {
+      const unrelated = buildOlderThread("a3", "Rotate the TLS certificates");
+      const { search, calls } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [unrelated, BILLING_THREAD] } }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      expect(readSearches(calls)).toHaveLength(1);
+      expect(readOptions(dialog).join()).not.toContain("TLS");
+    });
+
+    it("keeps the older rows while the text narrows, and drops them at once for other text", async () => {
+      const held = new Map<string, (answer: { body: unknown }) => void>();
+      const { search } = await openApp({
+        handlers: buildSearchHandlers((call) => {
+          const text = new URLSearchParams(call.search).get("text")!;
+          if (text === "billing") return { body: { items: [BILLING_THREAD] } };
+          return new Promise((resolve) => {
+            held.set(text, resolve);
+          });
+        }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      await userEvent.keyboard(" web");
+      await waitFor(() => {
+        expect(held.has("billing web")).toBe(true);
+      });
+      expect(within(dialog).getByRole("group", { name: "Older threads" })).toBeTruthy();
+
+      await userEvent.clear(within(dialog).getByRole("combobox"));
+      await userEvent.keyboard("webhooks");
+      expect(within(dialog).queryByRole("group", { name: "Older threads" })).toBeNull();
+    });
+
+    it("keeps a row the palette's looser ranker still matches, and its selection, when the answer for longer words leaves it out", async () => {
+      const manual = buildOlderThread("a4", "Billing manual");
+      const held = new Map<string, (answer: { body: unknown }) => void>();
+      const { search, router } = await openApp({
+        handlers: buildSearchHandlers((call) => {
+          const text = new URLSearchParams(call.search).get("text")!;
+          if (text === "billing") return { body: { items: [manual] } };
+          return new Promise((resolve) => {
+            held.set(text, resolve);
+          });
+        }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      // "mnl" is a subsequence of "Billing manual", which the server's search does not match.
+      await userEvent.keyboard(" mnl");
+      expect(readSelected(dialog).textContent).toContain("Billing manual");
+      await waitFor(() => {
+        expect(held.has("billing mnl")).toBe(true);
+      });
+      held.get("billing mnl")!({ body: { items: [] } });
+      await act(async () => {});
+
+      expect(readSelected(dialog).textContent).toContain("Billing manual");
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/threads/${manual.id}`);
+      });
+    });
+
+    it("adds the rows of an answer that arrives after an edit and removes none", async () => {
+      const manual = buildOlderThread("a4", "Billing manual");
+      const notes = buildOlderThread("a5", "Billing manual notes");
+      const held = new Map<string, (answer: { body: unknown }) => void>();
+      const { search } = await openApp({
+        handlers: buildSearchHandlers((call) => {
+          const text = new URLSearchParams(call.search).get("text")!;
+          if (text === "billing") return { body: { items: [manual] } };
+          return new Promise((resolve) => {
+            held.set(text, resolve);
+          });
+        }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+      await userEvent.keyboard(" mnl");
+      await waitFor(() => {
+        expect(held.has("billing mnl")).toBe(true);
+      });
+
+      held.get("billing mnl")!({ body: { items: [notes] } });
+
+      await waitFor(() => {
+        expect(readOptions(dialog).join()).toContain("Billing manual notes");
+      });
+      expect(readOptions(dialog).filter((text) => text.includes("Billing manual"))).toHaveLength(2);
+    });
+
+    it("says it is searching when nothing matches and the search is slow, and goes back once the answer is in", async () => {
+      let answer: (() => void) | undefined;
+      const { search } = await openApp({
+        handlers: buildSearchHandlers(
+          () =>
+            new Promise((resolve) => {
+              answer = () => {
+                resolve({ body: { items: [] } });
+              };
+            }),
+        ),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("zzzz");
+      expect(within(dialog).getByText("No threads, projects or commands match.")).toBeTruthy();
+      expect(await within(dialog).findByText("Searching older threads…")).toBeTruthy();
+
+      answer!();
+      expect(
+        await within(dialog).findByText("No threads, projects or commands match."),
+      ).toBeTruthy();
+    });
+
+    it("keeps the local results and logs when the search fails", async () => {
+      const failure = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { search } = await openApp({
+        handlers: buildSearchHandlers({
+          status: 500,
+          body: buildErrorBody("internal", "search is down"),
+        }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("runbook");
+
+      await waitFor(() => {
+        expect(failure).toHaveBeenCalledWith("Could not search older threads:", expect.anything());
+      });
+      expect(readOptions(dialog)[0]).toContain("Write the retry runbook");
+      expect(within(dialog).queryByRole("group", { name: "Older threads" })).toBeNull();
+      failure.mockRestore();
+    });
+
+    it("says the search failed when nothing else matches, and keeps the New thread row", async () => {
+      const failure = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { search } = await openApp({
+        handlers: buildSearchHandlers({
+          status: 500,
+          body: buildErrorBody("internal", "search is down"),
+        }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("zzzz");
+
+      expect(await within(dialog).findByText("Could not search older threads.")).toBeTruthy();
+      expect(within(dialog).queryByText("No threads, projects or commands match.")).toBeNull();
+      expect(readOptions(dialog).some((text) => text.includes("New thread"))).toBe(true);
+      failure.mockRestore();
+    });
   });
 });

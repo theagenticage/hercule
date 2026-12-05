@@ -25,7 +25,7 @@ import {
 } from "./sidebar-fixture";
 
 /** The state of the palette the page draws, and the text typed into its input. */
-export type PaletteState = "closed" | "empty" | "typing" | "long" | "none" | "commands";
+export type PaletteState = "closed" | "empty" | "typing" | "long" | "none" | "commands" | "older";
 
 /** The text each state types into the input. */
 const QUERIES: Record<PaletteState, string> = {
@@ -35,6 +35,7 @@ const QUERIES: Record<PaletteState, string> = {
   long: "a",
   none: "quarterly tax export",
   commands: ">",
+  older: "invoice",
 };
 
 /** The projects: the sidebar specimen's three, and six more. */
@@ -100,6 +101,23 @@ const MADE_UP_THREADS: readonly MadeUpThread[] = [
   ["Fix the wrong totals in the weekly stock report", null, "pallet-tracker", "done", 7000],
   ["Add a dry run flag to the catalogue import", null, "product-catalog", "idle", 8200],
   ["Write the quick start for the mobile SDK", "writer", "docs-site", "idle", 9400],
+];
+
+/** The two threads the `older` state's query finds in the sidebar's own list. */
+const LOCAL_INVOICE_THREADS: readonly MadeUpThread[] = [
+  ["Fix the rounding on the invoice template", null, "payments-api", "idle", 75],
+  ["Send overdue invoice reminders by email", "writer", "webshop", "busy", 210],
+];
+
+/**
+ * The Done threads from before the sidebar's 14 days that the `older` state's
+ * query finds on the controller, which the specimen answers `session.query`
+ * with.
+ */
+const OLDER_INVOICE_THREADS: readonly MadeUpThread[] = [
+  ["Why do invoice totals differ from the ledger?", null, "payments-api", "done", 21 * 1440],
+  ["Draft the invoice numbering scheme for 2027", "writer", "docs-site", "done", 34 * 1440],
+  ["Export last year's invoices for the accountant", null, "data-pipeline", "done", 62 * 1440],
 ];
 
 /** The models the threads run, in turn. */
@@ -199,16 +217,25 @@ export const choosePaletteFixture = (
   state: PaletteState,
   generated: number,
 ): { readonly records: SidebarRecords; readonly query: string } => {
+  const madeUp =
+    state === "older" ? [...MADE_UP_THREADS, ...LOCAL_INVOICE_THREADS] : MADE_UP_THREADS;
   const threads =
     generated > 0
       ? buildGeneratedThreads(generated)
-      : MADE_UP_THREADS.map((thread, index) => buildThread(index, thread));
+      : madeUp.map((thread, index) => buildThread(index, thread));
   return {
     records: {
       ...DRAFT_PAGE_RECORDS,
       projects: PROJECTS,
       // The first thread of the sidebar specimen waits on the user, so the page keeps it.
       threads: [SPECIMEN_RECORDS.threads[0]!, ...threads],
+      ...(state === "older"
+        ? {
+            olderThreads: OLDER_INVOICE_THREADS.map((thread, index) =>
+              buildThread(1000 + index, thread),
+            ),
+          }
+        : {}),
     },
     query: QUERIES[state],
   };
