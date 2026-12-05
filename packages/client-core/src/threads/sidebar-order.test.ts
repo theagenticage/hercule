@@ -282,6 +282,7 @@ describe("readSidebarPreferences", () => {
       grouping: "state",
       show: "all",
       workingOpen: false,
+      snoozedOpen: false,
     });
   });
 
@@ -290,15 +291,22 @@ describe("readSidebarPreferences", () => {
       "ui.sidebar.grouping": "project",
       "ui.sidebar.show": "needsMe",
       "ui.sidebar.workingOpen": true,
+      "ui.sidebar.snoozedOpen": true,
     };
 
     expect(readSidebarPreferences(user)).toEqual({
       grouping: "project",
       show: "needsMe",
       workingOpen: true,
+      snoozedOpen: true,
     });
     expect(
       readSidebarPreferences({ "ui.sidebar.show": "hideWorking", "ui.sidebar.workingOpen": false }),
-    ).toEqual({ grouping: "state", show: "hideWorking", workingOpen: false });
+    ).toEqual({
+      grouping: "state",
+      show: "hideWorking",
+      workingOpen: false,
+      snoozedOpen: false,
+    });
   });
 });

@@ -267,6 +267,8 @@ export const SETTING_VALUES = {
     "ui.sidebar.show": SidebarShow,
     /** Whether the sidebar's Working shelf is unfolded. Unset means `false`, so it starts folded. */
     "ui.sidebar.workingOpen": Schema.Boolean,
+    /** Whether the sidebar's Snoozed shelf is unfolded. Unset means `false`, so it starts folded. */
+    "ui.sidebar.snoozedOpen": Schema.Boolean,
     /**
      * The entity kinds, by qualified id such as `github/issue`, that a
      * thread's card never shows, promoted or under Linked. Unset means none.

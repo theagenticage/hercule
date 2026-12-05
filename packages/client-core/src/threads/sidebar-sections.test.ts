@@ -70,8 +70,16 @@ const thread = (id: string, created: number, over: Partial<Session> = {}): Sessi
     ...over,
   });
 
-const BY_STATE: SidebarPreferences = { grouping: "state", show: "all", workingOpen: false };
-const BY_PROJECT: SidebarPreferences = { grouping: "project", show: "all", workingOpen: false };
+const BY_STATE: SidebarPreferences = {
+  grouping: "state",
+  show: "all",
+  workingOpen: false,
+  snoozedOpen: false,
+};
+const BY_PROJECT: SidebarPreferences = { ...BY_STATE, grouping: "project" };
+
+/** The time the tests select at: minute 60 after 09:00. */
+const NOW = Date.parse("2026-09-10T09:00:00.000Z") + 60 * 60_000;
 
 /** Returns the sidebar view of `sessions` under `choices`. */
 const select = (sessions: readonly Session[], choices: Partial<SidebarChoices> = {}): SidebarView =>
@@ -86,6 +94,7 @@ const select = (sessions: readonly Session[], choices: Partial<SidebarChoices> =
       accounts: [buildProviderAccount(ANTHROPIC_IDENTITY)],
     }),
     {
+      now: NOW,
       waiting: [],
       selectedId: null,
       unreadLatchId: null,
@@ -464,5 +473,134 @@ describe("the order", () => {
 
     expect(listOrders(streaming)).toEqual(listOrders(sessions));
     expect(listOrders(sessions).state).toEqual(["c", "b", "a"]);
+  });
+});
+
+describe("the Snoozed shelf", () => {
+  /** The fields of a Thread snoozed at minute `snoozed`, until minute `until` or until news. */
+  const snoozed = (snoozedAt: number, until?: number): Partial<Session> => ({
+    snoozedAt: at(snoozedAt),
+    ...(until === undefined ? {} : { snoozedUntil: at(until) }),
+  });
+  const ASLEEP = snoozed(5);
+  const read = (view: SidebarView) => view.snoozed;
+  const bodyLeads = (view: SidebarView): string[] =>
+    view.body.grouping === "state"
+      ? [...leads(view.body.threads.rows), ...leads(view.body.working?.rows ?? [])]
+      : readProjects(view).flatMap((section) => leads(section.rows));
+
+  it.each([
+    ["By state", BY_STATE],
+    ["By project", BY_PROJECT],
+  ])("takes a snoozed row out of the body and into the shelf, %s", (_name, preferences) => {
+    const sessions = [thread("awake", 0), thread("asleep", 1, ASLEEP), thread("busy", 2, BUSY)];
+    const view = select(sessions, {
+      preferences: { ...preferences, snoozedOpen: true, workingOpen: true },
+    });
+
+    expect(bodyLeads(view).toSorted()).toEqual(["awake", "busy"]);
+    expect(leads(read(view)!.rows)).toEqual(["asleep"]);
+    expect(read(view)!.count).toBe(1);
+  });
+
+  it("is absent when no row is snoozed", () => {
+    expect(read(select([thread("a", 0)]))).toBeNull();
+  });
+
+  it("orders the shelf: the soonest wake first, then until news, the latest snoozed first, ties by key", () => {
+    const view = select(
+      [
+        thread("news-old", 0, snoozed(5)),
+        thread("late", 1, snoozed(5, 200)),
+        thread("news-new", 2, snoozed(8)),
+        thread("soon-b", 3, snoozed(5, 100)),
+        thread("soon-a", 4, snoozed(5, 100)),
+      ],
+      { preferences: { ...BY_STATE, snoozedOpen: true } },
+    );
+
+    expect(leads(read(view)!.rows)).toEqual(["soon-a", "soon-b", "late", "news-new", "news-old"]);
+  });
+
+  it("hands each shelf row its snooze for the wake line", () => {
+    const view = select([thread("a", 0, snoozed(5, 100))], {
+      preferences: { ...BY_STATE, snoozedOpen: true },
+    });
+
+    expect(read(view)!.rows[0]!.snooze).toEqual({ until: at(100), at: at(5) });
+  });
+
+  it("is folded at first, and then shows only the open row but counts them all", () => {
+    const sessions = [thread("a", 0, ASLEEP), thread("b", 1, ASLEEP)];
+
+    expect(read(select(sessions))).toMatchObject({ count: 2, open: false, rows: [] });
+    expect(leads(read(select(sessions, { selectedId: "b" }))!.rows)).toEqual(["b"]);
+  });
+
+  it("keeps the open row out of the body when the open thread is snoozed", () => {
+    const view = select([thread("a", 0, ASLEEP), thread("b", 1)], { selectedId: "a" });
+
+    expect(bodyLeads(view)).toEqual(["b"]);
+    expect(view.openGroupKey).not.toBeNull();
+  });
+
+  it("is kept by hideWorking and closed by needsMe, which keeps the open row", () => {
+    const sessions = [thread("a", 0, ASLEEP), thread("b", 1, ASLEEP)];
+    const open = { snoozedOpen: true };
+
+    expect(
+      leads(
+        read(select(sessions, { preferences: { ...BY_STATE, ...open, show: "hideWorking" } }))!
+          .rows,
+      ),
+    ).toEqual(["b", "a"].toSorted());
+    const needsMe = { ...BY_STATE, ...open, show: "needsMe" } as const;
+    expect(read(select(sessions, { preferences: needsMe }))).toBeNull();
+    expect(read(select(sessions, { preferences: needsMe, selectedId: "a" }))).toMatchObject({
+      count: 1,
+      open: false,
+      rows: [{ row: { leadId: "a" } }],
+    });
+  });
+
+  it("does not snooze a row with one awake member", () => {
+    const sameGroup = { workspaceId: "w-1" };
+    const sessions = [thread("a", 0, { ...ASLEEP, ...sameGroup }), thread("b", 1, sameGroup)];
+    const view = select(sessions);
+
+    expect(read(view)).toBeNull();
+    expect(bodyLeads(view)).toEqual(["a"]);
+  });
+
+  it("snoozes a row whose every counted member is snoozed", () => {
+    const sameGroup = { workspaceId: "w-1" };
+    const view = select([
+      thread("a", 0, { ...ASLEEP, ...sameGroup }),
+      thread("b", 1, { ...snoozed(6), ...sameGroup }),
+    ]);
+
+    expect(read(view)!.count).toBe(1);
+    expect(bodyLeads(view)).toEqual([]);
+  });
+
+  it("never snoozes a row that waits on the user", () => {
+    const view = select([thread("a", 0, { ...ASLEEP, ...WAITING })], { preferences: BY_PROJECT });
+
+    expect(read(view)).toBeNull();
+    expect(bodyLeads(view)).toEqual(["a"]);
+  });
+
+  it("treats a snooze whose end passed as awake, and one that ends later as asleep", () => {
+    const view = select([thread("over", 0, snoozed(5, 30)), thread("ahead", 1, snoozed(5, 120))]);
+
+    expect(bodyLeads(view)).toEqual(["over"]);
+    expect(read(view)!.count).toBe(1);
+  });
+
+  it("leaves a done row to the Done shelf", () => {
+    const view = select([thread("a", 0, { ...ASLEEP, ...done(10) })], { doneShelfLimit: 10 });
+
+    expect(read(view)).toBeNull();
+    expect(view.doneShelf.count).toBe(1);
   });
 });

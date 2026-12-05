@@ -37,6 +37,7 @@ describe("the sidebar settings", () => {
       "ui.sidebar.grouping": "project",
       "ui.sidebar.show": "needsMe",
       "ui.sidebar.workingOpen": true,
+      "ui.sidebar.snoozedOpen": false,
     };
     expect(decode(SettingsPatch)({ user: written })).toMatchObject({
       _tag: "Success",
@@ -51,6 +52,7 @@ describe("the sidebar settings", () => {
     ["ui.sidebar.grouping", "workspace"],
     ["ui.sidebar.show", "working"],
     ["ui.sidebar.workingOpen", "yes"],
+    ["ui.sidebar.snoozedOpen", "yes"],
   ])("reject %s set to %j", (key, value) => {
     expect(decode(SettingsPatch)({ user: { [key]: value } })._tag).toBe("Failure");
   });

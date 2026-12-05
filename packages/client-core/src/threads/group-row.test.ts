@@ -99,4 +99,18 @@ describe("buildRowSecondLine", () => {
       { kind: "project", name: "No project" },
     ]);
   });
+
+  it("reads a snoozed row's wake time, then its project, or its place without a project", () => {
+    const row = { status: "age", activityAt: ACTIVITY_AT, ask: null, placeLabel: PLACE } as const;
+    const until = "2026-11-19T18:00:00.000Z";
+
+    expect(buildRowSecondLine(row, "webshop", { until, at: ACTIVITY_AT })).toEqual([
+      { kind: "wake", until },
+      { kind: "project", name: "webshop" },
+    ]);
+    expect(buildRowSecondLine(row, undefined, { until: null, at: ACTIVITY_AT })).toEqual([
+      { kind: "wake", until: null },
+      { kind: "place", label: PLACE },
+    ]);
+  });
 });
