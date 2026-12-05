@@ -417,13 +417,11 @@ it("sends a batched file diffs request only to a runner that negotiated the capa
         ...HELD,
         ask: (frame: ControllerToRunner) => Effect.sync(() => written.push(frame)),
       };
-      const notConnected = yield* connections.holdsCapability(runner!.id, FILE_DIFFS_CAPABILITY);
       yield* connections.greeted(runner!.id, mintConnection(), ask, {
         ...HELLO,
         negotiatedCapabilities: [],
       });
       const without = {
-        holds: yield* connections.holdsCapability(runner!.id, FILE_DIFFS_CAPABILITY),
         sent: yield* connections.sendRequest(runner!.id, request, Duration.infinity),
         written: written.length,
       };
@@ -431,15 +429,12 @@ it("sends a batched file diffs request only to a runner that negotiated the capa
         ...HELLO,
         negotiatedCapabilities: [FILE_DIFFS_CAPABILITY],
       });
-      const holds = yield* connections.holdsCapability(runner!.id, FILE_DIFFS_CAPABILITY);
       const sent = yield* connections.sendRequest(runner!.id, request, Duration.millis(20));
-      return { notConnected, without, holds, sent, written: written.length };
+      return { without, sent, written: written.length };
     }).pipe(Effect.provide(layer)),
   );
   expect(outcomes).toEqual({
-    notConnected: false,
-    without: { holds: false, sent: { _tag: "notSent" }, written: 0 },
-    holds: true,
+    without: { sent: { _tag: "notSent" }, written: 0 },
     sent: { _tag: "sent", answer: Option.none() },
     written: 1,
   });

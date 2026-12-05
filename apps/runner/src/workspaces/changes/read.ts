@@ -462,16 +462,20 @@ const buildExactPathspecs = (
   ]);
 
 /**
- * Reads the File Diff of one listed `file`: git's patch of exactly that path,
- * left out for a binary file, a file whose content was left out, and a patch
- * over `MAX_PATCH_BYTES`.
+ * Reads the File Diff of `path` from a comparison: its listed entry and git's
+ * patch of exactly that path. Returns undefined when the comparison does not
+ * list the path, because it did not change in the scope. The patch is left out
+ * for a binary file, a file whose content was left out, and a patch over
+ * `MAX_PATCH_BYTES`.
  */
 const readPatch = (
   repository: OpenRepository,
   diff: TreeDiff,
-  file: ChangedFile,
-): Effect.Effect<FileDiff, Error> =>
+  path: string,
+): Effect.Effect<FileDiff | undefined, Error> =>
   Effect.gen(function* () {
+    const file = diff.files.find((candidate) => candidate.path === path);
+    if (file === undefined) return undefined;
     const omitted = diff.omitted.get(file.path);
     if (omitted !== undefined) return { ...file, patch: null, patchOmitted: omitted.reason };
     if (file.binary) return { ...file, patch: null, patchOmitted: "binary" };
@@ -503,20 +507,6 @@ const readPatch = (
   });
 
 /**
- * Reads the File Diff of `path` from a comparison: its listed entry and then
- * its patch (`readPatch`), or undefined when the comparison does not list it,
- * because it did not change in the scope.
- */
-const readPathDiff = (
-  repository: OpenRepository,
-  diff: TreeDiff,
-  path: string,
-): Effect.Effect<FileDiff | undefined, Error> => {
-  const file = diff.files.find((candidate) => candidate.path === path);
-  return file === undefined ? Effect.succeed(undefined) : readPatch(repository, diff, file);
-};
-
-/**
  * Reads the File Diffs of `paths` in `checkout` under `scope` (the default
  * scope when null) in one pass: one snapshot of those paths' content alone,
  * one comparison, then one patch per path, in the order of `paths`. Answers a
@@ -539,7 +529,7 @@ export const readFileDiffs = (
       const results: Array<FileDiffResult> = [];
       let roomLeft = FILE_DIFFS_ROOM;
       for (const path of paths) {
-        const result = yield* readPathDiff(repository, diff, path).pipe(
+        const result = yield* readPatch(repository, diff, path).pipe(
           Effect.map((file): FileDiffResult =>
             file === undefined
               ? { _tag: "failed", path, message: "It did not change in this scope." }
@@ -578,7 +568,7 @@ export const readFileDiff = (
   withRepository(storageDir, checkout, (repository) =>
     Effect.gen(function* () {
       const diff = yield* readTreeDiff(repository, checkout, scope, new Set([path]));
-      const file = yield* readPathDiff(repository, diff, path);
+      const file = yield* readPatch(repository, diff, path);
       if (file === undefined)
         return yield* Effect.fail(new Error(`${path} did not change in this scope.`));
       return file;

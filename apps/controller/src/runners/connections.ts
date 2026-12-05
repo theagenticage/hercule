@@ -825,15 +825,6 @@ const make = Effect.gen(function* () {
     holdsConnection: (id: string): Effect.Effect<boolean> => Effect.sync(() => reachable.has(id)),
 
     /**
-     * Checks whether this runner's open connection negotiated `capability`.
-     * False when it has no connection. The connection may change before the
-     * caller sends, so a frame that needs a capability is also refused at
-     * send (see `readRequiredCapability`).
-     */
-    holdsCapability: (id: string, capability: string): Effect.Effect<boolean> =>
-      Effect.sync(() => reachable.get(id)?.capabilities.includes(capability) ?? false),
-
-    /**
      * Sends one frame to a runner, without waiting for an answer, and returns
      * whether it was sent. Returns `false`, sending nothing, when the runner
      * has no connection. A frame the runner answers goes through `asked` or

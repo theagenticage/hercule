@@ -1,7 +1,7 @@
 /**
  * Tests the one step of `workspace.readFileDiffs` a scripted runner socket
- * cannot reach: the runner reconnects on an older build between the check of
- * its capability and the send of the batch frame.
+ * cannot reach: the runner reconnects on an older build, or goes, between the
+ * check of its connection and the send of the batch frame.
  */
 import { expect, it } from "vitest";
 import { Effect, Layer } from "effect";
@@ -27,15 +27,13 @@ const WORKSPACE = {
 /** Reads `src/a.ts` and `src/b.ts` from a runner whose batch frame is refused at send. */
 const readAfterRefusedBatch = async (stillConnected: boolean) => {
   const sent: Array<string> = [];
-  let checks = 0;
   const connections = {
-    // Connected when the target is found, and as `stillConnected` says after the refused send.
-    holdsConnection: () => Effect.sync(() => (checks += 1) === 1 || stillConnected),
-    holdsCapability: () => Effect.succeed(true),
+    holdsConnection: () => Effect.succeed(true),
+    // The runner refuses the batch frame, and refuses the single one too once it is gone.
     sendRequest: (_runnerId: string, frame: { readonly _tag: string }) => {
       sent.push(frame._tag);
       return Effect.succeed(
-        frame._tag === "workspaceFileDiffsRequest"
+        frame._tag === "workspaceFileDiffsRequest" || !stillConnected
           ? { _tag: "notSent" as const }
           : {
               _tag: "sent" as const,
@@ -81,6 +79,6 @@ it("reads the first path alone when the batch frame is refused at send to a runn
 it("says the runner is offline when the batch frame is refused at send to a runner that is gone", async () => {
   const { result, sent } = await readAfterRefusedBatch(false);
 
-  expect(sent).toEqual(["workspaceFileDiffsRequest"]);
+  expect(sent).toEqual(["workspaceFileDiffsRequest", "workspaceFileDiffRequest"]);
   expect(JSON.stringify(result)).toContain("The workspace's runner is offline");
 });

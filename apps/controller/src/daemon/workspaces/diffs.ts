@@ -36,11 +36,10 @@ import {
   type WorkspaceFileDiffQuery,
   type WorkspaceFileDiffsInput,
 } from "@hercule/contract";
-import {
-  FILE_DIFFS_CAPABILITY,
-  type WorkspaceChangesRequest,
-  type WorkspaceFileDiffRequest,
-  type WorkspaceFileDiffsRequest,
+import type {
+  WorkspaceChangesRequest,
+  WorkspaceFileDiffRequest,
+  WorkspaceFileDiffsRequest,
 } from "@hercule/protocol";
 import { requireGrant } from "../../actor";
 import { mintUuid, uuidToString } from "../../db";
@@ -103,7 +102,7 @@ const buildScope = (query: WorkspaceChangesQuery): Effect.Effect<DiffScope | nul
 };
 
 /** Returns the path a result is about. */
-const resultPath = (result: FileDiffResult): string =>
+const readResultPath = (result: FileDiffResult): string =>
   result._tag === "read" ? result.file.path : result.path;
 
 const make = Effect.gen(function* () {
@@ -281,11 +280,6 @@ const make = Effect.gen(function* () {
     ): Effect.Effect<FileDiffResults, ReadError> =>
       Effect.gen(function* () {
         const target = yield* findReadTarget("workspace.readFileDiffs", input);
-        const readFirstPath = Effect.map(readOneFile(target, input.paths[0]!), (result) => ({
-          results: [result],
-        }));
-        if (!(yield* connections.holdsCapability(target.runnerId, FILE_DIFFS_CAPABILITY)))
-          return yield* readFirstPath;
         const answer = yield* askRunnerIfSent(
           target.runnerId,
           {
@@ -299,18 +293,16 @@ const make = Effect.gen(function* () {
           (frame) => frame._tag === "workspaceFileDiffsReport",
         );
         if (answer === undefined) {
-          // The batch frame is refused at send for a runner without the capability,
-          // so a runner that is still connected reconnected on an older build.
-          if (yield* connections.holdsConnection(target.runnerId)) return yield* readFirstPath;
-          return yield* Effect.fail(createInvalidStateError(RUNNER_OFFLINE));
+          // The send refuses the batch frame to a runner without the capability. So
+          // the runner either reconnected on an older build, which reads the first
+          // path alone, or is gone, which `readOneFile` answers as offline.
+          const result = yield* readOneFile(target, input.paths[0]!);
+          return { results: [result] };
         }
         if (answer.result._tag === "failed")
           return yield* Effect.fail(createInvalidStateError(answer.result.message));
         const { results } = answer.result;
-        if (
-          results.length > input.paths.length ||
-          results.some((result, index) => resultPath(result) !== input.paths[index])
-        )
+        if (results.some((result, index) => readResultPath(result) !== input.paths[index]))
           return yield* Effect.fail(createInvalidStateError(MISMATCHED_ANSWER));
         return { results };
       }),

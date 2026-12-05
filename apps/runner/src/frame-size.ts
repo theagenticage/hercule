@@ -185,8 +185,10 @@ export const takeFileDiffResult = (
 
 /**
  * Returns `report` when it fits in `DIFF_FRAME_BUDGET`, else answers `failed`.
- * The results were already taken within `FILE_DIFFS_ROOM`, so this is the
- * last check before a frame the controller would close the socket on.
+ * The results were already taken within `FILE_DIFFS_ROOM`, so this check
+ * should never fire. It is a deliberate guard, kept for the day the two
+ * measures drift apart: a frame over 2 MiB closes the socket and ends every
+ * session on the runner.
  */
 export const fitWorkspaceFileDiffsReport = (
   report: WorkspaceFileDiffsReport,
