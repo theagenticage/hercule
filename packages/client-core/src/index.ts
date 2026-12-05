@@ -962,7 +962,6 @@ export {
   type SidebarRow,
   type SidebarView,
   type SnoozedShelf,
-  type SnoozedShelfRow,
   type ThreadsSection,
   type WaitingSection,
   type WorkingShelf,

@@ -1178,56 +1178,25 @@ function ShelfButton({
 }
 
 /**
- * Renders the Working shelf's heading: "Working" and the count of the groups
- * whose agents work, as a button that unfolds and folds the shelf. Pressing it
- * calls `onOpenChange` with whether the shelf should be open afterwards.
+ * Renders the heading of the Working or the Snoozed shelf: its name and the
+ * count of its groups, as a button that unfolds and folds the shelf. Pressing
+ * it calls `onOpenChange` with whether the shelf should be open afterwards.
  */
-export const WorkingHeader = memo(function WorkingHeader({
+export const ShelfHeader = memo(function ShelfHeader({
   item,
   onOpenChange,
 }: {
-  readonly item: SidebarItemOf<"working-header">;
+  readonly item: SidebarItemOf<"shelf-header">;
   readonly onOpenChange: (open: boolean) => void;
 }): JSX.Element {
   return (
     <h3
       className="side-h side-h--shelf side-item"
-      style={{ marginTop: item.leading, height: buildItemHeight("working-header") }}
+      style={{ marginTop: item.leading, height: buildItemHeight("shelf-header") }}
     >
       <ShelfButton
         itemKey={item.key}
-        label="Working"
-        count={item.count}
-        open={item.open}
-        onToggle={() => {
-          onOpenChange(!item.open);
-        }}
-      />
-    </h3>
-  );
-}, areSameData);
-
-/**
- * Renders the Snoozed shelf's heading: "Snoozed" and the count of the groups
- * snoozed, as a button that unfolds and folds the shelf, as the Working
- * shelf's does. Pressing it calls `onOpenChange` with whether the shelf
- * should be open afterwards.
- */
-export const SnoozedHeader = memo(function SnoozedHeader({
-  item,
-  onOpenChange,
-}: {
-  readonly item: SidebarItemOf<"snoozed-header">;
-  readonly onOpenChange: (open: boolean) => void;
-}): JSX.Element {
-  return (
-    <h3
-      className="side-h side-h--shelf side-item"
-      style={{ marginTop: item.leading, height: buildItemHeight("snoozed-header") }}
-    >
-      <ShelfButton
-        itemKey={item.key}
-        label="Snoozed"
+        label={item.shelf === "working" ? "Working" : "Snoozed"}
         count={item.count}
         open={item.open}
         onToggle={() => {

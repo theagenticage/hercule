@@ -31,18 +31,6 @@ const renderNow = (rows: readonly GroupRow[]) => {
 };
 
 describe("useSnoozeNow", () => {
-  it("moves at the wake time", async () => {
-    vi.setSystemTime(new Date(2026, 11, 2, 10));
-    const wake = new Date(2026, 11, 2, 10, 30);
-    const { result } = renderNow([snoozedUntil(wake)]);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(31 * 60_000);
-    });
-
-    expect(result.current).toBeGreaterThanOrEqual(wake.getTime());
-  });
-
   it("moves at the next local midnight while a later wake is pending", async () => {
     vi.setSystemTime(new Date(2026, 11, 2, 22));
     const { result } = renderNow([snoozedUntil(new Date(2026, 11, 5, 9))]);

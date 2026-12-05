@@ -35,7 +35,6 @@ export const describeRowSnooze = (counted: readonly Session[]): RowSnooze | null
   const first = counted[0];
   if (
     first?.snoozedAt === undefined ||
-    first.snoozeId === undefined ||
     counted.some((session) => session.snoozeId !== first.snoozeId)
   ) {
     return null;

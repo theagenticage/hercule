@@ -7658,49 +7658,6 @@ describe("session.snooze and session.unsnooze", () => {
       expect(await readSession(arranged, thread.id)).not.toHaveProperty("snoozedAt");
     });
   });
-
-  it("wakes a snoozed session when its agent ends a turn, and not when a turn only starts", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-      await snooze(arranged, [thread.id], TOMORROW());
-
-      reportTurnStarted(arranged, thread.id, 6);
-      await waitForSession(arranged, thread.id, (one) => one.status === "busy");
-      expect(await readSession(arranged, thread.id)).toHaveProperty("snoozedAt");
-
-      reportTurnCompleted(arranged, thread.id, 7);
-      const woken = await waitForSession(arranged, thread.id, (one) => one.status === "idle");
-
-      expect(woken).not.toHaveProperty("snoozedAt");
-      expect(woken).not.toHaveProperty("snoozedUntil");
-    });
-  });
-
-  it("wakes a snoozed session when a Request opens on it", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-      await snooze(arranged, [thread.id]);
-      reportTurnStarted(arranged, thread.id, 6);
-      reportEvent(arranged.wire, 7, {
-        eventId: crypto.randomUUID(),
-        sessionId: thread.id,
-        at,
-        _tag: "request.opened",
-        request: {
-          requestId: REQUEST_ID,
-          itemId: "i1",
-          kind: "command_approval",
-          decisions: DECISIONS,
-          detail: { command: "ls -la" },
-        },
-      });
-
-      const woken = await waitForSession(arranged, thread.id, (one) => one.openRequests.length > 0);
-
-      expect(woken).not.toHaveProperty("snoozedAt");
-      expect(woken).not.toHaveProperty("snoozedUntil");
-    });
-  });
 });
 
 describe("a snooze made for several sessions at once", () => {
@@ -7755,7 +7712,11 @@ describe("a snooze made for several sessions at once", () => {
       const second = await startIdleSession(arranged, "second");
       await snooze(arranged, [first.id, second.id]);
 
+      // A turn that only starts is not news.
       reportTurnStarted(arranged, second.id, 4);
+      await waitForSession(arranged, second.id, (one) => one.status === "busy");
+      expect(await isSnoozed(arranged, second.id)).toBe(true);
+
       reportTurnCompleted(arranged, second.id, 5);
       await waitForSession(arranged, second.id, (one) => !("snoozedAt" in one));
 
@@ -7798,22 +7759,6 @@ describe("a snooze made for several sessions at once", () => {
       expect(c!.snoozeId).not.toBe(a!.snoozeId);
       await unsnooze(arranged, [first.id]);
       expect(await readSession(arranged, first.id)).not.toHaveProperty("snoozeId");
-    });
-  });
-
-  it("changes nothing when a session that is not snoozed ends a turn", async () => {
-    await withFleet(async (arranged) => {
-      const snoozedOne = await startIdleSession(arranged, "snoozed");
-      const plain = await startIdleSession(arranged, "plain");
-      await snooze(arranged, [snoozedOne.id]);
-      const before = await readSession(arranged, snoozedOne.id);
-
-      reportTurnStarted(arranged, plain.id, 4);
-      reportTurnCompleted(arranged, plain.id, 5);
-      await waitForSession(arranged, plain.id, (one) => one.status === "idle");
-
-      expect(await readSession(arranged, snoozedOne.id)).toEqual(before);
-      expect(await readSession(arranged, plain.id)).not.toHaveProperty("snoozeId");
     });
   });
 

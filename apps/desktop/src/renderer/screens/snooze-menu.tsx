@@ -1,7 +1,6 @@
 /**
  * The pieces of the Snooze menu that a row's context menu and a thread's More
- * menu share: the "Snooze" item that opens the choices in the same menu, the
- * "Unsnooze" item that ends a snooze, and the choices with a Back row over them, as the Filter menu opens a facet's
+ * menu share: the item that opens the choices in the same menu or ends a snooze, and the choices with a Back row over them, as the Filter menu opens a facet's
  * values (`MenuBack`).
  */
 import { useEffect, useRef, useState, type JSX, type RefObject } from "react";
@@ -79,35 +78,39 @@ export function useSnoozeView(
   };
 }
 
-/** Renders the "Snooze" item, which calls `onOpen` to show the choices. `itemProps` is `buildItemProps("snooze")`. */
-export function SnoozeItem({
-  itemProps,
+/**
+ * Renders the item that starts a snooze or ends one, or nothing: "Unsnooze"
+ * while the row is `snoozed`, else "Snooze" while it `canSnooze`. "Snooze"
+ * calls `onOpen` to show the choices, "Unsnooze" calls `onUnsnooze`.
+ * `buildItemProps` is the menu's.
+ */
+export function SnoozeToggleItem({
+  snoozed,
+  canSnooze,
+  buildItemProps,
   onOpen,
+  onUnsnooze,
 }: {
-  readonly itemProps: ReturnType<PopoverMenu["buildItemProps"]>;
+  readonly snoozed: boolean;
+  readonly canSnooze: boolean;
+  readonly buildItemProps: PopoverMenu["buildItemProps"];
   readonly onOpen: () => void;
-}): JSX.Element {
+  readonly onUnsnooze: () => void;
+}): JSX.Element | null {
+  if (snoozed) {
+    return (
+      <button {...buildItemProps("unsnooze")} type="button" onClick={onUnsnooze}>
+        <UndoIcon size={14} />
+        <span>Unsnooze</span>
+      </button>
+    );
+  }
+  if (!canSnooze) return null;
   return (
-    <button {...itemProps} type="button" onClick={onOpen}>
+    <button {...buildItemProps("snooze")} type="button" onClick={onOpen}>
       <ClockIcon size={14} />
       <span className="snooze-name">Snooze</span>
       <ChevronRightIcon size={12} />
-    </button>
-  );
-}
-
-/** Renders the "Unsnooze" item, which calls `onPress`. `itemProps` is `buildItemProps("unsnooze")`. */
-export function UnsnoozeItem({
-  itemProps,
-  onPress,
-}: {
-  readonly itemProps: ReturnType<PopoverMenu["buildItemProps"]>;
-  readonly onPress: () => void;
-}): JSX.Element {
-  return (
-    <button {...itemProps} type="button" onClick={onPress}>
-      <UndoIcon size={14} />
-      <span>Unsnooze</span>
     </button>
   );
 }

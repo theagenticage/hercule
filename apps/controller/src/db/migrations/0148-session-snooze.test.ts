@@ -45,13 +45,16 @@ describe("the session snooze migration", () => {
     );
   });
 
-  it("indexes snooze_id, and the wake's lookup by it uses the index", async () => {
+  it("indexes snooze_id, and the wake's UPDATE by it uses the index", async () => {
     const plan = await Effect.runPromise(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* runMigrations(UP_TO_SESSION_SNOOZE);
         return yield* sql<{ readonly detail: string }>`
-          EXPLAIN QUERY PLAN SELECT id FROM sessions WHERE snooze_id = ${"call-1"}`;
+          EXPLAIN QUERY PLAN
+          UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
+          WHERE snooze_id = (SELECT snooze_id FROM sessions WHERE id = ${"session"})
+          RETURNING id, conversation_id`;
       }).pipe(Effect.provide(TestDatabaseWriter), Effect.orDie),
     );
 

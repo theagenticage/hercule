@@ -703,7 +703,7 @@ describe("buildSidebar by state", () => {
       ["group-row", "group:session:s-bun", "threads", 1],
       ["group-row", "group:session:s-keys", "threads", 2],
       ["group-row", "group:session:s-price", "threads", 2],
-      ["working-header", "header:working", "working", 8],
+      ["shelf-header", "header:working", "working", 8],
       ["group-row", "group:session:s-flaky", "working", 1],
       ["done-header", "header:done", "done", 8],
       ["done-group-row", "done:session:s-gone", "done", 1],
@@ -716,9 +716,7 @@ describe("buildSidebar by state", () => {
       preferences: BY_STATE,
     });
 
-    expect(items.map(({ kind, key }) => [kind, key])).toEqual([
-      ["working-header", "header:working"],
-    ]);
+    expect(items.map(({ kind, key }) => [kind, key])).toEqual([["shelf-header", "header:working"]]);
     expect(items[0]).toMatchObject({ count: 2, open: false, leading: 8 });
   });
 

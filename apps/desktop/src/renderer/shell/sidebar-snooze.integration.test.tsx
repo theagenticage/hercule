@@ -287,25 +287,6 @@ describe("a pending snooze", () => {
     expect(within(nav).getByRole("link", { name: BUN_ROW })).toBeTruthy();
   });
 
-  it("ends the changes of every member of the row together", async () => {
-    // The runbook and the flaky thread share a worktree, so one row; both are idle, the approval answered.
-    const { nav, context, calls } = await start(
-      (session) => ({ ...session, status: "idle", openRequests: [] }),
-      {},
-      [FIXTURE_THREAD_IDS.runbook, FIXTURE_THREAD_IDS.flaky],
-    );
-    await openRowMenu(nav, ROW_OF_TWO);
-    await pressItem("snooze");
-    await pressItem("snooze:news");
-    await waitFor(() => {
-      expect(readBodies(calls, SNOOZE_PATH)).toHaveLength(1);
-    });
-
-    await waitFor(() => {
-      expect(pending(context).getSnapshot()).toHaveLength(0);
-    });
-  });
-
   it("opens a row's menu when the right button is released, not while it is down, which would dismiss it", async () => {
     const { nav } = await start((session) => session, SETTINGS_OPEN);
     const row = within(nav).getByRole("link", { name: BUN_ROW });

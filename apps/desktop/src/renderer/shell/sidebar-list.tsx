@@ -26,15 +26,14 @@ import {
   GroupRow,
   MoreRow,
   ProjectHeader,
+  ShelfHeader,
   QuietLine,
-  SnoozedHeader,
   ThreadsHeader,
   WaitingAssistantRow,
   WaitingHeader,
   WaitingRunRow,
   WaitingRunsLabel,
   WaitingThreadRow,
-  WorkingHeader,
 } from "./sidebar-rows";
 import { ThreadHoverCard } from "./thread-hover-card";
 import { useThreadHover } from "./use-thread-hover";
@@ -108,13 +107,15 @@ const renderItem = (
       return <WaitingRunRow key={item.key} item={item} officeOpen={officeOpen} />;
     case "threads-header":
       return <ThreadsHeader key={item.key} item={item} />;
-    case "working-header":
+    case "shelf-header":
       return (
-        <WorkingHeader key={item.key} item={item} onOpenChange={actions.onWorkingOpenChange} />
-      );
-    case "snoozed-header":
-      return (
-        <SnoozedHeader key={item.key} item={item} onOpenChange={actions.onSnoozedOpenChange} />
+        <ShelfHeader
+          key={item.key}
+          item={item}
+          onOpenChange={
+            item.shelf === "working" ? actions.onWorkingOpenChange : actions.onSnoozedOpenChange
+          }
+        />
       );
     case "project-header":
       return <ProjectHeader key={item.key} item={item} onOpenMenu={actions.onOpenProjectMenu} />;

@@ -435,7 +435,7 @@ export const parseUsage = (column: string | null): StoredTokenUsage | undefined 
   column === null ? undefined : Schema.decodeUnknownSync(StoredTokenUsage)(JSON.parse(column));
 
 /** A session whose snooze ended: what the service needs to audit and announce it. */
-export interface SnoozeEnded {
+interface SnoozeEnded {
   readonly id: string;
   readonly conversationId: string | null;
 }
@@ -1910,24 +1910,16 @@ const make = Effect.gen(function* () {
      * included, or none when none was snoozed.
      */
     endSnoozeOnNews: (sessionId: string): Effect.Effect<ReadonlyArray<SnoozeEnded>, SqlError> =>
-      Effect.gen(function* () {
-        // This runs on every turn end, so a session that is not snoozed, the
-        // usual case, costs one read by primary key and no write.
-        const [own] = yield* sql<{ readonly snooze_id: string }>`
-          SELECT snooze_id FROM sessions
-          WHERE id = ${uuidFromString(sessionId)} AND snoozed_at IS NOT NULL
-        `;
-        if (own === undefined) return [];
-        const rows = yield* sql<{
-          readonly id: Uint8Array;
-          readonly conversation_id: Uint8Array | null;
-        }>`
+      Effect.map(
+        // This runs on every turn end. A session that is not snoozed has a NULL `snooze_id`,
+        // which matches no row, so the usual case costs one read by primary key and no write.
+        sql<{ readonly id: Uint8Array; readonly conversation_id: Uint8Array | null }>`
           UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
-          WHERE id = ${uuidFromString(sessionId)} OR snooze_id = ${own.snooze_id}
+          WHERE snooze_id = (SELECT snooze_id FROM sessions WHERE id = ${uuidFromString(sessionId)})
           RETURNING id, conversation_id
-        `;
-        return rows.map(toSnoozeEnded);
-      }),
+        `,
+        (rows) => rows.map(toSnoozeEnded),
+      ),
 
     /** Stores the Requests the session's agents are parked on, oldest first. */
     setOpenRequests: (
@@ -2131,10 +2123,9 @@ const make = Effect.gen(function* () {
       ),
 
     /**
-     * Sets the time the session's own agent last ended a turn to `at`, and
-     * ends its snooze: a turn end is news. An exited session is left alone,
-     * like `touched`. This is not the last activity time, which every tool
-     * event moves.
+     * Sets the time the session's own agent last ended a turn to `at`. An
+     * exited session is left alone, like `touched`. This is not the last
+     * activity time, which every tool event moves.
      */
     turnEnded: (sessionId: string, at: string): Effect.Effect<void, SqlError> =>
       Effect.asVoid(

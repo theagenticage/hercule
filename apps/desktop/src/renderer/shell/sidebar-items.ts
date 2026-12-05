@@ -25,7 +25,6 @@ import {
   type SidebarRow,
   type SidebarView,
   type SnoozedShelf,
-  type SnoozedShelfRow,
   type SessionPresentation,
   type ThreadsSection,
   type Waiting,
@@ -99,18 +98,11 @@ export type SidebarItemContent =
     }
   /** The heading of the By state grouping's Threads list: a label with no count, because the list is every thread that is not working or done. */
   | { readonly kind: "threads-header"; readonly key: string }
-  /** The Working shelf's heading, which unfolds and folds the shelf. */
+  /** The heading of the Working or the Snoozed shelf, which unfolds and folds the shelf. */
   | {
-      readonly kind: "working-header";
+      readonly kind: "shelf-header";
       readonly key: string;
-      /** How many groups the shelf holds, shown or hidden. */
-      readonly count: number;
-      readonly open: boolean;
-    }
-  /** The Snoozed shelf's heading, which unfolds and folds the shelf. */
-  | {
-      readonly kind: "snoozed-header";
-      readonly key: string;
+      readonly shelf: "working" | "snoozed";
       /** How many groups the shelf holds, shown or hidden. */
       readonly count: number;
       readonly open: boolean;
@@ -305,8 +297,7 @@ export const ITEM_HEIGHT_PROPERTIES: Readonly<Record<SidebarItemKind, string>> =
   "waiting-runs-label": "--side-height-runs-label",
   "waiting-run-row": "--side-height-waiting-row",
   "threads-header": "--side-height-header",
-  "working-header": "--side-height-header",
-  "snoozed-header": "--side-height-header",
+  "shelf-header": "--side-height-header",
   "project-header": "--side-height-header",
   "group-row": "--side-height-thread-row",
   "group-line": "--side-height-group-line",
@@ -621,13 +612,15 @@ const buildLineContents = ({ row, lines }: SidebarRow): SidebarItemContent[] =>
  * Returns the items of one group of a list of groups: its row, then, while
  * the group is unfolded, its lines. `nameProject` says whether the row's
  * second line names the project, which it does where no heading does.
+ * `inSnoozedShelf` gives the row its snooze for the wake line.
  */
 const buildGroupContents = (
-  shown: SidebarRow | SnoozedShelfRow,
+  shown: SidebarRow,
   { openGroupKey }: SidebarView,
   sources: SidebarSources,
   place: { readonly projectName: string; readonly tint: ProjectTint | null },
   nameProject: boolean,
+  inSnoozedShelf: boolean,
 ): SidebarItemContent[] => {
   const { row, openId, seated, unfolded } = shown;
   const { unsentKeys } = sources;
@@ -646,7 +639,7 @@ const buildGroupContents = (
       unread: shown.unread,
       canMarkUnread,
       hasMenu: canMarkUnread || canSnoozeRow(row),
-      wake: "snooze" in shown ? shown.snooze : null,
+      wake: inSnoozedShelf ? row.snooze : null,
       now: sources.now,
       projectOnLine: nameProject ? place.projectName : null,
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
@@ -690,7 +683,7 @@ const buildProjectContents = (
     contents.push(buildDraftContent(sources.draft));
   }
   for (const shown of project.rows) {
-    contents.push(...buildGroupContents(shown, view, sources, place, false));
+    contents.push(...buildGroupContents(shown, view, sources, place, false, false));
   }
   if (project.hiddenCount > 0) {
     contents.push({
@@ -723,9 +716,10 @@ const buildDraftContent = (draft: NonNullable<SidebarSources["draft"]>): Sidebar
  * where each row's second line names its project because no heading does.
  */
 const buildStateGroupContents = (
-  shownRows: readonly (SidebarRow | SnoozedShelfRow)[],
+  shownRows: readonly SidebarRow[],
   view: SidebarView,
   sources: SidebarSources,
+  inSnoozedShelf = false,
 ): SidebarItemContent[] =>
   shownRows.flatMap((shown) =>
     buildGroupContents(
@@ -734,6 +728,7 @@ const buildStateGroupContents = (
       sources,
       buildProjectPlace(shown.row.projectId, sources.projects),
       true,
+      inSnoozedShelf,
     ),
   );
 
@@ -770,8 +765,9 @@ const buildWorkingContents = (
     ? []
     : [
         {
-          kind: "working-header",
+          kind: "shelf-header",
           key: buildHeaderKey("working"),
+          shelf: "working",
           count: working.count,
           open: working.open,
         },
@@ -793,12 +789,13 @@ const buildSnoozedContents = (
     ? []
     : [
         {
-          kind: "snoozed-header",
+          kind: "shelf-header",
           key: buildHeaderKey("snoozed"),
+          shelf: "snoozed",
           count: snoozed.count,
           open: snoozed.open,
         },
-        ...buildStateGroupContents(snoozed.rows, view, sources),
+        ...buildStateGroupContents(snoozed.rows, view, sources, true),
       ];
 
 /**
@@ -975,8 +972,7 @@ const buildGoMenuEntry = (item: SidebarItem): GoMenuEntry | null => {
     case "waiting-runs-label":
     case "waiting-header":
     case "threads-header":
-    case "working-header":
-    case "snoozed-header":
+    case "shelf-header":
     case "project-header":
     case "group-line":
     case "quiet-line":

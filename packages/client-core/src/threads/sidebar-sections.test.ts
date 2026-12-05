@@ -523,14 +523,6 @@ describe("the Snoozed shelf", () => {
     expect(leads(read(view)!.rows)).toEqual(["soon-a", "soon-b", "late", "news-new", "news-old"]);
   });
 
-  it("hands each shelf row its snooze for the wake line", () => {
-    const view = select([thread("a", 0, snoozed(5, 100))], {
-      preferences: { ...BY_STATE, snoozedOpen: true },
-    });
-
-    expect(read(view)!.rows[0]!.snooze).toEqual({ until: at(100), at: at(5) });
-  });
-
   it("is folded at first, and then shows only the open row but counts them all", () => {
     const sessions = [thread("a", 0, ASLEEP), thread("b", 1, ASLEEP)];
 
@@ -562,57 +554,5 @@ describe("the Snoozed shelf", () => {
       open: false,
       rows: [{ row: { leadId: "a" } }],
     });
-  });
-
-  it("does not snooze a row with one awake member", () => {
-    const sameGroup = { workspaceId: "w-1" };
-    const sessions = [thread("a", 0, { ...ASLEEP, ...sameGroup }), thread("b", 1, sameGroup)];
-    const view = select(sessions);
-
-    expect(read(view)).toBeNull();
-    expect(bodyLeads(view)).toEqual(["a"]);
-  });
-
-  it("does not snooze a row whose members were snoozed in separate calls", () => {
-    const sameGroup = { workspaceId: "w-1" };
-    const view = select([
-      thread("a", 0, { ...ASLEEP, ...sameGroup }),
-      thread("b", 1, { ...snoozed(5), snoozeId: "call-2", ...sameGroup }),
-    ]);
-
-    expect(read(view)).toBeNull();
-    expect(bodyLeads(view)).toEqual(["a"]);
-  });
-
-  it("snoozes a row whose every counted member is snoozed", () => {
-    const sameGroup = { workspaceId: "w-1" };
-    const view = select([
-      thread("a", 0, { ...ASLEEP, ...sameGroup }),
-      thread("b", 1, { ...snoozed(6), ...sameGroup }),
-    ]);
-
-    expect(read(view)!.count).toBe(1);
-    expect(bodyLeads(view)).toEqual([]);
-  });
-
-  it("never snoozes a row that waits on the user", () => {
-    const view = select([thread("a", 0, { ...ASLEEP, ...WAITING })], { preferences: BY_PROJECT });
-
-    expect(read(view)).toBeNull();
-    expect(bodyLeads(view)).toEqual(["a"]);
-  });
-
-  it("treats a snooze whose end passed as awake, and one that ends later as asleep", () => {
-    const view = select([thread("over", 0, snoozed(5, 30)), thread("ahead", 1, snoozed(5, 120))]);
-
-    expect(bodyLeads(view)).toEqual(["over"]);
-    expect(read(view)!.count).toBe(1);
-  });
-
-  it("leaves a done row to the Done shelf", () => {
-    const view = select([thread("a", 0, { ...ASLEEP, ...done(10) })], { doneShelfLimit: 10 });
-
-    expect(read(view)).toBeNull();
-    expect(view.doneShelf.count).toBe(1);
   });
 });

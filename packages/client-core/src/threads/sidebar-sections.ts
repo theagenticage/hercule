@@ -49,7 +49,7 @@ import type { GroupMember, GroupRow } from "./group-row";
 import { decideGroupProjectId, type DraftPlace } from "./groups";
 import { orderGroupProjectIds } from "./session-groups";
 import type { SessionPresentation } from "./session-presentation";
-import { isRowSnoozed, type RowSnooze } from "./snooze";
+import { isRowSnoozed } from "./snooze";
 import {
   filterRowsByShow,
   orderByTier,
@@ -212,9 +212,6 @@ export interface WorkingShelf {
   readonly rows: readonly SidebarRow[];
 }
 
-/** A row of the Snoozed shelf, with the snooze that puts it there. */
-export type SnoozedShelfRow = SidebarRow & { readonly snooze: RowSnooze };
-
 /** The Snoozed shelf, between the body and the Done shelf of the sidebar. */
 export interface SnoozedShelf {
   /** How many groups are snoozed and not hidden by the Show choice: the number in the shelf's header. */
@@ -226,7 +223,7 @@ export interface SnoozedShelf {
    * open row. The soonest wake first, then those snoozed until news, the
    * latest snoozed first, and ties by key.
    */
-  readonly rows: readonly SnoozedShelfRow[];
+  readonly rows: readonly SidebarRow[];
 }
 
 /**
@@ -416,22 +413,20 @@ const buildDoneShelf = (
   };
 };
 
-/** A snoozed group with its snooze, as the shelf orders it. */
-interface SnoozedEntry {
-  readonly row: GroupRow;
-  readonly snooze: RowSnooze;
-}
-
 /**
  * Orders the shelf: timed snoozes first, the soonest wake first; then those
  * until news, the latest snoozed first; ties by key.
  */
-const compareSnoozes = (a: SnoozedEntry, b: SnoozedEntry): number =>
-  Number(a.snooze.until === null) - Number(b.snooze.until === null) ||
-  (a.snooze.until === null
-    ? Date.parse(b.snooze.at) - Date.parse(a.snooze.at)
-    : Date.parse(a.snooze.until) - Date.parse(b.snooze.until!)) ||
-  compareText(a.row.key, b.row.key);
+const compareSnoozes = (a: GroupRow, b: GroupRow): number => {
+  const [first, second] = [a.snooze!, b.snooze!];
+  return (
+    Number(first.until === null) - Number(second.until === null) ||
+    (first.until === null
+      ? Date.parse(second.at) - Date.parse(first.at)
+      : Date.parse(first.until) - Date.parse(second.until!)) ||
+    compareText(a.key, b.key)
+  );
+};
 
 /**
  * Returns the Snoozed shelf, or `null` when it would draw nothing.
@@ -447,15 +442,11 @@ const buildSnoozedShelf = (
   showRow: (row: GroupRow) => SidebarRow,
 ): SnoozedShelf | null => {
   if (rows.length === 0) return null;
-  const sorted = rows
-    .map((row): SnoozedEntry => ({ row, snooze: row.snooze! }))
-    .toSorted(compareSnoozes);
+  const sorted = rows.toSorted(compareSnoozes);
   return {
     count: sorted.length,
     open,
-    rows: sorted
-      .filter((each) => open || each.row === openRow)
-      .map(({ row, snooze }) => ({ ...showRow(row), snooze })),
+    rows: sorted.filter((row) => open || row === openRow).map(showRow),
   };
 };
 

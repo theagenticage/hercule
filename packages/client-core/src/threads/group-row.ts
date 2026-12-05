@@ -542,7 +542,7 @@ export type RowLinePart =
  * the row's description, and the question shows in Waiting on you. So
  * "Working · webshop", "Approval · payments-api" and "20m · webshop".
  *
- * A row in the Snoozed shelf passes its `snooze` (`SnoozedShelfRow.snooze`)
+ * A row in the Snoozed shelf passes its `snooze` (`GroupRow.snooze`)
  * and reads the wake time, then the project, in both groupings: "Until news ·
  * webshop". Without a `projectName`, the place takes the project's turn.
  */

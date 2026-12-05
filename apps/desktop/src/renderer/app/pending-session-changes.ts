@@ -17,7 +17,7 @@ import type { Session } from "@hercule/contract";
  * absent in the patched session: how an unsnooze shows before the controller
  * has answered.
  */
-export type SessionPatch = { readonly [Field in keyof Session]?: Session[Field] | undefined };
+type SessionPatch = { readonly [Field in keyof Session]?: Session[Field] | undefined };
 
 /** One pending change of a session: the fields it overrides, and who owns it. */
 export interface PendingSessionChange {
@@ -40,7 +40,7 @@ export interface PendingSessionChanges {
    * A pending change of the same session over the same fields is replaced, so
    * two changes of different fields (unread, snooze) never remove each other.
    */
-  readonly add: (sessionIds: string | readonly string[], patch: SessionPatch) => symbol;
+  readonly add: (sessionIds: readonly string[], patch: SessionPatch) => symbol;
   /** Removes the change `token` owns. Does nothing when it was replaced or is gone. */
   readonly remove: (token: symbol) => void;
 }
@@ -65,14 +65,13 @@ export const createPendingSessionChanges = (): PendingSessionChanges => {
       };
     },
     add: (sessionIds, patch) => {
-      const ids = typeof sessionIds === "string" ? [sessionIds] : sessionIds;
-      const token = Symbol(ids.join(","));
+      const token = Symbol(sessionIds.join(","));
       const fields = buildFieldsKey(patch);
       set([
         ...changes.filter(
-          (each) => !ids.includes(each.sessionId) || buildFieldsKey(each.patch) !== fields,
+          (each) => !sessionIds.includes(each.sessionId) || buildFieldsKey(each.patch) !== fields,
         ),
-        ...ids.map((sessionId) => ({ sessionId, token, patch })),
+        ...sessionIds.map((sessionId) => ({ sessionId, token, patch })),
       ]);
       return token;
     },

@@ -5,7 +5,7 @@ import { useMarkUnread } from "../app/mark-unread";
 import { useSessionPresentation } from "../app/session-presentation";
 import { useSnooze, useSnoozeNow } from "../app/snooze";
 import { EyeIcon } from "../icons/eye";
-import { SnoozeChoices, SnoozeItem, UnsnoozeItem, useSnoozeView } from "../screens/snooze-menu";
+import { SnoozeChoices, SnoozeToggleItem, useSnoozeView } from "../screens/snooze-menu";
 import { usePopoverMenu } from "../screens/use-popover-menu";
 import "../screens/thread/menus.css";
 import "./session-row-menu.css";
@@ -148,18 +148,17 @@ function Menu({
               }}
             />
           )}
-          {snoozed ? (
-            <UnsnoozeItem
-              itemProps={buildItemProps("unsnooze")}
-              onPress={() => {
-                close();
-                onClose();
-                unsnooze();
-              }}
-            />
-          ) : canSnooze ? (
-            <SnoozeItem itemProps={buildItemProps("snooze")} onOpen={view.showChoices} />
-          ) : null}
+          <SnoozeToggleItem
+            snoozed={snoozed}
+            canSnooze={canSnooze}
+            buildItemProps={buildItemProps}
+            onOpen={view.showChoices}
+            onUnsnooze={() => {
+              close();
+              onClose();
+              unsnooze();
+            }}
+          />
         </>
       )}
     </div>

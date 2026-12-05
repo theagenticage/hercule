@@ -26,7 +26,7 @@ import { EyeIcon } from "../../icons/eye";
 import { MoreIcon } from "../../icons/more";
 import { UndoIcon } from "../../icons/undo";
 import { ArchiveDialog } from "../archive-dialog";
-import { SnoozeChoices, SnoozeItem, UnsnoozeItem, useSnoozeView } from "../snooze-menu";
+import { SnoozeChoices, SnoozeToggleItem, useSnoozeView } from "../snooze-menu";
 import { usePopoverMenu } from "../use-popover-menu";
 import "./menus.css";
 import "./thread-header.css";
@@ -129,17 +129,16 @@ export function ThreadMorePill({
                 <span>Mark as unread</span>
               </button>
             ) : null}
-            {snoozed ? (
-              <UnsnoozeItem
-                itemProps={buildItemProps("unsnooze")}
-                onPress={() => {
-                  close();
-                  unsnooze();
-                }}
-              />
-            ) : canSnooze ? (
-              <SnoozeItem itemProps={buildItemProps("snooze")} onOpen={view.showChoices} />
-            ) : null}
+            <SnoozeToggleItem
+              snoozed={snoozed}
+              canSnooze={canSnooze}
+              buildItemProps={buildItemProps}
+              onOpen={view.showChoices}
+              onUnsnooze={() => {
+                close();
+                unsnooze();
+              }}
+            />
             <button
               type="button"
               {...buildItemProps("archive", { disabled: blockReason !== null })}
