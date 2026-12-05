@@ -8,7 +8,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
 import { isUnreadVisitLatched } from "../app/mark-unread";
-import { threadAndAgentSessionsQuery } from "../app/queries";
+import { sessionQuery, threadAndAgentSessionsQuery } from "../app/queries";
 import {
   buildErrorBody,
   buildSidebarHandlers,
@@ -125,7 +125,10 @@ const UNREAD_PATH = `/api/v1/sessions/${FIXTURE_THREAD_IDS.bunPin}/unread`;
 const startWithSeen = async (
   change: (session: Session) => Session,
   handler: Handler,
-  { retryFailedReads = true }: { readonly retryFailedReads?: boolean } = {},
+  {
+    retryFailedReads = true,
+    record,
+  }: { readonly retryFailedReads?: boolean; readonly record?: Handler } = {},
 ) => {
   const held = {
     threads: SIDEBAR_FIXTURE.threads.map((thread) =>
@@ -148,6 +151,9 @@ const startWithSeen = async (
       ...THREAD_FIXTURES.finished,
       session: held.threads.find((thread) => thread.id === THREAD_FIXTURES.finished.session.id)!,
     }),
+    ...(record === undefined
+      ? {}
+      : { [`GET /api/v1/sessions/${FIXTURE_THREAD_IDS.bunPin}`]: record }),
     [`POST ${UNREAD_PATH}`]: handler,
   });
   const { live, context, router } = await renderApp(
@@ -279,6 +285,85 @@ describe("a row's context menu", () => {
     await userEvent.click(findMarkUnread()!);
     await waitFor(() => {
       expect(context.controller!.pendingSessionChanges.getSnapshot()).toHaveLength(0);
+    });
+  });
+
+  it("keeps the pending change until the record's new fetch answers, not an older one that was in flight", async () => {
+    const posted = holdAnswer();
+    const reads = [holdAnswer(), holdAnswer()];
+    let nth = 0;
+    const { nav, row, context } = await startWithSeen((session) => session, posted.handler, {
+      record: () => reads[nth++]!.handler(),
+    });
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
+    await waitFor(() => {
+      expect(findMarkUnread()).not.toBeNull();
+    });
+    await userEvent.click(findMarkUnread()!);
+    // Opening the thread starts its first read, which predates the controller's answer.
+    await userEvent.click(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }));
+    await waitFor(() => {
+      expect(nth).toBe(1);
+    });
+    posted.answer({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } });
+    await waitFor(() => {
+      expect(nth).toBe(2);
+    });
+
+    const pending = context.controller!.pendingSessionChanges;
+    reads[0]!.answer({ body: { ...THREAD_FIXTURES.finished.session, ...SEEN } });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(pending.getSnapshot()).toHaveLength(1);
+
+    reads[1]!.answer({ body: { ...THREAD_FIXTURES.finished.session, ...SEEN } });
+    await waitFor(() => {
+      expect(pending.getSnapshot()).toHaveLength(0);
+    });
+  });
+
+  it("stops waiting for a record whose refresh failed once it is removed from the cache", async () => {
+    let failing = false;
+    const { nav, row, context, router } = await startWithSeen(
+      (session) => session,
+      () => ({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } }),
+      {
+        retryFailedReads: false,
+        record: () =>
+          failing
+            ? { status: 500, body: buildErrorBody("internal", "boom") }
+            : { body: { ...THREAD_FIXTURES.finished.session, ...SEEN } },
+      },
+    );
+    await userEvent.click(row);
+    await screen.findByRole("group", { name: "Thread actions" });
+    await act(async () => {
+      await router.navigate({ to: "/" });
+    });
+    // From here on the record cannot be read.
+    failing = true;
+    fireEvent.contextMenu(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }), {
+      clientX: 40,
+      clientY: 90,
+    });
+    await waitFor(() => {
+      expect(findMarkUnread()).not.toBeNull();
+    });
+    await userEvent.click(findMarkUnread()!);
+    const pending = context.controller!.pendingSessionChanges;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(pending.getSnapshot()).toHaveLength(1);
+
+    act(() => {
+      context.queryClient.removeQueries({
+        queryKey: sessionQuery(context.controller!.client, FIXTURE_THREAD_IDS.bunPin).queryKey,
+      });
+    });
+    await waitFor(() => {
+      expect(pending.getSnapshot()).toHaveLength(0);
     });
   });
 

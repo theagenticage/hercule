@@ -7,11 +7,12 @@
  * screen.
  */
 import { useSyncExternalStore } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
-import { readErrorMessage } from "@hercule/client-core";
+import { readErrorMessage, type HerculeClient } from "@hercule/client-core";
 import type { Session } from "@hercule/contract";
 import { useDoneMoves } from "./done-moves";
+import type { PendingSessionChanges } from "./pending-session-changes";
 import { sessionQuery, threadAndAgentSessionsQuery } from "./queries";
 
 /** The sessions whose transcript is on screen: the seen tracker mounted for each. */
@@ -86,6 +87,53 @@ export const useUnreadVisitId = (): string | null =>
 export const buildSeenScopeId = (sessionId: string): string => `markSeen:${sessionId}`;
 
 /**
+ * Retires the pending `change` of session `id` once the controller's answer has reached
+ * what draws the session: the list (the sidebar) and the session's record (the seen
+ * tracker), each as far as it is cached now. A query is done with when it answers a
+ * fetch, or is removed from the cache. A manual update (another thread's move) is not
+ * an answer, and no times are compared. The cache is watched before the fetches start,
+ * so none is missed.
+ *
+ * The list is invalidated. The record's fetch in flight, which may predate the answer,
+ * is cancelled, and the record is fetched anew even when no screen reads it, or only a
+ * disabled reader does.
+ */
+const retireOnceRefreshed = (
+  queryClient: QueryClient,
+  store: PendingSessionChanges,
+  change: symbol,
+  client: HerculeClient,
+  id: string,
+): void => {
+  const cache = queryClient.getQueryCache();
+  const list = threadAndAgentSessionsQuery(client);
+  const record = sessionQuery(client, id);
+  const waiting = new Set(
+    [list.queryKey, record.queryKey].flatMap((queryKey) => {
+      const hash = cache.find({ queryKey, exact: true })?.queryHash;
+      return hash === undefined ? [] : [hash];
+    }),
+  );
+  const recordIsCached = cache.find({ queryKey: record.queryKey, exact: true }) !== undefined;
+  const unsubscribe = cache.subscribe((event) => {
+    const isFetchedAnswer =
+      event.type === "updated" && event.action.type === "success" && event.action.manual !== true;
+    if (isFetchedAnswer || event.type === "removed") waiting.delete(event.query.queryHash);
+    if (waiting.size > 0 && store.getSnapshot().some((each) => each.token === change)) return;
+    unsubscribe();
+    store.remove(change);
+  });
+  // Not awaited: the mutation holds the scope of the seen writes. A failed fetch keeps the patch.
+  void queryClient.invalidateQueries({ queryKey: list.queryKey });
+  if (recordIsCached) {
+    void queryClient
+      .cancelQueries({ queryKey: record.queryKey, exact: true })
+      .then(() => queryClient.fetchQuery({ ...record, staleTime: 0 }))
+      .catch(() => undefined);
+  }
+};
+
+/**
  * Returns the function that marks `session` unread. The unread mark shows at
  * once as a pending change: `seenThroughAt` one millisecond before the end of
  * the latest turn, the point the controller will write. It stays until the
@@ -116,41 +164,7 @@ export function useMarkUnread(session: Session): () => void {
         seenThroughAt: new Date(Date.parse(session.lastTurnEndedAt!) - 1).toISOString(),
       }),
     onSuccess: (_answer, _visit, change) => {
-      // The patch stays until each of the list and the session's record that is cached now has
-      // answered a fetch: the seen tracker reads the record, the sidebar the list. A manual
-      // update (another thread's move) is not an answer, and a fetch can land in the same
-      // millisecond as the answer, so no time is compared. Subscribed before the fetches start,
-      // so none is missed. A query that is not cached is not waited for.
-      const cache = queryClient.getQueryCache();
-      const keys = [
-        threadAndAgentSessionsQuery(client).queryKey,
-        sessionQuery(client, id).queryKey,
-      ];
-      const waiting = new Set(
-        keys.flatMap((queryKey) => {
-          const hash = cache.find({ queryKey, exact: true })?.queryHash;
-          return hash === undefined ? [] : [hash];
-        }),
-      );
-      const unsubscribe = cache.subscribe((event) => {
-        const stillPending = pendingSessionChanges
-          .getSnapshot()
-          .some((each) => each.token === change);
-        if (
-          event.type === "updated" &&
-          event.action.type === "success" &&
-          event.action.manual !== true
-        ) {
-          waiting.delete(event.query.queryHash);
-        }
-        if (stillPending && waiting.size > 0) return;
-        unsubscribe();
-        pendingSessionChanges.remove(change);
-      });
-      // Not awaited: the mutation holds the scope of the seen writes.
-      // A cached record is fetched even when no screen reads it now, or it would never answer.
-      void queryClient.invalidateQueries({ queryKey: keys[0]! });
-      void queryClient.invalidateQueries({ queryKey: keys[1]!, refetchType: "all" });
+      retireOnceRefreshed(queryClient, pendingSessionChanges, change, client, id);
     },
     onError: (error, visit, change) => {
       if (change !== undefined) pendingSessionChanges.remove(change);
