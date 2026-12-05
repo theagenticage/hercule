@@ -830,6 +830,7 @@ function GroupRowFrame({
       >
         <span className="side-text">
           <span className="side-line">
+            {unread ? <span className="side-unread" aria-hidden="true" /> : null}
             <span className="side-name">
               {unsent ? <ComposeIcon size={UNSENT_ICON_SIZE} /> : null}
               {row.title}
@@ -838,7 +839,6 @@ function GroupRowFrame({
           {secondLine}
         </span>
       </ThreadLink>
-      {unread ? <span className="side-unread" aria-hidden="true" /> : null}
       {action}
       {summary === null ? null : (
         <DotsButton
@@ -1005,7 +1005,7 @@ const buildFoldOnLeftArrow =
  * The line is the session's link, marked as the current page while the
  * session is open, and carries the session's full title as its tooltip. It
  * is named `member.accessibleName`, with ", unread" after it while
- * `item.unread` is true, and a dot in its left margin. A
+ * `item.unread` is true, and a dot first. A
  * screen reader reads "In <group title>" after the name, and then the status
  * in words except "Working", because a flat, virtualized list cannot wrap
  * the lines in a group. It opens the session in the Office's drawer while
@@ -1048,6 +1048,7 @@ export const GroupLine = memo(function GroupLine({
         aria-describedby={member.status === "working" ? groupId : `${groupId} ${statusId}`}
         onKeyDown={buildFoldOnLeftArrow(item.groupKey, onToggleGroup)}
       >
+        {item.unread ? <span className="side-unread" aria-hidden="true" /> : null}
         <SessionMark dot={member.dot} done={member.done} />
         <span className="side-m-name">{member.label}</span>
         <AgentLabel harnessId={member.harnessId} model={member.model} />
@@ -1058,7 +1059,6 @@ export const GroupLine = memo(function GroupLine({
           onScreen={onScreen}
         />
       </ThreadLink>
-      {item.unread ? <span className="side-unread side-unread--line" aria-hidden="true" /> : null}
       <span hidden id={groupId}>{`In ${item.groupTitle}`}</span>
     </div>
   );

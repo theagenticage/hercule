@@ -382,7 +382,24 @@ export const Sidebar = memo(function Sidebar({
             <SystemSection />
           </>
         ) : (
-          items.length === 0 && <p className="side-empty">No threads yet</p>
+          items.length === 0 &&
+          (preferences.show === "all" ? (
+            <p className="side-empty">No threads yet</p>
+          ) : (
+            // A filter that hides every thread is the state the filter aims
+            // for, so the list says so, and offers the way back.
+            <p className="side-empty">
+              {preferences.show === "needsMe" ? "Nothing needs you" : "Every thread is working"}
+              {" · "}
+              <button
+                type="button"
+                className="link"
+                onClick={() => saveChoice({ "ui.sidebar.show": "all" })}
+              >
+                Show everything
+              </button>
+            </p>
+          ))
         )}
       </SidebarList>
       {projectMenu !== null && (

@@ -147,10 +147,11 @@ describe("By state", () => {
     ]);
   });
 
-  it("lists a row that waits among the others by recency, not first", () => {
+  it("leaves a row that waits to Waiting on you, unless it is open or unread", () => {
     const sessions = [thread("old-waiting", 0, WAITING), thread("new-idle", 5)];
 
-    expect(threadsOf(sessions)).toEqual(["new-idle", "old-waiting"]);
+    expect(threadsOf(sessions)).toEqual(["new-idle"]);
+    expect(threadsOf(sessions, { selectedId: "old-waiting" })).toEqual(["new-idle", "old-waiting"]);
   });
 
   it("breaks a tie by key, whatever order the sessions were listed in", () => {
@@ -172,13 +173,13 @@ describe("By state", () => {
     expect(threadsOf(sessions)).toEqual(["idle"]);
   });
 
-  it("lists a working row that holds an unseen result, or waits, in the list, not on the shelf", () => {
+  it("lists a working row that holds an unseen result in the list, and one that waits in neither list", () => {
     const sessions = [
       thread("working-unread", 0, { ...BUSY, ...turn(5, 1) }),
       thread("working-waiting", 1, { ...BUSY, ...WAITING }),
     ];
 
-    expect(threadsOf(sessions).toSorted()).toEqual(["working-unread", "working-waiting"]);
+    expect(threadsOf(sessions)).toEqual(["working-unread"]);
     expect(readStateBody(select(sessions)).working).toBeNull();
   });
 
@@ -322,7 +323,8 @@ describe("the Show choice", () => {
     const byState = select(sessions, withShow("state", "hideWorking"));
     const byProject = select(sessions, withShow("project", "hideWorking"));
 
-    expect(shownLeads(byState).toSorted()).toEqual(["rest", "unread", "waiting", "working-unread"]);
+    // By state lists the waiting row in Waiting on you only.
+    expect(shownLeads(byState).toSorted()).toEqual(["rest", "unread", "working-unread"]);
     expect(readStateBody(byState).working).toBeNull();
     expect(shownLeads(byProject).toSorted()).toEqual([
       "rest",
@@ -336,7 +338,7 @@ describe("the Show choice", () => {
     const byState = select(sessions, withShow("state", "needsMe"));
     const byProject = select(sessions, withShow("project", "needsMe"));
 
-    expect(shownLeads(byState).toSorted()).toEqual(["unread", "waiting", "working-unread"]);
+    expect(shownLeads(byState).toSorted()).toEqual(["unread", "working-unread"]);
     expect(readStateBody(byState).working).toBeNull();
     expect(shownLeads(byProject).toSorted()).toEqual(["unread", "waiting", "working-unread"]);
   });

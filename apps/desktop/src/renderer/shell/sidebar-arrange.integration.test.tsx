@@ -78,7 +78,9 @@ const startSidebar = async ({
   savedUser = {},
   threads = () => THREADS,
   handlers = {},
+  path,
 }: {
+  readonly path?: string;
   readonly savedUser?: Record<string, unknown>;
   readonly threads?: () => readonly Session[];
   readonly handlers?: Readonly<Record<string, Handler>>;
@@ -95,7 +97,7 @@ const startSidebar = async ({
     ...handlers,
   });
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
-  const app = await renderApp(fake, {});
+  const app = await renderApp(fake, path === undefined ? {} : { path });
   const nav = await screen.findByRole("navigation", { name: "Threads" });
   await waitFor(() => {
     expect(app.live.readTopics()).toContain("session");
@@ -182,6 +184,22 @@ describe("the Arrange threads menu", () => {
     expect(within(nav).queryByRole("button", { name: /^Working/ })).toBeNull();
   });
 
+  it("says nothing needs the user when Only what needs me hides every thread, and offers to show everything", async () => {
+    const { calls, nav } = await startSidebar({
+      savedUser: { "ui.sidebar.show": "needsMe" },
+      threads: () => THREADS.filter((thread) => thread.id !== FIXTURE_THREAD_IDS.runbook),
+      // Away from the draft, which would hold a row of its own.
+      path: "/settings",
+    });
+    expect(within(nav).queryByText("No threads yet")).toBeNull();
+    expect(within(nav).getByText(/Nothing needs you/)).toBeTruthy();
+
+    await userEvent.click(within(nav).getByRole("button", { name: "Show everything" }));
+
+    expect(readSaves(calls)).toEqual([{ "ui.sidebar.show": "all" }]);
+    expect(within(nav).queryByText(/Nothing needs you/)).toBeNull();
+  });
+
   it("marks its button only while a choice other than the default is in force", async () => {
     const { nav } = await startSidebar();
     const button = screen.getByRole("button", { name: "Arrange threads" });
@@ -191,7 +209,7 @@ describe("the Arrange threads menu", () => {
       within(getMenu()).getByRole("menuitemradio", { name: "Only what needs me", hidden: true }),
     );
     expect(button.classList.contains("is-on")).toBe(true);
-    expect(within(nav).queryByRole("heading", { name: "Threads" })).not.toBeNull();
+    expect(within(nav).queryByRole("heading", { name: /^Waiting on you/ })).not.toBeNull();
 
     await userEvent.click(
       within(getMenu()).getByRole("menuitemradio", { name: "Everything", hidden: true }),

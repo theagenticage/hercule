@@ -8,8 +8,9 @@
  * - The By state grouping (the default) follows Waiting on you with one
  *   Threads list of every group that is not done and not working, with no
  *   cap: the groups with a result the user has not seen first, the one that
- *   ended a turn last first, then every other group, the waiting ones
- *   included, by `recencyAt`, newest first. The groups whose agents work and
+ *   ended a turn last first, then every other group by `recencyAt`, newest
+ *   first. A waiting group is in Waiting on you instead, unless it is open
+ *   or also holds an unseen result. The groups whose agents work and
  *   have nothing for the user are in the Working shelf below, which is
  *   folded until the user unfolds it. A folded shelf shows only the open row.
  * - The By project grouping follows it with one section per project. A
@@ -297,7 +298,8 @@ const buildProjectSections = (
  * Returns the body of the By state grouping from `rows`, the groups that are
  * not done and that the Show choice keeps:
  *
- * - the Threads list holds every group that is not working, in the order of
+ * - the Threads list holds every group that neither works nor waits, and a
+ *   waiting group that is open or unread, in the order of
  *   `orderRowsUnreadFirst`, with no cap;
  * - the Working shelf holds the groups whose agents work, the most recent
  *   first, and is `null` when there are none. While it is folded it shows
@@ -309,14 +311,22 @@ const buildStateBody = (
   openRow: GroupRow | undefined,
   showRow: (row: GroupRow) => SidebarRow,
 ): SidebarBody => {
-  const isWorking = (row: GroupRow): boolean => describeRowAttention(row).tier === "working";
-  const working = orderRowsByAttention(rows.filter(isWorking));
+  const tierOf = (row: GroupRow) => describeRowAttention(row).tier;
+  const working = orderRowsByAttention(rows.filter((row) => tierOf(row) === "working"));
   const { workingOpen } = preferences;
+  // A waiting group is listed in Waiting on you, so Threads leaves it out,
+  // and nothing shows twice. It stays when it also holds an unseen result,
+  // which Waiting on you does not show, and when it is open, because the
+  // open row always shows.
+  const inThreads = (row: GroupRow): boolean => {
+    const tier = tierOf(row);
+    return tier === "waiting" ? row.unread || row === openRow : tier !== "working";
+  };
   return {
     grouping: "state",
     threads: {
       holdsDraft: draft !== null,
-      rows: orderRowsUnreadFirst(rows.filter((row) => !isWorking(row))).map(showRow),
+      rows: orderRowsUnreadFirst(rows.filter(inThreads)).map(showRow),
     },
     working:
       working.length === 0
