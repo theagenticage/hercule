@@ -524,10 +524,7 @@ const buildProjectPlace = (
  * Returns the lines of the unfolded group of `shown`: a line for each session
  * it shows, then the "n quiet" line when quiet sessions are folded away.
  */
-const buildLineContents = (
-  { row, lines }: SidebarRow,
-  { selectedId }: SidebarSources,
-): SidebarItemContent[] =>
+const buildLineContents = ({ row, lines }: SidebarRow): SidebarItemContent[] =>
   lines.map((line, index): SidebarItemContent => {
     const last = index === lines.length - 1;
     return line.kind === "member"
@@ -537,7 +534,7 @@ const buildLineContents = (
           groupKey: row.key,
           groupTitle: row.title,
           member: line.member,
-          unread: line.member.markedUnread && line.member.sessionId !== selectedId,
+          unread: line.unread,
           last,
         }
       : {
@@ -561,7 +558,7 @@ const buildGroupContents = (
   place: { readonly projectName: string; readonly tint: ProjectTint | null },
 ): SidebarItemContent[] => {
   const { row, openId, seated, unfolded } = shown;
-  const { unsentKeys, selectedId } = sources;
+  const { unsentKeys } = sources;
   const isOpen = row.key === openGroupKey;
   return [
     {
@@ -571,13 +568,12 @@ const buildGroupContents = (
       openId,
       seated,
       receded: row.status === "working" && !isOpen && !row.unread,
-      // The open session is never marked, but a member beside it can be.
-      unread: row.members.some((member) => member.markedUnread && member.sessionId !== selectedId),
+      unread: shown.unread,
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
       unfolded,
       details: buildHoverDetails(row, place),
     },
-    ...buildLineContents(shown, sources),
+    ...buildLineContents(shown),
   ];
 };
 
@@ -662,7 +658,7 @@ const buildDoneGroupContents = (
       unfolded,
       details: buildHoverDetails(row, buildProjectPlace(row.projectId, projects)),
     },
-    ...buildLineContents(shown, sources),
+    ...buildLineContents(shown),
   ];
 };
 

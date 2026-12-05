@@ -36,7 +36,7 @@ import {
   Unauthenticated,
   Validation,
 } from "../errors";
-import { Actor, Id, Timestamp } from "../ids";
+import { Actor, Id, Timestamp, TimestampWithOffset } from "../ids";
 import { UnenforcedSpecField } from "./agent";
 import { AttachmentId, MAX_ATTACHMENTS_PER_INPUT } from "./attachment";
 import { McpServerIds, SessionMcpServer } from "./mcp-server";
@@ -1228,11 +1228,11 @@ export const SessionMarkSeenInput = Schema.Struct({
    * The point the user has seen the session through: the `lastTurnEndedAt` of
    * the session as the client showed it, or its `createdAt` when no turn has
    * ended. It is refused with `Validation` when it is later than both, because
-   * a turn end that has not happened cannot be seen, and when it is no real UTC
-   * time or is before the session's `createdAt`. An older point that is not
-   * before `createdAt` is accepted and never moves `seenThroughAt` back.
+   * a turn end that has not happened cannot be seen, and when it is no real
+   * time, such as `2020-99-99T00:00:00.000Z`. An older point is accepted and
+   * never moves `seenThroughAt` back; one before `createdAt` counts as it.
    */
-  seenThroughAt: Timestamp,
+  seenThroughAt: TimestampWithOffset,
 });
 
 export type SessionMarkSeenInput = Schema.Schema.Type<typeof SessionMarkSeenInput>;

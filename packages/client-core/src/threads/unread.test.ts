@@ -65,12 +65,6 @@ describe("decideMarkSeenThrough", () => {
     expect(decideMarkSeenThrough(buildSession({ id: "s", createdAt: CREATED }))).toBe(CREATED);
   });
 
-  it("returns the creation time when a clock step put the turn end before it", () => {
-    expect(
-      decideMarkSeenThrough(buildSession({ id: "s", createdAt: LATE, lastTurnEndedAt: CREATED })),
-    ).toBe(LATE);
-  });
-
   it("returns the end of the latest turn when the user saw only an earlier part", () => {
     expect(
       decideMarkSeenThrough(

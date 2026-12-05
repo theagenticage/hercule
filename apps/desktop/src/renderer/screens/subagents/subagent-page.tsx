@@ -33,6 +33,7 @@ export function SubagentPage({
       subagentId={subagentId}
       drawSubagentParts={drawSubagentParts}
       inThreadRoute
+      marksSeen
     />
   );
 }

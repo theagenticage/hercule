@@ -210,28 +210,6 @@ describe("the seen tracker", () => {
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }, { seenThroughAt: later }]);
   });
 
-  it("writes nothing for a turn that waited for a write in flight when the window lost the focus meanwhile", async () => {
-    const later = "2026-09-10T09:20:00.000Z";
-    const first = holdAnswer();
-    const { written, live, held } = await openThread(UNSEEN, (seenThroughAt, nth) =>
-      nth === 1 ? first.handler() : { body: { ...UNSEEN, seenThroughAt } },
-    );
-    setWindowFocus(true);
-    await wait(250);
-    held.session = { ...UNSEEN, lastTurnEndedAt: later };
-    act(() => {
-      live.pushInvalidation("session", [SESSION_ID]);
-    });
-    await wait(1000);
-
-    setWindowFocus(false);
-    first.answer({ body: { ...UNSEEN, seenThroughAt: TURN_ENDED_AT } });
-    await settle();
-    await wait(1000);
-
-    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
-  });
-
   it("does not write a point again that failed", async () => {
     const { written } = await openThread(UNSEEN, () => ({
       status: 500,

@@ -7377,11 +7377,11 @@ describe("session.markSeen", () => {
     });
   });
 
-  it("refuses a point that is no real time, or lies before the session was created", async () => {
+  it("refuses a point that is no real time", async () => {
     await withFleet(async (arranged) => {
       const thread = await startIdleSession(arranged, "hello");
 
-      for (const seenThroughAt of ["2020-99-99T00:00:00.000Z", "2020-01-01T00:00:00.000Z"]) {
+      for (const seenThroughAt of ["2020-99-99T00:00:00.000Z", "2026-12-05T10:75:00.000Z"]) {
         const refused = await markSeen(arranged, thread.id, seenThroughAt);
 
         expect(refused.status, seenThroughAt).toBe(400);
@@ -7392,28 +7392,25 @@ describe("session.markSeen", () => {
     });
   });
 
-  it("refuses a point that is no real time even when it falls between the creation and the latest turn end", async () => {
+  it("stores a point before the session was created as its creation", async () => {
     await withFleet(async (arranged) => {
       const thread = await startIdleSession(arranged, "hello");
-      // Two hours apart, so a minute of 75 is later than the creation and
-      // earlier than the turn end, and only its being no real time refuses it.
+      // Seen through an earlier point than the creation, as after a clock step:
+      // the mark was unset, so it moves to the creation, once.
       await Effect.runPromise(
         Effect.orDie(
           withTransaction(
             arranged.harness.sql,
-            arranged.harness.sql`UPDATE sessions
-                                 SET created_at = '2026-12-05T10:00:00.000Z',
-                                     last_turn_ended_at = '2026-12-05T12:00:00.000Z'
+            arranged.harness.sql`UPDATE sessions SET seen_through_at = NULL
                                  WHERE id = unhex(replace(${thread.id}, '-', ''))`,
           ),
         ),
       );
 
-      const refused = await markSeen(arranged, thread.id, "2026-12-05T10:75:00.000Z");
+      const marked = await markSeen(arranged, thread.id, "2020-01-01T00:00:00.000Z");
 
-      expect(refused.status, await refused.clone().text()).toBe(400);
-      expect((await readErrorBody(refused)).code).toBe("validation");
-      expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
+      expect(marked.status, await marked.clone().text()).toBe(200);
+      expect(((await marked.json()) as Session).seenThroughAt).toBe(thread.createdAt);
     });
   });
 

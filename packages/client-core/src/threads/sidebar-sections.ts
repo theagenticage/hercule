@@ -76,7 +76,12 @@ export interface SidebarChoices {
 
 /** One line of an unfolded row: a session, or the "n quiet" line that stands for several. */
 export type SidebarLine =
-  | { readonly kind: "member"; readonly member: GroupMember }
+  | {
+      readonly kind: "member";
+      readonly member: GroupMember;
+      /** Whether the line is drawn unread: `GroupMember.unread`, except for the open session. */
+      readonly unread: boolean;
+    }
   | { readonly kind: "quiet"; readonly count: number };
 
 /** A group's row as the sidebar shows it, with the choices applied. */
@@ -90,6 +95,12 @@ export interface SidebarRow {
   readonly openId: string;
   /** Whether the session `openId` has a colleague in the Office, which decides where a click opens it. */
   readonly seated: boolean;
+  /**
+   * Whether the row is drawn unread: one of its sessions is unread
+   * (`GroupMember.unread`) and is not the open session, so the open session
+   * alone never marks the row but a partner beside it does.
+   */
+  readonly unread: boolean;
   /** Whether the row is unfolded: the user unfolded it, and it has more than one session. */
   readonly unfolded: boolean;
   /** The lines under the row, or none while it is folded. */
@@ -304,8 +315,9 @@ const buildDoneShelf = (
  * because a lone "n quiet" line would only make the user press again.
  *
  * The open session always has a line of its own and is not counted among the
- * quiet ones, and neither is a session whose line carries the unread mark. `quietShown` is true when the user pressed the "n quiet" line,
- * which shows every session.
+ * quiet ones, and neither is a session whose line carries the unread mark.
+ * `quietShown` is true when the user pressed the "n quiet" line, which shows
+ * every session.
  */
 const listLines = (
   row: GroupRow,
@@ -315,15 +327,18 @@ const listLines = (
   const quiet = new Set(
     row.members
       .filter(
-        (member) =>
-          member.dot === "quiet" && member.sessionId !== selectedId && !member.markedUnread,
+        (member) => member.dot === "quiet" && member.sessionId !== selectedId && !member.unread,
       )
       .map((member) => member.sessionId),
   );
   const folds = quiet.size > 2 && !quietShown && quiet.size < row.members.length;
   const lines = (
     folds ? row.members.filter((member) => !quiet.has(member.sessionId)) : row.members
-  ).map((member): SidebarLine => ({ kind: "member", member }));
+  ).map((member): SidebarLine => ({
+    kind: "member",
+    member,
+    unread: member.unread && member.sessionId !== selectedId,
+  }));
   return folds ? [...lines, { kind: "quiet", count: quiet.size }] : lines;
 };
 
@@ -368,6 +383,7 @@ export const selectSidebar = (
       row,
       openId,
       seated: seatedIds.has(openId),
+      unread: row.members.some((member) => member.unread && member.sessionId !== selectedId),
       unfolded: isUnfolded,
       lines: isUnfolded ? listLines(row, selectedId, quietShown.has(row.key)) : [],
     };

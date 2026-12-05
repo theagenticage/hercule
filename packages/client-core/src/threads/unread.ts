@@ -19,19 +19,14 @@ export const isSessionUnread = (session: Session): boolean =>
 /**
  * Returns the `seenThroughAt` to send to `session.markSeen` while the session
  * is on screen, or `null` when nothing needs writing. The point is the end of
- * the latest turn, or the session's creation when it has none. When a clock
- * stepped back and a turn end lies before the creation, it is the creation:
- * the controller refuses a point before it.
+ * the latest turn, or the session's creation when it has none. The
+ * controller treats a point before the creation as the creation.
  *
  * It returns `null` once `seenThroughAt` has reached that point, so a session
  * the user has already seen costs no write, and the write can never repeat.
  */
 export const decideMarkSeenThrough = (session: Session): string | null => {
-  const latestSeeablePoint =
-    session.lastTurnEndedAt !== undefined &&
-    Date.parse(session.lastTurnEndedAt) > Date.parse(session.createdAt)
-      ? session.lastTurnEndedAt
-      : session.createdAt;
+  const latestSeeablePoint = session.lastTurnEndedAt ?? session.createdAt;
   return session.seenThroughAt === undefined ||
     Date.parse(session.seenThroughAt) < Date.parse(latestSeeablePoint)
     ? latestSeeablePoint

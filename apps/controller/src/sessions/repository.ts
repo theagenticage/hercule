@@ -1290,9 +1290,6 @@ const make = Effect.gen(function* () {
      * - `startedAt` is written once, when the session first becomes `idle` or
      *   `busy`. A session resumed later keeps its first start time.
      * - `exitedAt` is the last exit, so every move to `exited` sets it again.
-     * - `lastTurnEndedAt` is set to `at` by an exit from `busy`: a process that
-     *   dies mid-turn never reports `turn.completed`, and the turn it was in
-     *   ended all the same.
      * - A status with no process behind it clears the token hash in the same
      *   write. The table's constraint rejects the row otherwise (migration
      *   0023).
@@ -1314,8 +1311,6 @@ const make = Effect.gen(function* () {
           started_at = CASE WHEN started_at IS NULL AND ${status} IN ('idle', 'busy') THEN ${at}
                             ELSE started_at END,
           exited_at = CASE WHEN ${status} = 'exited' THEN ${at} ELSE exited_at END,
-          last_turn_ended_at = CASE WHEN ${status} = 'exited' AND status = 'busy' THEN ${at}
-                                    ELSE last_turn_ended_at END,
           token_hash = CASE WHEN ${status} IN ('starting', 'idle', 'busy') THEN token_hash
                             ELSE NULL END
         WHERE id = ${uuidFromString(sessionId)} AND status <> 'exited'

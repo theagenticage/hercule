@@ -2,12 +2,12 @@
  * Tells the controller that the user has seen a session, while its transcript
  * is on screen (`session.markSeen`). The sidebar's unread mark follows from it.
  */
-import { useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { decideMarkSeenThrough } from "@hercule/client-core";
 import { sessionQuery } from "../../app/queries";
-import { isWindowVisible, useWindowVisible } from "../../app/window-visibility";
+import { useWindowVisible } from "../../app/window-visibility";
 
 /**
  * How long the transcript must stay on screen before it counts as seen, in
@@ -40,9 +40,9 @@ const isWindowFocused = (): boolean => document.hasFocus();
  * per streamed token: it is its own component so that a change of focus draws
  * neither the thread nor the sidebar.
  *
- * A write waits for the one in flight. A point whose dwell passed meanwhile is
- * written as soon as that write settles, if the window still has the focus and
- * the point is still the one to write; it does not start its dwell again. A
+ * A write waits for the one in flight (the mutation's scope runs them one at a
+ * time). A point whose dwell passed meanwhile is written as soon as that write
+ * settles, even if the window lost the focus since: the user did see it. A
  * write that fails is not repeated by itself: the next turn that ends tries
  * again. A `seenThroughAt` that was written once is not written again,
  * whether it failed or a read that started earlier puts the old session back
@@ -60,39 +60,25 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
     subscribed: visible,
   });
   const lastWritten = useRef<string | null>(null);
-  // The point whose dwell has passed and which waits for a write in flight.
-  const dwelled = useRef<string | null>(null);
-  const { mutate, isPending } = useMutation({
+  // Writes of one session's seen mark run one at a time, so a point whose dwell
+  // passed during a write goes out when that write settles.
+  const { mutate } = useMutation({
+    scope: { id: `markSeen:${sessionId}` },
     mutationFn: (seenThroughAt: string) =>
       client.session.markSeen({ params: { id: sessionId }, payload: { seenThroughAt } }),
-  });
-
-  // Called when the dwell has passed, and when a write settles. The window is
-  // checked again, because the focus can have gone in the meantime without the
-  // effect having run.
-  const writeSeenThrough = useEffectEvent((seenThroughAt: string) => {
-    if (isPending || !isWindowFocused() || !isWindowVisible()) return;
-    if (lastWritten.current === seenThroughAt) return;
-    lastWritten.current = seenThroughAt;
-    mutate(seenThroughAt);
   });
 
   useEffect(() => {
     if (through === undefined || through === null || !attended) return;
     const timer = setTimeout(() => {
-      dwelled.current = through;
-      writeSeenThrough(through);
+      if (lastWritten.current === through) return;
+      lastWritten.current = through;
+      mutate(through);
     }, SEEN_DWELL_MS);
     return () => {
       clearTimeout(timer);
-      dwelled.current = null;
     };
-  }, [through, attended]);
-
-  // A point whose dwell passed during a write is written as that write settles.
-  useEffect(() => {
-    if (!isPending && dwelled.current !== null) writeSeenThrough(dwelled.current);
-  }, [isPending]);
+  }, [through, attended, mutate]);
 
   return null;
 }

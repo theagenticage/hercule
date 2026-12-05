@@ -713,16 +713,6 @@ const ONLY_THE_USER_SEES_A_SESSION =
 const describeSeenThroughTooLate = (seenThroughAt: string, latest: string): string =>
   `${seenThroughAt} is later than the latest point of this session the user could have seen (${latest}), because no turn has ended since; send the lastTurnEndedAt of the session you showed, or its createdAt when no turn has ended`;
 
-/** Returns the refusal of `session.markSeen` for a `seenThroughAt` that is no real moment, or lies before the session existed. */
-const describeSeenThroughImpossible = (seenThroughAt: string, createdAt: string): string =>
-  `${seenThroughAt} is not a point of this session the user could have seen: it is no real UTC time, or it is before the session was created (${createdAt}); send the lastTurnEndedAt of the session you showed, or its createdAt when no turn has ended`;
-
-/** Checks that `seenThroughAt` is a real moment written the canonical way, such as `2026-09-10T09:10:00.000Z`. */
-const isCanonicalInstant = (seenThroughAt: string): boolean => {
-  const time = Date.parse(seenThroughAt);
-  return !Number.isNaN(time) && new Date(time).toISOString() === seenThroughAt;
-};
-
 /** Returns the refusal of `session.moveToTask` for the session `id`, which is not a Thread. */
 const describeMoveToTaskRefusal = (id: string, kind: SessionKind): string =>
   `${id} is not a Thread (its kind is ${kind}), and only a Thread belongs to a Task that can be changed; leave this session where it is`;
@@ -2335,14 +2325,13 @@ const make = Effect.gen(function* () {
      * marked, a Thread or an Agent's, and an exited one too.
      *
      * The mark only moves forward: an older `seenThroughAt` is accepted and changes
-     * nothing. When the mark moves, it writes one `session.seen` audit entry,
+     * nothing, and one before the session's creation counts as its creation. When the mark moves, it writes one `session.seen` audit entry,
      * which announces the session. When it does not, nothing is written and
      * nothing is announced, so two windows showing the same session cost one
      * push.
      *
      * Fails with `NotFound` when there is no such session, and with
-     * `Validation` when `seenThroughAt` is no real UTC time (`2020-99-99T00:00:00.000Z`),
-     * is before the session's creation, or is later than both the session's
+     * `Validation` when `seenThroughAt` is later than both the session's
      * creation and its last turn end, because a turn end that has not happened
      * cannot have been seen.
      */
@@ -2361,19 +2350,6 @@ const make = Effect.gen(function* () {
               session.lastTurnEndedAt !== null && session.lastTurnEndedAt > session.createdAt
                 ? session.lastTurnEndedAt
                 : session.createdAt;
-            if (
-              !isCanonicalInstant(input.seenThroughAt) ||
-              input.seenThroughAt < session.createdAt
-            ) {
-              return yield* Effect.fail(
-                createValidationError([
-                  {
-                    path: ["seenThroughAt"],
-                    message: describeSeenThroughImpossible(input.seenThroughAt, session.createdAt),
-                  },
-                ]),
-              );
-            }
             if (input.seenThroughAt > latestSeeablePoint) {
               return yield* Effect.fail(
                 createValidationError([
@@ -2384,12 +2360,14 @@ const make = Effect.gen(function* () {
                 ]),
               );
             }
-            if (yield* sessions.markSeen(id, input.seenThroughAt)) {
+            const seenThroughAt =
+              input.seenThroughAt > session.createdAt ? input.seenThroughAt : session.createdAt;
+            if (yield* sessions.markSeen(id, seenThroughAt)) {
               yield* audit.append({
                 kind: "session.seen",
                 actor: stamp,
                 record: { topic: "session", id, conversationId: session.conversationId },
-                payload: { sessionId: id, seenThroughAt: input.seenThroughAt },
+                payload: { sessionId: id, seenThroughAt },
               });
             }
             const composeRecord = yield* recordComposer;
@@ -4518,6 +4496,10 @@ const make = Effect.gen(function* () {
         let exitedHoldingInput = false;
         let claimedInput: StoredInput | undefined;
         if (moved !== undefined) {
+          // A process that dies mid-turn never reports `turn.completed`, and
+          // the turn it was in ended all the same. Before the move, because
+          // an exited session is left alone.
+          if (moved === "exited" && before === "busy") yield* sessions.turnEnded(id, at);
           yield* sessions.moved(id, moved, at);
           // A turn started, so the resumed process did work: the crash-loop
           // guard no longer applies to it.

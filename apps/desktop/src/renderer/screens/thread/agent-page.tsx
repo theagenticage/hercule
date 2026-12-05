@@ -91,8 +91,8 @@ export function AgentPage({
 }: {
   /** Whether the page is drawn by the thread's route, as opposed to the Office's drawer. */
   readonly inThreadRoute: boolean;
-  /** False while the Office's drawer keeps the page mounted for its exit animation: nothing on it counts as seen then. Absent means it does. */
-  readonly marksSeen?: boolean;
+  /** False while the Office's drawer keeps the page mounted for its exit animation: nothing on it counts as seen then. */
+  readonly marksSeen: boolean;
 } & (
   | {
       readonly sessionId: string;
@@ -162,7 +162,7 @@ export function AgentPage({
   const page = (
     <>
       {/* The session's own transcript is on screen here, so it counts as seen. A subagent's page shows another agent's. */}
-      {subagentId === undefined && marksSeen !== false ? (
+      {subagentId === undefined && marksSeen ? (
         <SeenTracker key={sessionId} sessionId={sessionId} />
       ) : null}
       {subagentParts === undefined ? <ThreadHeader session={session} /> : subagentParts.header}

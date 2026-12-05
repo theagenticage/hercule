@@ -74,14 +74,13 @@ export interface GroupMember extends SessionTab {
    */
   readonly working: boolean;
   readonly dot: SessionDot;
-  /** Whether the session's agent ended a turn the user has not seen yet, as `isSessionUnread` decides it. */
-  readonly unread: boolean;
   /**
-   * Whether the session's line is drawn with the unread mark: it is unread, it
-   * is not a Done Thread, and its row is marked unread. A client that shows the
-   * open session without the mark adds that itself.
+   * Whether the session's line is drawn with the unread mark: its agent ended
+   * a turn the user has not seen (`isSessionUnread`), it is not a Done Thread,
+   * and its row is unread. The open session is the one exception, which
+   * `selectSidebar` makes.
    */
-  readonly markedUnread: boolean;
+  readonly unread: boolean;
   /** The oldest open Request's question, or `null` when nothing waits in this session. */
   readonly question: string | null;
 }
@@ -297,7 +296,7 @@ export const describeGroupRows = ({
 
   return groups.map((group): GroupRow => {
     const labels = labelWorkspaceSessions(group.sessions);
-    const describeMember = (session: Session): GroupMember => {
+    const describeMember = (session: Session): Omit<GroupMember, "unread"> => {
       const pose = poses.get(session.id)!;
       const counted = isCounted(session);
       const oldest = findOldestOpenRequest(session);
@@ -316,9 +315,6 @@ export const describeGroupRows = ({
         seated: seatedIds.has(session.id),
         working: WORKING_STATUSES.has(session.status),
         dot: decideDot(counted, pose),
-        unread: isSessionUnread(session),
-        // Decided below, once the row's own unread mark is known.
-        markedUnread: false,
         question: oldest === null ? null : formatRequestQuestion(oldest),
       };
     };
@@ -328,13 +324,16 @@ export const describeGroupRows = ({
       session.id === group.lead.id ? lead : describeMember(session),
     );
     const countedMembers = described.filter((member) => member.counted);
+    const unreadIds = new Set(group.sessions.filter(isSessionUnread).map((session) => session.id));
     const unread =
-      countedMembers.some((member) => member.unread) ||
+      countedMembers.some((member) => unreadIds.has(member.sessionId)) ||
       (countedMembers.length > 0 &&
-        described.some((member) => member.kind === "agent" && !member.counted && member.unread));
+        described.some(
+          (member) => member.kind === "agent" && !member.counted && unreadIds.has(member.sessionId),
+        ));
     const members = described.map((member): GroupMember => ({
       ...member,
-      markedUnread: unread && member.unread && !member.done,
+      unread: unread && unreadIds.has(member.sessionId) && !member.done,
     }));
 
     // The session that asked first is the one that has been still the longest. It decides both the
