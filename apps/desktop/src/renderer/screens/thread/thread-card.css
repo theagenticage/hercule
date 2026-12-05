@@ -333,7 +333,7 @@
   font-size: var(--t-12);
 }
 
-/* An agent's row (agent-line-body.tsx): the provider's mark (a nested subagent
+/* An agent's row (agent-line-body.tsx): the mark of what it runs on (a nested subagent
    of its thread's model has none, and its pip stands in the empty box) in a 16px box,
    muted until the row is hovered, with the agent's state as a 6px pip on its
    corner, cut out of the mark so it reads over it; the name,
@@ -350,18 +350,18 @@
   margin-block: calc((1lh - 16px) / 2);
   color: var(--muted);
 }
-.agent-line-glyph > svg {
+.agent-line-glyph > :not(.agent-line-pip) {
   opacity: 0.7;
 }
-.thread-card-press:hover .agent-line-glyph > svg {
+.thread-card-press:hover .agent-line-glyph > :not(.agent-line-pip) {
   opacity: 1;
 }
-.agent-line-glyph:not(:has(> svg)) > .agent-line-pip {
+.agent-line-pip:only-child {
   position: static;
 }
 /* The pip's ring is a cutout in the mark, not a stroke in a colour, so it
    reads the same on the card, on a hovered row and in every theme. */
-.agent-line-glyph:has(.agent-line-pip) > svg {
+.agent-line-glyph:has(.agent-line-pip) > :not(.agent-line-pip) {
   mask-image: radial-gradient(circle at 15px 15px, transparent 4.5px, #000 4.6px);
 }
 .agent-line-pip {
@@ -399,14 +399,17 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-/* The mark shrinks a thousand times faster than the name. Its gate, a box of
-   no width and one line's height, and its text, which never shrinks, sit in
-   a line that wraps: with less room than the text needs it drops to a second
+/* The mark starts from no width and takes only the room the name leaves, so
+   the name never gives up any of its width to it: a shrink shared by weight,
+   however lopsided, still took a fraction of a pixel from the name and pushed
+   its last word to a second line beside empty room. Its gate, a box of no
+   width and one line's height, and its text, which never shrinks, sit in a
+   line that wraps: with less room than the text needs it drops to a second
    line, which the mark's height clips, so the mark shows whole or not at
    all. */
 .agent-line-mark {
   display: flex;
-  flex: 0 1000 auto;
+  flex: 1 1 0;
   flex-wrap: wrap;
   min-width: 0;
   height: 1lh;

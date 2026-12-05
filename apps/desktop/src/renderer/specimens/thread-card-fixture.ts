@@ -18,7 +18,14 @@ import { buildRepo } from "@hercule/client-core/threads/testing";
 import { buildPlugin, GITHUB_PLUGIN, LINEAR_PLUGIN, SENTRY_MARK } from "./plugins-fixture";
 import { REVIEW_COMMENTS } from "./review-fixture";
 import type { SidebarRecords, ThreadScreenRecords } from "./shell-page";
-import { buildSpecimenSession, CLAUDE_SONNET, SPECIMEN_NOW } from "./sidebar-fixture";
+import {
+  buildSpecimenProviderAccount,
+  buildSpecimenSession,
+  CLAUDE_SONNET,
+  GPT,
+  SPECIMEN_NOW,
+  type SpecimenModel,
+} from "./sidebar-fixture";
 import {
   FIX_SESSION,
   FIX_THREAD_WITH_SUBAGENTS,
@@ -152,7 +159,21 @@ const CARD_COMMENTS: readonly ReviewComment[] = [
   },
 ];
 
-/** The other threads of the work: one asks the user a question, one rests with its subagents. */
+/** A Gemini model in Antigravity, on a Google account only the card's records hold. */
+const GEMINI: SpecimenModel = {
+  providerAccountId: "a-google",
+  harnessId: "antigravity/antigravity",
+  slug: "gemini-3-pro",
+  name: "Gemini 3 Pro",
+  imageInput: { maxBytes: null },
+  options: [],
+};
+
+/**
+ * The other threads of the work: one asks the user a question, one works
+ * with a title too long for two lines, one rests with its subagents, and one
+ * with a short title rests with its role beside it.
+ */
 const OTHER_THREADS: readonly Session[] = [
   buildSpecimenSession({
     id: REVIEW_THREAD_ID,
@@ -190,6 +211,26 @@ const OTHER_THREADS: readonly Session[] = [
     model: CLAUDE_SONNET,
     subagentCounts: { total: 2, running: 0 },
   }),
+  buildSpecimenSession({
+    id: "s-keys",
+    title:
+      "Move the Stripe keys to the new config and drop the old environment variables from every deploy script",
+    role: "config",
+    projectId: "p-webshop",
+    taskId: TASK_ID,
+    status: "busy",
+    minutesAgo: 3,
+    model: GPT,
+  }),
+  buildSpecimenSession({
+    id: "s-trace",
+    title: "Trace the webhooks",
+    role: "checkout",
+    projectId: "p-webshop",
+    taskId: TASK_ID,
+    minutesAgo: 45,
+    model: GEMINI,
+  }),
 ];
 
 /** The sidebar's records, with the Fix thread on the Task, its branch's Change Totals and webshop's repo. */
@@ -215,6 +256,12 @@ export const CARD_RECORDS: SidebarRecords = {
     },
   ],
   resources: [WEBSHOP_REPO],
+  accounts: [
+    ...THREAD_PAGE_RECORDS.accounts,
+    buildSpecimenProviderAccount(GEMINI.providerAccountId, "google/google", GEMINI.harnessId, [
+      GEMINI,
+    ]),
+  ],
 };
 
 /** The Fix thread on the Task, with everything it links. */

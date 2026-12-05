@@ -1,13 +1,13 @@
 /**
  * What one agent row of the Thread Card draws inside its press: the
- * provider's mark with the agent's state on its corner, the agent's name and
+ * mark of what it runs on with the agent's state on its corner, the agent's name and
  * role label, and its end. The name has the room first and takes two lines
  * when it needs them; everything else stands on the first line.
  */
 import { createContext, useContext, type JSX, type ReactNode } from "react";
 import type { AgentLine } from "@hercule/client-core/thread-card";
 import { useAgeLabel } from "../../app/age-clock";
-import { AgentProviderMark } from "./agent-provider";
+import { AgentMark } from "./agent-provider";
 
 /**
  * Whether the fold a row sits in is open. A fold keeps its rows drawn while
@@ -44,7 +44,9 @@ export function AgentLineBody({
   return (
     <>
       <span className="agent-line-glyph">
-        {line.drawsMark ? <AgentProviderMark providerId={providerId} /> : null}
+        {line.drawsMark ? (
+          <AgentMark harnessId={line.runsOn.harnessId} providerId={providerId} />
+        ) : null}
         {signal === undefined || signal.tone === "quiet" ? null : (
           <span className="agent-line-pip" data-tone={signal.tone} />
         )}

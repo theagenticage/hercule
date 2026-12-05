@@ -351,7 +351,7 @@ describe("the Thread Card", () => {
         .getAllByRole("link", { name: /Write the retry runbook|Audit the retry policy/ })
         .map((link) => link.querySelector(".agent-line-name")?.textContent);
 
-    it("shows a thread's title, its role and the mark of its provider", async () => {
+    it("shows a thread's title, its role and the mark the composer draws beside its model", async () => {
       await openApp(`/threads/${SESSION_ID}`, 1400, { threads: withSiblings(WAITING, SECOND) });
       const card = await screen.findByRole("complementary", { name: "Thread card" });
 
@@ -359,7 +359,11 @@ describe("the Thread Card", () => {
 
       expect(row.querySelector(".agent-line-name")?.textContent).toBe("Audit the retry policy");
       expect(row.querySelector(".agent-line-mark")?.textContent).toBe("review");
-      expect(row.querySelector(".agent-line-glyph svg")).not.toBeNull();
+      // Both threads run in Claude Code: the row draws Claude's mark, as the
+      // model pill does, not the mark of the provider, Anthropic.
+      const pillMark = document.querySelector(".pick--model svg path")?.getAttribute("d");
+      expect(pillMark).toBeTruthy();
+      expect(row.querySelector(".agent-line-glyph svg path")?.getAttribute("d")).toBe(pillMark);
       expect(row.querySelector(".agent-line-end")?.textContent).toMatch(/^(now|\d+[mhdw])$/);
     });
 
