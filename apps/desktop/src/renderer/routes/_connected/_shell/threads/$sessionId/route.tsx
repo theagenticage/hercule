@@ -1,4 +1,4 @@
-import type { JSX } from "react";
+import { useEffect, type JSX } from "react";
 import { Outlet, createFileRoute } from "@tanstack/react-router";
 import { isNotFound } from "@hercule/client-core";
 import { throwScreenNotFound } from "../../../../../app/last-screen";
@@ -10,6 +10,7 @@ import {
 import { ensureThreadData, showThreadCopy, transcriptQuery } from "../../../../../app/queries";
 import { useKeepRequestDrafts } from "../../../../../app/request-drafts";
 import { useKeepThreadCopy } from "../../../../../app/keep-thread-copy";
+import { recordThreadOpen } from "../../../../../app/recent-threads";
 import { useEntityAttention } from "../../../../../app/entity-attention";
 import { useSourceStaleness } from "../../../../../app/source-staleness";
 import { useWindowVisible } from "../../../../../app/window-visibility";
@@ -87,6 +88,10 @@ function ThreadPending(): JSX.Element {
  * drafts, so what the user typed on a Request and has not sent survives a
  * move between the thread's pages.
  *
+ * It remembers when the user opened the thread, for the command palette's
+ * Recent list (`recordThreadOpen`), once per thread opened and never per
+ * render.
+ *
  * It also keeps the thread's saved copy: it saves the copy when the page
  * closes and when a turn ends (see `useKeepThreadCopy`).
  *
@@ -110,6 +115,9 @@ function ThreadPending(): JSX.Element {
 function ThreadLayout(): JSX.Element {
   const { controller, queryClient } = Route.useRouteContext();
   const { sessionId } = Route.useParams();
+  useEffect(() => {
+    recordThreadOpen(controller.url, sessionId, Date.now());
+  }, [controller.url, sessionId]);
   useSubagentsLive(controller.live, queryClient, sessionId);
   useScreenTopicsLive(controller.live, queryClient, REVIEW_COMMENT_TOPICS);
   useKeepRequestDrafts(sessionId);

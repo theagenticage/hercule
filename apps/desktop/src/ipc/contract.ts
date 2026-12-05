@@ -404,8 +404,8 @@ export const SignInReturnWaitOutcome = Schema.TaggedUnion({
 export type SignInReturnWaitOutcome = typeof SignInReturnWaitOutcome.Type;
 
 /**
- * A menu item the page carries out: Sign Out, New Thread, Office, Inbox,
- * Workflows, Settings, Send, Edit > Undo, Edit > Redo, one of View's two
+ * A menu item the page carries out: Sign Out, New Thread, Search, Office,
+ * Inbox, Workflows, Settings, Send, Edit > Undo, Edit > Redo, one of View's two
  * faces of the sidebar, or View > Toggle Sidebar, which hides or shows the
  * sidebar.
  * `showOrchestrationFace` is View > Hercule; the identifier leaves out the
@@ -414,6 +414,7 @@ export type SignInReturnWaitOutcome = typeof SignInReturnWaitOutcome.Type;
 export const MenuCommand = Schema.Literals([
   "signOut",
   "newThread",
+  "openPalette",
   "openOffice",
   "openInbox",
   "openWorkflows",
@@ -779,7 +780,7 @@ export interface MainToRendererIpcChannel {
 export const MAIN_TO_RENDERER_IPC_CHANNELS = {
   /**
    * Asks the renderer to carry out a menu item the user chose: Sign Out, New
-   * Thread, Office, Inbox, Workflows, Settings, Send, View > Threads,
+   * Thread, Search, Office, Inbox, Workflows, Settings, Send, View > Threads,
    * View > Hercule or View > Toggle Sidebar.
    */
   "menu.command": {

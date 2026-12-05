@@ -27,6 +27,7 @@ import {
 } from "../../../../../app/testing";
 import { threadAndAgentSessionsQuery } from "../../../../../app/queries";
 import { answerTranscriptRead, readTranscriptReads } from "../../../../../app/testing-transcript";
+import { readThreadOpens } from "../../../../../app/recent-threads";
 import { saveThreadCopy } from "../../../../../app/testing-thread-copies";
 
 /** A thread id no controller holds. */
@@ -58,6 +59,17 @@ describe("the thread route", () => {
     expect(cache.getQueryData(queryKeys.session(sessionId))).toEqual(thread.session);
     expect(cache.getQueryData(queryKeys.transcript(sessionId))).toEqual(thread.transcript);
     expect(cache.getQueryData(queryKeys.inputs(sessionId))).toEqual([]);
+  });
+
+  it("remembers when the thread was opened, for the command palette", async () => {
+    localStorage.clear();
+    const before = Date.now();
+    await (
+      await openApp(`/threads/${sessionId}`)
+    ).app;
+    const opened = readThreadOpens(CONTROLLER_URL).get(sessionId);
+    expect(opened).toBeGreaterThanOrEqual(before);
+    expect(opened).toBeLessThanOrEqual(Date.now());
   });
 
   it("reads every page of a transcript that does not fit on one", async () => {
