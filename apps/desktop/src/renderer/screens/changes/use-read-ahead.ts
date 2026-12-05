@@ -10,48 +10,9 @@
 import { useEffect, useEffectEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HerculeClient } from "@hercule/client-core";
-import type { ChangedFile, DiffScope } from "@hercule/contract";
+import { pickReadAheadPaths, type ReadAheadFile } from "@hercule/client-core/changes";
+import type { DiffScope } from "@hercule/contract";
 import { workspaceFileDiffQuery } from "./changes-queries";
-
-/** How many files past the drawn range are read ahead. */
-export const READ_AHEAD_AFTER = 2;
-
-/** How many files before the drawn range are read ahead. */
-export const READ_AHEAD_BEFORE = 1;
-
-/** A file of the list, as the read-ahead sees it. */
-export interface ReadAheadFile {
-  readonly file: ChangedFile;
-  readonly open: boolean;
-}
-
-/**
- * Returns the paths of the diffs to read ahead of the files `first` to `last`
- * (indexes into `files`) that are drawn: the next `READ_AHEAD_AFTER` files
- * after them, then the `READ_AHEAD_BEFORE` before them. Only an unfolded
- * file the list does not call binary, whose diff `isHeld` says is not held,
- * counts.
- */
-export const pickReadAhead = (
-  files: readonly ReadAheadFile[],
-  first: number,
-  last: number,
-  isHeld: (path: string) => boolean,
-): string[] => {
-  const picked: string[] = [];
-  const take = (from: number, step: 1 | -1, count: number): void => {
-    let taken = 0;
-    for (let at = from; at >= 0 && at < files.length && taken < count; at += step) {
-      const { file, open } = files[at]!;
-      if (!open || file.binary || isHeld(file.path)) continue;
-      picked.push(file.path);
-      taken += 1;
-    }
-  };
-  take(last + 1, 1, READ_AHEAD_AFTER);
-  take(first - 1, -1, READ_AHEAD_BEFORE);
-  return picked;
-};
 
 /**
  * Reads ahead of the drawn files `firstDrawn` to `lastDrawn` of `files`,
@@ -64,6 +25,7 @@ export function useReadAhead({
   checkoutId,
   scope,
   files,
+  listReadAt,
   firstDrawn,
   lastDrawn,
   visible,
@@ -73,6 +35,8 @@ export function useReadAhead({
   readonly checkoutId: string;
   readonly scope: DiffScope | undefined;
   readonly files: readonly ReadAheadFile[];
+  /** When the list was last read: a new read of it draws the files again. */
+  readonly listReadAt: number;
   readonly firstDrawn: number | undefined;
   readonly lastDrawn: number | undefined;
   readonly visible: boolean;
@@ -86,14 +50,15 @@ export function useReadAhead({
       // A read that failed is not sent again until the user asks (Refresh) or the list changes.
       return state?.data !== undefined || state?.status === "error";
     };
-    for (const path of pickReadAhead(files, firstDrawn, lastDrawn, isHeld)) {
+    for (const path of pickReadAheadPaths(files, firstDrawn, lastDrawn, isHeld)) {
       void queryClient.prefetchQuery(
         workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, path),
       );
     }
   });
-  // The list's length stands for the list: a new read of it draws the files again.
+  // The fold state as a string: `files` is a new array every render, so it cannot be a dependency.
+  const unfolded = files.map(({ file, open }) => (open ? file.path : "")).join("\n");
   useEffect(() => {
     readAhead();
-  }, [firstDrawn, lastDrawn, visible, files.length, workspaceId, checkoutId, scope]);
+  }, [firstDrawn, lastDrawn, visible, listReadAt, unfolded, workspaceId, checkoutId, scope]);
 }

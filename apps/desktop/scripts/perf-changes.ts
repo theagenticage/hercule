@@ -25,17 +25,21 @@
  * - **second file**: a file far down picked from the compact file list, to
  *   its diff drawn.
  *
- * The **visible shift** is what a reader sees move without moving it. On every
- * animation frame of the scroll and settle parts, the page takes the file
- * section (`[data-file-path]`) under a fixed point near the top of the
- * scroller, and its top edge. When it is the same section as in the previous
- * frame, the section should have moved by exactly what the scroll did (the
- * `scrollTop` change); the rest is a shift. `shiftPx` is that rest, summed
- * over the frames, and `shiftFrames` counts the frames where it was over
- * `SHIFT_FRAME_PX`; `shiftComparedFrames` is how many frames could be
- * compared at all, so a shift of 0 can be told from a probe that saw nothing. A frame whose section differs from the last frame's (the
- * point crossed into another file) is skipped. `scrollHeight` jumps do not
- * show this: the height can change far from what is on screen.
+ * The **visible shift** is what a reader sees move without moving it. A diff
+ * arriving in view pushes down what is below it, so the probe watches several
+ * places, not one: on every animation frame of the scroll and settle parts,
+ * the page takes the element under each of the points at `SHIFT_PROBE_FRACTIONS`
+ * of the scroller's height (any element inside the scroller: a file header, a
+ * line, a card), and its top edge. When the same element is under the same
+ * point in the previous frame, it should have moved by exactly what the scroll
+ * did (the `scrollTop` change); the rest is a shift. `shiftPx` is that rest,
+ * summed over the points and the frames, and `shiftFrames` counts the
+ * point-frames where it was over `SHIFT_FRAME_PX`; `shiftComparedFrames` is
+ * how many point-frames could be compared at all, so a shift of 0 can be told
+ * from a probe that saw nothing. A point-frame whose element differs from the
+ * last frame's (the point crossed into another element, or the element was
+ * replaced) is skipped. `scrollHeight` jumps do not show this: the height can
+ * change far from what is on screen.
  *
  * The page's stubbed runner answers after `--listMs` and `--fileMs`
  * milliseconds (both 0 by default), the stand-in for a real runner's latency.
@@ -100,8 +104,8 @@ const FAR_FILE_ROW = 50;
 /** How long the settle part holds still after its jump, in milliseconds. */
 const SETTLE_MS = 2000;
 
-/** The visible shift is measured this far below the scroller's top edge, in pixels. */
-const SHIFT_PROBE_OFFSET_PX = 40;
+/** The visible shift is measured under points at these fractions of the scroller's height. */
+const SHIFT_PROBE_FRACTIONS = [0.25, 0.5, 0.75];
 
 /** A frame whose visible shift is over this, in pixels, counts in `shiftFrames`. */
 const SHIFT_FRAME_PX = 2;
@@ -180,7 +184,7 @@ const INSTRUMENT = `(() => {
   let shiftTotal = 0;
   let shiftFrames = 0;
   let shiftCompared = 0;
-  let lastProbe;
+  let lastProbes = [];
   const findScroller = () => {
     let node = document.querySelector(".changes-files");
     while (node && !(["auto", "scroll"].includes(getComputedStyle(node).overflowY))) node = node.parentElement;
@@ -214,16 +218,20 @@ const INSTRUMENT = `(() => {
   };
   const measureShift = (scroller) => {
     const view = scroller.getBoundingClientRect();
-    const hit = document.elementFromPoint(view.left + view.width / 2, view.top + ${String(SHIFT_PROBE_OFFSET_PX)});
-    const section = hit?.closest("[data-file-path]") ?? null;
-    const probe = { section, top: section?.getBoundingClientRect().top ?? 0, scrollTop: scroller.scrollTop };
-    if (section !== null && lastProbe?.section === section) {
-      const shift = Math.abs(probe.top - lastProbe.top + (probe.scrollTop - lastProbe.scrollTop));
-      shiftCompared += 1;
-      shiftTotal += shift;
-      if (shift > ${String(SHIFT_FRAME_PX)}) shiftFrames += 1;
-    }
-    lastProbe = probe;
+    const probes = ${JSON.stringify(SHIFT_PROBE_FRACTIONS)}.map((fraction, index) => {
+      const hit = document.elementFromPoint(view.left + view.width / 2, view.top + view.height * fraction);
+      const element = hit !== null && scroller.contains(hit) ? hit : null;
+      const probe = { element, top: element?.getBoundingClientRect().top ?? 0, scrollTop: scroller.scrollTop };
+      const last = lastProbes[index];
+      if (element !== null && last?.element === element) {
+        const shift = Math.abs(probe.top - last.top + (probe.scrollTop - last.scrollTop));
+        shiftCompared += 1;
+        shiftTotal += shift;
+        if (shift > ${String(SHIFT_FRAME_PX)}) shiftFrames += 1;
+      }
+      return probe;
+    });
+    lastProbes = probes;
   };
   const frame = (now) => {
     if (!running) return;
@@ -240,7 +248,7 @@ const INSTRUMENT = `(() => {
   window.benchmark = {
     begin(track = false) {
       longTasks = []; watchers = []; marks = {}; gaps = []; heights = [];
-      trackShift = track; shiftTotal = 0; shiftFrames = 0; shiftCompared = 0; lastProbe = undefined;
+      trackShift = track; shiftTotal = 0; shiftFrames = 0; shiftCompared = 0; lastProbes = [];
       frame.last = undefined; running = true;
       requestAnimationFrame(frame);
     },

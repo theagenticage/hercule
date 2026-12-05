@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickReadAhead, type ReadAheadFile } from "./use-file-diffs";
+import { pickReadAheadPaths, type ReadAheadFile } from "./read-ahead";
 
 const buildFile = (
   name: string,
@@ -18,15 +18,15 @@ const buildFile = (
 
 const NOTHING_HELD = (): boolean => false;
 
-describe("pickReadAhead", () => {
+describe("pickReadAheadPaths", () => {
   const files = Array.from({ length: 10 }, (_, index) => buildFile(`f${String(index)}`));
 
   it("takes the next 2 files after the drawn ones, then 1 before them", () => {
-    expect(pickReadAhead(files, 4, 5, NOTHING_HELD)).toEqual(["f6", "f7", "f3"]);
+    expect(pickReadAheadPaths(files, 4, 5, NOTHING_HELD)).toEqual(["f6", "f7", "f3"]);
   });
 
   it("stops at the ends of the list", () => {
-    expect(pickReadAhead(files, 0, 8, NOTHING_HELD)).toEqual(["f9"]);
+    expect(pickReadAheadPaths(files, 0, 8, NOTHING_HELD)).toEqual(["f9"]);
   });
 
   it("passes over folded files, binary files and diffs already held, to the next that counts", () => {
@@ -40,9 +40,8 @@ describe("pickReadAhead", () => {
       buildFile("two"),
       buildFile("three"),
     ];
-    expect(pickReadAhead(list, 1, 1, (path) => path === "held" || path === "before-held")).toEqual([
-      "one",
-      "two",
-    ]);
+    expect(
+      pickReadAheadPaths(list, 1, 1, (path) => path === "held" || path === "before-held"),
+    ).toEqual(["one", "two"]);
   });
 });

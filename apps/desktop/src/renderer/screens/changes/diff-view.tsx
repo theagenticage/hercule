@@ -337,8 +337,9 @@ const toLibraryRange = (lines: DiffLines): SelectedLineRange => ({
  * lines comments on them at once. While a comment is being written, its
  * lines stay picked and the "+" is hidden.
  *
- * The patch is parsed with `parsePatchFiles` (`readPatchFile`, once per patch), never drawn with the
- * library's `PatchDiff`, which fails on a patch it reads as several files.
+ * The patch is parsed with `parsePatchFiles` (`readPatchFile`, once per
+ * patch), never drawn with the library's `PatchDiff`, which fails on a patch
+ * it reads as several files.
  */
 export function DiffView({
   patch,

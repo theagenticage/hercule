@@ -51,7 +51,7 @@ import { ReviewThreadCard } from "./review-thread-card";
 import { useEntityPush } from "./use-entity-push";
 import { readDiffKey, type DiffKeyAction } from "./diff-keys";
 import { FileRows } from "./file-rows";
-import { useReadAhead } from "./use-file-diffs";
+import { useReadAhead } from "./use-read-ahead";
 import { useVirtualLines } from "../use-virtual-lines";
 import { useChangesRefresh } from "./use-changes-refresh";
 import { useDiffLayout } from "./use-diff-layout";
@@ -336,6 +336,7 @@ export function ChangesSurface({
     checkoutId,
     scope,
     files: lines,
+    listReadAt: changes.dataUpdatedAt,
     firstDrawn: virtual.firstDrawnIndex,
     lastDrawn: virtual.lastDrawnIndex,
     visible,
