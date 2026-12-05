@@ -30,7 +30,7 @@ interface PendingMember {
 
 /**
  * Checks whether a cached copy of a session has heard of the snooze: for a
- * snooze, it holds the controller's `snoozedAt` of the call, or shows news
+ * snooze, it holds the controller's `snoozedAt` of the call or a later one, or shows news
  * the controller wakes a snoozed session on (a turn ended since the snooze was
  * made, or a Request is open); for an unsnooze, it holds no snooze.
  */
@@ -45,7 +45,10 @@ export const isSnoozeAcknowledged = (
     copy.openRequests.length > 0 ||
     (copy.lastTurnEndedAt !== undefined &&
       (turnEndedAt === null || Date.parse(copy.lastTurnEndedAt) > Date.parse(turnEndedAt)));
-  return copy.snoozedAt === acknowledgedAt || isNews;
+  // Not older than the call's `snoozedAt`: a later snooze of the session has heard of this one too.
+  const isSnoozed =
+    copy.snoozedAt !== undefined && Date.parse(copy.snoozedAt) >= Date.parse(acknowledgedAt);
+  return isSnoozed || isNews;
 };
 
 /**
@@ -89,10 +92,7 @@ const retireWhenAcknowledged = (
     if (remaining.size === 0) stopWatching();
   });
   for (const queryKey of recordKeys) {
-    void queryClient.invalidateQueries(
-      { queryKey, refetchType: "all" },
-      { cancelRefetch: false },
-    );
+    void queryClient.invalidateQueries({ queryKey, refetchType: "all" }, { cancelRefetch: false });
   }
 };
 
