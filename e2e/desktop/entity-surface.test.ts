@@ -484,7 +484,10 @@ it("opens a pull request and an issue from the Thread Card, adds a review thread
   const overlaid = locateOpenThread(changes);
   await overlaid.getByText("Why only once?").waitFor();
   await overlaid.getByText("Sent").waitFor();
-  expect(await changes.locator('[data-thread-id="PRRT_resolved"]').count()).toBe(0);
+  // The resolved thread shows here too, folded to its head.
+  const resolvedOverlaid = changes.locator('[data-thread-id="PRRT_resolved"]');
+  await resolvedOverlaid.getByText("Resolved").waitFor();
+  expect(await resolvedOverlaid.getByText("Use the ink token.").count()).toBe(0);
   expect(
     await changes
       .locator('.changes-file[data-file-path="src/greeting.ts"]')
