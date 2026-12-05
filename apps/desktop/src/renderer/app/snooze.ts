@@ -4,138 +4,164 @@
  * the thread's More menu, and the clock that wakes a snoozed row.
  */
 import { useEffect, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
-import { nextSnoozeWakeAt, readErrorMessage, type GroupRow } from "@hercule/client-core";
+import {
+  nextSnoozeWakeAt,
+  readErrorMessage,
+  type GroupRow,
+  type HerculeClient,
+} from "@hercule/client-core";
 import type { Session } from "@hercule/contract";
 import { useDoneMoves } from "./done-moves";
 import { ageClock, NEVER } from "./age-clock";
+import { readCachedCopies } from "./cached-session-copies";
+import type { PendingSessionChanges, SessionPatch } from "./pending-session-changes";
 import { sessionQuery, threadAndAgentSessionsQuery } from "./queries";
 
-/** What a snooze changes on a session: the three fields, `undefined` for none. */
-interface SnoozeFields {
-  readonly snoozedAt: string | undefined;
-  readonly snoozeId: string | undefined;
-  readonly snoozedUntil: string | undefined;
+/** What the snooze a user asks for is: `"end"` to end it, else when it ends, `null` until news. */
+type SnoozeRequest = { readonly until: Date | null } | "end";
+
+/** What a pending snooze remembers of a member: its pending change, and the end of its latest turn when it was made. */
+interface PendingMember {
+  readonly change: symbol;
+  readonly turnEndedAt: string | null;
 }
 
-/** Returns `session` with `fields`: a field that is `undefined` is left off. */
-const withSnooze = (
-  session: Session,
-  { snoozedAt, snoozeId, snoozedUntil }: SnoozeFields,
-): Session => {
-  const {
-    snoozedAt: droppedAt,
-    snoozeId: droppedId,
-    snoozedUntil: droppedUntil,
-    ...rest
-  } = session;
-  void droppedAt;
-  void droppedId;
-  void droppedUntil;
-  return {
-    ...rest,
-    ...(snoozedAt === undefined ? {} : { snoozedAt }),
-    ...(snoozeId === undefined ? {} : { snoozeId }),
-    ...(snoozedUntil === undefined ? {} : { snoozedUntil }),
-  };
+/**
+ * Checks whether a cached copy of a session has heard of the snooze: for a
+ * snooze, it holds the controller's `snoozedAt` of the call, or shows news
+ * the controller wakes a snoozed session on (a turn ended since the snooze was
+ * made, or a Request is open); for an unsnooze, it holds no snooze.
+ */
+export const isSnoozeAcknowledged = (
+  request: SnoozeRequest,
+  acknowledgedAt: string,
+  turnEndedAt: string | null,
+  copy: Session,
+): boolean => {
+  if (request === "end") return copy.snoozedAt === undefined;
+  const isNews =
+    copy.openRequests.length > 0 ||
+    (copy.lastTurnEndedAt !== undefined &&
+      (turnEndedAt === null || Date.parse(copy.lastTurnEndedAt) > Date.parse(turnEndedAt)));
+  return copy.snoozedAt === acknowledgedAt || isNews;
 };
 
-/** What the snooze a user asks for is: `null` to end it, else when it ends, `null` until news. */
-type SnoozeRequest = { readonly until: Date | null } | "end";
+/**
+ * Retires the pending change of each member once every cached copy of it has
+ * heard of the snooze (`isSnoozeAcknowledged`), or the copy is gone, so a read
+ * that started before the write, and still shows the old state, keeps the
+ * change on screen. It looks at the updates and removals of the list and of
+ * the members' records only. The push that announced the change refreshes the
+ * list, again after any read in flight; a record no screen reads is only marked
+ * stale by that push, so each is read here, without cancelling a read the
+ * thread's loader may be waiting on.
+ */
+const retireWhenAcknowledged = (
+  queryClient: QueryClient,
+  store: PendingSessionChanges,
+  client: HerculeClient,
+  members: ReadonlyMap<string, PendingMember>,
+  request: SnoozeRequest,
+  acknowledgedAt: string,
+): void => {
+  const recordKeys = [...members.keys()].map((id) => sessionQuery(client, id).queryKey);
+  const watchedHashes = new Set(
+    [threadAndAgentSessionsQuery(client).queryKey, ...recordKeys].map((queryKey) =>
+      hashKey(queryKey),
+    ),
+  );
+  const remaining = new Map(members);
+  const stopWatching = queryClient.getQueryCache().subscribe((event) => {
+    if (!watchedHashes.has(event.query.queryHash)) return;
+    for (const [id, member] of remaining) {
+      const { list, record } = readCachedCopies(queryClient, client, id);
+      const isHeard = [list, record].every(
+        (copy) =>
+          copy === undefined ||
+          isSnoozeAcknowledged(request, acknowledgedAt, member.turnEndedAt, copy),
+      );
+      if (!isHeard) continue;
+      store.remove(member.change);
+      remaining.delete(id);
+    }
+    if (remaining.size === 0) stopWatching();
+  });
+  for (const queryKey of recordKeys) {
+    void queryClient.invalidateQueries(
+      { queryKey, refetchType: "all" },
+      { cancelRefetch: false },
+    );
+  }
+};
 
 /**
  * Returns the two functions that snooze and unsnooze `row`: every counted
  * session of the row, as one call. `snooze(until)` hides the row until
  * `until`, or until it has news when `until` is `null`.
  *
- * The change shows at once: the cached list and each session's own cached
- * record take the fields the controller will write, and the controller's push
- * replaces them. When the call fails, both caches go back to what they held,
- * and the sidebar's toast says why.
+ * The change shows at once, as a pending change of each member over what the
+ * controller last sent (`PendingSessionChanges`): the three snooze fields,
+ * with one shared `snoozeId` so the row reads as snoozed together. An
+ * unsnooze patches them to absent. It stays until the controller has answered
+ * and every cached copy of the member has heard of it
+ * (`retireWhenAcknowledged`). When the call fails, the change ends and the
+ * sidebar's toast says why.
  */
 export function useSnooze(row: GroupRow): {
   readonly snooze: (until: Date | null) => void;
   readonly unsnooze: () => void;
 } {
-  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const { client, pendingSessionChanges } = useRouteContext({ from: "/_connected" }).controller;
   const queryClient = useQueryClient();
   const { toasts } = useDoneMoves();
-  const sessionIds = row.members.filter((member) => member.counted).map((m) => m.sessionId);
-  const listKey = threadAndAgentSessionsQuery(client).queryKey;
+  const counted = row.members.filter((member) => member.counted);
+  const sessionIds = counted.map((member) => member.sessionId);
   const { mutate } = useMutation({
     mutationFn: (request: SnoozeRequest) =>
       request === "end"
-        ? client.session.unsnooze({ payload: { sessionIds } })
-        : client.session.snooze({
-            payload: {
-              sessionIds,
-              ...(request.until === null ? {} : { until: request.until.toISOString() }),
-            },
-          }),
-    onMutate: async (request) => {
-      const recordKeys = sessionIds.map((id) => sessionQuery(client, id).queryKey);
-      // A read that started before the write would answer without it.
-      await Promise.all(
-        [listKey, ...recordKeys]
-          .filter((queryKey) => queryClient.getQueryData(queryKey) !== undefined)
-          .map((queryKey) => queryClient.cancelQueries({ queryKey })),
-      );
-      const fields: SnoozeFields =
+        ? client.session.unsnooze({ payload: { sessionIds } }).then(() => null)
+        : client.session
+            .snooze({
+              payload: {
+                sessionIds,
+                ...(request.until === null ? {} : { until: request.until.toISOString() }),
+              },
+            })
+            .then(({ snoozedAt }) => snoozedAt),
+    onMutate: (request) => {
+      const patch: SessionPatch =
         request === "end"
           ? { snoozedAt: undefined, snoozeId: undefined, snoozedUntil: undefined }
           : {
               snoozedAt: new Date().toISOString(),
-              // One shared id, so the row reads as snoozed together; the push brings the controller's.
+              // One shared id, so the row reads as snoozed together; the controller's replaces it.
               snoozeId: `pending-${crypto.randomUUID()}`,
               snoozedUntil: request.until?.toISOString(),
             };
-      const apply = (session: Session): Session => withSnooze(session, fields);
-      // What each session held, to put back on failure.
-      const before = new Map<string, SnoozeFields>();
-      queryClient.setQueryData(listKey, (sessions) =>
-        sessions?.map((each) => {
-          if (!sessionIds.includes(each.id)) return each;
-          before.set(each.id, {
-            snoozedAt: each.snoozedAt,
-            snoozeId: each.snoozeId,
-            snoozedUntil: each.snoozedUntil,
-          });
-          return apply(each);
-        }),
+      return new Map<string, PendingMember>(
+        counted.map((member) => [
+          member.sessionId,
+          {
+            change: pendingSessionChanges.add(member.sessionId, patch),
+            turnEndedAt: member.turnEndedAt,
+          },
+        ]),
       );
-      for (const [index, id] of sessionIds.entries()) {
-        queryClient.setQueryData(recordKeys[index]!, (cached) => {
-          if (cached === undefined) return undefined;
-          if (!before.has(id)) {
-            before.set(id, {
-              snoozedAt: cached.snoozedAt,
-              snoozeId: cached.snoozeId,
-              snoozedUntil: cached.snoozedUntil,
-            });
-          }
-          return apply(cached);
-        });
-      }
-      return { before, fields };
     },
-    onError: (error, request, context) => {
-      // Only a record that still holds the guess goes back: a push may have replaced it.
-      const undo = (each: Session): Session => {
-        const was = context?.before.get(each.id);
-        if (context === undefined || was === undefined) return each;
-        return each.snoozeId === context.fields.snoozeId &&
-          each.snoozedAt === context.fields.snoozedAt &&
-          each.snoozedUntil === context.fields.snoozedUntil
-          ? withSnooze(each, was)
-          : each;
-      };
-      queryClient.setQueryData(listKey, (sessions) => sessions?.map(undo));
-      for (const id of sessionIds) {
-        queryClient.setQueryData(sessionQuery(client, id).queryKey, (cached) =>
-          cached === undefined ? undefined : undo(cached),
-        );
-      }
+    onSuccess: (snoozedAt, request, members) => {
+      retireWhenAcknowledged(
+        queryClient,
+        pendingSessionChanges,
+        client,
+        members,
+        request,
+        snoozedAt ?? "",
+      );
+    },
+    onError: (error, request, members) => {
+      for (const { change } of members?.values() ?? []) pendingSessionChanges.remove(change);
       toasts.showFailure(
         `Couldn't ${request === "end" ? "unsnooze" : "snooze"}: ${readErrorMessage(error)}`,
         null,

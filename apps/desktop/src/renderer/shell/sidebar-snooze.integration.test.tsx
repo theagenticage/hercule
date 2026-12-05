@@ -173,7 +173,7 @@ describe("snoozing from a row's context menu", () => {
   });
 
   it("puts the row back and says why when the controller refuses", async () => {
-    const { nav } = await start((session) => session, {
+    const { nav, context } = await start((session) => session, {
       [`POST ${SNOOZE_PATH}`]: () => ({
         status: 409,
         body: buildErrorBody("invalid_state", "The thread has an open Request."),
@@ -190,6 +190,7 @@ describe("snoozing from a row's context menu", () => {
       expect(within(nav).getByRole("link", { name: BUN_ROW })).toBeTruthy();
     });
     expect(within(nav).queryByRole("button", { name: /^Snoozed/ })).toBeNull();
+    expect(context.controller!.pendingSessionChanges.getSnapshot()).toHaveLength(0);
   });
 
   it("offers no Snooze on a row that waits on the user", async () => {
@@ -202,6 +203,103 @@ describe("snoozing from a row's context menu", () => {
     fireEvent.contextMenu(waitingRow, { clientX: 40, clientY: 90 });
 
     expect(document.querySelector(".session-menu [data-item='snooze']")).toBeNull();
+  });
+});
+
+/** The snooze's answer time, which an acknowledging copy holds. */
+const ANSWERED_AT = "2026-12-05T10:00:00.000Z";
+
+describe("a pending snooze", () => {
+  /** Snoozes the Bun pin row until news, the controller answering at once, and returns the app. */
+  const snoozeBun = async (change: (session: Session) => Session = (session) => session) => {
+    const app = await start(change, {
+      [`POST ${SNOOZE_PATH}`]: () => ({ body: { snoozedAt: ANSWERED_AT } }),
+      [`POST ${UNSNOOZE_PATH}`]: () => ({ body: {} }),
+    });
+    return app;
+  };
+  const pending = (context: RouterContext) => context.controller!.pendingSessionChanges;
+  /** Writes `change` over the Bun pin thread in the cached list, as a read or a push would. */
+  const writeBun = (context: RouterContext, change: (session: Session) => Session): void => {
+    context.queryClient.setQueryData(
+      threadAndAgentSessionsQuery(context.controller!.client).queryKey,
+      (sessions) => sessions?.map((session) => (session.id === BUN ? change(session) : session)),
+    );
+  };
+  const settle = (): Promise<void> =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+  it("keeps its patch while a read still shows the old state, and retires on the acknowledged read", async () => {
+    const { nav, context, calls } = await snoozeBun();
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("snooze");
+    await pressItem("snooze:news");
+    await waitFor(() => {
+      expect(readBodies(calls, SNOOZE_PATH)).toHaveLength(1);
+    });
+    await settle();
+
+    // The reads the answer started brought the old state: the row stays snoozed.
+    expect(pending(context).getSnapshot()).toHaveLength(1);
+    expect(within(nav).getByRole("button", { name: "Snoozed 1" })).toBeTruthy();
+
+    act(() => {
+      writeBun(context, (session) => ({ ...session, snoozedAt: ANSWERED_AT, snoozeId: "call-1" }));
+    });
+    await waitFor(() => {
+      expect(pending(context).getSnapshot()).toHaveLength(0);
+    });
+    expect(within(nav).getByRole("button", { name: "Snoozed 1" })).toBeTruthy();
+  });
+
+  it("retires on news the controller wakes a snoozed session on", async () => {
+    const { nav, context, calls } = await snoozeBun();
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("snooze");
+    await pressItem("snooze:news");
+    await waitFor(() => {
+      expect(readBodies(calls, SNOOZE_PATH)).toHaveLength(1);
+    });
+    await settle();
+    expect(pending(context).getSnapshot()).toHaveLength(1);
+
+    act(() => {
+      writeBun(context, (session) => ({ ...session, lastTurnEndedAt: "2099-01-01T00:00:00.000Z" }));
+    });
+
+    await waitFor(() => {
+      expect(pending(context).getSnapshot()).toHaveLength(0);
+    });
+  });
+
+  it("keeps an unsnooze's patch until a copy holds no snooze", async () => {
+    const { nav, context, calls } = await start(
+      (session) => ({ ...session, snoozedAt: ANSWERED_AT, snoozeId: "call-1" }),
+      { ...SETTINGS_OPEN, [`POST ${UNSNOOZE_PATH}`]: () => ({ body: {} }) },
+    );
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("unsnooze");
+    await waitFor(() => {
+      expect(readBodies(calls, UNSNOOZE_PATH)).toHaveLength(1);
+    });
+    await settle();
+    // The reads brought the old, snoozed state: the row stays awake on screen.
+    expect(pending(context).getSnapshot()).toHaveLength(1);
+    expect(within(nav).queryByRole("button", { name: /^Snoozed/ })).toBeNull();
+
+    act(() => {
+      writeBun(context, ({ snoozedAt, snoozeId, ...session }) => {
+        void snoozedAt;
+        void snoozeId;
+        return session;
+      });
+    });
+
+    await waitFor(() => {
+      expect(pending(context).getSnapshot()).toHaveLength(0);
+    });
   });
 });
 

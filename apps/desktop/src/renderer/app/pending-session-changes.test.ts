@@ -40,6 +40,13 @@ describe("the pending session changes", () => {
     expect(applyPendingChanges([session("a")], store.getSnapshot())[0]!.seenThroughAt).toBe("1");
   });
 
+  it("leaves off a field the patch sets to undefined", () => {
+    const store = createPendingSessionChanges();
+    store.add("a", { snoozedAt: undefined });
+    const snoozed = { ...session("a"), snoozedAt: "2026-01-01T00:00:00.000Z" } as Session;
+    expect("snoozedAt" in applyPendingChanges([snoozed], store.getSnapshot())[0]!).toBe(false);
+  });
+
   it("keeps one snapshot until a change", () => {
     const store = createPendingSessionChanges();
     expect(store.getSnapshot()).toBe(store.getSnapshot());
