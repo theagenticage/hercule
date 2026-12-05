@@ -16,6 +16,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A request a test left waiting ends here, so none leaks into the next test.
+  window.dispatchEvent(new Event("pointercancel"));
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -51,16 +53,26 @@ describe("openAfterRelease", () => {
   });
 
   it.each([
-    ["the window losing the focus", () => window.dispatchEvent(new Event("blur"))],
-    ["Escape", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))],
-    ["a second press", () => openAfterRelease(contextMenu(2), vi.fn())],
-  ])("opens nothing after %s between the release and the open", (_name, end) => {
+    ["the window losing the focus", () => window.dispatchEvent(new Event("blur")), false],
+    ["Escape", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), false],
+    ["a second press, whose own release opens its menu", () => undefined, true],
+  ])("opens nothing after %s between the release and the open", (_name, end, replaced) => {
     const open = vi.fn();
+    const replacement = vi.fn();
     openAfterRelease(contextMenu(2), open);
     release();
     end();
+    if (replaced) openAfterRelease(contextMenu(2), replacement);
     vi.advanceTimersByTime(0);
     expect(open).not.toHaveBeenCalled();
+    expect(replacement).not.toHaveBeenCalled();
+
+    if (replaced) {
+      release();
+      vi.advanceTimersByTime(0);
+      expect(replacement).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+    }
   });
 
   it.each([
