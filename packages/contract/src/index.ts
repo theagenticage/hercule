@@ -398,6 +398,7 @@ export {
   SessionInputPayload,
   SessionInterruptInput,
   SessionKind,
+  SessionMarkSeenInput,
   SessionMoveToTaskInput,
   SessionRequest,
   SessionRespondToApprovalRequestInput,

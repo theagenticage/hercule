@@ -193,6 +193,10 @@ export interface StoredSession {
   readonly archived: SessionArchived | null;
   /** The last time the Thread was reopened; `null` until it first is. */
   readonly reopenedAt: string | null;
+  /** When the session's own agent last ended a turn; `null` until one has ended. */
+  readonly lastTurnEndedAt: string | null;
+  /** How far the user has seen the session; `null` while the user has never seen it. */
+  readonly seenThroughAt: string | null;
   /** Whether an input still waits on the session, sent to the runner or not. Computed on read. */
   readonly inputWaiting: boolean;
   /**
@@ -260,6 +264,11 @@ export interface NewSession {
   readonly parentSessionId: string | undefined;
   /** The actor stamp of the operation that created the session. */
   readonly createdBy: string;
+  /**
+   * Whether the user starts the session, which counts as the user having seen
+   * it at creation. Absent for a session an agent or a run starts.
+   */
+  readonly startedByUser?: boolean;
   readonly at: string;
 }
 
@@ -352,6 +361,8 @@ interface SessionRow {
   readonly archived_at: string | null;
   readonly archived_by: string | null;
   readonly reopened_at: string | null;
+  readonly last_turn_ended_at: string | null;
+  readonly seen_through_at: string | null;
   readonly input_waiting: number;
   readonly conversation_deleted: number;
   /** A JSON array of `{ id, name, leftOut }`, in list order; `id` is the hex of the server's id. */
@@ -374,6 +385,7 @@ const buildColumnList = (): string =>
   "access_mode, native_session_id, model_selection, parent_session_id, status, " +
   "open_requests, usage, usage_process, tool_calls, created_at, started_at, process_started_at, exited_at, exit_reason, " +
   "last_activity_at, crash_guard_armed, done_at, done_by, archived_at, archived_by, reopened_at, " +
+  "last_turn_ended_at, seen_through_at, " +
   "EXISTS (SELECT 1 FROM session_inputs WHERE session_inputs.session_id = sessions.id " +
   "AND session_inputs.status = 'queued') AS input_waiting, " +
   "(conversation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conversations " +
@@ -449,6 +461,8 @@ const toSession = (row: SessionRow): StoredSession => ({
   archived:
     row.archived_at === null ? null : { at: row.archived_at, by: row.archived_by as string },
   reopenedAt: row.reopened_at,
+  lastTurnEndedAt: row.last_turn_ended_at,
+  seenThroughAt: row.seen_through_at,
   inputWaiting: row.input_waiting === 1,
   conversationDeleted: row.conversation_deleted === 1,
   disallowedTools:
@@ -778,7 +792,7 @@ const make = Effect.gen(function* () {
                                 workspace_id, project_id, task_id, checkout_branch, github_connection_id,
                                 requested_access_mode, access_mode, spec,
                                 model_selection, parent_session_id, status,
-                                created_by, created_at, last_activity_at)
+                                created_by, created_at, last_activity_at, seen_through_at)
           VALUES (${id}, ${session.title}, ${session.role ?? null},
                   ${uuidFromString(session.permissionProfileId)}, ${agent},
                   ${conversation}, ${run}, ${session.step?.stepId ?? null},
@@ -787,7 +801,8 @@ const make = Effect.gen(function* () {
                   ${workspace}, ${project}, ${task}, ${session.checkoutBranch ?? null}, ${connection},
                   ${session.requestedAccessMode}, ${session.accessMode},
                   ${session.spec}, ${JSON.stringify(session.modelSelection)}, ${parent},
-                  'queued', ${session.createdBy}, ${session.at}, ${session.at})
+                  'queued', ${session.createdBy}, ${session.at}, ${session.at},
+                  ${session.startedByUser === true ? session.at : null})
         `;
         yield* announceCardChanges([{ task_id: task }]);
       }),
@@ -1496,6 +1511,24 @@ const make = Effect.gen(function* () {
         sql<{ readonly id: Uint8Array }>`
           UPDATE sessions SET done_at = ${at}, done_by = ${actor}
           WHERE id = ${uuidFromString(sessionId)} AND done_at IS NULL
+          RETURNING id
+        `,
+        (rows) => rows.length > 0,
+      ),
+
+    /**
+     * Moves the point the user has seen the session through forward to
+     * `through`. Returns whether it changed the row: `false` when the session
+     * was already seen through `through` or later, or does not exist. It never
+     * moves the point back, and checks nothing else; the service decides which
+     * points a client may name.
+     */
+    markSeen: (sessionId: string, through: string): Effect.Effect<boolean, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          UPDATE sessions SET seen_through_at = ${through}
+          WHERE id = ${uuidFromString(sessionId)}
+            AND (seen_through_at IS NULL OR seen_through_at < ${through})
           RETURNING id
         `,
         (rows) => rows.length > 0,

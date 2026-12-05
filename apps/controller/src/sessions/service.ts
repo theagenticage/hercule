@@ -87,6 +87,7 @@ import {
   type Passage,
   type Session,
   type SessionIdsInput,
+  type SessionMarkSeenInput,
   type SessionMoveToTaskInput,
   type SessionKind,
   type SessionRequest,
@@ -104,6 +105,7 @@ import {
   requireGrant,
   requireUserActor,
   SYSTEM_ACTOR,
+  USER_ACTOR,
   type Actor,
 } from "../actor";
 import { excludeDigest, claimAttachments, readClaimableAttachments } from "../attachments";
@@ -702,6 +704,14 @@ const describeReopenRefusal = (id: string, kind: SessionKind): string =>
 /** The refusal of `session.moveToTask` for a caller who is not the user. */
 const ONLY_THE_USER_MOVES_A_THREAD =
   "only the user may move a Thread to another Task: it is the user's decision about what belongs together, so a session may not; ask the user instead";
+
+/** The refusal of `session.markSeen` for a caller who is not the user. */
+const ONLY_THE_USER_SEES_A_SESSION =
+  "only the user may mark a session seen: it records what the user has looked at, so a session may not; there is nothing for you to do";
+
+/** Returns the refusal of `session.markSeen` for a `through` that lies after anything the session has done. */
+const describeSeenThroughTooLate = (through: string, latest: string): string =>
+  `${through} is later than the latest point of this session the user could have seen (${latest}), because no turn has ended since; send the lastTurnEndedAt of the session you showed, or its createdAt when no turn has ended`;
 
 /** Returns the refusal of `session.moveToTask` for the session `id`, which is not a Thread. */
 const describeMoveToTaskRefusal = (id: string, kind: SessionKind): string =>
@@ -2309,6 +2319,59 @@ const make = Effect.gen(function* () {
       }),
 
     /**
+     * Records that the user has seen the session through `input.through`, and
+     * returns the session. Only the user marks a session seen: a session is
+     * refused with `Forbidden`, whatever grants it holds. Any session can be
+     * marked, a Thread or an Agent's, and an exited one too.
+     *
+     * The mark only moves forward: an older `through` is accepted and changes
+     * nothing. When the mark moves, it writes one `session.seen` audit entry,
+     * which announces the session. When it does not, nothing is written and
+     * nothing is announced, so two windows showing the same session cost one
+     * push.
+     *
+     * Fails with `NotFound` when there is no such session, and with
+     * `Validation` when `through` is later than both the session's creation
+     * and its last turn end, because a turn end that has not happened cannot
+     * have been seen.
+     */
+    markSeen: (
+      id: Id,
+      input: SessionMarkSeenInput,
+    ): Effect.Effect<Session, Unauthenticated | Forbidden | Validation | NotFound | SqlError> =>
+      Effect.gen(function* () {
+        yield* requireUserActor("session.markSeen", ONLY_THE_USER_SEES_A_SESSION);
+        const stamp = yield* currentStamp;
+        return yield* withTransaction(
+          sql,
+          Effect.gen(function* () {
+            const session = yield* readSession(id);
+            const latest =
+              session.lastTurnEndedAt !== null && session.lastTurnEndedAt > session.createdAt
+                ? session.lastTurnEndedAt
+                : session.createdAt;
+            if (input.through > latest) {
+              return yield* Effect.fail(
+                createValidationError([
+                  { path: ["through"], message: describeSeenThroughTooLate(input.through, latest) },
+                ]),
+              );
+            }
+            if (yield* sessions.markSeen(id, input.through)) {
+              yield* audit.append({
+                kind: "session.seen",
+                actor: stamp,
+                record: { topic: "session", id, conversationId: session.conversationId },
+                payload: { sessionId: id, through: input.through },
+              });
+            }
+            const composeRecord = yield* recordComposer;
+            return yield* Effect.map(readSession(id), composeRecord);
+          }),
+        );
+      }),
+
+    /**
      * Moves one Thread to another Task, or to a new Task made from it, as the
      * user, and returns the Thread. Only the user moves a Thread: a session is
      * refused with `Forbidden`. It writes a `session.movedToTask` audit entry
@@ -2796,6 +2859,7 @@ const make = Effect.gen(function* () {
           modelSelection: open.spec.modelSelection,
           parentSessionId: open.parentSessionId,
           createdBy: actor,
+          startedByUser: actor === USER_ACTOR,
           at: open.at,
         });
         // The stream is new, so this notice is its first event. A fork has a
@@ -4377,13 +4441,11 @@ const make = Effect.gen(function* () {
         // Only the session's own agent's turn counts, not a subagent's, and
         // only while the session accepts changes. The time is the one the
         // board shows as the end of the turn.
-        if (
+        const ownTurnEnded =
           eventChangesSession &&
           event._tag === "turn.completed" &&
-          attributeEvent(event) === undefined
-        ) {
-          yield* sessions.turnEnded(id, at);
-        }
+          attributeEvent(event) === undefined;
+        if (ownTurnEnded) yield* sessions.turnEnded(id, at);
         // Written together with the status change from the same event, so a
         // session that reads `idle` already has its harness-native id.
         const native = findNativeId(event);
@@ -4472,15 +4534,18 @@ const make = Effect.gen(function* () {
           }
         } else {
           // No announce: most events do not change the status, and a refetch
-          // for each of them would flood clients. Two exceptions:
+          // for each of them would flood clients. Three exceptions:
           //
           // - a Request opening or closing changes no status, but the user
           //   has to see the request card;
+          // - the session's own turn ending while its status already reads
+          //   `idle` changes no status, but a client tells a new result from
+          //   a seen one by `lastTurnEndedAt`;
           // - the session's own Token Usage or its tool call count changing
           //   is announced at the slow pace, because one of them changes
           //   with almost every turn.
           yield* sessions.touched(id, at);
-          if (requestsChanged) {
+          if (requestsChanged || ownTurnEnded) {
             yield* announceSessionChange(session);
           } else if (usageChanged || toolCallsChanged) {
             yield* announce({
