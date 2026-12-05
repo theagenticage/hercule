@@ -39,13 +39,14 @@ const SNOOZE_PATH = "/api/v1/sessions/snooze";
 const UNSNOOZE_PATH = "/api/v1/sessions/unsnooze";
 const BUN = FIXTURE_THREAD_IDS.bunPin;
 
-/** Starts the app with the Bun pin thread as `change` makes it, and `handlers` answering the snooze calls. */
+/** Starts the app with the threads `changed` (the Bun pin thread) as `change` makes them, and `handlers` answering the snooze calls. */
 const start = async (
   change: (session: Session) => Session,
   handlers: Readonly<Record<string, Handler>> = {},
+  changed: readonly string[] = [BUN],
 ) => {
   const threads = SIDEBAR_FIXTURE.threads.map((thread) =>
-    thread.id === BUN ? change(thread) : thread,
+    changed.includes(thread.id) ? change(thread) : thread,
   );
   const calls = stubApi({
     ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, threads }),
@@ -84,6 +85,8 @@ const pressItem = async (item: string): Promise<void> => {
 };
 
 const BUN_ROW = /^Bump the Bun pin/;
+/** The row of the two threads that share a worktree, named after its lead. */
+const ROW_OF_TWO = /^(Fix flaky webhook tests|Write the retry runbook)/;
 
 describe("snoozing from a row's context menu", () => {
   it("moves the row to the folded Snoozed shelf at once and sends the members' ids", async () => {
@@ -220,11 +223,18 @@ describe("a pending snooze", () => {
   };
   const pending = (context: RouterContext) => context.controller!.pendingSessionChanges;
   /** Writes `change` over the Bun pin thread in the cached list, as a read or a push would. */
-  const writeBun = (context: RouterContext, change: (session: Session) => Session): void => {
+  const writeThread = (
+    context: RouterContext,
+    id: string,
+    change: (session: Session) => Session,
+  ): void => {
     context.queryClient.setQueryData(
       threadAndAgentSessionsQuery(context.controller!.client).queryKey,
-      (sessions) => sessions?.map((session) => (session.id === BUN ? change(session) : session)),
+      (sessions) => sessions?.map((session) => (session.id === id ? change(session) : session)),
     );
+  };
+  const writeBun = (context: RouterContext, change: (session: Session) => Session): void => {
+    writeThread(context, BUN, change);
   };
   const settle = (): Promise<void> =>
     act(async () => {
@@ -271,6 +281,65 @@ describe("a pending snooze", () => {
 
     await waitFor(() => {
       expect(pending(context).getSnapshot()).toHaveLength(0);
+    });
+  });
+
+  it("retires every member's patch on the news of one member, though the others show none", async () => {
+    // The runbook and the flaky thread share a worktree, so one row; both are idle, the approval answered.
+    const { nav, context, calls } = await start(
+      (session) => ({ ...session, status: "idle", openRequests: [] }),
+      {
+        [`POST ${SNOOZE_PATH}`]: () => ({ body: { snoozedAt: ANSWERED_AT } }),
+        [`POST ${UNSNOOZE_PATH}`]: () => ({ body: {} }),
+      },
+      [FIXTURE_THREAD_IDS.runbook, FIXTURE_THREAD_IDS.flaky],
+    );
+    await openRowMenu(nav, ROW_OF_TWO);
+    await pressItem("snooze");
+    await pressItem("snooze:news");
+    await waitFor(() => {
+      expect(readBodies(calls, SNOOZE_PATH)).toHaveLength(1);
+    });
+    await settle();
+    expect(pending(context).getSnapshot()).toHaveLength(2);
+
+    // The flaky thread ends a turn before the list shows the snooze: the controller woke both.
+    act(() => {
+      writeThread(context, FIXTURE_THREAD_IDS.flaky, (session) => ({
+        ...session,
+        lastTurnEndedAt: "2099-01-01T00:00:00.000Z",
+      }));
+    });
+
+    await waitFor(() => {
+      expect(pending(context).getSnapshot()).toHaveLength(0);
+    });
+    expect(within(nav).queryByRole("button", { name: /^Snoozed/ })).toBeNull();
+  });
+
+  it("sends an Unsnooze after the Snooze it follows, not before", async () => {
+    const held = holdAnswer();
+    const { nav, calls } = await start((session) => session, {
+      [`POST ${SNOOZE_PATH}`]: held.handler,
+      [`POST ${UNSNOOZE_PATH}`]: () => ({ body: {} }),
+      ...SETTINGS_OPEN,
+    });
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("snooze");
+    await pressItem("snooze:news");
+    await waitFor(() => {
+      expect(readBodies(calls, SNOOZE_PATH)).toHaveLength(1);
+    });
+
+    // The row shows as snoozed at once, so the user can undo it while the call is out.
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("unsnooze");
+    await settle();
+    expect(readBodies(calls, UNSNOOZE_PATH)).toHaveLength(0);
+
+    held.answer({ body: { snoozedAt: ANSWERED_AT } });
+    await waitFor(() => {
+      expect(readBodies(calls, UNSNOOZE_PATH)).toHaveLength(1);
     });
   });
 

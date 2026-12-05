@@ -11,6 +11,7 @@
  */
 import {
   DONE_SHELF_STEP,
+  canSnoozeRow,
   selectSidebar,
   type ArchivePlan,
   type DoneShelf,
@@ -24,6 +25,7 @@ import {
   type SidebarRow,
   type SidebarView,
   type SnoozedShelf,
+  type SnoozedShelfRow,
   type SessionPresentation,
   type ThreadsSection,
   type Waiting,
@@ -152,6 +154,8 @@ export type SidebarItemContent =
       readonly unread: boolean;
       /** Whether the session `openId` can be marked unread, which the row's context menu offers. */
       readonly canMarkUnread: boolean;
+      /** Whether the row's context menu offers anything: marking unread, or snoozing the row. */
+      readonly hasMenu: boolean;
       /**
        * Set for a row in the Snoozed shelf: its snooze, and the time its wake
        * is written against ("Tomorrow 09:00" is relative to it). `null` for
@@ -621,7 +625,7 @@ const buildLineContents = ({ row, lines }: SidebarRow): SidebarItemContent[] =>
  * second line names the project, which it does where no heading does.
  */
 const buildGroupContents = (
-  shown: SidebarRow & { readonly snooze?: RowSnooze },
+  shown: SidebarRow | SnoozedShelfRow,
   { openGroupKey }: SidebarView,
   sources: SidebarSources,
   place: { readonly projectName: string; readonly tint: ProjectTint | null },
@@ -630,6 +634,9 @@ const buildGroupContents = (
   const { row, openId, seated, unfolded } = shown;
   const { unsentKeys } = sources;
   const isOpen = row.key === openGroupKey;
+  const canMarkUnread = row.members.some(
+    (member) => member.sessionId === openId && member.canMarkUnread,
+  );
   return [
     {
       kind: "group-row",
@@ -639,10 +646,9 @@ const buildGroupContents = (
       seated,
       receded: row.attention.tier === "working" && !isOpen && !row.unread,
       unread: shown.unread,
-      canMarkUnread: row.members.some(
-        (member) => member.sessionId === openId && member.canMarkUnread,
-      ),
-      wake: shown.snooze === undefined ? null : { snooze: shown.snooze, now: sources.now },
+      canMarkUnread,
+      hasMenu: canMarkUnread || canSnoozeRow(row),
+      wake: "snooze" in shown ? { snooze: shown.snooze, now: sources.now } : null,
       projectOnLine: nameProject ? place.projectName : null,
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
       unfolded,
@@ -718,7 +724,7 @@ const buildDraftContent = (draft: NonNullable<SidebarSources["draft"]>): Sidebar
  * where each row's second line names its project because no heading does.
  */
 const buildStateGroupContents = (
-  shownRows: readonly (SidebarRow & { readonly snooze?: RowSnooze })[],
+  shownRows: readonly (SidebarRow | SnoozedShelfRow)[],
   view: SidebarView,
   sources: SidebarSources,
 ): SidebarItemContent[] =>

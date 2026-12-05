@@ -518,7 +518,7 @@ function RowLinePartText({
   readonly statusId: string;
   readonly askId: string;
   readonly onScreen: boolean;
-  /** The time a `wake` part is written against, given for a row in the Snoozed shelf. */
+  /** The time a `wake` part is written against: given for every row in the Snoozed shelf, which alone has one. */
   readonly now?: number;
 }): JSX.Element {
   switch (part.kind) {
@@ -551,7 +551,7 @@ function RowLinePartText({
     case "wake":
       return (
         <span id={statusId} className="side-age">
-          {formatWake(part.until === null ? null : new Date(part.until), new Date(now ?? 0), true)}
+          {formatWake(part.until === null ? null : new Date(part.until), new Date(now!), true)}
         </span>
       );
   }
@@ -894,8 +894,8 @@ function GroupRowFrame({
  *   has not sent: the row is tinted and a pencil sits before the title.
  * - A right-click on the row calls `onOpenMenu` with the group's key,
  *   `item.openId` and the point clicked, while the session can be marked
- *   unread (`item.canMarkUnread`) or the row waits on nothing, so it can be
- *   snoozed. Otherwise the row opens no menu.
+ *   unread or the row can be snoozed (`item.hasMenu`). Otherwise the row opens
+ *   no menu.
  * - In the Snoozed shelf (`item.wake`), the second line reads when the row
  *   wakes, then its project: "Until news · webshop", "Tomorrow 09:00 ·
  *   webshop".
@@ -1001,7 +1001,7 @@ export const GroupRow = memo(function GroupRow({
       officeOpen={officeOpen}
       onToggleGroup={onToggleGroup}
       onContextMenu={
-        item.canMarkUnread || row.ask === null
+        item.hasMenu
           ? (event) => {
               event.preventDefault();
               onOpenMenu(row.key, item.openId, event.clientX, event.clientY);

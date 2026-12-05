@@ -1,12 +1,11 @@
 import { useEffect, useLayoutEffect, useState, type JSX } from "react";
-import { canMarkUnread, isRowSnoozed, type GroupRow } from "@hercule/client-core";
+import { canMarkUnread, canSnoozeRow, isRowSnoozed, type GroupRow } from "@hercule/client-core";
 import type { Session } from "@hercule/contract";
 import { useMarkUnread } from "../app/mark-unread";
 import { useSessionPresentation } from "../app/session-presentation";
 import { useSnooze } from "../app/snooze";
 import { EyeIcon } from "../icons/eye";
-import { UndoIcon } from "../icons/undo";
-import { SnoozeChoices, SnoozeItem, useSnoozeView } from "../screens/snooze-menu";
+import { SnoozeChoices, SnoozeItem, UnsnoozeItem, useSnoozeView } from "../screens/snooze-menu";
 import { usePopoverMenu } from "../screens/use-popover-menu";
 import "../screens/thread/menus.css";
 import "./session-row-menu.css";
@@ -53,7 +52,7 @@ export function SessionRowMenu({
   const [openedAt] = useState(Date.now);
   const canUnread =
     row !== undefined && row.doneAt === null && session !== undefined && canMarkUnread(session);
-  const canSnooze = row !== undefined && row.doneAt === null && row.ask === null;
+  const canSnooze = row !== undefined && canSnoozeRow(row);
   const isOffered = canUnread || canSnooze;
   // The request to open the menu ends with its last item: a row that offers nothing any more
   // would otherwise bring the menu back at the old point when it offers something again.
@@ -149,22 +148,17 @@ function Menu({
               }}
             />
           )}
-          {canSnooze ? (
-            <SnoozeItem itemProps={buildItemProps("snooze")} onOpen={view.showChoices} />
-          ) : null}
           {snoozed ? (
-            <button
-              type="button"
-              {...buildItemProps("unsnooze")}
-              onClick={() => {
+            <UnsnoozeItem
+              itemProps={buildItemProps("unsnooze")}
+              onPress={() => {
                 close();
                 onClose();
                 unsnooze();
               }}
-            >
-              <UndoIcon size={14} />
-              <span>Unsnooze</span>
-            </button>
+            />
+          ) : canSnooze ? (
+            <SnoozeItem itemProps={buildItemProps("snooze")} onOpen={view.showChoices} />
           ) : null}
         </>
       )}

@@ -30,36 +30,39 @@ interface PendingMember {
 }
 
 /**
- * Checks whether a cached copy of a session has heard of the snooze: for a
- * snooze, it holds the controller's `snoozedAt` of the call or a later one, or shows news
- * the controller wakes a snoozed session on (a turn ended since the snooze was
- * made, or a Request is open); for an unsnooze, it holds no snooze.
+ * Checks whether a cached copy of a session shows news the controller wakes a
+ * snoozed session on: a turn ended since the snooze was made (`turnEndedAt` is
+ * the end of its latest turn then), or a Request is open.
  */
-export const isSnoozeAcknowledged = (
-  request: SnoozeRequest,
-  acknowledgedAt: string,
-  turnEndedAt: string | null,
-  copy: Session,
-): boolean => {
-  if (request === "end") return copy.snoozedAt === undefined;
-  const isNews =
-    copy.openRequests.length > 0 ||
-    (copy.lastTurnEndedAt !== undefined &&
-      (turnEndedAt === null || Date.parse(copy.lastTurnEndedAt) > Date.parse(turnEndedAt)));
-  // Not older than the call's `snoozedAt`: a later snooze of the session has heard of this one too.
-  const isSnoozed = copy.snoozedAt === acknowledgedAt || isLater(copy.snoozedAt, acknowledgedAt);
-  return isSnoozed || isNews;
-};
+const showsNews = (turnEndedAt: string | null, copy: Session): boolean =>
+  copy.openRequests.length > 0 ||
+  (copy.lastTurnEndedAt !== undefined &&
+    (turnEndedAt === null || Date.parse(copy.lastTurnEndedAt) > Date.parse(turnEndedAt)));
+
+/**
+ * Checks whether a cached copy of a session has heard of the request: for an
+ * unsnooze, it holds no snooze; for a snooze, it holds the controller's
+ * `snoozedAt` of the call or a later one, not older, since a later snooze of
+ * the session has heard of this one too.
+ */
+const hasHeard = (request: SnoozeRequest, acknowledgedAt: string, copy: Session): boolean =>
+  request === "end"
+    ? copy.snoozedAt === undefined
+    : copy.snoozedAt === acknowledgedAt || isLater(copy.snoozedAt, acknowledgedAt);
 
 /**
  * Retires the pending change of each member once every cached copy of it has
- * heard of the snooze (`isSnoozeAcknowledged`), or the copy is gone, so a read
- * that started before the write, and still shows the old state, keeps the
- * change on screen. It looks at the updates and removals of the list and of
- * the members' records only. The push that announced the change refreshes the
- * list, again after any read in flight; a record no screen reads is only marked
- * stale by that push, so each is read here, without cancelling a read the
- * thread's loader may be waiting on.
+ * heard of the request (`hasHeard`), or the copy is gone, so a read that
+ * started before the write, and still shows the old state, keeps the change
+ * on screen. For a snooze, news on any member of the call (`showsNews`)
+ * retires the change of all of them: the controller ends the snooze of every
+ * session of the call on one member's news, so a sibling that shows no snooze
+ * and no news of its own has still been woken. It looks at the updates and
+ * removals of the list and of the members' records only, and once at the
+ * start, since a copy may already hold the answer. The push that announced the
+ * change refreshes the list, again after any read in flight; a record no
+ * screen reads is only marked stale by that push, so each is read here,
+ * without cancelling a read the thread's loader may be waiting on.
  */
 const retireWhenAcknowledged = (
   queryClient: QueryClient,
@@ -76,21 +79,29 @@ const retireWhenAcknowledged = (
     ),
   );
   const remaining = new Map(members);
-  const stopWatching = queryClient.getQueryCache().subscribe((event) => {
-    if (!watchedHashes.has(event.query.queryHash)) return;
-    for (const [id, member] of remaining) {
-      const { list, record } = readCachedCopies(queryClient, client, id);
-      const isHeard = [list, record].every(
-        (copy) =>
-          copy === undefined ||
-          isSnoozeAcknowledged(request, acknowledgedAt, member.turnEndedAt, copy),
+  const copiesOf = (id: string): Session[] => {
+    const { list, record } = readCachedCopies(queryClient, client, id);
+    return [list, record].filter((copy) => copy !== undefined);
+  };
+  const retire = (): boolean => {
+    const isNews =
+      request !== "end" &&
+      [...members].some(([id, member]) =>
+        copiesOf(id).some((copy) => showsNews(member.turnEndedAt, copy)),
       );
-      if (!isHeard) continue;
+    for (const [id, member] of remaining) {
+      if (!isNews && !copiesOf(id).every((copy) => hasHeard(request, acknowledgedAt, copy))) {
+        continue;
+      }
       store.remove(member.change);
       remaining.delete(id);
     }
-    if (remaining.size === 0) stopWatching();
+    return remaining.size === 0;
+  };
+  const stopWatching = queryClient.getQueryCache().subscribe((event) => {
+    if (watchedHashes.has(event.query.queryHash) && retire()) stopWatching();
   });
+  if (retire()) stopWatching();
   for (const queryKey of recordKeys) {
     void queryClient.invalidateQueries({ queryKey, refetchType: "all" }, { cancelRefetch: false });
   }
@@ -119,6 +130,8 @@ export function useSnooze(row: GroupRow): {
   const counted = row.members.filter((member) => member.counted);
   const sessionIds = counted.map((member) => member.sessionId);
   const { mutate } = useMutation({
+    // One row's requests go in the order they were made: a quick Unsnooze must not overtake its Snooze.
+    scope: { id: `snooze:${row.key}` },
     mutationFn: (request: SnoozeRequest) =>
       request === "end"
         ? client.session.unsnooze({ payload: { sessionIds } }).then(() => null)

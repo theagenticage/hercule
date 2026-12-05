@@ -1,7 +1,7 @@
 /**
  * The pieces of the Snooze menu that a row's context menu and a thread's More
- * menu share: the "Snooze" item that opens the choices in the same menu, and
- * the choices with a Back row over them, as the Filter menu opens a facet's
+ * menu share: the "Snooze" item that opens the choices in the same menu, the
+ * "Unsnooze" item that ends a snooze, and the choices with a Back row over them, as the Filter menu opens a facet's
  * values (`MenuBack`).
  */
 import { useEffect, useRef, useState, type JSX, type RefObject } from "react";
@@ -11,6 +11,7 @@ import { formatWake } from "../app/snooze-wake";
 import { ChevronLeftIcon } from "../icons/chevron-left";
 import { ChevronRightIcon } from "../icons/chevron-right";
 import { ClockIcon } from "../icons/clock";
+import { UndoIcon } from "../icons/undo";
 import { FOCUSABLE_MENU_ITEM_SELECTOR } from "./move-menu-focus";
 import type { PopoverMenu } from "./use-popover-menu";
 import "./snooze-menu.css";
@@ -90,6 +91,22 @@ export function SnoozeItem({
       <ClockIcon size={14} />
       <span className="snooze-name">Snooze</span>
       <ChevronRightIcon size={12} />
+    </button>
+  );
+}
+
+/** Renders the "Unsnooze" item, which calls `onPress`. `itemProps` is `buildItemProps("unsnooze")`. */
+export function UnsnoozeItem({
+  itemProps,
+  onPress,
+}: {
+  readonly itemProps: ReturnType<PopoverMenu["buildItemProps"]>;
+  readonly onPress: () => void;
+}): JSX.Element {
+  return (
+    <button {...itemProps} type="button" onClick={onPress}>
+      <UndoIcon size={14} />
+      <span>Unsnooze</span>
     </button>
   );
 }

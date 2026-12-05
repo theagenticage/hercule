@@ -621,6 +621,23 @@ describe("buildSidebar groups", () => {
     ]);
   });
 
+  it("gives a row a menu while it can be snoozed or marked unread, and none while it waits or sits on the Done shelf", () => {
+    const done = { at: at(5), by: "user" } as const;
+    const items = buildItems({
+      threads: [
+        thread("s-idle", 1, { projectId: WEBSHOP_PROJECT.id }),
+        waiting("s-waits", 2, { projectId: WEBSHOP_PROJECT.id }),
+        thread("s-done", 3, { projectId: WEBSHOP_PROJECT.id, done }),
+      ],
+      doneShelfLimit: 10,
+    });
+
+    expect(findItem(items, rowOf("s-idle"))).toMatchObject({ hasMenu: true });
+    expect(findItem(items, rowOf("s-waits"))).toMatchObject({ hasMenu: false });
+    expect(findItem(items, "done:session:s-done")).toMatchObject({ kind: "done-group-row" });
+    expect(findItem(items, "done:session:s-done")).not.toHaveProperty("hasMenu");
+  });
+
   it("draws a group on the Done shelf as one row with the group's Threads to reopen", () => {
     const done = { at: at(5), by: "user" } as const;
     const items = buildItems({

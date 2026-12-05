@@ -7,6 +7,7 @@
 import { useState, type JSX } from "react";
 import {
   canMarkUnread,
+  canSnoozeRow,
   findArchiveBlockReason,
   formatDay,
   isRowSnoozed,
@@ -25,7 +26,7 @@ import { EyeIcon } from "../../icons/eye";
 import { MoreIcon } from "../../icons/more";
 import { UndoIcon } from "../../icons/undo";
 import { ArchiveDialog } from "../archive-dialog";
-import { SnoozeChoices, SnoozeItem, useSnoozeView } from "../snooze-menu";
+import { SnoozeChoices, SnoozeItem, UnsnoozeItem, useSnoozeView } from "../snooze-menu";
 import { usePopoverMenu } from "../use-popover-menu";
 import "./menus.css";
 import "./thread-header.css";
@@ -67,7 +68,7 @@ export function ThreadMorePill({
     useSessionPresentation().sessions.find((each) => each.id === session.id) ?? session;
   const markUnread = useMarkUnread(presented);
   const { snooze, unsnooze } = useSnooze(row);
-  const canSnooze = row.ask === null && row.doneAt === null;
+  const canSnooze = canSnoozeRow(row);
   const view = useSnoozeView(menuProps.ref, canSnooze);
   // The time the menu last opened at, which decides whether the row counts as snoozed.
   const [openedAt, setOpenedAt] = useState(Date.now);
@@ -129,21 +130,16 @@ export function ThreadMorePill({
                 <span>Mark as unread</span>
               </button>
             ) : null}
-            {canSnooze ? (
-              <SnoozeItem itemProps={buildItemProps("snooze")} onOpen={view.showChoices} />
-            ) : null}
             {snoozed ? (
-              <button
-                type="button"
-                {...buildItemProps("unsnooze")}
-                onClick={() => {
+              <UnsnoozeItem
+                itemProps={buildItemProps("unsnooze")}
+                onPress={() => {
                   close();
                   unsnooze();
                 }}
-              >
-                <UndoIcon size={14} />
-                <span>Unsnooze</span>
-              </button>
+              />
+            ) : canSnooze ? (
+              <SnoozeItem itemProps={buildItemProps("snooze")} onOpen={view.showChoices} />
             ) : null}
             <button
               type="button"
