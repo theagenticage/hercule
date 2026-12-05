@@ -6619,6 +6619,17 @@ The reads are the file diffs `workspace.readFileDiff` served, counted by `perf:c
 
 - **Verdict:** no read, push, process or timer added, nothing per streamed token, and memory within run-to-run noise. The board draws more cards because Landed is no longer folded away, which is the change.
 
+**What the working agent said last, and "Writing a summary" only when one is coming,** measured 2026-12-05 for [#1112](https://github.com/theagenticage/hercule/issues/1112) by CI's counts check (`perf:counts`, `main` at `68a528a4f` against the branch). `perf -- --work-only` was not run: the machine was shared and loaded (load average 15 to 21), which moves its timings more than this change could. The counts world holds 300 Tasks with no summary and none due. Judged before against after only (ADR 0051). *(Added 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)*
+
+| Measure | Target | Measured, before to after |
+|---|---|---|
+| Reads, pushes, processes, timers | none added | none added: the line and `summaryDue` come in the board's existing read, and the line changes once per finished agent message, never per streamed token |
+| Board reply | - | +19 bytes a card (`"summaryDue":false`): 150,982 to 156,682 bytes at 300 Tasks, 503,379 to 522,379 at 1,000 |
+| Work, opening on 300 Tasks | - | 740 to 700 elements, 350 to 300 renders, 770 to 680 elements restyled, the same 40 cards: a card with no summary due draws no "Writing a summary", so it has one element less and does not draw again when `controller.read` answers |
+| The renderer's JavaScript | smaller or equal | +302 bytes, and 202 bytes smaller gzipped (2,262,898 to 2,262,696); the first screen 572,932 to 572,912 gzipped |
+
+- **Verdict:** no read, push, process or timer added, and nothing per streamed token. The board reply grows by one boolean a card; Work draws less.
+
 ## Slices
 
 Each slice is a reviewable change. The performance budgets guide it and do not gate it ([Performance](#performance)), except the Office's budgets, which gate slices 9 and 10 *(amended 2026-10-03, [#332](https://github.com/theagenticage/hercule/issues/332))*.
