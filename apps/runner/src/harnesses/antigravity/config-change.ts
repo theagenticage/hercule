@@ -18,8 +18,8 @@ export type ConfigOptions = SessionSettings["configOptions"];
 
 /**
  * How long one call that changes the model, level or mode may take. ACP's own
- * limit is 30 seconds, which is longer than the controller waits for an input
- * (`SESSION_INPUT_DEADLINE`, 10 seconds).
+ * limit is 30 seconds, which is longer than the caller of an input waits for
+ * its answer (`SESSION_INPUT_DEADLINE`, 10 seconds).
  */
 export const CONFIG_DEADLINE = Duration.seconds(3);
 

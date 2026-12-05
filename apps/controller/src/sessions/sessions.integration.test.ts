@@ -2401,30 +2401,75 @@ describe("the queue at the transition to idle", () => {
     });
   });
 
-  it("sends an input the runner never answered again when the session is next idle", async () => {
+  it("records an input the runner takes after the caller stopped waiting, and never sends it again", async () => {
     await withFleet(
       async (arranged) => {
         const session = await startIdleSession(arranged, "zero");
         arranged.wire.answering(() => undefined);
-        const unanswered = sendInput(arranged, session.id, { text: "one" });
-        const first = await waitForFrames<SessionInput>(arranged.wire, "sessionInput", 1);
-        // The send gives up once the deadline passes, and the input goes back
-        // to waiting.
-        expect((await unanswered).status).toBe(409);
+        // The caller is told the input is on its way, so it does not send it again.
+        const unanswered = await sendInput(arranged, session.id, { text: "one" });
+        expect(await unanswered.json()).toMatchObject({ result: "queued" });
+        // The input stays on the wire, waiting for the runner's answer.
+        const onTheWire = (await listInputs(arranged, session.id))[1];
+        expect(onTheWire?.status).toBe("queued");
+        expect(onTheWire?.sentAt).not.toBeNull();
 
+        // The harness takes the input late, as Codex can after 30 seconds.
+        arranged.wire.release("opened");
+        await waitUntil("recorded the late answer", async () => {
+          const row = (await listInputs(arranged, session.id))[1];
+          return row?.status === "delivered" ? row : undefined;
+        });
         reportTurnStarted(arranged, session.id, 4);
-        await waitForSession(arranged, session.id, (one) => one.status === "busy");
         reportTurnCompleted(arranged, session.id, 5);
+        await waitForSession(arranged, session.id, (one) => one.status === "idle");
 
-        const again = await waitForFrames<SessionInput>(arranged.wire, "sessionInput", 2);
-        expect(again.map((frame) => frame.requestId)).toEqual([
-          first[0]!.requestId,
-          first[0]!.requestId,
-        ]);
-        expect((await listInputs(arranged, session.id))[1]).toMatchObject({ status: "queued" });
+        // The turn the late answer opened has ended, and nothing was sent again.
+        expect(listInputFrames(arranged.wire)).toHaveLength(1);
+        expect((await listInputs(arranged, session.id))[1]).toMatchObject({
+          status: "delivered",
+          delivery: "opened",
+          sentAt: null,
+          reason: null,
+        });
       },
-      // The tick is stopped so that only the change to idle can send the
-      // input again, not a tick while the session is still idle.
+      // The tick is stopped so that only the change to idle could send the
+      // input again.
+      { eventRoutingInterval: NO_TICK, inputDeadline: EXPIRING_INPUT_DEADLINE },
+    );
+  });
+
+  it("settles an input the runner refuses after the caller stopped waiting, as the refusal's tag says", async () => {
+    await withFleet(
+      async (arranged) => {
+        const session = await startIdleSession(arranged, "zero");
+        arranged.wire.answering(() => undefined);
+        expect((await sendInput(arranged, session.id, { text: "one" })).status).toBe(200);
+
+        // A refusal that proves the harness did not take the input puts it
+        // back to waiting, with the runner's reason.
+        arranged.wire.release({ error: new InputNotDelivered({ message: "pi refused it" }) });
+        const [, one] = await waitUntil("put the input back to waiting", async () => {
+          const rows = await listInputs(arranged, session.id);
+          return rows[1]?.sentAt === null ? rows : undefined;
+        });
+        expect(one).toMatchObject({ status: "queued", reason: "pi refused it" });
+
+        // A failure that leaves it unknown whether the harness took the input
+        // fails it, so it is never sent again.
+        await arranged.harness.runWithLiveSessions(
+          Effect.flatMap(Live, (live) => live.deliverQueuedInput(session.id)),
+        );
+        await waitForFrames<SessionInput>(arranged.wire, "sessionInput", 2);
+        arranged.wire.release({
+          error: new HarnessProtocolError({ message: "codex did not answer turn/start" }),
+        });
+        const failed = await waitUntil("failed the input", async () => {
+          const row = (await listInputs(arranged, session.id))[1];
+          return row?.status === "cancelled" ? row : undefined;
+        });
+        expect(failed).toMatchObject({ reason: "codex did not answer turn/start", sentAt: null });
+      },
       { eventRoutingInterval: NO_TICK, inputDeadline: EXPIRING_INPUT_DEADLINE },
     );
   });
@@ -3717,30 +3762,34 @@ describe("the queue when the session becomes idle, one input at a time", () => {
     });
   });
 
-  it("leaves an unanswered input queued, with sentAt cleared and a reason, once the deadline passes", async () => {
+  it("keeps an unanswered input on the wire past the deadline, and puts it back to waiting when the connection ends", async () => {
     await withFleet(
       async (arranged) => {
         const session = await startIdleSession(arranged, "zero");
         arranged.wire.answering(() => undefined);
 
-        // The send returns only once the controller stops waiting for an
-        // answer.
+        // The send returns once the caller's wait passes, but the input stays
+        // on the wire for the runner's answer.
         const response = await sendInput(arranged, session.id, { text: "one" });
-        expect(response.status).toBe(409);
-        expect(listInputFrames(arranged.wire)).toHaveLength(1);
+        expect(await response.json()).toMatchObject({ result: "queued" });
+        const onTheWire = (await listInputs(arranged, session.id))[1];
+        expect(onTheWire).toMatchObject({ text: "one", status: "queued", reason: null });
+        expect(onTheWire?.sentAt).not.toBeNull();
 
-        const rows = await listInputs(arranged, session.id);
-        expect(rows[1]).toMatchObject({
-          text: "one",
-          status: "queued",
-          delivery: null,
-          sentAt: null,
+        // The answer is lost with the connection, and the input waits to be
+        // sent again.
+        arranged.wire.close();
+        await waitForRunnerGone(arranged);
+        const row = await waitUntil("put the input back to waiting", async () => {
+          const found = (await listInputs(arranged, session.id))[1];
+          return found?.sentAt === null ? found : undefined;
         });
-        expect(typeof rows[1]!.reason).toBe("string");
+        expect(row).toMatchObject({ status: "queued", delivery: null });
+        expect(row.reason).toContain("did not take the input");
+        expect(listInputFrames(arranged.wire)).toHaveLength(1);
       },
-      // After the deadline the input is waiting on an idle session, which a
-      // tick would send again. The tick is stopped so the test can read the
-      // input as the deadline left it.
+      // A tick would send the waiting input again; it is stopped so the test
+      // reads the input as the connection's end left it.
       { eventRoutingInterval: NO_TICK, inputDeadline: EXPIRING_INPUT_DEADLINE },
     );
   });
@@ -7507,8 +7556,16 @@ describe("an archived session", () => {
         // Archiving cancels only the inputs still waiting; this one was sent.
         await archive(arranged, session.id);
 
-        // The runner never answers, so the delivery fails while the session is still idle.
-        expect((await unanswered).status).toBe(409);
+        // The runner refuses the input after the caller stopped waiting,
+        // while the session is still idle.
+        expect((await unanswered).status).toBe(200);
+        arranged.wire.release({ error: new InputNotDelivered({ message: "pi refused it" }) });
+        await waitUntil("settled the input", async () => {
+          const found = (await listInputs(arranged, session.id)).find(
+            (one) => one.id === sent!.requestId,
+          );
+          return found?.status === "cancelled" ? found : undefined;
+        });
         await arranged.harness.runWithLiveSessions(
           Effect.flatMap(Live, (live) => live.deliverQueuedInput(session.id)),
         );
