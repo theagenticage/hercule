@@ -119,6 +119,49 @@ describe("retireAfterOrderedRead", () => {
     expect(store.getSnapshot()).toHaveLength(0);
   });
 
+  it("reads again when its read is cancelled by someone else and rejects", async () => {
+    const { queryClient, client, held, read, store, token } = await setup();
+    queryClient.setQueryData(sessionQuery(client, "s1").queryKey, session("old"));
+    const done = retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    await queryClient.cancelQueries(
+      { queryKey: sessionQuery(client, "s1").queryKey },
+      { revert: false },
+    );
+    await flush();
+    expect(store.getSnapshot()).toHaveLength(1);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    held[1]!.answer(session("rewound"));
+    await done;
+    expect(store.getSnapshot()).toHaveLength(0);
+  });
+
+  it("reads an entry whose time is in the future, as after the clock moved back", async () => {
+    const { queryClient, client, held, read, store, token } = await setup();
+    queryClient.setQueryData(sessionQuery(client, "s1").queryKey, session("old"), {
+      updatedAt: Date.now() + 3_600_000,
+    });
+    const done = retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    expect(read).toHaveBeenCalledTimes(1);
+    held[0]!.answer(session("rewound"));
+    await done;
+    expect(store.getSnapshot()).toHaveLength(0);
+  });
+
+  it("starts no read for a change that ended at the timeout, when the read in flight lands later", async () => {
+    const { queryClient, client, held, read, store, token } = await setup();
+    void queryClient.fetchQuery(sessionQuery(client, "s1"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const done = retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await done;
+    expect(store.getSnapshot()).toHaveLength(0);
+
+    held[0]!.answer(session("old"));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it("ends the change when a read fails", async () => {
     const { queryClient, client, read, store, token } = await setup();
     read.mockRejectedValueOnce(new Error("offline"));
