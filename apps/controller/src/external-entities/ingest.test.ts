@@ -488,7 +488,10 @@ describe("a poll that is accepted", () => {
       }),
     );
 
+    // The Task first for its summary turning due, as the rename is the first
+    // change since its last summary, then for the card's entity mark.
     expect(result.announcedNow).toEqual([
+      { _tag: "record", topic: "task", id: result.taskId, kind: "updated", derived: true },
       { _tag: "record", topic: "externalEntity", id: result.entityId, kind: "updated" },
       { _tag: "record", topic: "task", id: result.taskId, kind: "updated", derived: true },
     ]);

@@ -14,6 +14,7 @@
  * Text matching is case-insensitive for ASCII letters only: SQLite's `NOCASE`
  * and `LIKE` do not fold other alphabets.
  */
+import { MAX_SEARCH_WORDS } from "@hercule/contract";
 import {
   CORE_INBOX_FIELD_KEYS,
   findClauseListProblem,
@@ -80,9 +81,6 @@ export interface InboxFilterInput {
   /** Ties the whole query to one source or one account. */
   readonly tie?: { readonly source?: string; readonly connectionId?: string };
 }
-
-/** The most words of free text one query may hold. */
-const MAX_TEXT_WORDS = 12;
 
 const NO_MATCH: CompiledSql = { sql: "0", params: [] };
 
@@ -320,8 +318,8 @@ const compileClause = (clause: InboxClause, input: InboxFilterInput): CompiledSq
 /** Compiles the free text: every word must appear in the title, the identifier or a text field. */
 const compileText = (text: string): CompiledSql | string => {
   const words = text.split(/\s+/).filter((word) => word !== "");
-  if (words.length > MAX_TEXT_WORDS) {
-    return `the text has ${String(words.length)} words, and the most is ${String(MAX_TEXT_WORDS)}`;
+  if (words.length > MAX_SEARCH_WORDS) {
+    return `the text has ${String(words.length)} words, and the most is ${String(MAX_SEARCH_WORDS)}`;
   }
   return joinConditions(
     "AND",

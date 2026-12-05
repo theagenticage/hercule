@@ -35,9 +35,22 @@ import { taskRepository, type SummaryAttempt } from "./repository";
  * How long after the first change since its last summary a Task waits before
  * its summary is written, in seconds. A burst of changes then makes one
  * summary. Later changes do not extend the wait: a busy Task is paced by
- * `SUMMARY_MIN_INTERVAL_SECONDS` instead.
+ * `SUMMARY_MIN_INTERVAL_SECONDS` and `SUMMARY_WORKING_INTERVAL_SECONDS`
+ * instead.
  */
 export const SUMMARY_QUIET_SECONDS = 30;
+
+/**
+ * The fewest seconds between two attempts to write the summary of a Task that
+ * is working: one of its sessions is `queued`, `starting` or `busy`, or one of
+ * its runs is running, counted from the later of its last attempt and its
+ * first change since its last summary. Its card shows the agent's latest
+ * message meanwhile, so a summary written while the work runs is soon out of
+ * date, and work shorter than this makes no call until it stops. Once the
+ * Task is quiet, only `SUMMARY_QUIET_SECONDS` and
+ * `SUMMARY_MIN_INTERVAL_SECONDS` pace it.
+ */
+export const SUMMARY_WORKING_INTERVAL_SECONDS = 900;
 
 /**
  * The fewest seconds between two attempts to write one Task's summary,
@@ -96,10 +109,11 @@ const make = Effect.gen(function* () {
    * Picks the Tasks whose summary is due, oldest change first, at most
    * `limit` of them, and records an attempt on each, in one short
    * transaction. A Task is due when it is live (not deleted, merged or
-   * finished), first changed at least `SUMMARY_QUIET_SECONDS` ago, and is past
-   * its `next_attempt_at`. Each pick sets `next_attempt_at` to
-   * `SUMMARY_MIN_INTERVAL_SECONDS` from now, so a Task is called for at most
-   * once in that time, failures included.
+   * finished), first changed at least `SUMMARY_QUIET_SECONDS` ago, is past
+   * its `next_attempt_at`, and, while it is working, was last tried and first
+   * changed at least `SUMMARY_WORKING_INTERVAL_SECONDS` ago. Each pick sets
+   * `next_attempt_at` to `SUMMARY_MIN_INTERVAL_SECONDS` from now, so a Task is
+   * called for at most once in that time, failures included.
    */
   const claimDue = (limit: number): Effect.Effect<ReadonlyArray<SummaryAttempt>, SqlError> =>
     withTransaction(
@@ -110,6 +124,7 @@ const make = Effect.gen(function* () {
           limit,
           at,
           quietBefore: addSeconds(at, -SUMMARY_QUIET_SECONDS),
+          workingAttemptBefore: addSeconds(at, -SUMMARY_WORKING_INTERVAL_SECONDS),
           nextAttemptAt: addSeconds(at, SUMMARY_MIN_INTERVAL_SECONDS),
         });
       }),
@@ -235,7 +250,10 @@ const make = Effect.gen(function* () {
     writeDue: (describer: SummaryDescriber): Effect.Effect<Option.Option<string>, SqlError> =>
       Effect.gen(function* () {
         while (true) {
-          const dueAt = yield* tasks.readNextSummaryDueAt(SUMMARY_QUIET_SECONDS);
+          const dueAt = yield* tasks.readNextSummaryDueAt(
+            SUMMARY_QUIET_SECONDS,
+            SUMMARY_WORKING_INTERVAL_SECONDS,
+          );
           if (Option.isNone(dueAt)) return dueAt;
           if (Date.parse(dueAt.value) > (yield* Clock.currentTimeMillis)) return dueAt;
           if (!(yield* describer.canDescribe)) return dueAt;

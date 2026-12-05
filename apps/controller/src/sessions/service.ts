@@ -201,7 +201,7 @@ import {
 } from "./stream";
 import { subagentRepository } from "./subagent-repository";
 import { sessionTaint } from "../taint";
-import { cutText, cutTextAtWord } from "../text";
+import { cutText, cutTextAtWord, truncateToFirstLine } from "../text";
 import {
   collectSubagentTree,
   computeSubagentsAfter,
@@ -1725,6 +1725,30 @@ const make = Effect.gen(function* () {
     });
 
   /**
+   * Stores the first line of the session's own agent's message `itemId` as
+   * the session's latest message, and announces the card of the session's
+   * Task as a derived change, which clients read at the slow pace. Stores
+   * nothing when the message has no text, or only a blank first line, so a
+   * message of only white space keeps the line before it. A first line equal
+   * to the stored one announces nothing. A session with no Task stores
+   * nothing, because only a card reads the line; one that joins a Task later
+   * shows its next message.
+   */
+  const writeLatestMessage = (
+    session: Pick<StoredSession, "id" | "taskId">,
+    turnId: string,
+    itemId: string,
+  ): Effect.Effect<void, SqlError> =>
+    Effect.gen(function* () {
+      if (session.taskId === null) return;
+      const texts = yield* readAssistantTexts(sql, { sessionId: session.id, turnId, itemId });
+      const line = truncateToFirstLine(texts.at(-1)?.text ?? "");
+      if (line === undefined) return;
+      const changed = yield* sessions.latestMessageWritten(session.id, line);
+      if (changed) yield* announceTaskCardChange(session.taskId);
+    });
+
+  /**
    * Returns the text of the last assistant message in one turn of a
    * subagent, or `undefined` when the turn wrote none. It becomes the
    * subagent's `result`.
@@ -2697,8 +2721,7 @@ const make = Effect.gen(function* () {
      * `Validation` for any other caller. `bestPerSession` keeps the best
      * passage of each session and is a relevance question, so it fails with
      * `Validation` beside a `sort`. Text with no word in it matches nothing,
-     * so it returns an empty page, and `Validation` with a cursor, which no
-     * search issued for it.
+     * so it returns an empty page, with a cursor too.
      */
     queryPassages: (input: PassageQueryInput): Effect.Effect<PassagePage, ReadError> =>
       Effect.gen(function* () {
@@ -2723,11 +2746,8 @@ const make = Effect.gen(function* () {
             createValidationError([
               {
                 path: ["bestPerSession"],
-                message: "the best passage of a session is picked by relevance",
-              },
-              {
-                path: ["sort"],
-                message: "bestPerSession cannot also be sorted; drop one of the two",
+                message:
+                  "the best passage of a session is picked by relevance, so it cannot also be sorted; drop one of the two",
               },
             ]),
           );
@@ -2736,19 +2756,7 @@ const make = Effect.gen(function* () {
           agentId === OWN_AGENT_ALIAS ? yield* resolveOwnAgent(actor) : agentId;
         const createdBy = actorFilter === undefined ? undefined : yield* resolveOwnStamp(actor);
         const match = buildPrefixMatchExpression(text);
-        if (match === undefined) {
-          // No search was ever issued a cursor for text with no word in it.
-          return cursor === undefined
-            ? { items: [] }
-            : yield* Effect.fail(
-                createValidationError([
-                  {
-                    path: ["cursor"],
-                    message: "this text has no word to search for, so it has no next page",
-                  },
-                ]),
-              );
-        }
+        if (match === undefined) return { items: [] };
         const listing = yield* refuseCursor(
           sessions.queryPassages({
             match,
@@ -4505,6 +4513,19 @@ const make = Effect.gen(function* () {
         // session becomes unfinished.
         if (event._tag === "item.completed" && event.editedFiles !== undefined) {
           yield* editObserver.filesEdited(id, event.editedFiles);
+        }
+        // The first line of a message the session's own agent finished is
+        // what its Task's card shows while it works. A subagent's message
+        // never counts, and a streamed token never reaches here: only the
+        // item's end does, once its text is stored above.
+        if (
+          eventChangesSession &&
+          event._tag === "item.completed" &&
+          event.kind === "assistant_message" &&
+          event.status === "completed" &&
+          attributeEvent(event) === undefined
+        ) {
+          yield* writeLatestMessage(session, event.turnId, event.itemId);
         }
         // Only the session's own agent's turn counts, not a subagent's, and
         // only while the session accepts changes. The time is the one the

@@ -350,7 +350,7 @@ export function TaskPane({
                 {read.standing.note}
               </button>
             ) : (
-              <p className="task-pane-note">{read.standing.note}</p>
+              read.standing.note !== null && <p className="task-pane-note">{read.standing.note}</p>
             )}
             {card !== undefined && (
               <FailureSection card={card} actions={taskActions?.failure ?? []} onAction={act} />

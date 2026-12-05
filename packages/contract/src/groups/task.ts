@@ -12,7 +12,7 @@
  */
 import { TaskPriority } from "@hercule/plugin-host";
 import { Fact } from "@hercule/protocol";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import {
@@ -687,6 +687,12 @@ export const MAX_BOARD_CARDS = 1000;
  */
 export const MAX_CARD_QUESTION = 300;
 
+/**
+ * The most characters of `WorkCard.workingMessage`: the first line of a
+ * message, cut to this many, "…" included.
+ */
+export const MAX_WORKING_MESSAGE = 200;
+
 /** The most characters of `TaskSummary.line`: about six words. A longer line is cut at a word. */
 export const MAX_SUMMARY_LINE = 60;
 
@@ -801,12 +807,30 @@ export const WorkCard = Schema.Struct({
   threadCount: Schema.Int,
   /** A live session of this Task, for the head behind the top edge. Absent when no session is live. */
   workingSessionId: Schema.optionalKey(Id),
+  /**
+   * The first line of the latest message the agent of `workingSessionId`
+   * finished, cut to `MAX_WORKING_MESSAGE` characters, such as "Tests pass;
+   * now wiring the CLI row." It changes once per finished message, never per
+   * streamed token. Absent when no session is live, or the live one has
+   * finished no message yet.
+   */
+  workingMessage: Schema.optionalKey(bounded(1, MAX_WORKING_MESSAGE)),
   createdAt: Timestamp,
   stageChangedAt: Timestamp,
   /** The last time a session of the Task ended a turn, or a run of it ended. For the age a card shows. */
   lastActivityAt: Timestamp,
   /** Absent until a summary has been written for the Task. */
   summary: Schema.optionalKey(TaskSummary),
+  /**
+   * True while a summary of the Task is coming: something changed since the
+   * last summary was written (its row is dirty), so the writer will describe
+   * the Task once Text Generation can run. False for a Task whose work has not
+   * changed since its last summary, or since it was made before summaries
+   * existed: nothing is coming for it. A card from a controller built before
+   * this field existed has no `summaryDue` key and decodes as false, so a
+   * newer desktop can still read an older controller.
+   */
+  summaryDue: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
   /**
    * One mark per kind of outside thing the Task links, at most
    * `MAX_ENTITY_MARKS`.

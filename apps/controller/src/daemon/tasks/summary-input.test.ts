@@ -272,6 +272,14 @@ describe("the call that writes a summary", () => {
     });
   });
 
+  it("tells the model never to write about its input or what the input lacks", async () => {
+    const { call } = await readCall({});
+
+    expect(call.instructions).toContain(
+      "Never mention the input, the data, or what is missing from it.",
+    );
+  });
+
   it("holds the Task, each session, the runs' facts and the open questions", async () => {
     const { input } = await readCall({
       title: "Plan the depot rollout",

@@ -737,6 +737,8 @@ export interface BoardSession {
   readonly createdAt: string;
   /** The Requests the session has open, oldest first. */
   readonly openRequests: ReadonlyArray<SessionRequest>;
+  /** The first line of the latest message its own agent finished; see `latestMessageWritten`. */
+  readonly latestMessage: string | undefined;
 }
 
 const make = Effect.gen(function* () {
@@ -1274,19 +1276,22 @@ const make = Effect.gen(function* () {
         if (order._tag === "relevance") {
           const offset =
             request.cursor === undefined ? 0 : yield* decodeOffsetCursor(request.cursor, scope);
-          // The CTEs below are what the hits are cut from: `ranked_floor` is
-          // the oldest rowid ranked. The index walks its matches by rowid,
-          // newest first, without reading the rest, and a stream row's rowid
-          // grows as it is written. The words' newest `MAX_SCANNED_PASSAGES`
-          // matches bound where the floor is searched, so a filter that few
-          // matches pass does not make the search read them all.
+          // The hits are the newest `MAX_RANKED_PASSAGES` rows that pass the
+          // filters, ranked. The index walks its matches by rowid, newest
+          // first, without reading the rest, and a stream row's rowid grows
+          // as it is written. The words' newest `MAX_SCANNED_PASSAGES`
+          // matches bound where that walk stops (`scanned_floor` below), so
+          // a filter that few matches pass does not make the search read them
+          // all.
           const hits = sql`
             SELECT ss.rowid AS stream_rowid, ss.session_id, s.title AS session_title,
               ss.position, ss.at, ss.subagent_id, bm25(transcript_fts) AS rank
             FROM transcript_fts
             JOIN session_stream ss ON ss.rowid = transcript_fts.rowid
             JOIN sessions s ON s.id = ss.session_id
-            WHERE ${matches} AND transcript_fts.rowid >= (SELECT floor FROM ranked_floor)
+            WHERE ${matches} AND transcript_fts.rowid >= (SELECT floor FROM scanned_floor)
+            ORDER BY transcript_fts.rowid DESC
+            LIMIT ${MAX_RANKED_PASSAGES}
           `;
           // A window function cannot order by an alias of its own query, so
           // the winners are picked one level above the hits. A session's
@@ -1315,17 +1320,6 @@ const make = Effect.gen(function* () {
                 ORDER BY rowid DESC
                 LIMIT ${MAX_SCANNED_PASSAGES}
               )
-            ),
-            ranked_floor AS MATERIALIZED (
-              SELECT COALESCE(min(newest.rowid), (SELECT floor FROM scanned_floor)) AS floor FROM (
-                SELECT transcript_fts.rowid AS rowid
-                FROM transcript_fts
-                JOIN session_stream ss ON ss.rowid = transcript_fts.rowid
-                JOIN sessions s ON s.id = ss.session_id
-                WHERE ${matches} AND transcript_fts.rowid >= (SELECT floor FROM scanned_floor)
-                ORDER BY transcript_fts.rowid DESC
-                LIMIT ${MAX_RANKED_PASSAGES}
-              ) newest
             )
             SELECT stream_rowid, session_id, session_title, position, at, subagent_id
             FROM (${candidates})
@@ -2137,9 +2131,10 @@ const make = Effect.gen(function* () {
           readonly status: SessionStatus;
           readonly created_at: string;
           readonly open_requests: string;
+          readonly latest_message: string | null;
         }>`
-          SELECT id, task_id, kind, status, created_at, open_requests FROM (
-            SELECT id, task_id, kind, status, created_at, open_requests,
+          SELECT id, task_id, kind, status, created_at, open_requests, latest_message FROM (
+            SELECT id, task_id, kind, status, created_at, open_requests, latest_message,
                    ROW_NUMBER() OVER (PARTITION BY task_id, kind
                                       ORDER BY created_at DESC, id DESC) AS recency_of_kind,
                    ROW_NUMBER() OVER (PARTITION BY task_id
@@ -2164,6 +2159,7 @@ const make = Effect.gen(function* () {
             status: row.status,
             createdAt: row.created_at,
             openRequests: JSON.parse(row.open_requests) as ReadonlyArray<SessionRequest>,
+            latestMessage: row.latest_message ?? undefined,
           })),
         };
       }),
@@ -2189,6 +2185,22 @@ const make = Effect.gen(function* () {
               GROUP BY task_id`,
             (rows) => new Map(rows.map((row) => [uuidToString(row.task_id), row.working])),
           ),
+
+    /**
+     * Stores `line` as the first line of the latest message the session's own
+     * agent finished. The caller has cut it (`truncateToFirstLine`). An exited
+     * session is left alone, like `turnEnded`. Returns whether the stored line
+     * changed, so a message that repeats the first line changes nothing. It
+     * announces nothing: the caller announces the session's card.
+     */
+    latestMessageWritten: (sessionId: string, line: string): Effect.Effect<boolean, SqlError> =>
+      Effect.map(
+        sql`UPDATE sessions SET latest_message = ${line}
+            WHERE id = ${uuidFromString(sessionId)} AND status <> 'exited'
+              AND latest_message IS NOT ${line}
+            RETURNING id`,
+        (rows) => rows.length > 0,
+      ),
 
     /**
      * Sets the time the session's own agent last ended a turn to `at`. An

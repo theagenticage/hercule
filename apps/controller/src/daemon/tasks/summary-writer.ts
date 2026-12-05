@@ -99,10 +99,15 @@ const writeDueSummaries = Effect.gen(function* () {
  * minute or the next wake.
  *
  * A Task is due 30 seconds after its first change since its last summary, and
- * a Task is tried at most once every 5 minutes, failures included (see
- * `TaskSummaries.writeDue`). With the Text Generation Model Off, or
- * no runner able to run it, a round does nothing and leaves the Tasks dirty,
- * so the next wake after the setting changes finds the work still there.
+ * a Task is tried at most once every 5 minutes, failures included. While its
+ * work runs, it waits 15 minutes from the later of its last try and its first
+ * change (see `TaskSummaries.writeDue`). The turn end or run end that stops
+ * the work marks the Task, which wakes the loop; a Task whose work stops
+ * without a mark, such as a session that exits mid-turn, is found by the
+ * next look, which comes within the minute. With the Text Generation Model
+ * Off, or no runner able to run it, a round does nothing and leaves the Tasks
+ * dirty, so the next wake after the setting changes finds the work still
+ * there.
  */
 export const runTaskSummaryLoop: Effect.Effect<
   never,
