@@ -37,6 +37,7 @@ import {
   buildReviewContext,
   countCommentsOverLimit,
   listIncludedComments,
+  planIncludeKept,
 } from "@hercule/client-core/changes";
 import type {
   ReviewComment,
@@ -336,6 +337,9 @@ export function ThreadComposer({
   const commentsRead = comments.isSuccess && !comments.isStale;
   const commentsFailure = commentsRead ? null : comments.error;
   const included = listIncludedComments(comments.data ?? NO_COMMENTS);
+  // The row also shows to add kept comments, when nothing is included yet.
+  const showsReviewRow =
+    included.length > 0 || planIncludeKept(comments.data ?? NO_COMMENTS).add.length > 0;
   const writingComments = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId) }) > 0;
   const hasSidePane = useHasSidePane();
   const canSend =
@@ -422,7 +426,7 @@ export function ThreadComposer({
       aboveField={
         // While the composer answers a question, the answer carries no comments. With no chip
         // and no failure, nothing is passed, so the card keeps no room for a row it does not draw.
-        answer === null && (commentsFailure !== null || included.length > 0) ? (
+        answer === null && (commentsFailure !== null || showsReviewRow) ? (
           <>
             {commentsFailure === null ? null : (
               <p className="composer-review-failure" role="alert">
@@ -441,7 +445,7 @@ export function ThreadComposer({
                 </button>
               </p>
             )}
-            {included.length > 0 ? (
+            {showsReviewRow ? (
               <ReviewChips
                 sessionId={sessionId}
                 workKey={hasSidePane ? resolveWorkKey(session) : undefined}

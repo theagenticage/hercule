@@ -5,7 +5,7 @@
  * diff could load the library's default Shiki, which the app does not ship.
  */
 import { describe, expect, it } from "vitest";
-import { buildDiffOptions, opensFormOnDragEnd, readPickedLines } from "./diff-view";
+import { buildDiffOptions } from "./diff-view";
 
 const LOOKS = [
   { layout: "stacked", wrap: true },
@@ -74,33 +74,22 @@ describe("the hanging indent", () => {
   });
 });
 
-describe("a drag over line numbers", () => {
-  it("opens a comment's form over two rows, even two lines of one number on either side", () => {
-    expect(opensFormOnDragEnd({ start: 4, end: 6, side: "additions", endSide: "additions" })).toBe(
-      true,
-    );
-    // A removed line 5 and the added line 5 that replaced it, in the stacked layout.
-    expect(opensFormOnDragEnd({ start: 5, end: 5, side: "deletions", endSide: "additions" })).toBe(
-      true,
-    );
-    // A press on one line only picks it.
-    expect(opensFormOnDragEnd({ start: 5, end: 5, side: "additions" })).toBe(false);
-    expect(opensFormOnDragEnd({ start: 5, end: 5, side: "additions", endSide: "additions" })).toBe(
-      false,
-    );
-    expect(opensFormOnDragEnd(null)).toBe(false);
-  });
+describe("a diff the user can comment on", () => {
+  const handlers = {
+    onLineSelectionStart: () => {},
+    onLineSelectionChange: () => {},
+    onLineSelectionEnd: () => {},
+    onGutterUtilityClick: () => {},
+  };
 
-  it("comments on the last line alone when it runs from one side to the other", () => {
-    expect(readPickedLines({ start: 5, end: 5, side: "deletions", endSide: "additions" })).toEqual({
-      side: "new",
-      startLine: 5,
-      endLine: 5,
+  it("takes the library's own gutter button, which a press can drag from, and reports a drag as it runs", () => {
+    const options = buildDiffOptions({ layout: "stacked", wrap: false }, handlers);
+    expect(options).toMatchObject({
+      enableGutterUtility: true,
+      enableLineSelection: true,
+      ...handlers,
     });
-    expect(readPickedLines({ start: 9, end: 7, side: "deletions" })).toEqual({
-      side: "old",
-      startLine: 7,
-      endLine: 9,
-    });
+    // The library refuses to hold its own gutter button beside a custom one.
+    expect("renderGutterUtility" in options).toBe(false);
   });
 });

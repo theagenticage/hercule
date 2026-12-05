@@ -12,7 +12,11 @@ import {
 } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import type { HerculeClient } from "@hercule/client-core";
-import { createQuoteComment, putReviewComment } from "@hercule/client-core/changes";
+import {
+  createQuoteComment,
+  planIncludeKept,
+  putReviewComment,
+} from "@hercule/client-core/changes";
 import type {
   ReviewComment,
   ReviewCommentCreateInput,
@@ -102,6 +106,14 @@ export interface ReviewCommentActions {
   readonly createIncluded: (sessionId: string, payload: ReviewCommentCreateInput) => Promise<void>;
   /** Changes a comment's state or text, or deletes it. */
   readonly change: (change: CommentChange) => void;
+  /**
+   * Includes the user's kept comments in the next message, as many as it has
+   * room for (`planIncludeKept`), planned from the thread's list as it is
+   * when the writes start, one write after another. A write that fails
+   * leaves the others to go on; `error` then says how many failed, and those
+   * that worked stay included.
+   */
+  readonly includeKept: () => void;
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
   readonly edit: (comment: ReviewComment, body: string) => Promise<void>;
   /**
@@ -209,6 +221,33 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     },
     onSettled: (_published, _error, comment) => settle(comment.sessionId),
   });
+  const includeKept = useMutation({
+    mutationKey: reviewCommentMutationKey(sessionId),
+    mutationFn: async (owner: string): Promise<void> => {
+      const held = await queryClient.ensureQueryData(reviewCommentsQuery(client, owner));
+      const { add } = planIncludeKept(held);
+      let failed = 0;
+      for (const comment of add) {
+        try {
+          put(
+            await client.reviewComment.update({
+              params: { id: comment.id },
+              payload: { state: "included" },
+            }),
+          );
+        } catch {
+          failed += 1;
+        }
+      }
+      if (failed > 0) {
+        throw new Error(`${String(failed)} of ${String(add.length)} comments could not be added.`);
+      }
+    },
+    onMutate: () => {
+      publish.reset();
+    },
+    onSettled: (_done, _error, owner) => settle(owner),
+  });
   return {
     create: async (owner, payload) => {
       await create.mutateAsync({ owner, payload, include: false });
@@ -219,6 +258,9 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     change: (next) => {
       change.mutate(next);
     },
+    includeKept: () => {
+      includeKept.mutate(sessionId);
+    },
     edit: async (comment, body) => {
       await change.mutateAsync({ comment, update: { body } });
     },
@@ -228,6 +270,6 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     publishing: publish.isPending,
     publishError: publish.error,
     pending: writing,
-    error: create.error ?? change.error,
+    error: create.error ?? change.error ?? includeKept.error,
   };
 }

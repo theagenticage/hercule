@@ -11,6 +11,7 @@ export * from "./entity-reads";
 export * from "./file-changes";
 export * from "./file-diff-reads";
 export * from "./file-order";
+export * from "./line-pick";
 export * from "./patch-lines";
 export * from "./quote-comments";
 export * from "./readable";

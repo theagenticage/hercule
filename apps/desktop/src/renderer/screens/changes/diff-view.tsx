@@ -13,7 +13,7 @@
  * transcript's code blocks use, and never starts a worker: tokenizing a
  * 4,600-line file takes about 4 ms (ADR 0060).
  */
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { parsePatchFiles, preloadHighlighter, registerCustomCSSVariableTheme } from "@pierre/diffs";
 import {
   FileDiff,
@@ -22,8 +22,15 @@ import {
   type SelectedLineRange,
 } from "@pierre/diffs/react";
 import type { DiffLayout, ReviewCommentSide } from "@hercule/contract";
+import {
+  clampLinePick,
+  readFirstSection,
+  readPatchRows,
+  type PatchRow,
+  type PickPoint,
+} from "@hercule/client-core/changes";
 import { useStableCallback } from "../../app/use-stable-callback";
-import { PlusIcon } from "../../icons/plus";
+import { holdFormOpen } from "./draft-escape";
 
 /**
  * The name of the app's one diff theme. Its colours are the library's
@@ -36,6 +43,10 @@ registerCustomCSSVariableTheme(DIFF_THEME, {});
 
 /** The columns a tab takes, as `--diffs-tab-size` draws it. */
 const TAB_COLUMNS = 2;
+
+/** The app's plus (`PlusIcon`: 1.5 stroke on a 16 grid, round caps) as an image a CSS mask can draw. */
+const PLUS_MASK =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 3.2v9.6M3.2 8h9.6'/%3E%3C/svg%3E";
 
 /**
  * What only the shadow root can style. The library's rules sit in cascade
@@ -67,9 +78,17 @@ const TAB_COLUMNS = 2;
  * - A wrapped line hangs 2ch past its own indentation: `--diff-indent` is
  *   the width of the line's leading whitespace, which `markLineIndents`
  *   sets on each line.
+ * - A picked range takes every row between its ends, as the library shades by
+ *   row: both columns of a split diff, and the added rows inside a range of
+ *   removed lines in the stacked layout, or the removed rows inside one of
+ *   added lines. Its host carries the side it is on (`diff-pick-old` or
+ *   `diff-pick-new`), and the rows of the other side stay as they were.
  * - A diff the user can comment on keeps room between each line's number
  *   and its code for the gutter's "+", `--diff-utility-room`, which
- *   changes.css sets on such a diff's host.
+ *   changes.css sets on such a diff's host. The "+" is the library's own
+ *   button, which a press can start a drag from; it is drawn here as the
+ *   app's accent dot with the app's plus (`PlusIcon`'s path), 3px from the
+ *   line's number and from its code.
  */
 const DIFF_CSS = `
 :host {
@@ -127,6 +146,29 @@ const DIFF_CSS = `
   text-indent: calc(0ch - var(--diff-indent, 0ch) - 2ch);
 }
 [data-gutter-utility-slot] { z-index: 4; }
+:host(.diff-pick-new) [data-deletions] [data-selected-line],
+:host(.diff-pick-old) [data-additions] [data-selected-line],
+:host(.diff-pick-new) [data-unified] [data-selected-line][data-line-type="change-deletion"],
+:host(.diff-pick-old) [data-unified] [data-selected-line][data-line-type="change-addition"] {
+  --diffs-computed-selected-line-bg: var(--diffs-computed-diff-line-bg);
+  --diffs-selection-number-fg: var(--diffs-fg-number);
+}
+[data-utility-button] {
+  width: 16px;
+  height: 16px;
+  margin: 2px -12px 0 0;
+  border-radius: 50%;
+  background-color: var(--accent);
+  color: var(--accent-fg);
+}
+[data-utility-button] > svg { display: none; }
+[data-utility-button]::after {
+  content: "";
+  width: 12px;
+  height: 12px;
+  background-color: currentColor;
+  mask: url("${PLUS_MASK}") center / contain no-repeat;
+}
 `;
 
 /**
@@ -156,12 +198,20 @@ export interface DiffLook {
   readonly wrap: boolean;
 }
 
-/** What a diff the user can comment on reports of the lines the user picks. */
+/**
+ * What a diff the user can comment on reports of the lines the user picks.
+ * Every range is the library's raw one: from where the press started to where
+ * the pointer is, on either side, which the app cuts (`clampLinePick`).
+ */
 export interface DiffSelectionHandlers {
-  /** Called with the lines picked once a press or a drag over line numbers ends, or null when none are. */
-  readonly onLineSelected: (range: SelectedLineRange | null) => void;
-  /** Called when a drag over line numbers ends, with the lines it picked. */
+  /** Called when a press on a line number, or on the gutter's "+", starts a pick. */
+  readonly onLineSelectionStart: (range: SelectedLineRange | null) => void;
+  /** Called whenever a drag changes the lines, as the pointer moves. */
+  readonly onLineSelectionChange: (range: SelectedLineRange | null) => void;
+  /** Called when a press or a drag over line numbers ends, or on a click that unpicks. */
   readonly onLineSelectionEnd: (range: SelectedLineRange | null) => void;
+  /** Called when a press, or a drag, that started on the gutter's "+" ends. */
+  readonly onGutterUtilityClick: (range: SelectedLineRange) => void;
 }
 
 /**
@@ -172,12 +222,13 @@ export interface DiffSelectionHandlers {
  * for one pick its engine; the library's default is a JavaScript Shiki,
  * which this app does not ship.
  *
- * With `selection`, the user can comment on the diff: the gutter shows a
- * "+" on the line under the pointer, drawn by the caller
- * (`renderGutterUtility`, never the library's `onGutterUtilityClick`, which
- * the library refuses beside it), and pressing or dragging over line
- * numbers picks lines. Without it, the diff offers neither, so it offers
- * nothing that does nothing.
+ * With `selection`, the user can comment on the diff: the gutter shows the
+ * library's own "+" on the line under the pointer (`onGutterUtilityClick`,
+ * never `renderGutterUtility`, whose "+" starts no drag), and pressing or
+ * dragging over line numbers picks lines. The library draws a picked range
+ * from the `selectedLines` the caller gives it, so it is controlled and
+ * draws nothing the caller does not hand it. Without `selection`, the diff
+ * offers neither, so it offers nothing that does nothing.
  */
 export const buildDiffOptions = (
   look: DiffLook,
@@ -196,8 +247,10 @@ export const buildDiffOptions = (
   ...(selection === undefined
     ? {}
     : {
-        onLineSelected: selection.onLineSelected,
+        onLineSelectionStart: selection.onLineSelectionStart,
+        onLineSelectionChange: selection.onLineSelectionChange,
         onLineSelectionEnd: selection.onLineSelectionEnd,
+        onGutterUtilityClick: selection.onGutterUtilityClick,
       }),
   unsafeCSS: DIFF_CSS,
   ...(look.wrap ? { onPostRender: markLineIndents } : {}),
@@ -246,50 +299,42 @@ export interface DiffCommenting {
   readonly onComment: (lines: DiffLines) => void;
 }
 
-/** Lines the user picked: for whom, on which patch, and the library's range. */
+/** Lines the user picked: for whom, on which patch, and the lines. */
 interface Pick {
   readonly owner: string;
   readonly patch: string;
-  readonly range: SelectedLineRange;
+  readonly lines: DiffLines;
+}
+
+/** The press the user is making: what it ends in, and how to stop listening for it to be cancelled. */
+interface Drag {
+  /** Esc cut the drag short: the library still ends it, and nothing it reports counts. */
+  cancelled: boolean;
+  /** The gutter's "+" already opened the form for it. */
+  opened: boolean;
+  /** Stops listening for Esc and for the pointer's cancel, once. */
+  stop: () => void;
 }
 
 /** The library's name of each side of a diff. */
 const LIBRARY_SIDES = { old: "deletions", new: "additions" } as const;
-
-/**
- * Returns the lines a pick of the library holds, on one side: the side its
- * last line is on. A pick that starts on the other side, such as a drag in
- * the stacked layout from a removed line to an added one, is read as its
- * last line alone, so a comment never quotes lines of two files.
- */
-export const readPickedLines = (range: SelectedLineRange): DiffLines => {
-  const side = (range.endSide ?? range.side) === "deletions" ? "old" : "new";
-  const startSide = range.side ?? range.endSide;
-  if (startSide !== (range.endSide ?? range.side)) {
-    return { side, startLine: range.end, endLine: range.end };
-  }
-  return {
-    side,
-    startLine: Math.min(range.start, range.end),
-    endLine: Math.max(range.start, range.end),
-  };
-};
-
-/**
- * Checks whether a drag that ended on `range` opens a comment's form at
- * once: one over two or more rows, which may be two lines of one number on
- * either side, such as a removed line and the line that replaced it in the
- * stacked layout. A press on one line only picks it.
- */
-export const opensFormOnDragEnd = (range: SelectedLineRange | null): boolean =>
-  range !== null &&
-  (range.start !== range.end || (range.side ?? range.endSide) !== (range.endSide ?? range.side));
 
 /** Returns `lines` as the library's pick, so they show picked. */
 const toLibraryRange = (lines: DiffLines): SelectedLineRange => ({
   start: lines.startLine,
   end: lines.endLine,
   side: LIBRARY_SIDES[lines.side],
+});
+
+const toPickPoint = (line: number, side: SelectedLineRange["side"]): PickPoint => ({
+  side: side === "deletions" ? "old" : "new",
+  line,
+});
+
+/** Returns where the library's range started, the press, and where it is now, the pointer. */
+const readEnds = (range: SelectedLineRange): { anchor: PickPoint; current: PickPoint } => ({
+  anchor: toPickPoint(range.start, range.side ?? range.endSide),
+  current: toPickPoint(range.end, range.endSide ?? range.side),
 });
 
 /**
@@ -301,12 +346,16 @@ const toLibraryRange = (lines: DiffLines): SelectedLineRange => ({
  * `notes` are drawn under their lines, in the library's annotation slots,
  * which are in the page's own tree, so the app's stylesheet styles them.
  *
- * With `commenting`, the gutter shows a "+" on the line under the pointer,
- * 3px from the line's number and from its code, and the user can pick lines
- * by pressing or dragging over their numbers. Pressing "+" comments on the
- * lines picked, or on its own line when none are; a drag over two or more
- * lines comments on them at once. While a comment is being written, its
- * lines stay picked and the "+" is hidden.
+ * With `commenting`, the gutter shows a "+" on the line under the pointer.
+ * Pressing it and releasing comments on that line; pressing it and dragging
+ * comments on the range the drag drew, once released. A drag over line
+ * numbers does the same, and a click on one number only picks it, so a click
+ * on another with shift held comments on the range between. A range is cut
+ * to the side the press started on and to its hunk (`clampLinePick`), as it
+ * is drawn, so the lines drawn are the lines the comment quotes. Esc, or the
+ * pointer's cancel, drops a drag with no form. While a comment is being
+ * written, its lines stay drawn picked, the "+" is hidden and no line can be
+ * picked.
  *
  * The patch is parsed with `parsePatchFiles`, never drawn with the
  * library's `PatchDiff`, which fails on a patch it reads as several files.
@@ -326,28 +375,91 @@ export function DiffView({
 }): ReactNode {
   // The lines the user picked, drawn picked until a comment's form opens on them, kept with
   // whom and which patch they were picked on: a pick made for another thread, or before the
-  // patch changed, is dropped. The library reports a pick in the task before the click on
-  // "+" that made it, so the click reads the ref rather than a render.
+  // patch changed, is dropped. A drag updates it as the pointer moves.
   const [pick, setPick] = useState<Pick | null>(null);
-  const pickRef = useRef<Pick | null>(null);
   const owner = commenting?.owner;
-  const isCurrent = (held: Pick | null): held is Pick =>
-    held !== null && held.owner === owner && held.patch === patch;
-  const picked = isCurrent(pick) ? pick.range : null;
+  const picked = pick !== null && pick.owner === owner && pick.patch === patch ? pick.lines : null;
+  const layout = look.layout === "split" ? "split" : "stacked";
+  const drag = useRef<Drag | null>(null);
+  const rows = useRef<{ patch: string; rows: readonly PatchRow[] } | null>(null);
+  useEffect(() => () => drag.current?.stop(), []);
+  /** Returns what the library's range picks, cut to what a comment can quote. */
+  const clamp = (range: SelectedLineRange): DiffLines | undefined => {
+    if (rows.current?.patch !== patch) {
+      rows.current = { patch, rows: readPatchRows(readFirstSection(patch)) };
+    }
+    const { anchor, current } = readEnds(range);
+    return clampLinePick(rows.current.rows, layout, anchor, current);
+  };
+  const showPick = (range: SelectedLineRange | null): void => {
+    const lines = range === null || owner === undefined ? undefined : clamp(range);
+    setPick((held) => {
+      if (lines === undefined || owner === undefined) return null;
+      const same =
+        held?.owner === owner &&
+        held.patch === patch &&
+        held.lines.side === lines.side &&
+        held.lines.startLine === lines.startLine &&
+        held.lines.endLine === lines.endLine;
+      return same ? held : { owner, patch, lines };
+    });
+  };
   const comment = (lines: DiffLines): void => {
-    pickRef.current = null;
     setPick(null);
     commenting?.onComment(lines);
   };
   // The library compares its options key by key, and draws the whole diff again when one
   // differs, so the handlers it is given keep their identity from one render to the next.
-  const onLineSelected = useStableCallback((range: SelectedLineRange | null) => {
-    const next = range === null || owner === undefined ? null : { owner, patch, range };
-    pickRef.current = next;
-    setPick(next);
+  const onLineSelectionStart = useStableCallback((range: SelectedLineRange | null) => {
+    drag.current?.stop();
+    // Esc takes the press back before anything else hears it, as it does for a form, and the
+    // pointer's cancel does too, which the library ends its press on without a word.
+    const press: Drag = { cancelled: false, opened: false, stop: () => {} };
+    const releaseEscape = holdFormOpen(() => {
+      press.cancelled = true;
+      press.stop();
+      setPick(null);
+    });
+    const onPointerCancel = (): void => {
+      press.stop();
+      drag.current = null;
+      setPick(null);
+    };
+    document.addEventListener("pointercancel", onPointerCancel);
+    let stopped = false;
+    press.stop = () => {
+      if (stopped) return;
+      stopped = true;
+      releaseEscape();
+      document.removeEventListener("pointercancel", onPointerCancel);
+    };
+    drag.current = press;
+    showPick(range);
+  });
+  const onLineSelectionChange = useStableCallback((range: SelectedLineRange | null) => {
+    if (drag.current?.cancelled !== true) showPick(range);
+  });
+  const onGutterUtilityClick = useStableCallback((range: SelectedLineRange) => {
+    const press = drag.current;
+    if (press?.cancelled === true) return;
+    if (press !== null) press.opened = true;
+    const lines = clamp(range);
+    if (lines !== undefined) comment(lines);
   });
   const onLineSelectionEnd = useStableCallback((range: SelectedLineRange | null) => {
-    if (range !== null && opensFormOnDragEnd(range)) comment(readPickedLines(range));
+    const press = drag.current;
+    drag.current = null;
+    press?.stop();
+    if (press?.cancelled === true || press?.opened === true) return;
+    const lines = range === null ? undefined : clamp(range);
+    if (range === null || lines === undefined) {
+      setPick(null);
+      return;
+    }
+    const { anchor, current } = readEnds(range);
+    // A press on one line only picks it; a drag over more, even two rows of one number on either side, comments.
+    if (anchor.line !== current.line || anchor.side !== current.side) comment(lines);
+    else showPick(range);
   });
   const file = parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0];
   if (file === undefined || file.hunks.length === 0) return emptyNotice;
@@ -359,40 +471,31 @@ export function DiffView({
     lineNumber: note.line,
     metadata: note,
   }));
+  const drawn = draft ?? picked;
   return (
     <FileDiff<DiffNote>
       fileDiff={file}
-      options={buildDiffOptions(look, selects ? { onLineSelected, onLineSelectionEnd } : undefined)}
+      className={drawn === null || drawn === undefined ? "" : `diff-pick-${drawn.side}`}
+      options={buildDiffOptions(
+        look,
+        selects
+          ? {
+              onLineSelectionStart,
+              onLineSelectionChange,
+              onLineSelectionEnd,
+              onGutterUtilityClick,
+            }
+          : undefined,
+      )}
       lineAnnotations={annotations}
-      selectedLines={draft === undefined ? picked : toLibraryRange(draft)}
+      selectedLines={
+        draft !== undefined
+          ? toLibraryRange(draft)
+          : picked === null
+            ? null
+            : toLibraryRange(picked)
+      }
       renderAnnotation={(annotation) => annotation.metadata.content}
-      {...(selects
-        ? {
-            renderGutterUtility: (getHoveredLine) => (
-              <button
-                type="button"
-                className="changes-line-comment"
-                aria-label="Comment on this line"
-                title="Comment on this line"
-                onClick={() => {
-                  const held = pickRef.current;
-                  const hovered = getHoveredLine();
-                  if (isCurrent(held)) {
-                    comment(readPickedLines(held.range));
-                  } else if (hovered !== undefined) {
-                    comment({
-                      side: hovered.side === "deletions" ? "old" : "new",
-                      startLine: hovered.lineNumber,
-                      endLine: hovered.lineNumber,
-                    });
-                  }
-                }}
-              >
-                <PlusIcon size={12} />
-              </button>
-            ),
-          }
-        : {})}
       disableWorkerPool
     />
   );

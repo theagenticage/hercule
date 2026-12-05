@@ -162,3 +162,24 @@ export const listCarriedCommentIds = (input: Pick<Input, "context">): readonly s
  */
 export const countCommentsOverLimit = (included: readonly unknown[]): number =>
   Math.max(0, included.length - MAX_REVIEW_COMMENTS_PER_INPUT);
+
+/**
+ * Returns what "Add kept comments" does for the thread's `comments`, oldest
+ * first as the thread holds them: `kept`, how many of the user's own `open`
+ * comments wait (quotes of outside threads too, never a session's finding),
+ * and `add`, the oldest of them that fit in the message beside those already
+ * included, up to `MAX_REVIEW_COMMENTS_PER_INPUT`. Nothing is added for fewer
+ * than two kept comments: one is left to its card's "Add to message". The
+ * button names `add.length` of `kept`.
+ */
+export const planIncludeKept = (
+  comments: readonly ReviewComment[],
+): { readonly kept: number; readonly add: readonly ReviewComment[] } => {
+  const kept = comments.filter((comment) => comment.state === "open" && isOwnComment(comment));
+  const room = Math.max(
+    0,
+    MAX_REVIEW_COMMENTS_PER_INPUT -
+      comments.filter((comment) => comment.state === "included").length,
+  );
+  return { kept: kept.length, add: kept.length < 2 ? [] : kept.slice(0, room) };
+};

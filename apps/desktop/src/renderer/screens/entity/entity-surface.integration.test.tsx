@@ -1048,7 +1048,7 @@ describe("Review mode's Add all to message", () => {
     const field = screen.getByRole("textbox", { name: "Comment" });
     await user.type(field, "Why two?");
     await user.keyboard("{Meta>}{Enter}{/Meta}");
-    const form = screen.getByRole("group", { name: "cart.ts:2" });
+    const form = screen.getByRole("group", { name: "line 2" });
     expect(
       within(form).getByRole("button", { name: "Comment" }).getAttribute("aria-disabled"),
     ).toBe("true");

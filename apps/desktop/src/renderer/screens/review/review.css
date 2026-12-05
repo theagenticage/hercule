@@ -78,6 +78,23 @@
   background: var(--hover);
   color: var(--ink);
 }
+/* The row's one action: quiet text at the chips' height, like their label. */
+.review-chips-add {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: var(--r-xs);
+  color: var(--muted);
+  font-size: var(--t-12);
+  font-weight: var(--w-medium);
+}
+.review-chips-add:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.review-chips-add[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
 .review-chips-error {
   flex-basis: 100%;
   color: var(--fail-ink);
