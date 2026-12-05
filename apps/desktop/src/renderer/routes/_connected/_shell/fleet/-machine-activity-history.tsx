@@ -34,6 +34,7 @@ import {
 } from "../../../../screens/fleet/machine-activity-row";
 import { useFleetToday } from "../../../../screens/fleet/use-fleet-today";
 import { useOpenEntries } from "../../../../screens/fleet/use-open-entries";
+import { canReadNextPage } from "../../../../screens/next-page-read";
 import { useVirtualLines } from "../../../../screens/use-virtual-lines";
 import "../../../../screens/fleet/machine-activity.css";
 
@@ -107,8 +108,7 @@ export function MachineActivityHistory({
   const events = useMemo(() => paged.data?.pages.flatMap((page) => page.items) ?? [], [paged.data]);
   const days = describeMachineActivity(events, { filter, timezone, today, accounts });
 
-  const { hasNextPage, isFetching, isFetchingNextPage, isFetchNextPageError, fetchNextPage } =
-    paged;
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = paged;
   const pageCount = paged.data?.pages.length ?? 0;
   const matchCount = days.reduce(
     (total, day) => day.entries.reduce((dayTotal, entry) => dayTotal + entry.count, total),
@@ -124,9 +124,7 @@ export function MachineActivityHistory({
     matchCount <= gain.matchCount &&
     hasNextPage &&
     pageCount - gain.pageCount >= MAX_PAGES_WITHOUT_GAIN;
-  // Nothing is asked for while any read runs, because asking for a page cancels a refresh of the
-  // pages already loaded.
-  const canReadMore = hasNextPage && !isFetching && !isFetchNextPageError && !isBoundReached;
+  const canReadMore = canReadNextPage(paged) && !isBoundReached;
 
   const headRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);

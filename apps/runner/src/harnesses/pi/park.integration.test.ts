@@ -102,7 +102,6 @@ const waitReportingEvents = (live: Live, what: string, ready: () => boolean): Pr
   waitUntil(
     () => `${what}, having reported ${live.seen.map((event) => event._tag).join(", ")}`,
     ready,
-    BUDGET_MS / 2,
   );
 
 const listOpenedRequests = (

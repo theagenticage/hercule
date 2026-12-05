@@ -3,6 +3,16 @@
  * Antigravity all put these lines into the message of a failed start or exit,
  * because they are usually the best reason there is.
  */
+import * as Duration from "effect/Duration";
+
+/**
+ * How long a caller waits for `StderrTail.ended` after its process exited. A
+ * process that has exited closes its end of the pipe, so the wait lasts only
+ * until the lines still in the pipe are read: nothing is added on the normal
+ * path. A descendant that keeps the pipe open must not hold up the report that
+ * the process is gone.
+ */
+export const STDERR_WAIT: Duration.Duration = Duration.seconds(1);
 
 /** The number of lines from the end of stderr that are kept. */
 const STDERR_TAIL_LINES = 5;
