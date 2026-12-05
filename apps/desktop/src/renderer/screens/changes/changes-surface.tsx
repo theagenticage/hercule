@@ -141,7 +141,7 @@ const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement
  * It reads the file list when it opens and again 2 seconds after the thread
  * edits a file, and the diff of each unfolded file the list draws, and of the
  * next few files just outside what it draws, so a scroll rarely meets a file
- * whose diff is not read yet (`pickReadAheadPaths`). A
+ * whose diff is not read yet (`pickObservedPaths`). A
  * read in the background that fails never replaces what is shown: the last
  * list and diffs stay, marked as not current, and the next edit tries again.
  * Only a Refresh the user pressed shows why it failed. A workspace that is

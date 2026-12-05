@@ -98,7 +98,7 @@ export function DiffFile({
     checkoutId,
     scope,
     file.path,
-    takeFocus ? "asked" : "drawn",
+    takeFocus ? "focused" : "drawn",
   );
   // The diff held, read without fetching, decides the fold, which decides whether to fetch.
   // A diff older than the list does not: the file changed since, so it is not viewed.

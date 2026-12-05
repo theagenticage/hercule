@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickObservedPaths, pickReadAheadPaths, type ReadAheadFile } from "./read-ahead";
+import { pickObservedPaths, type ReadAheadFile } from "./read-ahead";
 
 const buildFile = (
   name: string,
@@ -9,20 +9,31 @@ const buildFile = (
   open,
 });
 
-describe("pickReadAheadPaths", () => {
+describe("pickObservedPaths", () => {
   const files = Array.from({ length: 10 }, (_, index) => buildFile(`f${String(index)}`));
 
-  it("takes the next 2 files after the drawn ones, then 1 before them", () => {
-    expect(pickReadAheadPaths(files, 4, 5)).toEqual(["f6", "f7", "f3"]);
+  it("takes the drawn files, then the next 2 files after them, then 1 before them", () => {
+    expect(pickObservedPaths(files, 4, 5)).toEqual(["f4", "f5", "f6", "f7", "f3"]);
   });
 
   it("stops at the ends of the list", () => {
-    expect(pickReadAheadPaths(files, 0, 8)).toEqual(["f9"]);
-    expect(pickReadAheadPaths(files, 1, 9)).toEqual(["f0"]);
-    expect(pickReadAheadPaths(files, 0, 9)).toEqual([]);
+    expect(pickObservedPaths(files, 0, 8)).toEqual(files.map(({ file }) => file.path));
+    expect(pickObservedPaths(files, 1, 9)).toEqual([
+      "f1",
+      "f2",
+      "f3",
+      "f4",
+      "f5",
+      "f6",
+      "f7",
+      "f8",
+      "f9",
+      "f0",
+    ]);
+    expect(pickObservedPaths(files, 0, 0)).toEqual(["f0", "f1", "f2"]);
   });
 
-  it("gives a folded file and a binary file a place of the window, and reads neither", () => {
+  it("gives a folded file and a binary file a place, and reads neither", () => {
     const list = [
       buildFile("before-folded", { open: false }),
       buildFile("drawn"),
@@ -31,22 +42,11 @@ describe("pickReadAheadPaths", () => {
       buildFile("one"),
       buildFile("two"),
     ];
-    // The window of "drawn" is "folded" and "binary" after it and "before-folded" before it.
-    expect(pickReadAheadPaths(list, 1, 1)).toEqual([]);
-    // The window of "binary" is "one" and "two" after it, and "folded" before it.
-    expect(pickReadAheadPaths(list, 3, 3)).toEqual(["one", "two"]);
-  });
-});
-
-describe("pickObservedPaths", () => {
-  it("holds the drawn files that are read, then the read-ahead window", () => {
-    const list = [
-      buildFile("before"),
-      buildFile("folded", { open: false }),
-      buildFile("drawn"),
-      buildFile("binary", { binary: true }),
-      buildFile("after"),
-    ];
-    expect(pickObservedPaths(list, 1, 3)).toEqual(["drawn", "after", "before"]);
+    // Drawn "drawn": the window is "folded" and "binary" after it and "before-folded" before it.
+    expect(pickObservedPaths(list, 1, 1)).toEqual(["drawn"]);
+    // Drawn "binary": the window is "one" and "two" after it, and "folded" before it.
+    expect(pickObservedPaths(list, 3, 3)).toEqual(["one", "two"]);
+    // A drawn folded or binary file is not read either.
+    expect(pickObservedPaths(list, 1, 3)).toEqual(["drawn", "one", "two"]);
   });
 });

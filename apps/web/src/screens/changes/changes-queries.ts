@@ -19,6 +19,7 @@ import {
   buildChangesQuery,
   getFileDiffBatcher,
   keyDiffScope,
+  type FileDiffReadKind,
   type ReadFileDiff,
 } from "@hercule/client-core/changes";
 import type { DiffScope } from "@hercule/contract";
@@ -75,10 +76,11 @@ export const workspaceFileDiffQuery = (
   checkoutId: string,
   scope: DiffScope | undefined,
   path: string,
+  kind: FileDiffReadKind,
 ) =>
   queryOptions({
     queryKey: queryKeys.workspaceFileDiff(workspaceId, checkoutId, keyQueryScope(scope), path),
     queryFn: ({ signal }): Promise<ReadFileDiff> =>
-      getFileDiffBatcher(client)({ workspaceId, checkoutId, scope }, path, signal),
+      getFileDiffBatcher(client)({ workspaceId, checkoutId, scope }, path, signal, kind),
     ...CHANGES_READ_OPTIONS,
   });

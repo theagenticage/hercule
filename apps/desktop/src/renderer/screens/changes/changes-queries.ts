@@ -71,8 +71,9 @@ export const workspaceChangesQuery = (
  * Returns the query that reads the File Diff of `path` in the checkout
  * `checkoutId` under `scope`. Reads asked for in one task go to the
  * controller as one request (`getFileDiffBatcher`). A `readAhead` read
- * is never in the request of a `drawn` one, and goes after it. The kind is
- * not in the key: both are the same read. A read the cache gives up on,
+ * is never in the request of a `drawn` one, and goes after it, and a
+ * `focused` one goes alone and first. The kind is not in the key: they are
+ * the same read. A read the cache gives up on,
  * because the file left the screen or the tab closed, leaves the batch
  * without being sent. Its key holds the path, not the file's revision: when
  * a newer list says the file changed, the file reads it again under the same
@@ -85,7 +86,7 @@ export const workspaceFileDiffQuery = (
   checkoutId: string,
   scope: DiffScope | undefined,
   path: string,
-  kind: FileDiffReadKind = "drawn",
+  kind: FileDiffReadKind,
 ) =>
   queryOptions({
     queryKey: queryKeys.workspaceFileDiff(workspaceId, checkoutId, keyQueryScope(scope), path),
