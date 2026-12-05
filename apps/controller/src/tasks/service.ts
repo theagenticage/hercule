@@ -82,7 +82,7 @@ import {
   nowIso,
   buildPageInputFields,
   refuseCursor,
-  hasSortKeys,
+  refuseSortedSearch,
   resolveSortKeys,
   withTransaction,
   type ResolvedSortKey,
@@ -435,28 +435,18 @@ const joinMergedDescriptions = (
  * Returns how a listing is ordered: by relevance for a full-text search,
  * otherwise by the requested sort keys, or by the default when there are
  * none. A key with no direction is `asc`. Fails with `Validation` if the
- * request has both a search and a sort key.
- *
- * Relevance is not a column, so a search cannot also be sorted. Supporting
- * both would need two paging strategies chosen per request, and ignoring the
- * sort would silently return an order nobody asked for. An empty sort list is
- * no sort at all (see `hasSortKeys`), so a search may come with one.
+ * request has both a search and a sort key (`refuseSortedSearch`).
  */
 const chooseOrder = (
   text: QueryInput["text"],
   sort: QueryInput["sort"],
-): Effect.Effect<TaskOrder, Validation> => {
-  if (text !== undefined && hasSortKeys(sort)) {
-    return Effect.fail(
-      createValidationError([
-        { path: ["sort"], message: "a full-text search is ordered by relevance" },
-        { path: ["text"], message: "a search cannot also be sorted; drop one of the two" },
-      ]),
-    );
-  }
-  if (text !== undefined) return Effect.succeed({ _tag: "relevance", text });
-  return Effect.succeed({ _tag: "column", sort: resolveSortKeys(sort, DEFAULT_SORT) });
-};
+): Effect.Effect<TaskOrder, Validation> =>
+  Effect.as(
+    refuseSortedSearch(text, sort),
+    text !== undefined
+      ? ({ _tag: "relevance", text } as const)
+      : ({ _tag: "column", sort: resolveSortKeys(sort, DEFAULT_SORT) } as const),
+  );
 
 /**
  * Returns why a Task that exists must stay in place when someone takes back

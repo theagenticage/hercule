@@ -27,8 +27,7 @@ import {
 } from "../errors";
 import { IdOrMe, Timestamp } from "../ids";
 import { Authenticated } from "../security";
-import { bounded } from "../strings";
-import { MAX_SEARCH_TEXT_LENGTH } from "./task";
+import { MAX_SEARCH_TEXT_LENGTH, bounded } from "../strings";
 
 /** The name of the document every assistant has, which can be cleared but not deleted. */
 export const MEMORY_CORE = "core";

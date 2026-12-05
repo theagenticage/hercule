@@ -85,6 +85,8 @@ const make = Effect.gen(function* () {
                 activeSince: undefined,
                 workspaceId: undefined,
                 doneSince: undefined,
+                doneBefore: undefined,
+                match: undefined,
               }),
             );
             if (live.items.length > 0) {
