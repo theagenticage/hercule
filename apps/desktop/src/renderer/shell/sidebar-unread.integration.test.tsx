@@ -187,6 +187,46 @@ describe("a row's context menu", () => {
     held.answer({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } });
   });
 
+  it("keeps the menu open after a real right press and release, which light-dismisses a menu that opened in the press", async () => {
+    const { row } = await startWithSeen(
+      (session) => session,
+      () => ({ body: {} }),
+    );
+    // jsdom has no light dismiss: do what the browser does at the release of a press, which
+    // closes an auto popover that is already open.
+    const lightDismiss = (): void => {
+      const menu = document.querySelector<HTMLElement>(".session-menu");
+      if (menu === null) return;
+      menu.hidePopover();
+      menu.dispatchEvent(
+        Object.assign(new Event("toggle"), { oldState: "open", newState: "closed" }),
+      );
+    };
+    // The menu's code loads on first use; open and close it once, so the press below finds it warm.
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
+    await waitFor(() => {
+      expect(findMarkUnread()).not.toBeNull();
+    });
+    lightDismiss();
+    await waitFor(() => {
+      expect(findMarkUnread()).toBeNull();
+    });
+    window.addEventListener("pointerup", lightDismiss, true);
+    try {
+      // One user, so the release belongs to the press.
+      const user = userEvent.setup();
+      await user.pointer({ keys: "[MouseRight>]", target: row });
+      await user.pointer({ keys: "[/MouseRight]", target: row });
+      await waitFor(() => {
+        expect(findMarkUnread()).not.toBeNull();
+      });
+      await sleep(50);
+      expect(findMarkUnread()).not.toBeNull();
+    } finally {
+      window.removeEventListener("pointerup", lightDismiss, true);
+    }
+  });
+
   it("puts the row back and says why when the controller refuses", async () => {
     const { nav, row } = await startWithSeen(
       (session) => session,
