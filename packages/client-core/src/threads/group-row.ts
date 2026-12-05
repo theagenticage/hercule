@@ -81,6 +81,12 @@ export interface GroupMember extends SessionTab {
    * `selectSidebar` makes.
    */
   readonly unread: boolean;
+  /**
+   * When the session's agent last ended a turn (`Session.lastTurnEndedAt`), or
+   * `null` when it never has. Unlike `activityAt`, it does not move while an
+   * agent streams, so the sidebar can order rows by it without rows jumping.
+   */
+  readonly turnEndedAt: string | null;
   /** The oldest open Request's question, or `null` when nothing waits in this session. */
   readonly question: string | null;
 }
@@ -126,6 +132,27 @@ export interface GroupSummary {
   readonly label: string;
 }
 
+/**
+ * How much a row needs the user, the most first: `waiting` (a counted session
+ * waits), `unread` (a result the user has not seen), `rest`, and `working`
+ * (the agents are working, and nothing waits or is unread).
+ */
+export type AttentionTier = "waiting" | "unread" | "rest" | "working";
+
+/** What decides a row's place in the sidebar. Times are milliseconds since the epoch. */
+export interface RowAttention {
+  readonly tier: AttentionTier;
+  /**
+   * The later of when the group last started and when its counted sessions,
+   * and its ended Agent sessions while the row is live, last ended a turn.
+   * A Done Thread never counts, and the time never moves while an agent
+   * streams.
+   */
+  readonly recencyAt: number;
+  /** The newest turn end among the unread sessions, or `null` when the row is not unread. */
+  readonly unreadAt: number | null;
+}
+
 /** A group's row in the sidebar. */
 export interface GroupRow {
   /** The group's key, which tells rows apart and stays the same across renders. */
@@ -158,6 +185,8 @@ export interface GroupRow {
    * neither the status, nor the dots, nor the second line.
    */
   readonly unread: boolean;
+  /** Where the row sits in the sidebar's order, decided once here for every sort and filter. */
+  readonly attention: RowAttention;
   /** What waits on the user, or `null` when no counted session waits and the row's second line shows the place. */
   readonly ask: GroupAsk | null;
   /** Where the lead works, as the second line shows it when nothing asks. */
@@ -317,6 +346,7 @@ export const describeGroupRows = ({
         seated: seatedIds.has(session.id),
         working: WORKING_STATUSES.has(session.status),
         dot: decideDot(counted, pose),
+        turnEndedAt: session.lastTurnEndedAt ?? null,
         question: oldest === null ? null : formatRequestQuestion(oldest),
         // A Thread counts only while it is counted. An Agent session, even an
         // ended one, counts while the row still has a counted member.
@@ -329,7 +359,6 @@ export const describeGroupRows = ({
       session.id === group.lead.id ? lead : describeMember(session),
     );
     const countedMembers = members.filter((member) => member.counted);
-    const unread = members.some((member) => member.unread);
 
     // The session that asked first is the one that has been still the longest. It decides both the
     // status and the second line, so the two never describe different sessions.
@@ -348,6 +377,27 @@ export const describeGroupRows = ({
       )[0] ??
       lead;
 
+    // One scan of the members. A row is live while it has a counted session, and an ended Agent
+    // session counts toward the time only while it is, the same rule that makes it unread.
+    let recencyAt = Date.parse(group.lastStartedAt);
+    let unreadAt: number | null = null;
+    for (const member of members) {
+      const endedAt = member.turnEndedAt === null ? -Infinity : Date.parse(member.turnEndedAt);
+      if (member.counted || (rowHasCountedMember && member.kind === "agent")) {
+        recencyAt = Math.max(recencyAt, endedAt);
+      }
+      if (member.unread) unreadAt = Math.max(unreadAt ?? -Infinity, endedAt);
+    }
+    const unread = unreadAt !== null;
+    const tier: AttentionTier =
+      asker !== undefined
+        ? "waiting"
+        : unread
+          ? "unread"
+          : statusMember.pose === "working"
+            ? "working"
+            : "rest";
+
     const projectId = decideGroupProjectId(group.lead.projectId, listedProjectIds);
     const projectName = projectId === null ? null : (projectNames.get(projectId) ?? null);
     const workspace =
@@ -365,6 +415,7 @@ export const describeGroupRows = ({
       status: statusMember.status,
       activityAt: statusMember.activityAt,
       unread,
+      attention: { tier, recencyAt, unreadAt },
       ask:
         asker === undefined
           ? null
@@ -439,12 +490,14 @@ export const findWorkspaceGroupRow = (
  *
  * - `state`: the status in words, such as "Working", in the status's colour;
  * - `ask`: what waits on the user, see `GroupAsk`;
+ * - `project`: the name of the row's project, or "No project";
  * - `place`: where the lead works, see `GroupRow.placeLabel`;
  * - `age`: how long ago `at` was, which the row formats with its own clock.
  */
 export type RowLinePart =
   | { readonly kind: "state"; readonly state: ThreadRowState; readonly word: string }
   | { readonly kind: "ask"; readonly ask: GroupAsk }
+  | { readonly kind: "project"; readonly name: string }
   | { readonly kind: "place"; readonly label: WorkspaceLabel }
   | { readonly kind: "age"; readonly at: string };
 
@@ -460,13 +513,31 @@ export type RowLinePart =
  *
  * So a working row reads "Working · studio-mac", a waiting row "Question ·
  * Keep the old Grafana folder?" and an idle row "studio-mac · 1h".
+ *
+ * `projectName` is given where nothing else names the row's project, as in
+ * the By state grouping. The line is then short: the state word, when the
+ * row has one, else the age, then the project. The project comes last
+ * because its name is the part that is cut, with an ellipsis, and a cut name
+ * ending the line leaves no gap before what follows. The detail
+ * is left out, because the long line cut the project and the detail both
+ * ("Approval · pay… · Run pnpm run pay…"); it stays in the hover card and
+ * the row's description, and the question shows in Waiting on you. So
+ * "Working · webshop", "Approval · payments-api" and "20m · webshop".
  */
 export const buildRowSecondLine = (
   row: Pick<GroupRow, "status" | "activityAt" | "ask" | "placeLabel">,
+  projectName?: string,
 ): readonly RowLinePart[] => {
+  if (projectName !== undefined) {
+    const project: RowLinePart = { kind: "project", name: projectName };
+    return row.status === "age"
+      ? [{ kind: "age", at: row.activityAt }, project]
+      : [{ kind: "state", state: row.status, word: describeThreadRowState(row.status) }, project];
+  }
   const detail: RowLinePart =
     row.ask === null ? { kind: "place", label: row.placeLabel } : { kind: "ask", ask: row.ask };
-  return row.status === "age"
-    ? [detail, { kind: "age", at: row.activityAt }]
-    : [{ kind: "state", state: row.status, word: describeThreadRowState(row.status) }, detail];
+  if (row.status !== "age") {
+    return [{ kind: "state", state: row.status, word: describeThreadRowState(row.status) }, detail];
+  }
+  return [detail, { kind: "age", at: row.activityAt }];
 };

@@ -1,7 +1,6 @@
 import type { EntityPlace } from "@hercule/contract";
 import type { FilterFacet, FilterValue } from "./filter";
-
-const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+import { compareText } from "../compare-text";
 
 /**
  * Returns one Filter facet for each kind of outside place in `places`, so the

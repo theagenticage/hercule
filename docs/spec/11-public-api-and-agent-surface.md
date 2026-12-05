@@ -1548,6 +1548,16 @@ Settings > System edits it ([./14-web-app.md](./14-web-app.md)), and `hercule se
 
 They are presentation only. `@hercule/client-core` applies them when it builds the card or the diff; no read of the API or the CLI is filtered by them.
 
+*(Added 2026-12-05, [#1420](https://github.com/theagenticage/hercule/issues/1420).)* Three keys join the closed user settings key set, for the desktop sidebar ([./17-desktop-app.md](./17-desktop-app.md)):
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `ui.sidebar.grouping` | `"state"` \| `"project"` | `"state"` | Whether the sidebar groups its rows by what each needs from the user, or under their projects |
+| `ui.sidebar.show` | `"all"` \| `"hideWorking"` \| `"needsMe"` | `"all"` | Which rows the sidebar shows: everything, everything but rows that are only working, or only rows that wait on the user or are unread |
+| `ui.sidebar.workingOpen` | `boolean` | `false` | The sidebar's Working shelf is unfolded; unset starts it folded |
+
+They are presentation only: no read of the API or the CLI is filtered by them.
+
 ### project, resource
 
 Semantics: [./02-domain-model.md](./02-domain-model.md).

@@ -8,6 +8,7 @@ import type { Project, Workspace } from "@hercule/contract";
 import { compareAssistantRows, type AssistantRow } from "../assistants/rows";
 import { rankLane } from "../threads/groups";
 import { isRestingPose, type Work } from "./work";
+import { compareText } from "../compare-text";
 
 export interface OfficeRoom {
   /**
@@ -36,9 +37,6 @@ export interface OfficeSeating {
   /** The ids of the sessions that rest (`isRestingPose`), in seating order. */
   readonly lounge: readonly string[];
 }
-
-/** Compares two strings by their UTF-16 code units, the same way in every locale. */
-const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * Returns where each piece of work and each assistant sits in the Office.

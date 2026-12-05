@@ -1,0 +1,201 @@
+/* The tool menu and its rows, imported by `tool-menu.tsx`, so every screen
+   that opens one has them without the toolbar's own controls. */
+
+/* ---------- The tool menu ----------
+   One menu for Group by, Filter and Display, a popover that opens 8px under
+   its button with its left edge on the button's. It is drawn as the app's
+   popover menus are (menus.css), with the drawing's width, glass and rows. */
+.pop.popover-menu.menu--tool {
+  width: 280px;
+  max-height: calc(100vh - 80px);
+  margin-top: 8px;
+  overflow: auto;
+  position-area: block-end span-inline-end;
+  border-radius: var(--r-md);
+  background: var(--glass-fill-raised);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-rim),
+    inset 0 1px 0 var(--glass-edge),
+    var(--shadow-2);
+}
+/* A menu for a button at the right end of the row opens toward the left, so it
+   stays inside the window, and lines its right edge up with the end of the
+   row (the Add button's), not with its own button's. */
+.pop.popover-menu.menu--tool.menu--tool-end {
+  width: 264px;
+  position-anchor: --tools-end;
+  position-area: block-end span-inline-start;
+}
+.pop.popover-menu.menu--tool.menu--tool-button-end {
+  width: 200px;
+  position-area: block-end span-inline-start;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .menu--tool:popover-open {
+    animation: tool-menu-arrive var(--m-base) var(--m-ease) both;
+  }
+}
+@keyframes tool-menu-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.menu--tool .menu-pick {
+  justify-content: flex-start;
+  gap: 8px;
+  height: auto;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--r-xs);
+  font-weight: var(--w-regular);
+}
+.menu--tool .menu-pick > span:not(.menu-mark) {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.menu-pick small {
+  color: var(--faint);
+  font: var(--type-meta);
+  font-variant-numeric: tabular-nums;
+}
+.menu-pick .ic {
+  color: var(--faint);
+}
+.menu--tool .menu-pick.is-on {
+  font-weight: var(--w-medium);
+}
+.menu-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+.menu-mark:empty {
+  display: none;
+}
+.menu-box {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink) 34%, transparent);
+  color: var(--accent-fg);
+}
+.menu-pick.is-on .menu-box {
+  background: var(--accent);
+  box-shadow: none;
+}
+.menu-pick.is-on .menu-box .ic {
+  color: inherit;
+}
+.menu-h {
+  margin: 8px 8px 2px;
+  color: var(--faint);
+  font: var(--type-meta);
+}
+.menu-line {
+  display: block;
+  height: 1px;
+  margin: 5px 8px;
+  background: var(--divider);
+}
+.menu--tool .menu-back {
+  justify-content: flex-start;
+  gap: 6px;
+  height: auto;
+  min-height: 32px;
+  padding: 6px 8px;
+  font-weight: var(--w-medium);
+}
+.menu-back .ic {
+  color: var(--faint);
+}
+
+/* ---------- Rows of Display ---------- */
+.menu-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.menu--tool .menu-action,
+.menu--tool .menu-switch {
+  height: auto;
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: var(--r-xs);
+  font-weight: var(--w-medium);
+}
+.menu--tool .menu-switch {
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+}
+.menu-switch-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.menu-switch-words b {
+  font-weight: var(--w-medium);
+}
+.menu-switch small {
+  color: var(--muted);
+  font: var(--type-summary);
+}
+.menu-switch-track {
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+  background: color-mix(in oklab, var(--ink) 52%, transparent);
+  transition: background var(--m-quick);
+}
+.menu-switch-track::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--raised);
+  box-shadow: var(--shadow-1);
+  transition: transform var(--m-base) var(--m-settle);
+}
+.menu-switch.is-on .menu-switch-track {
+  background: var(--accent);
+}
+.menu-switch.is-on .menu-switch-track::after {
+  transform: translateX(12px);
+}
+/* A choice between two or three words, beside its name. */
+.menu-segment {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 4px 8px;
+}
+.menu-segment b {
+  font-weight: var(--w-medium);
+}
+.menu-segment .seg button {
+  height: 24px;
+  padding: 0 9px;
+  font-size: var(--t-12);
+}
+/* The icon of a flag in a menu row takes the flag's colour, which the rule that tones every icon in a row down (`.menu-pick .ic`) would grey. */
+.menu-pick .hue-flag .ic {
+  color: inherit;
+}

@@ -21,6 +21,7 @@ import { formatShortMoment } from "../time-context";
 import { plural } from "./machine";
 import { decideThreadPose, type Pose, type SessionPose } from "../threads/pose";
 import type { RowMember } from "../threads/row-members";
+import { compareText } from "../compare-text";
 
 /** The most faces a machine's card shows before it folds the rest into "+n". */
 const MAX_CARD_FACES = 5;
@@ -241,9 +242,6 @@ const describeOpenSession = (
     }
   }
 };
-
-/** Compares text by code unit, so the order never depends on the locale. */
-const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * Returns the order of the "Sessions" list: queued sessions first, oldest

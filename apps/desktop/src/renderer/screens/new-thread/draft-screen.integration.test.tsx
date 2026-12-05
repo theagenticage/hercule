@@ -436,7 +436,15 @@ describe("the new-thread screen", () => {
       createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
       { path: `/threads/${STARTED.session.id}` },
     );
-    /** Opens the draft, and returns how often each read has been sent once nothing is loading. */
+    const paths = ["/api/v1/settings", "/api/v1/profiles"];
+    const countReads = (): readonly number[] =>
+      paths.map((path) => calls.filter((call) => call.path === path).length);
+    // The shell read the settings once as it loaded, before any draft opened.
+    const loaded = countReads();
+    /**
+     * Opens the draft, and returns how often each read has been sent since the
+     * shell loaded, once nothing is loading.
+     */
     const openAndCountReads = async (): Promise<readonly number[]> => {
       await act(() => router.navigate({ to: "/", search: { project: WEBSHOP.id } }));
       await screen.findByRole("textbox", { name: "Message" });
@@ -444,9 +452,7 @@ describe("the new-thread screen", () => {
       await waitFor(() => {
         expect(context.queryClient.isFetching()).toBe(0);
       });
-      return ["/api/v1/settings", "/api/v1/profiles"].map(
-        (path) => calls.filter((call) => call.path === path).length,
-      );
+      return countReads().map((count, index) => count - loaded[index]!);
     };
 
     expect(await openAndCountReads()).toEqual([1, 1]);

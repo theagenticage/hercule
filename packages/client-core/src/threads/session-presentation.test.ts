@@ -24,6 +24,7 @@ import {
   DONE_SHELF_LIMIT,
   selectSidebar,
   type ExpandedSections,
+  type ProjectSection,
   type SidebarChoices,
   type SidebarView,
 } from "./sidebar-sections";
@@ -114,13 +115,20 @@ const describeOnly = (
 
 const COLLAPSED: ExpandedSections = { waiting: false, projectIds: new Set() };
 
-/** Returns the sidebar view of `sessions` under `choices`. */
+/** The sidebar view of the By project grouping, which these tests draw their rows from. */
+type ProjectView = SidebarView & { readonly projects: readonly ProjectSection[] };
+
+/**
+ * Returns the By project sidebar view of `sessions` under `choices`, with its
+ * project sections at `projects`. The tests of the other grouping are in
+ * sidebar-sections.test.ts.
+ */
 const select = (
   sessions: readonly Session[],
   choices: Partial<SidebarChoices> = {},
   reads: Partial<Parameters<typeof prepareSessionPresentation>[0]> = {},
-): SidebarView =>
-  selectSidebar(prepare(sessions, reads), {
+): ProjectView => {
+  const view = selectSidebar(prepare(sessions, reads), {
     waiting: [],
     selectedId: null,
     draft: null,
@@ -129,11 +137,15 @@ const select = (
     unfolded: new Set(),
     quietShown: new Set(),
     lastOpen: new Map(),
+    preferences: { grouping: "project", show: "all", workingOpen: false },
     ...choices,
   });
+  if (view.body.grouping !== "project") throw new Error("These tests group by project.");
+  return { ...view, projects: view.body.projects };
+};
 
 /** Returns the leads of the rows each project shows, by project id (`none` for no project). */
-const listShown = (view: SidebarView): Record<string, string[]> =>
+const listShown = (view: ProjectView): Record<string, string[]> =>
   Object.fromEntries(
     view.projects.map((project) => [
       project.projectId ?? "none",
@@ -807,7 +819,7 @@ describe("the project sections", () => {
     const buildIdle = (count: number): Session[] =>
       Array.from({ length: count }, (_, index) => lone(`s-${String(index)}`, index));
 
-    const shownIn = (view: SidebarView): string[] =>
+    const shownIn = (view: ProjectView): string[] =>
       view.projects[0]?.rows.map(({ row }) => row.leadId) ?? [];
 
     it("shows 5 groups and counts the rest behind its more row", () => {
@@ -817,23 +829,24 @@ describe("the project sections", () => {
       expect(view.projects[0]?.hiddenCount).toBe(3);
     });
 
-    it("picks waiting groups first, then working ones, then the rest, keeping the sorted order", () => {
+    it("picks and draws waiting groups first, then the rest, and a working group last, so it is the first the cap drops", () => {
       const sessions = buildIdle(8).map((session) => {
         if (session.id === "s-0") return { ...session, openRequests: [ask("r-0")] };
         if (session.id === "s-1") return { ...session, status: "busy" as const };
         return session;
       });
 
-      expect(shownIn(select(sessions))).toEqual(["s-7", "s-6", "s-5", "s-1", "s-0"]);
+      expect(shownIn(select(sessions))).toEqual(["s-0", "s-7", "s-6", "s-5", "s-4"]);
     });
 
     it("counts a working Agent session as working for its group", () => {
+      // The newest group would be picked first if it were idle.
       const sessions = [
         ...buildIdle(7),
         agent("s-agent", { workspaceId: "w-1", status: "busy", createdAt: at(0) }),
-      ].map((session) => (session.id === "s-0" ? { ...session, workspaceId: "w-1" } : session));
+      ].map((session) => (session.id === "s-6" ? { ...session, workspaceId: "w-1" } : session));
 
-      expect(shownIn(select(sessions))).toContain("s-0");
+      expect(shownIn(select(sessions))).toEqual(["s-5", "s-4", "s-3", "s-2", "s-1"]);
     });
 
     it("adds the group that holds the open session as a sixth, found in a partner too", () => {
@@ -1147,7 +1160,8 @@ describe("the Done shelf", () => {
       "s-a2",
       "s-agent",
     ]);
-    expect(listShown(view)[WEBSHOP_PROJECT.id]).toEqual(["s-c", "s-b"]);
+    // s-c has a live Agent session at work, so it is drawn after s-b.
+    expect(listShown(view)[WEBSHOP_PROJECT.id]).toEqual(["s-b", "s-c"]);
   });
 
   it("lists no project that holds only done groups", () => {
@@ -1170,7 +1184,7 @@ describe("the Done shelf", () => {
     const closed = select(sessions).doneShelf;
     const open = select(sessions, { doneShelfLimit: 2 }).doneShelf;
 
-    expect(closed).toEqual({ count: 5, rows: [], hiddenCount: 0 });
+    expect(closed).toEqual({ count: 5, open: false, rows: [], hiddenCount: 0 });
     expect(open.rows.map(({ row }) => row.leadId)).toEqual(["s-4", "s-3"]);
     expect(open.hiddenCount).toBe(3);
   });

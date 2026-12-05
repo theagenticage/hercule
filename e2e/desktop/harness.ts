@@ -346,6 +346,9 @@ export interface ArrangedFleet {
  * find a real agent on this machine. The controller stops its own runner
  * as it shuts down, so keeping it does not slow a restart.
  *
+ * The user's sidebar is set to group by project (see the end of the function),
+ * unless `groupByState` is true: the test then sees the default grouping.
+ *
  * `controllerEnv` is added to the environment of the controller and of the
  * runner it starts for itself, at the first start and again after every
  * restart. It does not change whether the runner is kept.
@@ -354,6 +357,7 @@ export async function arrangeFleet(
   options: {
     readonly controllerEnv?: Readonly<Record<string, string>>;
     readonly keepOwnRunner?: boolean;
+    readonly groupByState?: boolean;
   } = {},
 ): Promise<ArrangedFleet> {
   const { home, remove } = createTemporaryHome();
@@ -377,6 +381,13 @@ export async function arrangeFleet(
   if (options.keepOwnRunner !== true) {
     const [own] = await readRunners();
     await client.runner.retire({ params: { id: own!.id }, payload: {} });
+  }
+  // The sidebar groups by state by default, which folds the rows of working
+  // threads into a shelf. These tests look for a thread's row by its title
+  // and read the project sections, so they group by project, as the sidebar
+  // did before the choice existed. The component tests cover the default.
+  if (options.groupByState !== true) {
+    await client.settings.update({ payload: { user: { "ui.sidebar.grouping": "project" } } });
   }
   return {
     url: controller.url,
