@@ -5131,6 +5131,8 @@ export const CLI = {
       { args: ["--task", "3d9f6e21"] },
       { args: ["--kind", "agent", "--kind", "run", "--active-since", "2026-10-09T12:00:00.000Z"] },
       { args: ["--kind", "thread", "--done-since", "2026-10-09T12:00:00.000Z"] },
+      { args: ["--kind", "thread", "--done-before", "2026-10-09T12:00:00.000Z"] },
+      { args: ["--kind", "thread", "--text", "refund runn", "--archived", "false"] },
     ],
     fields: {
       status: {
@@ -5194,6 +5196,14 @@ export const CLI = {
       doneSince: {
         flag: "done-since",
         help: "Only sessions not marked Done, and the ones marked Done at or after this UTC instant, with milliseconds. Sessions that are not Threads are kept, because none is ever Done.",
+      },
+      doneBefore: {
+        flag: "done-before",
+        help: "Only the Threads marked Done before this UTC instant, with milliseconds: the mirror of --done-since, so the two with the same instant split the Done Threads between them. Sessions not marked Done are left out.",
+      },
+      text: {
+        flag: "text",
+        help: "Full-text search over the title and the role: every word must be found, and every word also matches the start of a word, so `refund runn` finds `refund the runner`. Lists the best match first instead of newest first, so it cannot be combined with --sort. Pages are counted by offset, so a session that changes between two pages can be skipped or repeated.",
       },
     },
   },

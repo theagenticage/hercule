@@ -34,8 +34,7 @@ import { Forbidden, Internal, NotFound, Unauthenticated, Validation } from "../e
 import { Id, IdOrMe, OWN_SESSION_ALIAS, Timestamp } from "../ids";
 import { page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
-import { bounded } from "../strings";
-import { MAX_SEARCH_TEXT_LENGTH } from "./task";
+import { MAX_SEARCH_TEXT_LENGTH, bounded } from "../strings";
 
 /**
  * A position in a session's stream that a read can start after: an integer of

@@ -35,6 +35,10 @@
  * trigger with the over-limit bound reads with the clamped bound while its
  * workflow is marked invalid.
  *
+ * Migration 145 builds the full-text index over session titles and roles from
+ * the sessions the edge binary wrote, so `session list --text` finds the
+ * fixture session by a word of its title and by the start of one.
+ *
  * Migration 94 qualified the harness ids and renamed `providers` and
  * `providerRefs` in the edge binary already, so the fixture holds a runner row
  * with `harnesses` and qualified `adapters`, and a `session.started` event
@@ -4022,6 +4026,18 @@ describe("upgrading from the previous edge release", () => {
         ),
       );
       expect(rewrittenPassages).toMatchObject([{ sessionId, excerpt: SEEDED_USER_MESSAGE }]);
+
+      // Migration 145 indexed the titles of the sessions the edge binary wrote:
+      // the session's title is found by a whole word and by the start of one.
+      for (const text of ["repository", "reposit"]) {
+        const titleHits = readListedItems<{ id: string }>(
+          await runCli(["session", "list", "--text", text, "--json"], upgraded),
+        );
+        expect(
+          titleHits.map((hit) => hit.id),
+          `session list --text ${text}`,
+        ).toEqual([sessionId]);
+      }
 
       // A trigger paused before migration 74 reads as paused manually, and
       // each trigger's spawn bound comes from its source or the default.
