@@ -7,14 +7,17 @@
  * The clock is faked after the app has loaded, with the focus held away, so
  * the 250 ms the tracker waits starts exactly when the test gives the focus.
  */
-import { act, screen } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "@hercule/contract";
 import {
+  type Answer,
+  buildErrorBody,
   buildSidebarHandlers,
   buildThreadHandlers,
   CONTROLLER_URL,
   createFakeBridge,
+  holdAnswer,
   renderApp,
   SIDEBAR_FIXTURE,
   stubApi,
@@ -65,14 +68,30 @@ const wait = async (ms: number): Promise<void> => {
   });
 };
 
+const realSetTimeout = globalThis.setTimeout;
+
+/** Lets the stubbed controller's answers arrive, which takes real time the fake clock cannot move. */
+const settle = async (ms = 50): Promise<void> => {
+  await act(async () => {
+    await new Promise((resolve) => realSetTimeout(resolve, ms));
+  });
+};
+
 /**
  * Opens the thread with `session` held by the controller, in a window with no
  * focus, then puts the clock in the test's hands. Returns the bodies of the
  * `markSeen` calls the controller received, and the router.
  */
-const openThread = async (session: Session) => {
+const openThread = async (
+  session: Session,
+  answerWrite: (through: string, nth: number) => Answer | Promise<Answer> = (through) => ({
+    body: { ...session, seenThroughAt: through },
+  }),
+) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const written: unknown[] = [];
+  // What the controller holds now; a test replaces it before it pushes.
+  const held = { session };
   stubApi({
     ...buildSidebarHandlers({
       ...SIDEBAR_FIXTURE,
@@ -82,14 +101,23 @@ const openThread = async (session: Session) => {
     [`POST ${SEEN_PATH}`]: (call) => {
       written.push(call.body);
       const { through } = call.body as { through: string };
-      return { body: { ...session, seenThroughAt: through } };
+      // The controller keeps the mark, as later reads of the session show.
+      held.session = { ...held.session, seenThroughAt: through };
+      return answerWrite(through, written.length);
     },
+    [`GET /api/v1/sessions/${SESSION_ID}`]: () => ({ body: held.session }),
   });
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
-  const { router } = await renderApp(fake, { path: `/threads/${SESSION_ID}` });
+  const { router, live } = await renderApp(fake, { path: `/threads/${SESSION_ID}` });
   await screen.findByRole("textbox");
+  // The app reads everything again once its live connection opens, which would
+  // put back what a write patched into the cache; let that finish first.
+  await waitFor(() => {
+    expect(live.isConnected()).toBe(true);
+  });
+  await settle(300);
   vi.setTimerTickMode("manual");
-  return { written, router };
+  return { written, router, live, held };
 };
 
 describe("the seen tracker", () => {
@@ -151,5 +179,58 @@ describe("the seen tracker", () => {
     await wait(1000);
 
     expect(written).toEqual([]);
+  });
+
+  it("writes the turn that ended while an earlier write was in flight, once that write settles", async () => {
+    const later = "2026-09-10T09:20:00.000Z";
+    const first = holdAnswer();
+    const { written, live, held } = await openThread(UNSEEN, (through, nth) =>
+      nth === 1 ? first.handler() : { body: { ...UNSEEN, seenThroughAt: through } },
+    );
+    setWindowFocus(true);
+    await wait(250);
+    expect(written).toEqual([{ through: TURN_ENDED_AT }]);
+
+    // Another turn ends, and its dwell passes, while the first write is out.
+    held.session = { ...UNSEEN, lastTurnEndedAt: later };
+    act(() => {
+      live.pushInvalidation("session", [SESSION_ID]);
+    });
+    await wait(1000);
+    expect(written).toHaveLength(1);
+
+    first.answer({ body: { ...UNSEEN, seenThroughAt: TURN_ENDED_AT } });
+    await wait(250);
+
+    expect(written).toEqual([{ through: TURN_ENDED_AT }, { through: later }]);
+  });
+
+  it("does not write a through again that failed", async () => {
+    const { written } = await openThread(UNSEEN, () => ({
+      status: 500,
+      body: buildErrorBody("internal", "boom"),
+    }));
+
+    setWindowFocus(true);
+    await wait(2000);
+
+    expect(written).toEqual([{ through: TURN_ENDED_AT }]);
+  });
+
+  it("keeps the row read after the write, with no push to say so", async () => {
+    const { written, router } = await openThread(UNSEEN);
+    setWindowFocus(true);
+    await wait(250);
+    expect(written).toHaveLength(1);
+    await settle();
+
+    await act(async () => {
+      await router.navigate({ to: "/" });
+    });
+    await wait(1000);
+
+    const nav = screen.getByRole("navigation", { name: "Threads" });
+    expect(within(nav).getAllByRole("link").length).toBeGreaterThan(0);
+    expect(nav.querySelector(".side-unread")).toBeNull();
   });
 });

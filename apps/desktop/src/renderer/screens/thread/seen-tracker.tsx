@@ -40,9 +40,10 @@ const isWindowFocused = (): boolean => document.hasFocus();
  * per streamed token: it is its own component so that a change of focus draws
  * neither the thread nor the sidebar.
  *
- * A write that fails is not repeated by itself: the next change of focus, or
- * the next turn that ends, tries again. A `through` that was written once is
- * not written again when a read that started earlier puts the old session
+ * A write waits for the one in flight, then the latest `through` is written if
+ * it is still ahead. A write that fails is not repeated by itself: the next
+ * turn that ends tries again. A `through` that was written once is not written
+ * again, whether it failed or a read that started earlier puts the old session
  * back in the cache.
  */
 export function SeenTracker({ sessionId }: { readonly sessionId: string }): null {
@@ -57,9 +58,7 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
     subscribed: visible,
   });
   const lastWritten = useRef<string | null>(null);
-  const mutationKey = ["session-mark-seen", sessionId];
-  const { mutate } = useMutation({
-    mutationKey,
+  const { mutate, isPending } = useMutation({
     mutationFn: (written: string) =>
       client.session.markSeen({ params: { id: sessionId }, payload: { through: written } }),
     // Only `seenThroughAt` is taken from the answer, and only when it moves
@@ -80,24 +79,21 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
   const write = useEffectEvent((written: string) => {
     if (!isWindowFocused() || !isWindowVisible()) return;
     if (lastWritten.current === written) return;
-    if (queryClient.isMutating({ mutationKey }) > 0) return;
     lastWritten.current = written;
-    mutate(written, {
-      onError: () => {
-        lastWritten.current = null;
-      },
-    });
+    mutate(written);
   });
 
   useEffect(() => {
-    if (through === undefined || through === null || !attended) return;
+    // While a write is in flight the effect waits: when it settles, the effect
+    // runs again, so a turn that ended meanwhile is written then.
+    if (through === undefined || through === null || !attended || isPending) return;
     const timer = setTimeout(() => {
       write(through);
     }, SEEN_DWELL_MS);
     return () => {
       clearTimeout(timer);
     };
-  }, [through, attended]);
+  }, [through, attended, isPending]);
 
   return null;
 }

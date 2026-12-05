@@ -299,6 +299,48 @@ describe("the thread drawer", () => {
     }
   });
 
+  it("marks nothing seen when it closes before the thread has been on screen 250 ms, though the page stays mounted while it slides out", async () => {
+    const turnEndedAt = "2026-09-10T09:10:00.000Z";
+    const unread: Session = {
+      ...THREAD_FIXTURES.waiting.session,
+      createdAt: "2026-09-10T08:00:00.000Z",
+      seenThroughAt: "2026-09-10T09:00:00.000Z",
+      lastTurnEndedAt: turnEndedAt,
+    };
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const { calls } = await openOffice(
+        `/office?session=${runbook.id}`,
+        { ...THREAD_FIXTURES.waiting, session: unread },
+        { [`POST /api/v1/sessions/${runbook.id}/seen`]: () => ({ body: unread }) },
+      );
+      const advance = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      const writes = () => calls.filter((call) => call.path.endsWith(`/${runbook.id}/seen`));
+      expect(findDrawer().dataset.open).toBe("true");
+
+      hasFocus.mockReturnValue(true);
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await advance(100);
+      (document.activeElement as HTMLElement | null)?.blur();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      await waitFor(() => {
+        expect(findDrawer().dataset.open).toBe("false");
+      });
+      await advance(300);
+
+      expect(writes()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      hasFocus.mockRestore();
+    }
+  });
+
   it("keeps showing the thread when the read of its transcript finds it gone, and stays on the Office", async () => {
     const waiting = THREAD_FIXTURES.waiting;
     const { router, context } = await openOffice("/office", waiting, {

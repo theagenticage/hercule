@@ -99,6 +99,7 @@ export const OfficeDrawer = memo(function OfficeDrawer({
                 sessionId={shown.id}
                 subagentId={undefined}
                 inThreadRoute={false}
+                onScreen={isOpen}
               />
             )}
           </Suspense>
