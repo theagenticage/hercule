@@ -22,40 +22,78 @@ afterEach(() => {
 
 const TAKEN_AT = "2026-12-02T12:00:00.000Z";
 
-/** An answer in the shape `agy` 1.5.22 prints (`printmode.quotaJSON`), with Claude and GPT beside Gemini. */
+/**
+ * A real answer of `agy usage --json` (agy 1.5.22, Linux, a Google AI Ultra
+ * account, 2026-12-04): the result envelope, with the quota in
+ * `command.data`. The `response` text is shortened and the descriptions of
+ * the buckets are left out.
+ */
 const ANSWER = {
-  description: "Your plan's model quota",
-  groups: [
-    {
-      name: "Gemini models",
-      buckets: [
+  conversation_id: "",
+  status: "SUCCESS",
+  response: "Gemini Models\tWeekly Limit Remaining\t87%\t2026-12-10T15:28:51Z\n",
+  duration_seconds: 0,
+  num_turns: 0,
+  usage: {
+    input_tokens: 0,
+    output_tokens: 0,
+    thinking_tokens: 0,
+    cache_read_tokens: 0,
+    total_tokens: 0,
+  },
+  command: {
+    name: "usage",
+    data: {
+      description: "Within each group, models share a weekly limit and a 5-hour limit.",
+      groups: [
         {
-          id: "gemini-5h",
-          name: "Gemini",
-          window: "5 hours",
-          remaining_fraction: 0.75,
-          remaining_amount: 30,
-          reset_time: "2026-12-02T15:30:00Z",
+          name: "Gemini Models",
+          description: "Models within this group: Gemini 4 Neon, Gemini 4 Carbon",
+          buckets: [
+            {
+              id: "gemini-weekly",
+              name: "Weekly Limit Remaining",
+              window: "weekly",
+              remaining_fraction: 0.8708711266517639,
+              reset_time: "2026-12-10T15:28:51Z",
+            },
+            {
+              id: "gemini-5h",
+              name: "Five Hour Limit Remaining",
+              window: "5h",
+              remaining_fraction: 1,
+              reset_time: "2026-12-04T17:45:28Z",
+            },
+          ],
         },
         {
-          id: "gemini-weekly",
-          name: "Gemini",
-          window: "Weekly",
-          remaining_fraction: 0.4,
-          reset_time: "2026-12-07T00:00:00Z",
+          name: "Claude and GPT models",
+          description: "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+          buckets: [
+            {
+              id: "3p-weekly",
+              name: "Weekly Limit Remaining",
+              window: "weekly",
+              remaining_fraction: 0.9100716710090637,
+              reset_time: "2026-12-11T10:43:12Z",
+            },
+            {
+              id: "3p-5h",
+              name: "Five Hour Limit Remaining",
+              window: "5h",
+              remaining_fraction: 0.8201434016227722,
+              reset_time: "2026-12-04T15:43:12Z",
+            },
+          ],
         },
       ],
     },
-    {
-      name: "Claude models",
-      buckets: [{ name: "Claude", window: "5 hours", remaining_fraction: 0 }],
-    },
-    {
-      name: "GPT models",
-      buckets: [{ name: "GPT", window: "Weekly", remaining_fraction: 0.1 }],
-    },
-  ],
+  },
 };
+
+/** Returns an answer of `agy usage --json` whose quota holds `groups`. */
+const buildAnswer = (groups: unknown): string =>
+  JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } } });
 
 const geminiWindow = (
   window: UsageWindow["window"],
@@ -73,13 +111,16 @@ const geminiWindow = (
 
 /** Returns an answer with one Gemini group holding `buckets`. */
 const geminiAnswer = (buckets: ReadonlyArray<Record<string, unknown>>): string =>
-  JSON.stringify({ groups: [{ name: "Gemini", buckets }] });
+  buildAnswer([{ name: "Gemini", buckets }]);
 
 describe("the readings of an answer", () => {
-  it("reads the Gemini group's five-hour and weekly windows, scoped gemini, and leaves Claude and GPT out", () => {
+  it("reads the Gemini group's weekly and five-hour windows, scoped gemini, and leaves Claude and GPT out", () => {
     expect(parseAgyUsage(JSON.stringify(ANSWER), TAKEN_AT)).toEqual([
-      geminiWindow("five-hour", { usedPercent: 25, resetsAt: "2026-12-02T15:30:00.000Z" }),
-      geminiWindow("weekly", { usedPercent: 60, resetsAt: "2026-12-07T00:00:00.000Z" }),
+      geminiWindow("weekly", {
+        usedPercent: expect.closeTo(12.91, 2) as number,
+        resetsAt: "2026-12-10T15:28:51.000Z",
+      }),
+      geminiWindow("five-hour", { usedPercent: 0, resetsAt: "2026-12-04T17:45:28.000Z" }),
     ]);
   });
 
@@ -163,12 +204,9 @@ describe("the readings of an answer", () => {
   });
 
   it.each([
-    ["no groups", JSON.stringify({ groups: null })],
-    [
-      "a Gemini group with no buckets",
-      JSON.stringify({ groups: [{ name: "Gemini", buckets: null }] }),
-    ],
-    ["only other groups", JSON.stringify({ groups: ANSWER.groups.slice(1) })],
+    ["no groups", buildAnswer(null)],
+    ["a Gemini group with no buckets", buildAnswer([{ name: "Gemini", buckets: null }])],
+    ["only other groups", buildAnswer(ANSWER.command.data.groups.slice(1))],
   ])("gives no readings for %s", (_case, text) => {
     expect(parseAgyUsage(text, TAKEN_AT)).toEqual([]);
   });
@@ -176,8 +214,9 @@ describe("the readings of an answer", () => {
   it.each([
     ["text that is not JSON", "Error: Please sign in"],
     ["an empty text", ""],
-    ["JSON with no groups field", JSON.stringify({ description: "quota" })],
-    ["a group with no name", JSON.stringify({ groups: [{ buckets: [] }] })],
+    ["the quota outside the result envelope", JSON.stringify(ANSWER.command.data)],
+    ["a quota with no groups field", JSON.stringify({ command: { data: { description: "" } } })],
+    ["a group with no name", buildAnswer([{ buckets: [] }])],
     [
       "a remaining share that is not a number",
       geminiAnswer([{ name: "Gemini", window: "weekly", remaining_fraction: "half" }]),
@@ -255,7 +294,7 @@ describe("running agy usage", () => {
   it.each([
     ["exits with an error", { code: 1, stdout: "", stderr: "Error: Eligibility check failed" }],
     ["prints an answer it cannot read", { code: 0, stdout: "not json", stderr: "" }],
-    ["prints no Gemini window", { code: 0, stdout: JSON.stringify({ groups: null }), stderr: "" }],
+    ["prints no Gemini window", { code: 0, stdout: buildAnswer(null), stderr: "" }],
   ])("gives no readings, and removes its HOME, when agy %s", async (_case, answer) => {
     const runs: Array<UsageRun> = [];
 
