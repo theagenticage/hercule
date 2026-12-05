@@ -66,12 +66,14 @@ import type {
   Harness,
   InboxGroupQuery,
   InboxQuery,
+  InboxThing,
   InboxValueQuery,
   Input,
   MemoryDocument,
   MemoryEntry,
   ModelCatalog,
   ModelProfile,
+  Passage,
   PluginDetail,
   Profile,
   Project,
@@ -224,7 +226,7 @@ import {
   writeSavedWorkView,
   type SavedWorkView,
 } from "../screens/work/work-view-storage";
-import { Shell } from "../shell";
+import { Shell, useSidebarFace } from "../shell";
 import { applySheetAppearance, readSheetAppearance } from "./sheet-page";
 import type { DiscussionsRecords } from "./discussions-fixture";
 import type { RunRecords } from "./run-fixture";
@@ -288,6 +290,16 @@ export interface SidebarRecords {
    * and the search is refused like every other request.
    */
   readonly olderThreads?: ReadonlyArray<Session>;
+  /**
+   * What the stand-in controller answers the palette's other three searches
+   * with: the passages of `transcript.query`, the Tasks of `task.query` with
+   * `text`, and the things of the Inbox's first page. None when left out.
+   */
+  readonly paletteSearch?: {
+    readonly passages: ReadonlyArray<Passage>;
+    readonly tasks: ReadonlyArray<Task>;
+    readonly things: ReadonlyArray<InboxThing>;
+  };
 }
 
 /** What the thread screen reads of the one thread it shows, as the thread route's loader reads it. */
@@ -1043,11 +1055,14 @@ const doNothing = (): void => undefined;
 function ShellLayout(): JSX.Element {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   const [dialog, setDialog] = useState<"palette" | "picker" | null>(null);
+  const [face, showFace] = useSidebarFace();
   return (
     <SessionPresentationProvider>
       <DoneMovesProvider client={client}>
         <CleanupProvider client={client}>
           <Shell
+            face={face}
+            onFaceChange={showFace}
             onNewThread={() => {
               setDialog("picker");
             }}
@@ -1065,6 +1080,7 @@ function ShellLayout(): JSX.Element {
                 onOpenDraft={doNothing}
                 onOpenThread={doNothing}
                 onToggleSidebar={doNothing}
+                onShowFace={showFace}
                 onClose={() => {
                   setDialog((current) => (current === "palette" ? null : current));
                 }}
@@ -1613,7 +1629,7 @@ async function mountShellSpecimen(
               : refuseRequest(url, init)
       : refuseRequest;
   // The palette's "Older threads" search is the one `session.query` with `text`.
-  const fetchRecords: FetchLike =
+  const fetchWithOlderThreads: FetchLike =
     olderThreads === undefined
       ? fetchRecordsOnly
       : (url, init) => {
@@ -1623,6 +1639,33 @@ async function mountShellSpecimen(
             address.searchParams.has("text")
             ? answerJson({ items: olderThreads })
             : fetchRecordsOnly(url, init);
+        };
+  // The palette's other searches: the transcripts, the Tasks with `text`, and the Inbox's first page.
+  const paletteSearch = records.paletteSearch;
+  const fetchRecords: FetchLike =
+    paletteSearch === undefined
+      ? fetchWithOlderThreads
+      : (url, init) => {
+          const address = new URL(url);
+          const isRead = (init?.method ?? "GET") === "GET";
+          if (isRead && address.pathname === "/api/v1/transcripts")
+            return answerJson({ items: paletteSearch.passages });
+          if (isRead && address.pathname === "/api/v1/tasks" && address.searchParams.has("text"))
+            return answerJson({ items: paletteSearch.tasks });
+          if (
+            init?.method === "POST" &&
+            address.pathname === "/api/v1/external-entities/inbox/query"
+          )
+            return answerJson({
+              mode: "first",
+              things: paletteSearch.things,
+              groups: [],
+              total: paletteSearch.things.length,
+              order: "newest",
+              facets: [],
+              offerSets: {},
+            });
+          return fetchWithOlderThreads(url, init);
         };
   const inbox = screens.inbox;
   const fetchWithInbox: FetchLike =

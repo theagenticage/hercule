@@ -660,6 +660,7 @@ export { buildApprovalCard, type ApprovalQuestion } from "./threads/approval";
 export {
   appendSendingMessages,
   buildThreadBlocks,
+  findBlockIndexAtPosition,
   type AgentBlock,
   type EndingBlock,
   type PendingBlock,

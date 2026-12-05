@@ -555,6 +555,44 @@ export const stubElementSize = (width: number, height: number): void => {
 };
 
 /**
+ * Makes every element that carries a `data-index`, a block of a virtualized
+ * list, measure `height` CSS pixels, until the test ends: when it mounts, and
+ * when the browser's resize observer reports it, which it does once for each
+ * element it starts to watch. jsdom lays nothing out, so a block would
+ * measure 0 and the virtualizer would draw every one of them. Other elements
+ * are not watched, and measure as before.
+ */
+export const stubBlockSize = (height: number): void => {
+  const measured = Element.prototype.getBoundingClientRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.hasAttribute("data-index") ? new DOMRect(0, 0, 760, height) : measured.call(this);
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element): void {
+        if (!target.hasAttribute("data-index")) return;
+        queueMicrotask(() => {
+          this.callback(
+            [{ target, borderBoxSize: [{ blockSize: height }] } as unknown as ResizeObserverEntry],
+            this as unknown as ResizeObserver,
+          );
+        });
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    },
+  );
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+};
+
+/**
  * Changes the Text size the way a browser does, and waits until what watches
  * it has run. jsdom computes no `calc()`, so it cannot turn the step into the
  * row heights of styles/row-heights.css: `heights` names the custom

@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import type { Session } from "@hercule/contract";
+import type { InboxThing, Passage, Session, Task } from "@hercule/contract";
+import { buildInboxThing } from "@hercule/client-core/inbox/testing";
 import { recordThreadOpen } from "../../app/recent-threads";
 import {
   buildErrorBody,
@@ -54,7 +55,11 @@ const openApp = async ({
   opens.forEach((sessionId, index) => {
     recordThreadOpen(CONTROLLER_URL, sessionId, 1_000 + index);
   });
-  const calls = stubApi({ ...buildSidebarHandlers(SIDEBAR_FIXTURE), ...handlers });
+  const calls = stubApi({
+    ...buildSidebarHandlers(SIDEBAR_FIXTURE),
+    ...buildEmptySearchHandlers(),
+    ...handlers,
+  });
   const fake = createFakeBridge({
     controllerUrl: CONTROLLER_URL,
     token: "bearer",
@@ -67,6 +72,28 @@ const openApp = async ({
   });
   return { calls, fake, search, ...app };
 };
+
+const TRANSCRIPTS_PATH = "/api/v1/transcripts";
+const TASKS_PATH = "/api/v1/tasks";
+const INBOX_QUERY_PATH = "/api/v1/external-entities/inbox/query";
+
+/** Returns handlers that answer the palette's searches of transcripts, Tasks and the Inbox with nothing found. */
+const buildEmptySearchHandlers = (): Readonly<Record<string, Handler>> => ({
+  [`GET ${TRANSCRIPTS_PATH}`]: { body: { items: [] } },
+  [`GET ${TASKS_PATH}`]: { body: { items: [] } },
+  [`POST ${INBOX_QUERY_PATH}`]: { body: buildInboxFirstPage([]) },
+});
+
+/** Returns the Inbox's reply to a first read that found `things`. */
+const buildInboxFirstPage = (things: readonly InboxThing[]) => ({
+  mode: "first",
+  things,
+  groups: [],
+  total: things.length,
+  order: "newest",
+  facets: [],
+  offerSets: {},
+});
 
 /** Opens the palette from the sidebar's Search button and returns its dialog. */
 const openPalette = async (search: HTMLElement): Promise<HTMLElement> => {
@@ -483,6 +510,38 @@ describe("the command palette", () => {
     });
   });
 
+  it("shows the sidebar's other face from Show Work and Show Threads, as View does, with their shortcuts", async () => {
+    const { search, fake } = await openApp();
+    const readSelectedSegments = () =>
+      screen.getAllByRole("tab", { selected: true }).map((segment) => segment.textContent);
+    expect(readSelectedSegments()).toEqual(["Threads"]);
+
+    const dialog = await openPalette(search);
+    await userEvent.type(within(dialog).getByRole("combobox"), "sidebar");
+    expect(
+      within(dialog)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(expect.arrayContaining(["Show Threads⌥⌘1", "Show Work⌥⌘2"]));
+    await userEvent.clear(within(dialog).getByRole("combobox"));
+    await userEvent.keyboard(">show work{Enter}");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    });
+    expect(readSelectedSegments()).toEqual(["Work"]);
+    // The face is the sidebar's only: the thread stays open.
+    expect(screen.getByRole("main")).toBeTruthy();
+
+    fake.sendMenuCommand("openPalette");
+    await screen.findByRole("dialog", { name: "Search" });
+    await userEvent.keyboard(">show threads{Enter}");
+
+    await waitFor(() => {
+      expect(readSelectedSegments()).toEqual(["Threads"]);
+    });
+  });
+
   it("marks the open thread done from its command", async () => {
     const { search, calls } = await openApp({
       handlers: { [`POST ${MARK_DONE_PATH}`]: () => ({ body: [] }) },
@@ -823,7 +882,7 @@ describe("the command palette", () => {
 
       await userEvent.keyboard("zzzz");
       expect(within(dialog).getByText("No threads, projects or commands match.")).toBeTruthy();
-      expect(await within(dialog).findByText("Searching older threads…")).toBeTruthy();
+      expect(await within(dialog).findByText("Searching…")).toBeTruthy();
 
       answer!();
       expect(
@@ -867,6 +926,347 @@ describe("the command palette", () => {
       expect(within(dialog).queryByText("No threads, projects or commands match.")).toBeNull();
       expect(readOptions(dialog).some((text) => text.includes("New thread"))).toBe(true);
       failure.mockRestore();
+    });
+  });
+
+  describe("for what the controller finds in transcripts, Tasks, the Inbox", () => {
+    const TASK_ID = "01a06d02-7e00-7000-8000-000000000001";
+    const THING_ID = "01a06d02-7f00-7000-8000-000000000001";
+
+    /** Returns a passage of the billing thread's transcript, written three and a half hours ago. */
+    const buildPassage = (excerpt: string, overrides: Partial<Passage> = {}): Passage => ({
+      sessionId: BILLING_THREAD.id,
+      sessionTitle: BILLING_THREAD.title,
+      position: 42,
+      turnId: "turn-1",
+      at: new Date(Date.now() - 3.5 * 3_600_000).toISOString(),
+      excerpt,
+      ...overrides,
+    });
+
+    const buildTask = (id: string, title: string, projectId?: string): Task => ({
+      id,
+      title,
+      description: "",
+      status: "open",
+      stage: "planned",
+      priority: "normal",
+      labels: [],
+      ...(projectId === undefined ? {} : { projectId }),
+      leadSessionId: null,
+      provenance: [],
+      createdAt: "2026-11-01T09:00:00.000Z",
+      updatedAt: "2026-11-01T09:00:00.000Z",
+      statusChangedAt: "2026-11-01T09:00:00.000Z",
+      stageChangedAt: "2026-11-01T09:00:00.000Z",
+    });
+
+    const buildPullRequest = (id: string, title: string): InboxThing =>
+      buildInboxThing(id, {
+        ref: "github:pr:acme/shop#87",
+        source: "github",
+        kind: "github/pull-request",
+        noun: "Pull request",
+        identifier: "#87",
+        title,
+        status: { shape: "fork", tone: "active", label: "Open" },
+      });
+
+    /** Returns a handler that answers when the test calls `release`, and `release`. */
+    const buildGate = () => {
+      let release: (body: unknown) => void = () => {};
+      const waiting = new Promise<{ body: unknown }>((resolve) => {
+        release = (body) => {
+          resolve({ body });
+        };
+      });
+      return { handler: (): Promise<{ body: unknown }> => waiting, release };
+    };
+
+    /** Returns the headings of the palette's list, top to bottom. */
+    const readHeadings = (dialog: HTMLElement): string[] =>
+      [...dialog.querySelectorAll(".palette-list .q-h")].map((heading) => heading.textContent);
+
+    /** Returns the requests made to `path`. */
+    const readRequests = (calls: readonly Call[], path: string): Call[] =>
+      calls.filter((call) => call.path === path && !call.search.includes("kind=thread&kind=agent"));
+
+    /** Waits a little, in real time, for something that must not happen. */
+    const waitQuietly = (ms: number): Promise<void> =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+
+    it("asks each section with the right filters, lists them below Older threads in a fixed order, and marks the words in the excerpt", async () => {
+      const task = buildTask(TASK_ID, "Fix the billing export", WEBSHOP!.id);
+      const { search, calls } = await openApp({
+        handlers: {
+          ...buildSearchHandlers({ body: { items: [BILLING_THREAD] } }),
+          [`GET ${TRANSCRIPTS_PATH}`]: {
+            body: {
+              items: [
+                buildPassage(
+                  "…the ledger said one thing, and the billing webhooks said another, so we compared them line by line…",
+                ),
+              ],
+            },
+          },
+          [`GET ${TASKS_PATH}`]: { body: { items: [task] } },
+          [`POST ${INBOX_QUERY_PATH}`]: {
+            body: buildInboxFirstPage([buildPullRequest(THING_ID, "Retry the billing job")]),
+          },
+        },
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing");
+
+      const transcripts = await within(dialog).findByRole("group", { name: "In transcripts" });
+      expect(readHeadings(dialog)).toEqual(["Older threads", "In transcripts", "Tasks", "Inbox"]);
+      const passage = within(transcripts).getByRole("option");
+      expect(within(passage).getByText("billing").tagName).toBe("MARK");
+      expect(passage.textContent).toContain(BILLING_THREAD.title);
+      expect(passage.textContent).toContain("3h");
+      const tasks = within(dialog).getByRole("group", { name: "Tasks" });
+      expect(tasks.textContent).toContain("Fix the billing export");
+      expect(tasks.textContent).toContain(WEBSHOP!.name);
+      const things = within(dialog).getByRole("group", { name: "Inbox" });
+      expect(things.textContent).toContain("#87");
+      expect(things.textContent).toContain("Retry the billing job");
+
+      const [transcriptSearch] = readRequests(calls, TRANSCRIPTS_PATH);
+      const transcriptParams = new URLSearchParams(transcriptSearch!.search);
+      expect(transcriptParams.get("text")).toBe("billing");
+      expect(transcriptParams.getAll("kind")).toEqual(["thread"]);
+      expect(transcriptParams.get("archived")).toBe("false");
+      expect(transcriptParams.get("bestPerSession")).toBe("true");
+      expect(transcriptParams.get("limit")).toBe("5");
+      const taskParams = new URLSearchParams(
+        calls.find((call) => call.path === TASKS_PATH && call.search.includes("text="))!.search,
+      );
+      expect(taskParams.get("text")).toBe("billing");
+      expect(taskParams.get("limit")).toBe("5");
+      const inboxBody = calls.find((call) => call.path === INBOX_QUERY_PATH)!.body as {
+        readonly mode: string;
+        readonly list: { readonly savedQuery: string };
+        readonly text: string;
+        readonly limit: number;
+      };
+      expect(inboxBody).toMatchObject({
+        mode: "first",
+        list: { savedQuery: "everything" },
+        text: "billing",
+        limit: 5,
+      });
+    });
+
+    it("sends no search of transcripts for words shorter than 3 characters", async () => {
+      const { search, calls } = await openApp();
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("bi");
+      await waitFor(() => {
+        expect(
+          calls.some((call) => call.path === TASKS_PATH && call.search.includes("text=")),
+        ).toBe(true);
+      });
+      expect(calls.some((call) => call.path === INBOX_QUERY_PATH)).toBe(true);
+      expect(readRequests(calls, TRANSCRIPTS_PATH)).toHaveLength(0);
+
+      await userEvent.keyboard("l");
+      await waitFor(() => {
+        expect(readRequests(calls, TRANSCRIPTS_PATH)).toHaveLength(1);
+      });
+      expect(within(dialog).getByRole("combobox")).toBeTruthy();
+    });
+
+    it("lists the answers of one pause together, not as each one comes in", async () => {
+      const older = buildGate();
+      const { search } = await openApp({
+        handlers: {
+          ...buildSearchHandlers(older.handler),
+          [`GET ${TASKS_PATH}`]: {
+            body: { items: [buildTask(TASK_ID, "Fix the billing export")] },
+          },
+        },
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing");
+      // The Tasks answered at once; they wait for the slowest search, which is still inside the 600 ms.
+      await waitQuietly(350);
+      expect(within(dialog).queryByRole("group", { name: "Tasks" })).toBeNull();
+
+      older.release({ items: [BILLING_THREAD] });
+
+      await within(dialog).findByRole("group", { name: "Tasks" });
+      expect(readHeadings(dialog)).toEqual(["Older threads", "Tasks"]);
+    });
+
+    it("lists what is in 600 ms after the pause, and puts a section that answers later at the bottom", async () => {
+      const transcripts = buildGate();
+      const { search } = await openApp({
+        handlers: {
+          ...buildSearchHandlers({ body: { items: [BILLING_THREAD] } }),
+          [`GET ${TRANSCRIPTS_PATH}`]: transcripts.handler,
+          [`GET ${TASKS_PATH}`]: {
+            body: { items: [buildTask(TASK_ID, "Fix the billing export")] },
+          },
+        },
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Tasks" }, { timeout: 2000 });
+      const before = readOptions(dialog);
+      expect(readHeadings(dialog)).toEqual(["Older threads", "Tasks"]);
+
+      transcripts.release({ items: [buildPassage("…the billing run failed twice…")] });
+
+      await within(dialog).findByRole("group", { name: "In transcripts" });
+      expect(readHeadings(dialog)).toEqual(["Older threads", "Tasks", "In transcripts"]);
+      const after = readOptions(dialog);
+      expect(after.slice(0, 2)).toEqual(before.slice(0, 2));
+      // The row that starts a thread stays the last row.
+      expect(after[after.length - 1]).toContain("New thread");
+      expect(after[2]).toContain("billing run failed");
+    });
+
+    it("keeps the rows of the last commit while the next search is pending, then replaces them", async () => {
+      const second = buildGate();
+      const { search } = await openApp({
+        handlers: {
+          ...buildSearchHandlers({ body: { items: [] } }),
+          [`GET ${TASKS_PATH}`]: (call) =>
+            new URLSearchParams(call.search).get("text") === "billing"
+              ? { body: { items: [buildTask(TASK_ID, "Fix the billing export")] } }
+              : second.handler(),
+        },
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Tasks" });
+
+      await userEvent.keyboard(" run");
+      await waitQuietly(350);
+      expect(readOptions(dialog).join()).toContain("Fix the billing export");
+
+      second.release({ items: [buildTask(TASK_ID, "Fix the billing run")] });
+
+      await waitFor(() => {
+        expect(readOptions(dialog).join()).toContain("Fix the billing run");
+      });
+      expect(readOptions(dialog).join()).not.toContain("Fix the billing export");
+    });
+
+    it("keeps the selection on its row when a section is added, and goes to the first row when a commit takes the row away", async () => {
+      const answers = new Map<string, ReturnType<typeof buildGate>>();
+      const { search } = await openApp({
+        handlers: {
+          ...buildSearchHandlers({ body: { items: [] } }),
+          [`GET ${TASKS_PATH}`]: (call) => {
+            const text = new URLSearchParams(call.search).get("text")!;
+            if (text === "billing")
+              return { body: { items: [buildTask(TASK_ID, "Fix the billing export")] } };
+            const gate = buildGate();
+            answers.set(text, gate);
+            return gate.handler();
+          },
+        },
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Tasks" });
+      await userEvent.keyboard("{ArrowUp}");
+      expect(readSelected(dialog).textContent).toContain("Fix the billing export");
+
+      // Typing selects the first row again, which is the stale Task row; the next commit takes it away.
+      await userEvent.keyboard("x");
+      expect(readSelected(dialog).textContent).toContain("Fix the billing export");
+      await waitFor(() => {
+        expect(answers.has("billingx")).toBe(true);
+      });
+      answers.get("billingx")!.release({
+        items: [buildTask("01a06d02-7e00-7000-8000-000000000002", "Plan the billing release")],
+      });
+      await within(dialog).findByText("Plan the billing release");
+
+      expect(readSelected(dialog).textContent).toContain("Plan the billing release");
+    });
+
+    it("says which searches failed when nothing matches, and logs each once", async () => {
+      const failure = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { search } = await openApp({
+        handlers: {
+          ...buildSearchHandlers({ body: { items: [] } }),
+          [`GET ${TRANSCRIPTS_PATH}`]: {
+            status: 500,
+            body: buildErrorBody("internal", "search is down"),
+          },
+          [`GET ${TASKS_PATH}`]: {
+            status: 500,
+            body: buildErrorBody("internal", "search is down"),
+          },
+        },
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("zzzz");
+
+      expect(
+        await within(dialog).findByText("Could not search transcripts and tasks."),
+      ).toBeTruthy();
+      expect(failure).toHaveBeenCalledWith("Could not search transcripts:", expect.anything());
+      expect(failure).toHaveBeenCalledWith("Could not search tasks:", expect.anything());
+      expect(failure).toHaveBeenCalledTimes(2);
+      failure.mockRestore();
+    });
+
+    it("opens the thread at the passage when a transcript row runs", async () => {
+      const { search, router } = await openApp({
+        handlers: {
+          ...buildSearchHandlers({ body: { items: [] } }),
+          [`GET ${TRANSCRIPTS_PATH}`]: {
+            body: { items: [buildPassage("…the billing run failed twice…")] },
+          },
+        },
+      });
+      const opened: unknown[] = [];
+      router.subscribe("onBeforeNavigate", (event) => {
+        opened.push(event.toLocation.search);
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      const row = await within(dialog).findByRole("option", {
+        name: new RegExp(BILLING_THREAD.title),
+      });
+
+      await userEvent.click(row);
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/threads/${BILLING_THREAD.id}`);
+      });
+      expect(opened).toContainEqual({ position: 42 });
+    });
+
+    it("opens a Task in Work and a pull request in the Inbox", async () => {
+      const { search, router } = await openApp({
+        handlers: {
+          ...buildSearchHandlers({ body: { items: [] } }),
+          [`GET ${TASKS_PATH}`]: {
+            body: { items: [buildTask(TASK_ID, "Fix the billing export")] },
+          },
+          [`POST ${INBOX_QUERY_PATH}`]: {
+            body: buildInboxFirstPage([buildPullRequest(THING_ID, "Retry the billing job")]),
+          },
+        },
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await userEvent.click(await within(dialog).findByText("Fix the billing export"));
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/work");
+      });
+      expect(router.state.location.search).toMatchObject({ task: TASK_ID });
     });
   });
 });

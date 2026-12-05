@@ -14,6 +14,10 @@
  * - `older`: a query that matches two threads of the sidebar and three Done
  *   threads from before its 14 days, which the page's stand-in controller
  *   answers the palette's search for, so "Older threads" shows under them;
+ * - `server`: a query that finds one thread of the sidebar, a Done thread from
+ *   before its 14 days, five passages of transcripts, three Tasks and three
+ *   Inbox things, all answered by the page's stand-in controller,
+ *   so every section the controller fills shows;
  * - `closed`: the palette is left shut, for a script that opens it.
  *
  * `?threads=1000` replaces the made-up threads with that many generated ones.
@@ -36,14 +40,15 @@ const STATES: readonly PaletteState[] = [
   "none",
   "commands",
   "older",
+  "server",
 ];
 
-/** Waits until the palette lists the Done threads the stand-in controller found. */
-const waitForOlderThreads = async (): Promise<void> => {
+/** Waits until the palette lists `text`, a row the stand-in controller's answer holds. */
+const waitForServerRow = async (text: string): Promise<void> => {
   const deadline = performance.now() + 5000;
-  while (!document.body.textContent?.includes("Export last year's invoices")) {
+  while (!document.body.textContent?.includes(text)) {
     if (performance.now() > deadline)
-      throw new Error("The palette never listed the older threads.");
+      throw new Error(`The palette never listed "${text}" from the stand-in controller.`);
     await new Promise((resolve) => requestAnimationFrame(resolve));
   }
 };
@@ -61,7 +66,7 @@ const { query } = fixture;
 // this state gives every record the UUID the answer's records name, the answer included.
 const convertIds = buildFixtureIdConverter({ records: fixture.records, draft: WEBSHOP_DRAFT });
 const [records, draft] =
-  state === "older"
+  state === "older" || state === "server"
     ? [convertIds(fixture.records), convertIds(WEBSHOP_DRAFT)]
     : [fixture.records, WEBSHOP_DRAFT];
 
@@ -73,8 +78,9 @@ if (state !== "closed") {
   await waitForPart(".palette-input");
   if (query !== "") await typeInto(".palette-input", query);
   await waitForPart(".palette-row");
-  // The older threads arrive after the typing pause and the stand-in controller's answer.
-  if (state === "older") await waitForOlderThreads();
+  // The server sections arrive after the typing pause and the stand-in controller's answers.
+  if (state === "older") await waitForServerRow("Export last year's invoices");
+  if (state === "server") await waitForServerRow("Log webhook payloads for debugging");
   // The list is drawn for the typed text a frame later.
   await new Promise((resolve) => requestAnimationFrame(resolve));
 }

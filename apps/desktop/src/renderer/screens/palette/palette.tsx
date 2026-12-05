@@ -16,22 +16,46 @@ import {
   type GroupRow,
   type SessionPresentation,
 } from "@hercule/client-core";
-import { rankPaletteItems } from "@hercule/client-core/palette";
+import { buildExcerptMarks, rankPaletteItems } from "@hercule/client-core/palette";
+import { CORE_SAVED_QUERY_IDS, type Passage } from "@hercule/contract";
 import { useDoneMoves } from "../../app/done-moves";
 import { isPrimaryModifierHeld } from "../../app/primary-modifier";
-import { projectsQuery } from "../../app/queries";
+import { pluginsQuery, projectsQuery } from "../../app/queries";
 import { readThreadOpens } from "../../app/recent-threads";
 import { useOpenSessionId, useReadSessionPresentation } from "../../app/session-presentation";
+import type { SidebarFace } from "../../app/sidebar-face";
 import { SearchIcon } from "../../icons/search";
 import { GlassDialog } from "../glass-dialog";
 import { buildPaletteCommands } from "./palette-commands";
 import { buildPaletteEntries, buildThreadEntries } from "./palette-items";
 import { PaletteOption, type PaletteRow } from "./palette-rows";
-import { useOlderThreads } from "./use-older-threads";
+import { usePaletteServerSearch } from "./use-server-search";
 import "./palette.css";
 
 /** The most rows "Older threads" shows. */
 const OLDER_THREADS_CAP = 8;
+
+/** Returns `names` as one phrase: "a", "a and b", "a, b and c". */
+const joinPlainly = (names: readonly string[]): string =>
+  names.length < 2
+    ? names.join("")
+    : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]!}`;
+
+/**
+ * Where a row of a transcript opens its thread: the position of the message
+ * that matched, and the subagent whose transcript it is in, when it is one.
+ */
+export type PassageTarget = Pick<Passage, "position" | "subagentId">;
+
+/** A heading of the list, with the rows under it. */
+interface ListGroup {
+  readonly label: string;
+  readonly rows: readonly PaletteRow[];
+}
+
+/** Returns the group `label` with `rows`, or no group when there are no rows. */
+const buildGroup = (label: string, rows: readonly PaletteRow[]): ListGroup[] =>
+  rows.length === 0 ? [] : [{ label, rows }];
 
 /** The sidebar's rows say nothing of an older thread, which has none, so it draws quiet. */
 const NO_MEMBERS: ReadonlyMap<string, GroupMember> = new Map();
@@ -102,19 +126,21 @@ const findOpenThreadRow = (
  * through `onOpenDraft`, and with no current project it calls
  * `onStartThread`, where the caller asks for the project.
  *
- * A thread the sidebar does not hold (a Done one older than 14 days) is found
- * by the controller: 180 ms after typing stops, the text is sent to
- * `session.query`, and the answer is ranked like the loaded threads and added
- * as "Older threads", below every other section and above "New thread: …".
- * It is appended, so no row on screen moves when it arrives, and an answer
- * only adds rows: they leave only when the user types. While nothing
- * else matches and the search is slow, the empty line says it is searching.
+ * What the snapshot does not hold is found by the controller, in four more
+ * sections below the palette's own and above "New thread: …": "Older threads"
+ * (Done threads from before the sidebar's 14 days, ranked like the loaded
+ * ones), "In transcripts" (the best passage of each thread, which opens the
+ * thread at that passage), "Tasks" and "Inbox". One pause in
+ * typing asks all four (`usePaletteServerSearch`, which holds the rules for
+ * when their rows arrive). While nothing else matches, the empty line says
+ * the search is slow or which one failed.
  *
  * Running a row closes the palette first, then acts, because an open modal
  * keeps the focus inside it, so the draft or the thread could not take it.
- * A thread calls `onOpenThread`, a project `onOpenDraft`, and a command does
+ * A thread or a passage calls `onOpenThread`, a project `onOpenDraft`, a Task
+ * opens Work on it, a pull request or issue opens the Inbox on it, and a command does
  * what the shell's own action does (see `buildPaletteCommands`), among them
- * `onNewThread` and `onToggleSidebar`.
+ * `onNewThread`, `onToggleSidebar` and `onShowFace`.
  *
  * `onClose` is called when the palette closes, whether a row ran or not. The
  * caller then unmounts it.
@@ -126,13 +152,15 @@ export function Palette({
   onOpenDraft,
   onOpenThread,
   onToggleSidebar,
+  onShowFace,
 }: {
   readonly onClose: () => void;
   readonly onNewThread: () => void;
   readonly onStartThread: (prompt: string) => void;
   readonly onOpenDraft: (projectId: string | undefined, prompt?: string) => void;
-  readonly onOpenThread: (sessionId: string) => void;
+  readonly onOpenThread: (sessionId: string, passage?: PassageTarget) => void;
   readonly onToggleSidebar: () => void;
+  readonly onShowFace: (face: SidebarFace) => void;
 }): JSX.Element {
   const { controller, bridge, appearance } = useRouteContext({ from: "/_connected" });
   const queryClient = useQueryClient();
@@ -146,11 +174,13 @@ export function Palette({
   const [snapshot] = useState(() => {
     const presentation = readPresentation();
     const projects = queryClient.getQueryData(projectsQuery(controller.client).queryKey) ?? [];
+    const plugins = queryClient.getQueryData(pluginsQuery(controller.client).queryKey) ?? [];
     const row = findOpenThreadRow(presentation, openId);
     const commands = buildPaletteCommands({
       navigate,
       openNewThread: onNewThread,
       toggleSidebar: onToggleSidebar,
+      showFace: onShowFace,
       saveTheme: (theme) => {
         appearance.save({ followSystem: false, theme }).catch((error: unknown) => {
           doneMoves.toasts.showFailure(`Couldn't save the theme: ${readErrorMessage(error)}`, null);
@@ -168,11 +198,12 @@ export function Palette({
             },
     });
     const opens = readThreadOpens(controller.url);
+    const members = new Map(
+      presentation.groupRows.flatMap((each) => each.members).map((m) => [m.sessionId, m]),
+    );
     const entries = buildPaletteEntries({
       sessions: presentation.sessions,
-      members: new Map(
-        presentation.groupRows.flatMap((each) => each.members).map((m) => [m.sessionId, m]),
-      ),
+      members,
       projects,
       opens,
       commands,
@@ -185,6 +216,8 @@ export function Palette({
     return {
       now: Date.now(),
       projects,
+      plugins,
+      members,
       opens,
       currentProject: projects.find((project) => project.id === currentProjectId) ?? null,
       entries,
@@ -253,42 +286,75 @@ export function Palette({
   // The ranker drops what the words do not match, so a controller that ignores
   // `text` and answers every thread shows nothing wrong. Nothing the palette
   // already lists is shown twice.
-  const olderThreads = useOlderThreads(controller.client, commandsOnly ? "" : text);
-  const olderMatches = rankPaletteItems(
-    buildThreadEntries({
-      sessions: olderThreads.sessions,
-      members: NO_MEMBERS,
-      projects: snapshot.projects,
-      opens: snapshot.opens,
-    }).filter((entry) => !snapshot.localKeys.has(entry.key)),
-    query,
-    snapshot.now,
-  )
-    .flatMap((section) => section.matches)
-    .slice(0, OLDER_THREADS_CAP);
-  const olderGroups =
-    olderMatches.length === 0
-      ? []
-      : [
-          {
-            label: "Older threads",
-            rows: olderMatches.map((match): PaletteRow => ({
-              kind: "match",
-              key: match.item.key,
-              match,
-            })),
-          },
-        ];
-  const listGroups = [...sectionGroups, ...olderGroups];
+  const search = usePaletteServerSearch(controller.client, commandsOnly ? "" : text);
+  const serverGroups = search.sections.flatMap((section): ListGroup[] => {
+    switch (section.source) {
+      case "olderThreads": {
+        const matches = rankPaletteItems(
+          buildThreadEntries({
+            sessions: section.rows,
+            members: NO_MEMBERS,
+            projects: snapshot.projects,
+            opens: snapshot.opens,
+          }).filter((entry) => !snapshot.localKeys.has(entry.key)),
+          query,
+          snapshot.now,
+        )
+          .flatMap((ranked) => ranked.matches)
+          .slice(0, OLDER_THREADS_CAP);
+        return buildGroup(
+          "Older threads",
+          matches.map((match): PaletteRow => ({ kind: "match", key: match.item.key, match })),
+        );
+      }
+      case "transcripts":
+        return buildGroup(
+          "In transcripts",
+          section.rows.map((passage): PaletteRow => {
+            const member = snapshot.members.get(passage.sessionId);
+            return {
+              kind: "passage",
+              key: `passage:${passage.sessionId}`,
+              passage,
+              thread: { dot: member?.dot ?? "quiet", done: member?.done ?? false },
+              excerpt: buildExcerptMarks(passage.excerpt, section.text),
+            };
+          }),
+        );
+      case "tasks":
+        return buildGroup(
+          "Tasks",
+          section.rows.map((task): PaletteRow => ({
+            kind: "task",
+            key: `task:${task.id}`,
+            task,
+            projectName:
+              snapshot.projects.find((project) => project.id === task.projectId)?.name ?? null,
+          })),
+        );
+      case "inbox":
+        return buildGroup(
+          "Inbox",
+          section.rows.map((thing): PaletteRow => ({
+            kind: "thing",
+            key: `thing:${thing.ref}`,
+            thing,
+            plugins: snapshot.plugins,
+          })),
+        );
+    }
+  });
+  const listGroups = [...sectionGroups, ...serverGroups];
   const rows: readonly PaletteRow[] = [
     ...listGroups.flatMap((group) => group.rows),
     ...(newThreadRow === null ? [] : [newThreadRow]),
   ];
   const hasMatches = listGroups.length > 0;
   // The selection is pinned to a row the moment the query changes, and what
-  // arrives later (the older threads) is added around it without moving it:
-  // only the user's own keystroke, arrow or pointer moves the selection.
-  if (selectedKey === null && rows.length > 0) setSelectedKey(rows[0]!.key);
+  // arrives later (the server sections) is added around it without moving it:
+  // only the user's own keystroke, arrow or pointer moves the selection, or a
+  // commit that takes the selected row away, which selects the first row.
+  if (rows.length > 0 && !rows.some((row) => row.key === selectedKey)) setSelectedKey(rows[0]!.key);
   const selectedIndex = Math.max(
     0,
     rows.findIndex((row) => row.key === selectedKey),
@@ -296,13 +362,39 @@ export function Palette({
   const selected = rows[selectedIndex];
   const buildRowId = (index: number): string => `${listId}-${String(index)}`;
 
+  // Closing the dialog gave the focus back to the element that had it, which
+  // is on the screen the user just left. A screen that opened and took the
+  // focus keeps it.
+  const releaseOpenerWhenOpened = (opened: Promise<void> | void): void => {
+    void Promise.resolve(opened).then(() => {
+      if (opener instanceof HTMLElement && document.activeElement === opener) opener.blur();
+    });
+  };
+
   const runRow = (row: PaletteRow): void => {
     restoresOpenerRef.current = false;
     dialogRef.current?.close();
-    if (row.kind === "new-thread") {
-      if (snapshot.currentProject === null) onStartThread(row.text);
-      else onOpenDraft(snapshot.currentProject.id, row.text);
-      return;
+    switch (row.kind) {
+      case "new-thread":
+        if (snapshot.currentProject === null) onStartThread(row.text);
+        else onOpenDraft(snapshot.currentProject.id, row.text);
+        return;
+      case "passage":
+        onOpenThread(row.passage.sessionId, row.passage);
+        return;
+      case "task":
+        releaseOpenerWhenOpened(navigate({ to: "/work", search: { task: row.task.id } }));
+        return;
+      case "thing":
+        releaseOpenerWhenOpened(
+          navigate({
+            to: "/inbox",
+            search: { list: CORE_SAVED_QUERY_IDS.everything, thing: row.thing.ref },
+          }),
+        );
+        return;
+      case "match":
+        break;
     }
     const { item } = row.match;
     switch (item.kind) {
@@ -316,14 +408,7 @@ export function Palette({
         const { effect, run } = item.command;
         if (effect === "stays") restoresOpenerRef.current = true;
         const done = run();
-        if (effect === "leaves") {
-          // Closing the dialog gave the focus back to the element that had it,
-          // which is on the screen the user just left. A screen that opened
-          // and took the focus keeps it.
-          void Promise.resolve(done).then(() => {
-            if (opener instanceof HTMLElement && document.activeElement === opener) opener.blur();
-          });
-        }
+        if (effect === "leaves") releaseOpenerWhenOpened(done);
         return;
       }
     }
@@ -436,10 +521,10 @@ export function Palette({
         <p className="palette-empty">
           {commandsOnly
             ? "No commands match."
-            : olderThreads.hasFailed
-              ? "Could not search older threads."
-              : olderThreads.isSlow
-                ? "Searching older threads…"
+            : search.failed.length > 0
+              ? `Could not search ${joinPlainly(search.failed)}.`
+              : search.isSlow
+                ? "Searching…"
                 : "No threads, projects or commands match."}
         </p>
       ) : null}

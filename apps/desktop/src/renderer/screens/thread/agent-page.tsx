@@ -81,6 +81,11 @@ export type DrawSubagentParts = (records: {
  * screen would throw `notFound` for the wrong route or navigate away from
  * the Office.
  *
+ * With a `position`, the transcript opens at the block that draws the
+ * transcript row at that position instead of at the bottom, and calls
+ * `onJumped` once it has landed there or the reader has scrolled away, so the
+ * route can remove the param (see `useMessageList`).
+ *
  * Fails with `notFound` when the session has no subagent `subagentId`.
  */
 export function AgentPage({
@@ -89,9 +94,14 @@ export function AgentPage({
   drawSubagentParts,
   inThreadRoute,
   marksSeen,
+  position,
+  onJumped,
 }: {
   /** Whether the page is drawn by the thread's route, as opposed to the Office's drawer. */
   readonly inThreadRoute: boolean;
+  /** The position of the transcript row to open at. */
+  readonly position?: number | undefined;
+  readonly onJumped?: () => void;
 } & (
   | {
       readonly sessionId: string;
@@ -123,7 +133,8 @@ export function AgentPage({
     describeAgent,
     attachOpenParagraph,
     isGone,
-  } = useLiveThreadBlocks(sessionId, subagentId);
+    positionIndex,
+  } = useLiveThreadBlocks(sessionId, subagentId, position);
   // A subagent's page reads no servers, so it looks for no line about them.
   const hasMcpLine = useHasMcpLine(subagentId === undefined ? sessionId : null, blocks);
   // Kept as it is while only the transcript changes, so what the provider shares does not change per streamed row.
@@ -180,6 +191,8 @@ export function AgentPage({
         attachOpenParagraph={attachOpenParagraph}
         composerStack={shrunk ? null : composerStack}
         onBottomChange={setAtBottom}
+        jump={position === undefined ? undefined : { position, index: positionIndex }}
+        onJumped={onJumped}
         renderSpawnLines={(items, onScreen) => (
           <SpawnLines
             sessionId={sessionId}

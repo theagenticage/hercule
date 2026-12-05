@@ -13,11 +13,12 @@ import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../.
 import { useWaiting } from "../../app/waiting";
 import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
 import { THREAD_MESSAGE_ID } from "../../screens/thread/composer";
-import { Shell, toggleSidebar } from "../../shell";
+import { Shell, toggleSidebar, useSidebarFace } from "../../shell";
 import {
   buildWaitingRequest,
   useOpenAppLinkDestination,
   useOpenDestination,
+  type ThreadPassage,
 } from "./-destinations";
 import { AppLinkNavigationProvider } from "../../screens/app-link-navigation";
 import { ShellDialogs, type ShellDialog } from "./-shell-dialogs";
@@ -112,6 +113,7 @@ function ShellScreen(): JSX.Element {
   const openDestination = useOpenDestination();
   const openAppLink = useOpenAppLinkDestination();
   const [dialog, setDialog] = useState<ShellDialog | null>(null);
+  const [face, showFace] = useSidebarFace();
 
   // Opens the Draft Thread in `projectId`, or in no project when it is
   // `undefined`, with the focus in its message field. A draft that mounts
@@ -146,10 +148,10 @@ function ShellScreen(): JSX.Element {
     setDialog((current) => current ?? { kind: "palette" });
   }, []);
   const openThread = useCallback(
-    (sessionId: string) => {
+    (sessionId: string, passage?: ThreadPassage) => {
       // The palette's thread row puts the focus in the thread's message
       // field, which the sidebar row it was pressed from would keep.
-      void openDestination({ kind: "thread", sessionId }).then(() => {
+      void openDestination({ kind: "thread", sessionId }, passage).then(() => {
         document.getElementById(THREAD_MESSAGE_ID)?.focus();
       });
     },
@@ -227,7 +229,7 @@ function ShellScreen(): JSX.Element {
 
   return (
     <AppLinkNavigationProvider onOpen={openAppLink}>
-      <Shell onNewThread={openNewThread} onSearch={openPalette}>
+      <Shell face={face} onFaceChange={showFace} onNewThread={openNewThread} onSearch={openPalette}>
         <Outlet />
       </Shell>
       <ShellDialogs
@@ -238,6 +240,7 @@ function ShellScreen(): JSX.Element {
         onStartThread={startThreadWith}
         onOpenThread={openThread}
         onToggleSidebar={toggleSidebar}
+        onShowFace={showFace}
       />
     </AppLinkNavigationProvider>
   );

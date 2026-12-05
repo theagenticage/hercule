@@ -1,0 +1,78 @@
+/**
+ * Decides which words of a transcript passage's excerpt to mark for a query,
+ * and which part of the excerpt a one-line row shows. The command palette's
+ * "In transcripts" rows draw with it.
+ */
+import { foldField, mapToOriginalRanges } from "./field-match";
+
+/** The text a row draws and where it is marked: sorted, non-overlapping, end exclusive. */
+export interface ExcerptMarks {
+  readonly text: string;
+  readonly ranges: ReadonlyArray<readonly [start: number, end: number]>;
+}
+
+/** How many words of the excerpt stay in front of the first mark when the text is clipped. */
+const WORDS_BEFORE_FIRST_MARK = 3;
+
+/** The cut that tells the reader the text goes on. */
+const ELLIPSIS = "…";
+
+/**
+ * A word of the controller's search: a run of letters and digits. The
+ * controller's index cuts words there, so marks follow the same boundaries
+ * and ignore the camelCase and letter-digit breaks the title ranker uses.
+ */
+const WORD = /[\p{L}\p{N}]+/gu;
+
+/**
+ * Returns the text of `excerpt` to draw on one line, and the ranges to mark
+ * in it, for the words of `query`.
+ *
+ * - A word of the excerpt is marked when it starts with a word of the query,
+ *   and the marked part is the query word's length. Only word starts count:
+ *   there are no initials, no letters in the middle of a word and no gaps, as
+ *   the ranker of titles allows.
+ * - Case and accents are folded, so `cafe` marks `Café`, also when the
+ *   excerpt writes the accent as a separate combining mark.
+ * - The controller's search and this function may cut words differently, and
+ *   with several query words the excerpt need not hold each of them, so an
+ *   excerpt may come back with no mark at all.
+ * - With a mark, a text that starts more than three words before the first
+ *   mark is clipped to start three words before it, with a leading `…`, so a
+ *   one-line row shows the match. Without a mark, or when the first mark is
+ *   near the start, the excerpt is returned as it is.
+ *
+ * Never fails.
+ */
+export function buildExcerptMarks(excerpt: string, query: string): ExcerptMarks {
+  const queryWords = [...foldField(query).text.matchAll(WORD)].map((match) => match[0]);
+  if (queryWords.length === 0) return { text: excerpt, ranges: [] };
+
+  const folded = foldField(excerpt);
+  const foldedRanges: Array<readonly [number, number]> = [];
+  const wordStarts: number[] = [];
+  let firstMarkedWord = -1;
+  for (const match of folded.text.matchAll(WORD)) {
+    const word = match[0];
+    const start = match.index;
+    wordStarts.push(start);
+    const longestHit = queryWords
+      .filter((queryWord) => word.startsWith(queryWord))
+      .reduce((longest, queryWord) => Math.max(longest, queryWord.length), 0);
+    if (longestHit === 0) continue;
+    if (firstMarkedWord < 0) firstMarkedWord = wordStarts.length - 1;
+    foldedRanges.push([start, start + longestHit]);
+  }
+  if (foldedRanges.length === 0) return { text: excerpt, ranges: [] };
+
+  const ranges = mapToOriginalRanges(folded, foldedRanges);
+  const firstShownWord = firstMarkedWord - WORDS_BEFORE_FIRST_MARK;
+  if (firstShownWord <= 0) return { text: excerpt, ranges };
+
+  const cutAt = folded.originalStart[wordStarts[firstShownWord]!]!;
+  const shift = ELLIPSIS.length - cutAt;
+  return {
+    text: ELLIPSIS + excerpt.slice(cutAt),
+    ranges: ranges.map(([start, end]) => [start + shift, end + shift] as const),
+  };
+}

@@ -1,0 +1,177 @@
+/**
+ * Tests the `position` search param of a thread's page: a thread opened with
+ * it shows the block that draws that transcript row near the top instead of
+ * the bottom, marks the block for a moment, and removes the param, whether
+ * the thread opens with it or is already open.
+ *
+ * jsdom lays nothing out, so each block measures 100px, the view is 800px
+ * tall, and a write to the view's `scrollTop` is reported as the scroll event
+ * a browser would send.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, screen, waitFor } from "@testing-library/react";
+import {
+  buildSidebarHandlers,
+  buildThreadHandlers,
+  buildTranscript,
+  CONTROLLER_URL,
+  createFakeBridge,
+  renderApp,
+  SIDEBAR_FIXTURE,
+  stubApi,
+  stubBlockSize,
+  stubElementSize,
+  THREAD_FIXTURES,
+  type EventBody,
+  type TranscriptStep,
+} from "../../../../../app/testing";
+
+const THREAD = THREAD_FIXTURES.finished;
+const SESSION_ID = THREAD.session.id;
+
+/** How many turns the long thread has: each draws a message and an answer, far more than the view holds. */
+const TURNS = 40;
+
+/** Returns the steps of turn `n`: the user's message, then the agent's answer, in one row of text. */
+const buildTurnSteps = (n: number): TranscriptStep[] => {
+  const turnId = `turn-${String(n)}`;
+  const user = { turnId, itemId: `${turnId}-user`, kind: "user_message" } as const;
+  const answer = { turnId, itemId: `${turnId}-answer`, kind: "assistant_message" } as const;
+  const at = n * 10;
+  const body = (event: EventBody): TranscriptStep => [at, event];
+  return [
+    body({ _tag: "turn.started", turnId, model: "claude-sonnet-5" }),
+    body({ _tag: "item.started", ...user, detail: { text: `Question ${String(n)}` } }),
+    body({
+      _tag: "item.completed",
+      ...user,
+      status: "completed",
+      detail: { text: `Question ${String(n)}` },
+    }),
+    body({ _tag: "item.started", ...answer }),
+    body({
+      _tag: "content.delta",
+      turnId,
+      itemId: answer.itemId,
+      streamKind: "assistant_text",
+      delta: `Answer ${String(n)}`,
+    }),
+    body({ _tag: "item.completed", ...answer, status: "completed" }),
+    body({ _tag: "turn.completed", turnId, state: "completed" }),
+  ];
+};
+
+const LONG_THREAD = {
+  ...THREAD,
+  transcript: buildTranscript(
+    SESSION_ID,
+    "2026-09-10T09:00:00.000Z",
+    Array.from({ length: TURNS }, (_, index) => buildTurnSteps(index + 1)).flat(),
+  ),
+};
+
+/** Returns the position of the row that carries the text of turn `n`'s answer. */
+const findAnswerPosition = (n: number): number =>
+  LONG_THREAD.transcript.find(
+    (row) => row.event._tag === "content.delta" && row.event.itemId === `turn-${String(n)}-answer`,
+  )!.position;
+
+/** Starts the app signed in at `path`, with the long thread's reads. */
+const openApp = (path: string) => {
+  stubApi({
+    ...buildSidebarHandlers(SIDEBAR_FIXTURE),
+    ...buildThreadHandlers(LONG_THREAD),
+  });
+  return renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }), { path });
+};
+
+/** Returns the block of the message `text`, the element the mark sits on. */
+const findBlock = async (text: string): Promise<Element> =>
+  (await screen.findByText(text)).closest(".tx-item")!;
+
+beforeEach(() => {
+  stubElementSize(800, 800);
+  // Each block measures 100px, so the virtualizer draws a few blocks, not all.
+  stubBlockSize(100);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("a thread opened at a position", () => {
+  it("opens at the block of the row, marks it, and removes the param", async () => {
+    const { router } = await openApp(
+      `/threads/${SESSION_ID}?position=${String(findAnswerPosition(20))}`,
+    );
+
+    const block = await findBlock("Answer 20");
+    // Not at the bottom: the last answer is far below what the transcript draws.
+    expect(screen.queryByText(`Answer ${String(TURNS)}`)).toBeNull();
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("shown");
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    expect(router.state.location.pathname).toBe(`/threads/${SESSION_ID}`);
+
+    // The mark fades and goes by itself.
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("fading");
+    });
+    await waitFor(() => {
+      expect(block.hasAttribute("data-landed")).toBe(false);
+    });
+  });
+
+  it("opens at the bottom when the param is not a position", async () => {
+    await openApp(`/threads/${SESSION_ID}?position=-3`);
+
+    expect(await screen.findByText(`Answer ${String(TURNS)}`)).toBeTruthy();
+    expect(screen.queryByText("Answer 20")).toBeNull();
+  });
+});
+
+describe("a thread that is already open", () => {
+  /** Makes a write to the view's `scrollTop` send the scroll event a browser sends. */
+  const scrollOnWrite = (view: HTMLElement): void => {
+    let top = 0;
+    Object.defineProperty(view, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = value;
+        setTimeout(() => {
+          act(() => {
+            view.dispatchEvent(new Event("scroll"));
+          });
+        }, 0);
+      },
+    });
+  };
+
+  it("jumps to the row of a new position, marks the block, and removes the param", async () => {
+    const { router } = await openApp(`/threads/${SESSION_ID}`);
+    expect(await screen.findByText(`Answer ${String(TURNS)}`)).toBeTruthy();
+    scrollOnWrite(screen.getByRole("region", { name: "Transcript" }));
+
+    await act(() =>
+      router.navigate({
+        to: "/threads/$sessionId",
+        params: { sessionId: SESSION_ID },
+        search: { position: findAnswerPosition(8) },
+      }),
+    );
+
+    const block = await findBlock("Answer 8");
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("shown");
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    // The jump took the view off the bottom, and the list does not follow new rows back there.
+    expect(screen.queryByText(`Answer ${String(TURNS)}`)).toBeNull();
+  });
+});

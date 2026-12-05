@@ -928,3 +928,61 @@ export const appendSendingMessages = (
   const closing = blocks.at(-1)?.kind === "pending" ? blocks.length - 1 : blocks.length;
   return [...blocks.slice(0, closing), ...messages, ...blocks.slice(closing)];
 };
+
+/**
+ * Returns the index in `blocks` of the block that draws the transcript row at
+ * `position` (the `position` of a `TranscriptRow`, which a transcript search
+ * names for a passage it found), or `undefined` when no block does: the row
+ * is not in `rows`, such as one a saved copy does not hold yet, or it is not
+ * drawn, such as a turn's start or a reasoning item with no text. `blocks` are
+ * the blocks `buildThreadBlocks` built from `rows`.
+ *
+ * Rows reach their block as `buildThreadBlocks` placed them, so a row of an
+ * item that started elsewhere still lands where its item is drawn:
+ *
+ * - every row of a message (its start, its text rows, its end) is in the
+ *   user or agent block of the message's item, however many text rows the
+ *   block merged;
+ * - every row of a tool, command or reasoning item is in the work block
+ *   whose stretch holds the item;
+ * - a request, a warning, a notice, an error and an unsuccessful turn's end
+ *   are in the block built from that row.
+ */
+export const findBlockIndexAtPosition = (
+  rows: readonly TranscriptRow[],
+  blocks: readonly ThreadBlock[],
+  position: number,
+): number | undefined => {
+  const row = rows.find((each) => each.position === position);
+  if (row === undefined) return undefined;
+  const event = row.event;
+  const holdsItem = (itemId: string) => (block: ThreadBlock) =>
+    block.kind === "work"
+      ? block.items.some((item) => item.itemId === itemId)
+      : (block.kind === "user" || block.kind === "agent") && block.itemId === itemId;
+  const hasKey = (key: string) => (block: ThreadBlock) => block.key === key;
+  const matches = ((): ((block: ThreadBlock) => boolean) | undefined => {
+    switch (event._tag) {
+      case "item.started":
+      case "item.updated":
+      case "item.completed":
+      case "content.delta":
+        return holdsItem(event.itemId);
+      case "request.opened":
+        return hasKey(`waiting:${event.request.requestId}`);
+      case "turn.completed":
+        return hasKey(`ending:${event.turnId}`);
+      case "runtime.notice":
+      case "unknown":
+        return hasKey(`runtime-notice:${String(row.position)}`);
+      case "runtime.warning":
+        return hasKey(`warning:${String(row.position)}`);
+      case "runtime.error":
+        return hasKey(`error:${String(row.position)}`);
+      default:
+        return undefined;
+    }
+  })();
+  const index = matches === undefined ? -1 : blocks.findIndex(matches);
+  return index === -1 ? undefined : index;
+};

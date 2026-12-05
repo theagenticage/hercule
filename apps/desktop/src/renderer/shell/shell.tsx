@@ -4,14 +4,16 @@ import { SidebarIcon } from "../icons/sidebar";
 import { drawSidebarWidth, SidebarHandle } from "./sidebar-handle";
 import { DoneToastHost } from "./done-toast";
 import { Sidebar } from "./sidebar";
+import type { SidebarFace } from "../app/sidebar-face";
 import { toggleSidebar, useSidebarLayout } from "./use-sidebar-layout";
 import "./shell.css";
 
 /**
  * Renders the shell: the sidebar on the left, and beside it the main pane,
  * which holds the open screen (`children`). The shell fills the window and
- * never scrolls itself. The sidebar's New thread calls `onNewThread`, and
- * its Search calls `onSearch`.
+ * never scrolls itself. The sidebar shows `face`, and its switch calls
+ * `onFaceChange`; its New thread calls `onNewThread`, and its Search calls
+ * `onSearch`.
  *
  * The user resizes the sidebar by the handle on its right edge, and hides
  * and shows it by the sidebar's Hide button, the Show button that takes its
@@ -26,10 +28,14 @@ import "./shell.css";
  * `no-drag` takes precedence over the strip's `drag`.
  */
 export function Shell({
+  face,
+  onFaceChange,
   onNewThread,
   onSearch,
   children,
 }: {
+  readonly face: SidebarFace;
+  readonly onFaceChange: (face: SidebarFace) => void;
   readonly onNewThread: () => void;
   readonly onSearch: () => void;
   readonly children: ReactNode;
@@ -110,7 +116,12 @@ export function Shell({
     <div ref={shellRef} className="app" data-sidebar={collapsed ? "closed" : "open"}>
       <div className="drag-strip" />
       <div ref={slotRef} className="side-slot">
-        <Sidebar onNewThread={onNewThread} onSearch={onSearch} />
+        <Sidebar
+          face={face}
+          onFaceChange={onFaceChange}
+          onNewThread={onNewThread}
+          onSearch={onSearch}
+        />
       </div>
       <main className="main">
         {children}

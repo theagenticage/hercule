@@ -129,10 +129,44 @@
 .palette-prefix {
   color: var(--muted);
 }
-.palette-title mark {
+/* An Inbox row's identifier, in the ink of the meta at the right. */
+.palette-identifier {
+  color: var(--faint);
+}
+.palette-title mark,
+.palette-excerpt mark {
   background: none;
   color: var(--ink);
   font-weight: var(--w-bold);
+}
+/* The one two-line row, a passage of a transcript. The first line is the
+   other rows' own: the mark, the title and the age at the right. The excerpt
+   is the second line, under the title and the age, cut with an ellipsis like
+   a title. */
+.palette-row--passage {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  grid-template-rows: 20px 16px;
+  align-content: center;
+  column-gap: 10px;
+  row-gap: 0;
+  height: 44px;
+}
+.palette-row--passage .palette-mark {
+  align-self: center;
+}
+.palette-row--passage .palette-title {
+  line-height: 20px;
+}
+.palette-excerpt {
+  grid-column: 2 / 4;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--t-12);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* A flex box, so a keycap in it is a flex item and takes its full line height,
    as the keycaps in the project picker's rows do. As inline content its

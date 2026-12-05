@@ -15,6 +15,7 @@ const buildCommands = (shown: GroupRow, live: GroupRow | undefined) => {
     navigate: vi.fn(),
     openNewThread: vi.fn(),
     toggleSidebar: vi.fn(),
+    showFace: vi.fn(),
     saveTheme: vi.fn(),
     openThread: { row: shown, readRow: () => live, markDone, reopen },
   });

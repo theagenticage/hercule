@@ -3,20 +3,51 @@
  * reads nothing: the palette owns the selection and what a row does.
  */
 import { Fragment, type JSX, type MouseEvent, type PointerEvent } from "react";
-import type { PaletteMatch } from "@hercule/client-core/palette";
+import type { PluginIdentity, SessionDot } from "@hercule/client-core";
+import type { ExcerptMarks, PaletteMatch } from "@hercule/client-core/palette";
+import type { InboxThing, Passage, Task } from "@hercule/contract";
 import { formatAccelerator, MENU_ACCELERATORS } from "../../../ipc/menu-accelerators";
 import type { DesktopPlatform } from "../../../ipc/platform/desktop-platform";
 import { useAgeLabel } from "../../app/age-clock";
 import { CheckIcon } from "../../icons/check";
 import { ComposeIcon } from "../../icons/compose";
+import { OverviewIcon } from "../../icons/overview";
+import { PluginMark } from "../../marks";
+import { EntityStatusIcon } from "../desk/status-shape";
 import type { PaletteEntry, ThreadEntry } from "./palette-items";
 
 /** The size of a row's leading mark, in CSS pixels. */
 const LEAD_SIZE = 16;
 
-/** What the list shows in one row: a match, or the "New thread: …" row pinned under the list. */
+/**
+ * What the list shows in one row: a match of the palette's own ranking, a row
+ * of a server section (a passage of a transcript, a Task, a pull request or
+ * issue), or the "New thread: …" row pinned under the list.
+ */
 export type PaletteRow =
   | { readonly kind: "match"; readonly key: string; readonly match: PaletteMatch<PaletteEntry> }
+  | {
+      readonly kind: "passage";
+      readonly key: string;
+      readonly passage: Passage;
+      /** The mark of the passage's thread, as the sidebar draws it; a thread the sidebar does not hold draws quiet. */
+      readonly thread: { readonly dot: SessionDot; readonly done: boolean };
+      /** The excerpt as the row draws it, with the words that matched marked. */
+      readonly excerpt: ExcerptMarks;
+    }
+  | {
+      readonly kind: "task";
+      readonly key: string;
+      readonly task: Task;
+      /** The name of the Task's project, or `null` for a Task with none. */
+      readonly projectName: string | null;
+    }
+  | {
+      readonly kind: "thing";
+      readonly key: string;
+      readonly thing: InboxThing;
+      readonly plugins: ReadonlyArray<PluginIdentity>;
+    }
   | {
       readonly kind: "new-thread";
       readonly key: string;
@@ -74,7 +105,11 @@ function Highlighted({
  * session in a group (`side-dot` and `side-check`, in the sidebar's
  * stylesheet): a screen cannot import the sidebar's component.
  */
-function ThreadMark({ thread }: { readonly thread: ThreadEntry }): JSX.Element {
+function ThreadMark({
+  thread,
+}: {
+  readonly thread: Pick<ThreadEntry, "done" | "dot">;
+}): JSX.Element {
   return thread.done ? (
     <span className="side-check">
       <CheckIcon size={11} />
@@ -122,7 +157,7 @@ export function PaletteOption({
       id={id}
       role="option"
       aria-selected={selected}
-      className="palette-row"
+      className={row.kind === "passage" ? "palette-row palette-row--passage" : "palette-row"}
       onMouseDown={(event: MouseEvent) => {
         event.preventDefault();
       }}
@@ -131,6 +166,32 @@ export function PaletteOption({
     >
       <PaletteRowContent row={row} platform={platform} />
     </div>
+  );
+}
+
+/**
+ * Renders the two lines of a passage of a transcript: the thread's mark and
+ * title and the age of the message on the first, and the excerpt on the
+ * second, muted, with the words that matched in ink.
+ */
+function PassageRowContent({
+  row,
+}: {
+  readonly row: Extract<PaletteRow, { readonly kind: "passage" }>;
+}): JSX.Element {
+  // The palette is a snapshot that closes soon, so the age is not kept current.
+  const age = useAgeLabel(row.passage.at, false);
+  return (
+    <>
+      <span className="palette-mark">
+        <ThreadMark thread={row.thread} />
+      </span>
+      <span className="palette-title">{row.passage.sessionTitle}</span>
+      <span className="palette-meta">{age}</span>
+      <span className="palette-excerpt">
+        <Highlighted text={row.excerpt.text} ranges={row.excerpt.ranges} />
+      </span>
+    </>
   );
 }
 
@@ -158,6 +219,41 @@ function PaletteRowContent({
         </span>
       </>
     );
+  }
+  switch (row.kind) {
+    case "passage":
+      return <PassageRowContent row={row} />;
+    case "task":
+      return (
+        <>
+          <span className="palette-mark">
+            <OverviewIcon size={LEAD_SIZE} />
+          </span>
+          <span className="palette-title">{row.task.title}</span>
+          {row.projectName === null ? null : (
+            <span className="palette-meta">{row.projectName}</span>
+          )}
+        </>
+      );
+    case "thing":
+      return (
+        <>
+          <span className="palette-mark">
+            <PluginMark pluginId={row.thing.source} plugins={row.plugins} size={LEAD_SIZE} />
+          </span>
+          <span className="palette-title">
+            <span className="palette-identifier">{row.thing.identifier} </span>
+            {row.thing.title}
+          </span>
+          {row.thing.status === undefined ? null : (
+            <span className="palette-meta" title={row.thing.status.label}>
+              <EntityStatusIcon status={row.thing.status} size={14} />
+            </span>
+          )}
+        </>
+      );
+    case "match":
+      break;
   }
   const { item, titleRanges } = row.match;
   const title = <Highlighted text={item.title} ranges={titleRanges} />;

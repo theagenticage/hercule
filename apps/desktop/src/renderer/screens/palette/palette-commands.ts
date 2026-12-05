@@ -7,6 +7,7 @@
 import type { JSX } from "react";
 import type { useNavigate } from "@tanstack/react-router";
 import type { GroupRow } from "@hercule/client-core";
+import type { SidebarFace } from "../../app/sidebar-face";
 import { MENU_ACCELERATORS } from "../../../ipc/menu-accelerators";
 import { THEMES, type Theme } from "../../../ipc/appearance";
 import { CheckIcon } from "../../icons/check";
@@ -20,6 +21,7 @@ import { PaletteIcon } from "../../icons/palette";
 import { SidebarIcon } from "../../icons/sidebar";
 import { SlidersIcon } from "../../icons/sliders";
 import { TasksIcon } from "../../icons/tasks";
+import { ThreadsIcon } from "../../icons/threads";
 import { UndoIcon } from "../../icons/undo";
 import { WikiIcon } from "../../icons/wiki";
 import { WorkflowsIcon } from "../../icons/workflows";
@@ -56,6 +58,8 @@ export interface PaletteCommandContext {
   readonly navigate: ReturnType<typeof useNavigate>;
   readonly openNewThread: () => void;
   readonly toggleSidebar: () => void;
+  /** Shows `face` in the sidebar, as View › Threads and View › Work do. */
+  readonly showFace: (face: SidebarFace) => void;
   /** Saves `theme` as the theme in use, and stops following the system, as the Appearance page does. */
   readonly saveTheme: (theme: Theme) => void;
   /**
@@ -194,6 +198,28 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
       Icon: SidebarIcon,
       effect: "stays",
       run: context.toggleSidebar,
+    },
+    {
+      key: "show-threads",
+      title: "Show Threads",
+      keywords: ["sidebar"],
+      shortcut: "showThreadsFace",
+      Icon: ThreadsIcon,
+      effect: "stays",
+      run: () => {
+        context.showFace("threads");
+      },
+    },
+    {
+      key: "show-work",
+      title: "Show Work",
+      keywords: ["sidebar"],
+      shortcut: "showOrchestrationFace",
+      Icon: TasksIcon,
+      effect: "stays",
+      run: () => {
+        context.showFace("orchestration");
+      },
     },
   ];
 };

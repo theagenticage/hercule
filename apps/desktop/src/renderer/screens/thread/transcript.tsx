@@ -171,6 +171,11 @@ export interface TranscriptHandle {
  *   being written is painted into.
  * - `composerStack` and `onBottomChange` are as `useMessageList` takes
  *   them. The transcript opens at the bottom.
+ * - `jump`, when set, opens the transcript at a block instead of the bottom:
+ *   `position` identifies the jump, and `index` is the block's index in
+ *   `blocks`, or `undefined` while no block draws the row yet. `onJumped` is
+ *   called when the jump is over. See `useMessageList`. The block the jump
+ *   landed on carries `data-landed` for a moment, which thread.css draws.
  * - `lead`, when set, is drawn above the first block, and scrolls with the
  *   blocks.
  * - `renderSpawnLines`, when set, returns what is drawn under a work
@@ -194,6 +199,8 @@ export function Transcript({
   attachOpenParagraph,
   composerStack,
   onBottomChange,
+  jump,
+  onJumped,
   lead,
   renderSpawnLines,
   layout: layoutProp,
@@ -207,6 +214,8 @@ export function Transcript({
   readonly attachOpenParagraph: AttachOpenParagraph;
   readonly composerStack: HTMLElement | null;
   readonly onBottomChange: (atBottom: boolean) => void;
+  readonly jump?: { readonly position: number; readonly index: number | undefined } | undefined;
+  readonly onJumped?: (() => void) | undefined;
   readonly lead?: ReactNode;
   readonly renderSpawnLines?: (items: readonly ThreadItem[], onScreen: boolean) => ReactNode;
   readonly layout?: "page" | "embedded";
@@ -256,7 +265,7 @@ export function Transcript({
     [blocks, leadCount],
   );
 
-  const { virtualizer, scrollRef, columnRef, showsScrollbar, noteScroll, scrollToBottom } =
+  const { virtualizer, scrollRef, columnRef, showsScrollbar, noteScroll, scrollToBottom, landed } =
     useMessageList({
       count: blocks.length + leadCount,
       estimateSize,
@@ -264,6 +273,14 @@ export function Transcript({
       scrollMargin: clearance,
       composerStack,
       onBottomChange,
+      jump:
+        jump === undefined
+          ? undefined
+          : {
+              position: jump.position,
+              index: jump.index === undefined ? undefined : jump.index + leadCount,
+            },
+      onJumped,
     });
 
   useImperativeHandle(ref, () => ({ scrollToBottom }));
@@ -402,6 +419,7 @@ export function Transcript({
             key={key}
             ref={virtualizer.measureElement}
             data-index={index}
+            data-landed={landed?.key === key ? (landed.fading ? "fading" : "shown") : undefined}
             {...(index === firstMessageIndex ? { [FIRST_MESSAGE_ATTRIBUTE]: "" } : {})}
             className="tx-item"
           >

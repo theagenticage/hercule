@@ -1,4 +1,6 @@
 import { lazy, Suspense, type Dispatch, type JSX, type SetStateAction } from "react";
+import type { SidebarFace } from "../../app/sidebar-face";
+import type { ThreadPassage } from "./-destinations";
 
 // Each dialog is loaded the first time it opens, so its code is not part of
 // the first screen's scripts (spec 17 §Performance).
@@ -36,7 +38,7 @@ export type ShellDialog =
  * `setDialog` changes which one is open. A project picked in the picker, or
  * added in the New project dialog, is passed to `onDraft` with the dialog's
  * prompt. The palette's actions are the `onNewThread`, `onStartThread`,
- * `onDraft`, `onOpenThread` and `onToggleSidebar` the shell passes it.
+ * `onDraft`, `onOpenThread`, `onToggleSidebar` and `onShowFace` the shell passes it.
  */
 export function ShellDialogs({
   dialog,
@@ -46,14 +48,16 @@ export function ShellDialogs({
   onStartThread,
   onOpenThread,
   onToggleSidebar,
+  onShowFace,
 }: {
   readonly dialog: ShellDialog | null;
   readonly setDialog: Dispatch<SetStateAction<ShellDialog | null>>;
   readonly onDraft: (projectId: string | undefined, prompt?: string) => void;
   readonly onNewThread: () => void;
   readonly onStartThread: (prompt: string) => void;
-  readonly onOpenThread: (sessionId: string) => void;
+  readonly onOpenThread: (sessionId: string, passage?: ThreadPassage) => void;
   readonly onToggleSidebar: () => void;
+  readonly onShowFace: (face: SidebarFace) => void;
 }): JSX.Element {
   // Without a boundary of their own, a dialog's load would suspend the shell
   // behind it.
@@ -66,6 +70,7 @@ export function ShellDialogs({
           onOpenDraft={onDraft}
           onOpenThread={onOpenThread}
           onToggleSidebar={onToggleSidebar}
+          onShowFace={onShowFace}
           onClose={() => {
             // The palette's close event fires after a row has already asked
             // for the next dialog, which must stay.

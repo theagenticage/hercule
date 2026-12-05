@@ -23,9 +23,14 @@ import { TallyPill } from "./tally-pill";
 export function SubagentPage({
   sessionId,
   subagentId,
+  position,
+  onJumped,
 }: {
   readonly sessionId: string;
   readonly subagentId: string;
+  /** The transcript row to open the page at, as `AgentPage` takes it. */
+  readonly position: number | undefined;
+  readonly onJumped: () => void;
 }): JSX.Element {
   return (
     <AgentPage
@@ -33,6 +38,8 @@ export function SubagentPage({
       subagentId={subagentId}
       drawSubagentParts={drawSubagentParts}
       inThreadRoute
+      position={position}
+      onJumped={onJumped}
     />
   );
 }

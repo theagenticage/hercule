@@ -19,12 +19,40 @@
 }
 
 .tx-item {
+  --tx-gap: 22px;
   display: flex;
   flex-direction: column;
-  padding-top: 22px;
+  padding-top: var(--tx-gap);
 }
 .tx-item[data-index="0"] {
   padding-top: 0;
+}
+
+/* The block a jump landed on, such as a passage the palette found: a 2px rule
+   on its leading edge, outside the block so it covers none of its words. It
+   shows at full strength for a moment, then fades out over `--dur-3`
+   (`useMessageList` sets the attribute to "fading" and later removes it). The
+   rule is shown at once, never faded in. Reduce motion sets `--dur-3` to 0s,
+   so there it shows as long, and goes without a fade. */
+.tx-item[data-landed] {
+  position: relative;
+}
+.tx-item[data-landed]::before {
+  content: "";
+  position: absolute;
+  top: var(--tx-gap);
+  bottom: 0;
+  left: -12px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent-ink);
+}
+.tx-item[data-index="0"][data-landed]::before {
+  top: 0;
+}
+.tx-item[data-landed="fading"]::before {
+  opacity: 0;
+  transition: opacity var(--dur-3) var(--ease-out);
 }
 
 /* "Worked for 2m 14s ›": a quiet divider that folds a stretch of tool calls.

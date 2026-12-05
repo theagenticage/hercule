@@ -4,9 +4,10 @@
  * out, so the test sets the scrolling element's sizes and position itself.
  */
 import type { JSX } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { HOLDS_PLACE_PROPS, useMessageList } from "./message-list";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { stubBlockSize, stubElementSize } from "../../app/testing";
+import { HOLDS_PLACE_PROPS, useMessageList, type MessageJump } from "./message-list";
 
 const SCROLL_HEIGHT = 5000;
 const CLIENT_HEIGHT = 800;
@@ -235,5 +236,151 @@ describe("useMessageList content that opens in place", () => {
     await waitForSettle();
 
     expect(onBottomChange).not.toHaveBeenCalled();
+  });
+});
+
+/** The list's blocks: how many, how tall each is estimated, and the header's clearance above them. */
+const BLOCKS = 50;
+const ESTIMATE = 100;
+const CLEARANCE = 108;
+/** The height the test gives the scrolling element. */
+const VIEW = 800;
+/** Where the jump places a block: the clearance and a fifth of the space under it. */
+const PLACE = CLEARANCE + (VIEW - CLEARANCE) * 0.2;
+
+/** Renders a list of mounted blocks, and hands the test the list's state of each render. */
+function JumpList({
+  jump,
+  onJumped,
+  onBottomChange,
+}: {
+  readonly jump: MessageJump | undefined;
+  readonly onJumped: () => void;
+  readonly onBottomChange: (atBottom: boolean) => void;
+}): JSX.Element {
+  "use no memo";
+  // The virtualizer is one object that changes inside while its identity stays
+  // the same, so the compiler would keep showing stale blocks.
+  const { virtualizer, scrollRef, columnRef, noteScroll, landed } = useMessageList({
+    count: BLOCKS,
+    estimateSize: () => ESTIMATE,
+    getItemKey,
+    scrollMargin: CLEARANCE,
+    composerStack: null,
+    onBottomChange,
+    jump,
+    onJumped,
+  });
+  return (
+    <section ref={scrollRef} aria-label="List" onScroll={noteScroll}>
+      <div ref={columnRef}>
+        {virtualizer.getVirtualItems().map(({ index, key, start }) => (
+          <div
+            key={key}
+            ref={virtualizer.measureElement}
+            data-index={index}
+            data-start={start}
+            data-landed={landed?.key === key ? "shown" : undefined}
+          >
+            Block {index}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+describe("useMessageList jump", () => {
+  beforeEach(() => {
+    stubElementSize(VIEW, VIEW);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Renders the list with `jump`, and returns what the test needs to rerender and look. */
+  const renderJumpList = (jump: MessageJump | undefined) => {
+    const onJumped = vi.fn();
+    const onBottomChange = vi.fn();
+    const draw = (next: MessageJump | undefined) => (
+      <JumpList jump={next} onJumped={onJumped} onBottomChange={onBottomChange} />
+    );
+    const { rerender } = render(draw(jump));
+    return {
+      list: screen.getByLabelText("List"),
+      onJumped,
+      onBottomChange,
+      jumpTo: (next: MessageJump | undefined) => {
+        rerender(draw(next));
+      },
+    };
+  };
+
+  it("opens at the block, not at the bottom, and puts it back at its place once the blocks around it are measured", async () => {
+    // Each block is taller than estimated, so the block's start moves when the blocks above it are measured.
+    stubBlockSize(160);
+    const { list, onJumped, onBottomChange } = renderJumpList({ position: 7, index: 10 });
+
+    // The first frame is the estimate: ten blocks of 100px above it.
+    expect(onBottomChange).toHaveBeenCalledExactlyOnceWith(false);
+    await waitFor(() => {
+      expect(onJumped).toHaveBeenCalledOnce();
+    });
+    const start = Number(screen.getByText("Block 10").getAttribute("data-start"));
+    expect(start).toBeGreaterThan(CLEARANCE + 10 * ESTIMATE);
+    expect(list.scrollTop).toBe(start - PLACE);
+    // The block is marked, and the last block was never drawn.
+    expect(screen.getByText("Block 10").getAttribute("data-landed")).toBe("shown");
+    expect(screen.queryByText(`Block ${BLOCKS - 1}`)).toBeNull();
+  });
+
+  it("waits for a block the list does not hold yet, then takes the view there", async () => {
+    stubBlockSize(ESTIMATE);
+    const { list, onJumped, onBottomChange, jumpTo } = renderJumpList({
+      position: 7,
+      index: undefined,
+    });
+    // Still following the bottom, and nothing to land on.
+    expect(onBottomChange).not.toHaveBeenCalled();
+    expect(onJumped).not.toHaveBeenCalled();
+
+    jumpTo({ position: 7, index: 10 });
+
+    expect(onBottomChange).toHaveBeenCalledExactlyOnceWith(false);
+    expect(list.scrollTop).toBe(CLEARANCE + 10 * ESTIMATE - PLACE);
+    await waitFor(() => {
+      expect(onJumped).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("leaves a reader who took the view alone, and does not jump when the block arrives later", async () => {
+    stubBlockSize(ESTIMATE);
+    const { list, onJumped, onBottomChange, jumpTo } = renderJumpList({
+      position: 7,
+      index: undefined,
+    });
+
+    fireEvent.wheel(list, { deltaY: -40 });
+    expect(onJumped).toHaveBeenCalledOnce();
+
+    jumpTo({ position: 7, index: 10 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(list.scrollTop).toBe(0);
+    expect(onBottomChange).not.toHaveBeenCalled();
+    expect(onJumped).toHaveBeenCalledOnce();
+    expect(document.querySelector("[data-landed]")).toBeNull();
+  });
+
+  it("ends a jump under way when the reader takes the view, without a mark", async () => {
+    stubBlockSize(ESTIMATE);
+    const { list, onJumped } = renderJumpList({ position: 7, index: 10 });
+
+    fireEvent.keyDown(list, { key: "PageDown" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(onJumped).toHaveBeenCalledOnce();
+    expect(document.querySelector("[data-landed]")).toBeNull();
   });
 });

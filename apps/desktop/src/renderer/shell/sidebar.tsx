@@ -1,7 +1,7 @@
 import { memo, Suspense, useCallback, useEffect, useId, useMemo, useState, type JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { DONE_SHELF_LIMIT, DONE_SHELF_STEP, planArchiveAll } from "@hercule/client-core";
-import { Link, useLocation, useMatch, useRouteContext } from "@tanstack/react-router";
+import { Link, useMatch, useRouteContext } from "@tanstack/react-router";
 import { formatAccelerator, MENU_ACCELERATORS } from "../../ipc/menu-accelerators";
 import { useAssistantRows } from "../app/assistant-rows";
 import { useDoneMoves } from "../app/done-moves";
@@ -20,7 +20,7 @@ import { AssistantsSection } from "./assistants-section";
 import { DoneToastHost } from "./done-toast";
 import { FaceSwitch } from "./face-switch";
 import { LazyProjectProfileMenu } from "./lazy-project-profile-menu";
-import { decideScreenFace, type SidebarFace } from "./sidebar-face";
+import type { SidebarFace } from "../app/sidebar-face";
 import { buildSidebar, listGoMenuItems, type SectionKey } from "./sidebar-items";
 import { SidebarFoot } from "./sidebar-foot";
 import { SidebarList } from "./sidebar-list";
@@ -58,9 +58,9 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  * - the foot: how many sessions are working, waiting and idle, the
  *   signed-in user and the Settings button.
  *
- * The face follows the screen (`decideScreenFace`). The switch, and View ›
- * Threads and View › Work in the menu, change it without leaving the
- * screen.
+ * The face is the shell's (`useSidebarFace`): it follows the screen, and the
+ * switch, View › Threads and View › Work in the menu and the palette change it
+ * without leaving the screen. The switch calls `onFaceChange`.
  *
  * Search calls `onSearch`, which opens the command palette. The open thread
  * is marked in the list by its
@@ -91,9 +91,13 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  * the Go menu does not list them.
  */
 export const Sidebar = memo(function Sidebar({
+  face,
+  onFaceChange,
   onNewThread,
   onSearch,
 }: {
+  readonly face: SidebarFace;
+  readonly onFaceChange: (face: SidebarFace) => void;
   readonly onNewThread: () => void;
   readonly onSearch: () => void;
 }): JSX.Element {
@@ -121,27 +125,6 @@ export const Sidebar = memo(function Sidebar({
   const officeOpen =
     useMatch({ from: "/_connected/_shell/office", shouldThrow: false }) !== undefined;
   const listId = useId();
-
-  // The face is set again each time a screen with a face of its own opens,
-  // while rendering, so the sidebar never draws the old face beside the new
-  // screen. The whole address is compared, not only the path, because a new
-  // Draft Thread opens at "/" with other search parameters.
-  const { pathname, href } = useLocation();
-  const [face, setFace] = useState<SidebarFace>(() => decideScreenFace(pathname) ?? "threads");
-  const [faceHref, setFaceHref] = useState(href);
-  if (faceHref !== href) {
-    setFaceHref(href);
-    const screenFace = decideScreenFace(pathname);
-    if (screenFace !== null) setFace(screenFace);
-  }
-  useEffect(
-    () =>
-      bridge.menu.onCommand((command) => {
-        if (command === "showThreadsFace") setFace("threads");
-        if (command === "showOrchestrationFace") setFace("orchestration");
-      }),
-    [bridge],
-  );
 
   // The sections whose "more" row the user pressed. Kept only while the
   // window is open: a restart shows every section capped again.
@@ -293,7 +276,7 @@ export const Sidebar = memo(function Sidebar({
           <SidebarIcon />
         </button>
       </div>
-      <FaceSwitch face={face} onChange={setFace} listId={listId} />
+      <FaceSwitch face={face} onChange={onFaceChange} listId={listId} />
       {/* The space between a row's text and its key cap keeps the row's name
           "New thread ⌘N", not "New thread⌘N". A row is a flex box, which
           draws no space between its items, so the layout is the book's. The

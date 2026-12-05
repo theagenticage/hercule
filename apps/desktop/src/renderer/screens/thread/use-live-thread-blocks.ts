@@ -14,6 +14,7 @@ import {
   decideSubagentPose,
   decideThreadPose,
   describeAgent as describeAgentModel,
+  findBlockIndexAtPosition,
   isNotFound,
   isSubagentWaiting,
   queryKeys,
@@ -70,6 +71,12 @@ export interface LiveThreadBlocks {
   readonly attachOpenParagraph: AttachOpenParagraph;
   /** True when the transcript's read found that the thread no longer exists. */
   readonly isGone: boolean;
+  /**
+   * The index in `blocks` of the block that draws the transcript row at the
+   * `position` the caller asked for, or `undefined` when no position was asked
+   * for or no block draws that row yet (`findBlockIndexAtPosition`).
+   */
+  readonly positionIndex: number | undefined;
 }
 
 /**
@@ -84,10 +91,14 @@ export interface LiveThreadBlocks {
  *
  * The caller is mounted for one agent: the live tail it keeps belongs to
  * `sessionId` and `subagentId`.
+ *
+ * With a `position`, the result's `positionIndex` says which block draws that
+ * row. It is looked up only while a position is asked for.
  */
 export const useLiveThreadBlocks = (
   sessionId: string,
   subagentId: string | undefined,
+  position?: number,
 ): LiveThreadBlocks => {
   const { controller } = useRouteContext({ from: "/_connected" });
   const { client, live } = controller;
@@ -171,15 +182,16 @@ export const useLiveThreadBlocks = (
   const runner =
     session.runnerId === null ? undefined : runners.find((each) => each.id === session.runnerId);
   const account = accounts.find((each) => each.id === session.providerAccountId);
+  const shownBlocks =
+    streamUnreadableAt === undefined
+      ? blocks
+      : [...blocks, buildUnreadableStreamBlock(streamUnreadableAt)];
   return {
     session,
     subagent,
     subagents,
     brief,
-    blocks:
-      streamUnreadableAt === undefined
-        ? blocks
-        : [...blocks, buildUnreadableStreamBlock(streamUnreadableAt)],
+    blocks: shownBlocks,
     pose:
       subagent === undefined
         ? decideThreadPose(session, runner)
@@ -188,5 +200,7 @@ export const useLiveThreadBlocks = (
     describeAgent: (model) => describeAgentModel(providers, account, session.harnessId, model),
     attachOpenParagraph,
     isGone: isNotFound(transcript.error),
+    positionIndex:
+      position === undefined ? undefined : findBlockIndexAtPosition(rows, shownBlocks, position),
   };
 };
