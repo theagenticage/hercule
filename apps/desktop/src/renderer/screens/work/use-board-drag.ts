@@ -159,7 +159,7 @@ const findNextShownSibling = (element: Element): Element | null => {
   return next;
 };
 
-/** Returns the line under the cards of `cell` ("13 more" or "3 landed"), or `null` when it has none. */
+/** Returns the line under the cards of `cell` ("13 more"), or `null` when it has none. */
 const findCellFoot = (cell: Element): HTMLElement | null =>
   [...cell.children].find(
     (child): child is HTMLElement =>

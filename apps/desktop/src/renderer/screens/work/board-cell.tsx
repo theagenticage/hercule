@@ -13,15 +13,13 @@ import { ChevronDownIcon } from "../../icons/chevron-down";
 import { WorkCardView, type PressedKeys } from "./work-card";
 
 /**
- * Returns the words of the line under the cards of a cell: "13 more" or "3
- * landed" while it hides some, and "Show fewer" while the user has it open.
+ * Returns the words of the line under the cards of a cell: "13 more" while it
+ * hides some, and "Show fewer" while the user has it open.
  */
 const describeFoot = (cell: ArrangedLaneCell): string => {
   switch (cell.arrangement.foot) {
     case "more":
       return `${String(cell.arrangement.hiddenCards.length)} more`;
-    case "landed":
-      return `${String(cell.arrangement.hiddenCards.length)} landed`;
     case "fewer":
     case "none":
       return "Show fewer";
@@ -30,8 +28,8 @@ const describeFoot = (cell: ArrangedLaneCell): string => {
 
 /**
  * Renders one cell of the board: the cards of one stage in one lane, top to
- * bottom, and under them the line that opens the rest in place ("13 more",
- * "3 landed") or closes it again ("Show fewer").
+ * bottom, and under them the line that opens the rest in place ("13 more")
+ * or closes it again ("Show fewer").
  *
  * A lead card of a stack stands in a `.board-stack` with the sheet under it
  * (`.board-stack-bar`, "2 pull requests"). Pressing the sheet calls

@@ -22,10 +22,9 @@ import type { LaneCell } from "./lanes";
 export const MOST_BEADS_BEFORE_TALLY = 10;
 
 /**
- * The most marks a tally cell draws. The narrowest cell is Landed at 112px,
- * and a mark is 3px wide with a 2px gap, so 22 marks fill it exactly. 20 leave
- * a little air before the next stage, so a cell never runs into its
- * neighbour. The cell's `beadCount` and the row's words carry the true count.
+ * The most marks a tally cell draws. The narrowest cell is 150px, and a mark
+ * is 3px wide with a 2px gap, so 30 marks fill it exactly. 20 leave plenty of
+ * air before the next stage, so a cell never runs into its neighbour. The cell's `beadCount` and the row's words carry the true count.
  */
 export const MOST_TALLY_MARKS = 20;
 
