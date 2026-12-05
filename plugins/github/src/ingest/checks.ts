@@ -95,7 +95,8 @@ const HeadState = Schema.Struct({
    * key, because the log drops an event whose key it holds: a verdict that
    * comes back after a re-run (pass, fail, pass) would otherwise repeat the
    * first pass's key, and the failure's signal would stay open. Absent until
-   * an event is emitted, and in state an older version wrote.
+   * an event is emitted, and in state an older version wrote. Kept for as long
+   * as the commit is the head of an open pull request.
    */
   eventCount: Schema.optionalKey(Schema.Int),
 });
@@ -318,7 +319,12 @@ const fetchOpenPullRequests = (
   follows: (pullRequest: { readonly number: number; readonly updatedAt: string }) => boolean,
   identity: GithubIdentity,
 ): Effect.Effect<
-  { readonly etag?: string; readonly pullRequests: ReadonlyArray<PullRequestSnapshot> },
+  {
+    readonly etag?: string;
+    readonly pullRequests: ReadonlyArray<PullRequestSnapshot>;
+    /** The head commit of every open pull request listed, or undefined when the listing answered 304. */
+    readonly openHeadShas?: ReadonlySet<string>;
+  },
   FeedError,
   HttpClient.HttpClient
 > =>
@@ -354,6 +360,7 @@ const fetchOpenPullRequests = (
     );
     return {
       ...(listing.firstPage.etag === undefined ? {} : { etag: listing.firstPage.etag }),
+      openHeadShas: new Set(pulls.map((pull) => pull.head.sha)),
       pullRequests: pulls
         .filter((pull) => follows({ number: pull.number, updatedAt: pull.updated_at }))
         .map((pull) => ({
@@ -421,6 +428,10 @@ type Settling =
   | { readonly baseline: true }
   | { readonly baseline: false; readonly failingRefs: ReadonlySet<string> };
 
+/** Whether a pull request has an open `github/checks-failed` signal. */
+const hasOpenFailure = (settling: Settling, repo: string, number: number): boolean =>
+  !settling.baseline && settling.failingRefs.has(buildItemRef({ repo, kind: "pr", number }));
+
 /**
  * Whether the feed follows a pull request: it was updated at or after
  * `oldest`, in milliseconds since the epoch, or it has an open
@@ -434,9 +445,7 @@ const isFollowed = (
   repo: string,
   number: number,
   updatedAt: string,
-): boolean =>
-  Date.parse(updatedAt) >= oldest ||
-  (!settling.baseline && settling.failingRefs.has(buildItemRef({ repo, kind: "pr", number })));
+): boolean => Date.parse(updatedAt) >= oldest || hasOpenFailure(settling, repo, number);
 
 /**
  * Settles one pull request's head commit against its rollup: emits
@@ -493,9 +502,11 @@ const settleHead = (
     yield* poll.emit(
       buildItemEvent(item, {
         kind: "github.pr.checks-completed",
-        // Twelve characters of a commit SHA name it within one pull request,
-        // and keep the key under the host's 200 characters.
-        dedupKey: `pr.checks-completed:${poll.repo}#${String(pullRequest.number)}:${pullRequest.headSha.slice(0, 12)}:${verdict.digest}:${String(eventCount)}`,
+        // Seven characters of a commit SHA name it within one pull request,
+        // and the digest drops its prefix: with the longest repository
+        // name, a ten-digit number and a six-digit count, the key is 195
+        // characters, under the host's 200.
+        dedupKey: `pr.checks-completed:${poll.repo}#${String(pullRequest.number)}:${pullRequest.headSha.slice(0, 7)}:${verdict.digest.slice(ROLLUP_PREFIX.length)}:${String(eventCount)}`,
         // The rollup says when no check finished, so the time is when the feed saw it.
         occurredAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
         title: `Checks ${describeConclusion(verdict.conclusion)} on ${buildItemPlace(item)}`,
@@ -517,7 +528,8 @@ const settleHead = (
 /**
  * Polls one watched repository: settles the head commit of every open pull
  * request updated within the window, and returns the new state. Commits no
- * longer at the head of such a pull request are dropped from the state.
+ * longer at the head of an open pull request are dropped from the state;
+ * the others, outside the window, keep what they had.
  * `settling` says which new verdicts emit.
  */
 const pollRepo = (
@@ -546,6 +558,13 @@ const pollRepo = (
         stored.heads[pullRequest.headSha],
         settling,
       );
+    }
+    // A head outside the window keeps its state, with its event count, for as
+    // long as it is the head of an open pull request: dropped, it would come
+    // back with no count and send an event the log has never seen, such as a
+    // failure the user already dismissed. A 304 changes no head.
+    for (const [sha, head] of Object.entries(stored.heads)) {
+      if (!(sha in heads) && (listing.openHeadShas?.has(sha) ?? true)) heads[sha] = head;
     }
     return {
       ...(listing.etag === undefined ? {} : { etag: listing.etag }),
@@ -721,11 +740,21 @@ const checkOwnPullRequests = (
   Effect.gen(function* () {
     const oldest = (yield* Clock.currentTimeMillis) - windowDays * DAY_MS;
     const watched = new Set(watchList);
-    const own = (yield* fetchOwnOpenPullRequests(token)).filter(
-      (pullRequest) =>
-        !watched.has(pullRequest.repo) &&
-        isFollowed(oldest, settling, pullRequest.repo, pullRequest.number, pullRequest.updatedAt),
+    const open = (yield* fetchOwnOpenPullRequests(token)).filter(
+      (pullRequest) => !watched.has(pullRequest.repo),
     );
+    const isFollowedNow = (
+      pullRequest: Pick<GithubItem, "repo" | "number"> & { updatedAt: string },
+    ) => isFollowed(oldest, settling, pullRequest.repo, pullRequest.number, pullRequest.updatedAt);
+    // Those with an open failed-checks signal come first, so the cap below
+    // never leaves one unchecked behind newer pull requests; the sort is stable.
+    const own = open
+      .filter(isFollowedNow)
+      .sort(
+        (a, b) =>
+          Number(hasOpenFailure(settling, b.repo, b.number)) -
+          Number(hasOpenFailure(settling, a.repo, a.number)),
+      );
     const pullRequests: Array<OwnPullRequestSnapshot> = [];
     const heads: Record<string, HeadState> = {};
     let failed = false;
@@ -744,6 +773,8 @@ const checkOwnPullRequests = (
     // The search lists the most recently updated first, so the ones left
     // over are the quietest.
     keepStored(own.slice(MAX_OWN_PULL_REQUESTS_PER_POLL));
+    // A pull request outside the window is not checked, and keeps its state.
+    keepStored(open.filter((pullRequest) => !isFollowedNow(pullRequest)));
     if (own.length > MAX_OWN_PULL_REQUESTS_PER_POLL) {
       yield* Effect.logWarning(
         `The GitHub checks feed found ${String(own.length)} of the user's own open pull requests outside the watch list and checks the ${String(MAX_OWN_PULL_REQUESTS_PER_POLL)} most recently updated each poll. The others are checked once they are updated again.`,
