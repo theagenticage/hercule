@@ -272,9 +272,12 @@ describe("title ranges", () => {
   });
 
   it("marks nothing for a match of scattered letters, which still matches", () => {
-    const items = [thread("t", "Rebalance warehouse pallets")];
+    const items = [thread("t", "Rebalance warehouse pallets after the stock count")];
     assert.deepStrictEqual(readKeys(items, "work"), ["t"]);
-    assert.deepStrictEqual(readRanges("Rebalance warehouse pallets", "work"), []);
+    assert.deepStrictEqual(
+      readRanges("Rebalance warehouse pallets after the stock count", "work"),
+      [],
+    );
   });
 
   it("is empty when only another field matched", () => {

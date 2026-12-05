@@ -255,18 +255,38 @@ describe("the command palette", () => {
     });
   });
 
-  it("ignores a held ⏎, which would run the row again and again", async () => {
+  it("swallows the auto-repeats of a held ⏎ that ran a row, so they never reach what takes the focus", async () => {
     const { search, router } = await openApp();
     const dialog = await openPalette(search);
-    await userEvent.keyboard("runbook");
+    await userEvent.keyboard("zzzz no match");
 
-    fireEvent.keyDown(within(dialog).getByRole("combobox"), { key: "Enter", repeat: true });
+    // ⏎ runs "New thread: …" and the project picker opens while the key is still down.
+    fireEvent.keyDown(within(dialog).getByRole("combobox"), { key: "Enter" });
+    const picker = await screen.findByRole("dialog", { name: "New thread in" });
 
-    expect(screen.getByRole("dialog", { name: "Search" })).toBeTruthy();
-    expect(router.state.location.pathname).toBe(THREAD_PATH);
+    // What a repeat would press is whatever has the focus, so see if one gets there.
+    const reached: KeyboardEvent[] = [];
+    const record = (event: KeyboardEvent): void => {
+      reached.push(event);
+    };
+    document.addEventListener("keydown", record);
+    try {
+      fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat: true });
+      fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat: true });
+      expect(reached).toEqual([]);
+      expect(screen.getByRole("dialog", { name: "New thread in" })).toBe(picker);
+      expect(router.state.location.pathname).toBe(THREAD_PATH);
+
+      // Once the key is released, ⏎ works again.
+      fireEvent.keyUp(document.activeElement!, { key: "Enter" });
+      fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+      expect(reached).toHaveLength(1);
+    } finally {
+      document.removeEventListener("keydown", record);
+    }
     await userEvent.keyboard("{Enter}");
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.runbook}`);
+      expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
     });
   });
 

@@ -1097,4 +1097,25 @@ describe("the threads the user opens, for the command palette", () => {
     await startShell({ path: `/office?session=${runbook}` });
     expect(readThreadOpens(CONTROLLER_URL).get(runbook)).toBeGreaterThanOrEqual(before);
   });
+
+  it("does not remember an agent session opened in the Office's drawer", async () => {
+    localStorage.clear();
+    await startShell({ handlers: WITH_ADA, path: `/office?session=${ADA_SESSION.id}` });
+    expect(readThreadOpens(CONTROLLER_URL).has(ADA_SESSION.id)).toBe(false);
+  });
+
+  it("carries on when the opens cannot be stored", async () => {
+    localStorage.clear();
+    const setItem = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await startShell({ path: `/threads/${runbook}` });
+      expect(logged).toHaveBeenCalled();
+    } finally {
+      setItem.mockRestore();
+      logged.mockRestore();
+    }
+  });
 });

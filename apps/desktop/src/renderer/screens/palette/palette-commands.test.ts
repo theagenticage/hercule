@@ -31,6 +31,15 @@ describe("Mark done", () => {
     expect(markDone).toHaveBeenCalledExactlyOnceWith(["b"]);
   });
 
+  it("leaves out a thread that joined the row after the palette opened", () => {
+    const { commands, markDone } = buildCommands(
+      buildRow(["a"], ["a"]),
+      buildRow(["a", "c"], ["a", "c"]),
+    );
+    commands.find((command) => command.key === "mark-done")!.run();
+    expect(markDone).toHaveBeenCalledExactlyOnceWith(["a"]);
+  });
+
   it("does nothing once every thread of the row is done", () => {
     const { commands, markDone } = buildCommands(buildRow(["a"], ["a"]), buildRow([], ["a"]));
     commands.find((command) => command.key === "mark-done")!.run();
@@ -49,6 +58,12 @@ describe("Reopen", () => {
     const { commands, reopen } = buildCommands(buildRow([], ["a", "b"]), buildRow([], ["a", "b"]));
     commands.find((command) => command.key === "reopen")!.run();
     expect(reopen).toHaveBeenCalledExactlyOnceWith(["a", "b"]);
+  });
+
+  it("leaves out a thread that joined the row after the palette opened", () => {
+    const { commands, reopen } = buildCommands(buildRow([], ["a"]), buildRow([], ["a", "c"]));
+    commands.find((command) => command.key === "reopen")!.run();
+    expect(reopen).toHaveBeenCalledExactlyOnceWith(["a"]);
   });
 
   it("does nothing once the thread was reopened elsewhere", () => {

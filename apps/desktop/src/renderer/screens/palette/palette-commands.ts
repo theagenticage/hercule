@@ -120,9 +120,13 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
                 suggested: true,
                 Icon: CheckIcon,
                 run: () => {
+                  // Only threads the palette showed, so a sibling added since never joins.
                   const live = openThread.readRow();
-                  if (live !== undefined && live.doneIds.length > 0)
-                    openThread.markDone(live.doneIds);
+                  const ids =
+                    live === undefined
+                      ? []
+                      : openThread.row.doneIds.filter((id) => live.doneIds.includes(id));
+                  if (ids.length > 0) openThread.markDone(ids);
                 },
               }
             : {
@@ -132,8 +136,11 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
                 Icon: UndoIcon,
                 run: () => {
                   const live = openThread.readRow();
-                  if (live !== undefined && live.doneIds.length === 0)
-                    openThread.reopen(live.threadIds);
+                  const ids =
+                    live === undefined || live.doneIds.length > 0
+                      ? []
+                      : openThread.row.threadIds.filter((id) => live.threadIds.includes(id));
+                  if (ids.length > 0) openThread.reopen(ids);
                 },
               },
         ]),

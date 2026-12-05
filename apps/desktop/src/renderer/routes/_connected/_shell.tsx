@@ -7,8 +7,7 @@ import { DoneMovesProvider, useDoneMoves } from "../../app/done-moves";
 import { LOGIN_PATH } from "../../app/entry-guard";
 import { useLiveConnection } from "../../app/live";
 import { useSendOnChange } from "../../app/send-on-change";
-import { recordThreadOpen } from "../../app/recent-threads";
-import { SessionPresentationProvider, useOpenSessionId } from "../../app/session-presentation";
+import { SessionPresentationProvider } from "../../app/session-presentation";
 import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../../app/queries";
 import { useWaiting } from "../../app/waiting";
 import { appendToMessage } from "@hercule/client-core";
@@ -113,15 +112,6 @@ function ShellScreen(): JSX.Element {
   const openDestination = useOpenDestination();
   const openAppLink = useOpenAppLinkDestination();
   const [dialog, setDialog] = useState<ShellDialog | null>(null);
-
-  // The palette lists the threads opened last first, so every thread the user
-  // opens is recorded here, whether on its own screen or in the Office's
-  // drawer. The palette lists only threads, so another kind of session
-  // recorded here is never shown.
-  const openId = useOpenSessionId();
-  useEffect(() => {
-    if (openId !== null) recordThreadOpen(controller.url, openId, Date.now());
-  }, [controller.url, openId]);
 
   // Opens the Draft Thread in `projectId`, or in no project when it is
   // `undefined`, with the focus in its message field. A draft that mounts

@@ -28,6 +28,31 @@ import { PaletteOption, type PaletteRow } from "./palette-rows";
 import "./palette.css";
 
 /**
+ * Swallows every `keydown` of Enter, before anything below the window sees it,
+ * until the key is released. A row that ran from a held ⏎ closes the palette
+ * and hands the focus on, and the key's auto-repeats would press whatever took
+ * it. A lost `keyup` (the window blurred) ends it too, so Enter is never left dead.
+ */
+const swallowHeldEnter = (): void => {
+  const swallow = (event: globalThis.KeyboardEvent): void => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const release = (event: Event): void => {
+    // A blur at the window itself; the focus moving between elements also reaches it.
+    if (event instanceof globalThis.KeyboardEvent ? event.key !== "Enter" : event.target !== window)
+      return;
+    window.removeEventListener("keydown", swallow, true);
+    window.removeEventListener("keyup", release, true);
+    window.removeEventListener("blur", release, true);
+  };
+  window.addEventListener("keydown", swallow, true);
+  window.addEventListener("keyup", release, true);
+  window.addEventListener("blur", release, true);
+};
+
+/**
  * Returns the row of the thread `openId` in `presentation`, or `undefined`
  * when that is not an open thread of a row: a session of another kind, an
  * archived thread, or none.
@@ -267,7 +292,10 @@ export function Palette({
         event.preventDefault();
         // A held key would run the row again and again.
         if (event.repeat) return;
-        if (selected !== undefined) runRow(selected);
+        if (selected !== undefined) {
+          runRow(selected);
+          swallowHeldEnter();
+        }
         return;
     }
   };
