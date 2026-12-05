@@ -1051,7 +1051,7 @@ function ThreadSpecimenPage({ sessionId }: { readonly sessionId: string }): JSX.
   useKeepRequestDrafts(sessionId);
   return (
     <ThreadSplit sessionId={sessionId}>
-      <AgentPage sessionId={sessionId} subagentId={undefined} inThreadRoute />
+      <AgentPage sessionId={sessionId} subagentId={undefined} inThreadRoute marksSeen />
     </ThreadSplit>
   );
 }

@@ -279,6 +279,7 @@ const insertQueuedSession = (
           modelSelection: options.spec.modelSelection,
           parentSessionId: undefined,
           createdBy: options.createdBy ?? "user",
+          seenThroughAt: undefined,
           at,
         });
         if (options.withoutInput !== true) {

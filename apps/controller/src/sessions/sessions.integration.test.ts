@@ -7342,6 +7342,362 @@ describe("session.markDone and session.reopen", () => {
   });
 });
 
+/** Marks a session seen through a point over HTTP, as the user unless a token is given. */
+const markSeen = (
+  arranged: Arranged,
+  id: string,
+  seenThroughAt: string,
+  token = arranged.token,
+): Promise<Response> =>
+  send("POST", arranged.harness.base, `/api/v1/sessions/${id}/seen`, {
+    token,
+    body: { seenThroughAt },
+  });
+
+describe("session.markSeen", () => {
+  it("stores how far the user has seen a session, and records it once", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const ended = await readSession(arranged, thread.id);
+      expect(typeof ended.lastTurnEndedAt).toBe("string");
+      expect(ended.seenThroughAt).toBe(ended.createdAt);
+
+      const marked = await markSeen(arranged, thread.id, ended.lastTurnEndedAt!);
+      expect(marked.status, await marked.clone().text()).toBe(200);
+      expect(await marked.json()).toEqual({ seenThroughAt: ended.lastTurnEndedAt });
+      expect((await readSession(arranged, thread.id)).seenThroughAt).toBe(ended.lastTurnEndedAt);
+
+      const entries = await arranged.harness.audit("session.seen");
+      expect(entries.map((one) => [one.actor, one.payload])).toEqual([
+        ["user", { sessionId: thread.id, seenThroughAt: ended.lastTurnEndedAt }],
+      ]);
+    });
+  });
+
+  it("changes nothing and writes no audit entry when the session was already seen that far", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const ended = await readSession(arranged, thread.id);
+      // The creation can equal the turn end to the millisecond, so a point
+      // that was not seen yet needs a later turn end.
+      reportTurnStarted(arranged, thread.id, 4);
+      reportTurnCompleted(arranged, thread.id, 5);
+      const later = await waitForSession(
+        arranged,
+        thread.id,
+        (one) => one.lastTurnEndedAt !== ended.lastTurnEndedAt,
+      );
+
+      await markSeen(arranged, thread.id, later.lastTurnEndedAt!);
+      await markSeen(arranged, thread.id, later.lastTurnEndedAt!);
+
+      expect(await arranged.harness.audit("session.seen")).toHaveLength(1);
+    });
+  });
+
+  it("never moves the mark back when an older point arrives", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const first = await readSession(arranged, thread.id);
+      reportTurnStarted(arranged, thread.id, 4);
+      reportTurnCompleted(arranged, thread.id, 5);
+      const later = await waitForSession(
+        arranged,
+        thread.id,
+        (one) => one.lastTurnEndedAt !== first.lastTurnEndedAt,
+      );
+      await markSeen(arranged, thread.id, later.lastTurnEndedAt!);
+
+      const older = await markSeen(arranged, thread.id, thread.createdAt);
+
+      expect(older.status, await older.clone().text()).toBe(200);
+      expect(await older.json()).toEqual({ seenThroughAt: later.lastTurnEndedAt });
+      expect(await arranged.harness.audit("session.seen")).toHaveLength(1);
+    });
+  });
+
+  it("refuses a point later than the latest turn end of the session", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+
+      const refused = await markSeen(arranged, thread.id, "2999-01-01T00:00:00.000Z");
+
+      expect(refused.status).toBe(400);
+      expect((await readErrorBody(refused)).code).toBe("validation");
+      expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
+    });
+  });
+
+  it("refuses a point that is no real time", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+
+      for (const seenThroughAt of ["2020-99-99T00:00:00.000Z", "2026-12-05T10:75:00.000Z"]) {
+        const refused = await markSeen(arranged, thread.id, seenThroughAt);
+
+        expect(refused.status, seenThroughAt).toBe(400);
+        expect((await readErrorBody(refused)).code).toBe("validation");
+      }
+      expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
+      expect((await readSession(arranged, thread.id)).seenThroughAt).toBe(thread.createdAt);
+    });
+  });
+
+  it("stores a point before the session was created as its creation", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      // Seen through an earlier point than the creation, as after a clock step:
+      // the mark was unset, so it moves to the creation, once.
+      await Effect.runPromise(
+        Effect.orDie(
+          withTransaction(
+            arranged.harness.sql,
+            arranged.harness.sql`UPDATE sessions SET seen_through_at = NULL
+                                 WHERE id = unhex(replace(${thread.id}, '-', ''))`,
+          ),
+        ),
+      );
+
+      const marked = await markSeen(arranged, thread.id, "2020-01-01T00:00:00.000Z");
+
+      expect(marked.status, await marked.clone().text()).toBe(200);
+      expect(((await marked.json()) as Session).seenThroughAt).toBe(thread.createdAt);
+    });
+  });
+
+  it("answers not found for a session that does not exist", async () => {
+    await withFleet(async (arranged) => {
+      const missing = await markSeen(
+        arranged,
+        "01890a5d-ac96-774b-bcce-b302099a8057",
+        "2026-12-05T10:00:00.000Z",
+      );
+
+      expect(missing.status).toBe(404);
+    });
+  });
+
+  it("marks an Agent's session the user spawned, which starts unseen, and an exited Thread seen too", async () => {
+    await withFleet(async (arranged) => {
+      const agentSession = await spawnAgentSession(arranged);
+      expect("seenThroughAt" in (await readSession(arranged, agentSession.id))).toBe(false);
+
+      const fromAbsent = await markSeen(arranged, agentSession.id, agentSession.createdAt);
+
+      expect(fromAbsent.status, await fromAbsent.clone().text()).toBe(200);
+      expect(((await fromAbsent.json()) as Session).seenThroughAt).toBe(agentSession.createdAt);
+      expect((await readSession(arranged, agentSession.id)).seenThroughAt).toBe(
+        agentSession.createdAt,
+      );
+
+      const thread = await startIdleSession(arranged, "hello");
+      // The creation can equal the first turn end to the millisecond, so the
+      // advance needs a later turn end.
+      reportTurnStarted(arranged, thread.id, 4);
+      reportTurnCompleted(arranged, thread.id, 5);
+      const ended = await waitForSession(
+        arranged,
+        thread.id,
+        (one) => (one.lastTurnEndedAt ?? "") > one.createdAt,
+      );
+      const exited = await endSession(arranged, ended, 6);
+      expect(exited.seenThroughAt).toBe(exited.createdAt);
+
+      const advanced = await markSeen(arranged, exited.id, exited.lastTurnEndedAt!);
+
+      expect(advanced.status, await advanced.clone().text()).toBe(200);
+      expect((await readSession(arranged, exited.id)).seenThroughAt).toBe(exited.lastTurnEndedAt);
+      expect(exited.lastTurnEndedAt! > exited.createdAt).toBe(true);
+    });
+  });
+
+  it("refuses a session's token even when its profile holds the grant", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const steerer = await spawnThreadWithGrants(arranged, "steerer", [
+        "session.steer",
+        "session.read",
+      ]);
+
+      const refused = await markSeen(arranged, thread.id, thread.createdAt, steerer.token);
+
+      expect(refused.status).toBe(403);
+      expect((await readErrorBody(refused)).code).toBe("forbidden");
+      expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
+    });
+  });
+
+  it("announces the session record topic when the mark moves", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const first = await readSession(arranged, thread.id);
+      reportTurnStarted(arranged, thread.id, 4);
+      reportTurnCompleted(arranged, thread.id, 5);
+      const later = await waitForSession(
+        arranged,
+        thread.id,
+        (one) => one.lastTurnEndedAt !== first.lastTurnEndedAt,
+      );
+      // The pushes the setup left in flight must arrive before the
+      // subscription opens, or they would pass for the one under test.
+      await waitForLiveToSettle();
+      const ticket = await fetchTicket(arranged.harness.base, arranged.token);
+
+      await onSocket(arranged.harness.base, (client) =>
+        Effect.gen(function* () {
+          yield* client.hello({ v: 1, ticket });
+          const announced = yield* collectPushes(client, "session");
+          yield* Effect.promise(() => waitForLiveToSettle());
+
+          yield* Effect.promise(() => markSeen(arranged, thread.id, later.lastTurnEndedAt!));
+
+          const heard = yield* Effect.promise(() =>
+            waitWithin(2000, () =>
+              announced.received.some((message) =>
+                (message as { ids?: ReadonlyArray<string> }).ids?.includes(thread.id),
+              ),
+            ),
+          );
+          expect(heard).toBe(true);
+          yield* Fiber.interrupt(announced.fiber);
+        }),
+      );
+    });
+  });
+});
+
+describe("the seen mark at creation and the last turn end", () => {
+  it("sets seenThroughAt to createdAt for a Thread the user starts, and leaves it off every other session, even one the user spawns", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await spawnSessionOrFail(arranged, { prompt: "hello" });
+      expect(thread.seenThroughAt).toBe(thread.createdAt);
+      expect("lastTurnEndedAt" in thread).toBe(false);
+
+      const created = await post(
+        arranged.harness.base,
+        "/api/v1/agents",
+        {
+          name: "helper",
+          systemPrompt: "You help.",
+          providerAccountId: findProviderAccountId(arranged, "harnesses/full"),
+          permissionProfileId: (await createProfile(arranged, "narrow", ["session.read"])).id,
+        },
+        arranged.token,
+      );
+      const agent = (await created.json()) as { readonly id: string };
+      const spawner = await spawnThreadWithGrants(arranged, "spawner", [
+        "session.spawn",
+        "session.read",
+      ]);
+      const response = await post(
+        arranged.harness.base,
+        "/api/v1/sessions",
+        { agentId: agent.id, prompt: "assess this" },
+        spawner.token,
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      const child = (await response.json()) as Session;
+      expect("seenThroughAt" in child).toBe(false);
+      expect("seenThroughAt" in (await readSession(arranged, child.id))).toBe(false);
+
+      // An Agent's session the user spawns is not a Thread the user starts.
+      const spawned = await spawnSessionOrFail(arranged, { agentId: agent.id, prompt: "assess" });
+      expect("seenThroughAt" in spawned).toBe(false);
+      expect("seenThroughAt" in (await readSession(arranged, spawned.id))).toBe(false);
+    });
+  });
+
+  it("puts lastTurnEndedAt on the session when a turn ends", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+
+      const read = await readSession(arranged, thread.id);
+
+      expect(typeof read.lastTurnEndedAt).toBe("string");
+    });
+  });
+
+  it("counts a session that exits in the middle of a turn as ending that turn, so a seen session turns unread", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const ended = await readSession(arranged, thread.id);
+      await markSeen(arranged, thread.id, ended.lastTurnEndedAt!);
+      // The process dies while the turn runs, so no `turn.completed` comes.
+      reportTurnStarted(arranged, thread.id, 4);
+      await waitForSession(arranged, thread.id, (one) => one.status === "busy");
+
+      const exited = await endSession(arranged, ended, 5);
+
+      expect(exited.lastTurnEndedAt! > ended.lastTurnEndedAt!).toBe(true);
+      expect(exited.lastTurnEndedAt! > exited.seenThroughAt!).toBe(true);
+    });
+  });
+
+  it("counts a session as ending its turn when its runner is retired in the middle of it", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const ended = await readSession(arranged, thread.id);
+      reportTurnStarted(arranged, thread.id, 4);
+      await waitForSession(arranged, thread.id, (one) => one.status === "busy");
+
+      const retired = await send(
+        "POST",
+        arranged.harness.base,
+        `/api/v1/runners/${arranged.runnerId}/retire`,
+        { body: { force: true }, token: arranged.token },
+      );
+      expect(retired.status, await retired.clone().text()).toBe(200);
+      const exited = await waitForSession(arranged, thread.id, (one) => one.status === "exited");
+
+      expect(exited.lastTurnEndedAt! > ended.lastTurnEndedAt!).toBe(true);
+      expect(exited.lastTurnEndedAt).toBe(exited.exitedAt);
+    });
+  });
+
+  it("leaves lastTurnEndedAt alone when a session exits between turns", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const ended = await readSession(arranged, thread.id);
+
+      const exited = await endSession(arranged, ended, 5);
+
+      expect(exited.lastTurnEndedAt).toBe(ended.lastTurnEndedAt);
+    });
+  });
+
+  it("announces the session when a turn ends and the status stays idle", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      // The pushes the setup left in flight must arrive before the
+      // subscription opens, or they would pass for the one under test.
+      await waitForLiveToSettle();
+      const ticket = await fetchTicket(arranged.harness.base, arranged.token);
+
+      await onSocket(arranged.harness.base, (client) =>
+        Effect.gen(function* () {
+          yield* client.hello({ v: 1, ticket });
+          const announced = yield* collectPushes(client, "session");
+          yield* Effect.promise(() => waitForLiveToSettle());
+
+          // An end of a turn nobody reported the start of changes no status:
+          // the session is already idle.
+          yield* Effect.sync(() => reportTurnCompleted(arranged, thread.id, 8));
+
+          const heard = yield* Effect.promise(() =>
+            waitWithin(2000, () =>
+              announced.received.some((message) =>
+                (message as { ids?: ReadonlyArray<string> }).ids?.includes(thread.id),
+              ),
+            ),
+          );
+          expect(heard).toBe(true);
+          yield* Fiber.interrupt(announced.fiber);
+        }),
+      );
+    });
+  });
+});
+
 /**
  * An archived session takes no input and is never resumed or forked. The
  * tests set the archive mark straight in the row: they are about what every
