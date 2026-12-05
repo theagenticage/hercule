@@ -833,7 +833,7 @@ export interface AgentLine {
   };
   /** A running subagent's activity, or an ended one's result; undefined for a Thread. */
   readonly summary: string | undefined;
-  /** Whether the row draws the provider's mark: a Thread always, a subagent only when its model differs from its thread's (an unknown model counts as the same). */
+  /** Whether the row draws the mark of its model's maker: a Thread always, a subagent only when its model differs from its thread's (an unknown model counts as the same). */
   readonly drawsMark: boolean;
 }
 

@@ -1,13 +1,13 @@
 /**
- * What one agent row of the Thread Card draws inside its press: the
- * mark of what it runs on with the agent's state on its corner, the agent's name and
- * role label, and its end. The name has the room first and takes two lines
+ * What one agent row of the Thread Card draws inside its press: the mark of
+ * its model's maker with the agent's state on its corner, the agent's name
+ * and role label, and its end. The name has the room first and takes two lines
  * when it needs them; everything else stands on the first line.
  */
 import { createContext, useContext, type JSX, type ReactNode } from "react";
 import type { AgentLine } from "@hercule/client-core/thread-card";
 import { useAgeLabel } from "../../app/age-clock";
-import { AgentMark } from "./agent-provider";
+import { AgentMark } from "./agent-mark";
 
 /**
  * Whether the fold a row sits in is open. A fold keeps its rows drawn while

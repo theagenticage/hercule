@@ -333,11 +333,11 @@
   font-size: var(--t-12);
 }
 
-/* An agent's row (agent-line-body.tsx): the mark of what it runs on (a nested subagent
+/* An agent's row (agent-line-body.tsx): the mark of its model's maker (a nested subagent
    of its thread's model has none, and its pip stands in the empty box) in a 16px box,
    muted until the row is hovered, with the agent's state as a 6px pip on its
    corner, cut out of the mark so it reads over it; the name,
-   which has the room first, up to two lines; its mark, which is cut before the name is; and
+   which has the room first, up to two lines; its role label, which is cut before the name is; and
    at the end what is not normal, or else the age. The pip never pulses
    (spec 17 rule 2). */
 .agent-line-glyph {
@@ -350,18 +350,18 @@
   margin-block: calc((1lh - 16px) / 2);
   color: var(--muted);
 }
-.agent-line-glyph > :not(.agent-line-pip) {
+.agent-line-glyph > svg {
   opacity: 0.7;
 }
-.thread-card-press:hover .agent-line-glyph > :not(.agent-line-pip) {
+.thread-card-press:hover .agent-line-glyph > svg {
   opacity: 1;
 }
-.agent-line-pip:only-child {
+.agent-line-glyph:not(:has(> svg)) > .agent-line-pip {
   position: static;
 }
 /* The pip's ring is a cutout in the mark, not a stroke in a colour, so it
    reads the same on the card, on a hovered row and in every theme. */
-.agent-line-glyph:has(.agent-line-pip) > :not(.agent-line-pip) {
+.agent-line-glyph:has(.agent-line-pip) > svg {
   mask-image: radial-gradient(circle at 15px 15px, transparent 4.5px, #000 4.6px);
 }
 .agent-line-pip {
@@ -387,7 +387,6 @@
   display: flex;
   flex: 0 1 auto;
   align-items: flex-start;
-  gap: 6px;
   min-width: 0;
 }
 .agent-line-name {
@@ -399,14 +398,15 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-/* The mark starts from no width and takes only the room the name leaves, so
-   the name never gives up any of its width to it: a shrink shared by weight,
-   however lopsided, still took a fraction of a pixel from the name and pushed
-   its last word to a second line beside empty room. Its gate, a box of no
-   width and one line's height, and its text, which never shrinks, sit in a
-   line that wraps: with less room than the text needs it drops to a second
-   line, which the mark's height clips, so the mark shows whole or not at
-   all. */
+/* The role label (`.agent-line-mark`) starts from no width and takes only
+   the room the name leaves, so the name never gives up any of its width to
+   it: a shrink shared by weight, however lopsided, still took a fraction of a
+   pixel from the name and pushed its last word to a second line beside empty
+   room. The space before the label is its text's margin, not a gap, so it
+   goes with the label. Its gate, a box of no width and one line's height,
+   and its text, which never shrinks, sit in a line that wraps: with less room
+   than the text needs it drops to a second line, which the label's height
+   clips, so the label shows whole or not at all. */
 .agent-line-mark {
   display: flex;
   flex: 1 1 0;
@@ -425,6 +425,7 @@
 }
 .agent-line-mark-text {
   flex: none;
+  margin-left: 6px;
   white-space: nowrap;
 }
 .agent-line-tail {
