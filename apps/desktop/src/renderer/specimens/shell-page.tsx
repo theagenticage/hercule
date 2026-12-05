@@ -81,6 +81,7 @@ import type {
   ReviewComment,
   Runner,
   Session,
+  SettingsState,
   SignedInUser,
   Skill,
   SkillDetail,
@@ -266,6 +267,8 @@ export interface SidebarRecords {
    * Hercule face. None when left out. A screen that reads them too sets its own.
    */
   readonly connections?: ReadonlyArray<Connection>;
+  /** The user's settings, such as the default GitHub account. None when left out. */
+  readonly userSettings?: SettingsState["user"];
   /** The installed plugins, which name each source. None when left out. */
   readonly plugins?: ReadonlyArray<PluginDetail>;
   /**
@@ -282,6 +285,12 @@ export interface SidebarRecords {
    * 0 when left out.
    */
   readonly inboxWaiting?: number;
+  /**
+   * The Threads the stand-in controller answers the palette's text search
+   * with, the Done ones from before the sidebar's 14 days. None when left out,
+   * and the search is refused like every other request.
+   */
+  readonly olderThreads?: ReadonlyArray<Session>;
 }
 
 /** What the thread screen reads of the one thread it shows, as the thread route's loader reads it. */
@@ -681,7 +690,10 @@ const seedQueryCache = (
       queryClient.setQueryData(runningTurnQuery(client, currentSession.id).queryKey, runningTurn);
     }
   }
-  queryClient.setQueryData(settingsQuery(client).queryKey, { controller: {}, user: {} });
+  queryClient.setQueryData(settingsQuery(client).queryKey, {
+    controller: {},
+    user: records.userSettings ?? {},
+  });
   queryClient.setQueryData(profilesQuery(client).queryKey, []);
   // The Inbox's start-thread dialog starts from the user's thread settings.
   if (inbox?.threadStart !== undefined) {
@@ -1008,7 +1020,7 @@ const seedQueryCache = (
     if (layout !== undefined) {
       queryClient.setQueryData(settingsQuery(client).queryKey, {
         controller: {},
-        user: { "ui.diff.layout": layout },
+        user: { ...records.userSettings, "ui.diff.layout": layout },
       });
     }
   }
@@ -1592,7 +1604,8 @@ async function mountShellSpecimen(
     Promise.resolve(
       new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
     );
-  const fetchRecords: FetchLike =
+  const olderThreads = records.olderThreads;
+  const fetchRecordsOnly: FetchLike =
     created !== undefined
       ? // The add-account sheet creates an account, and the page then reads the list again.
         // A model picker reads the account's catalog.
@@ -1605,6 +1618,18 @@ async function mountShellSpecimen(
               ? answerJson(catalog)
               : refuseRequest(url, init)
       : refuseRequest;
+  // The palette's "Older threads" search is the one `session.query` with `text`.
+  const fetchRecords: FetchLike =
+    olderThreads === undefined
+      ? fetchRecordsOnly
+      : (url, init) => {
+          const address = new URL(url);
+          return (init?.method ?? "GET") === "GET" &&
+            address.pathname === "/api/v1/sessions" &&
+            address.searchParams.has("text")
+            ? answerJson({ items: olderThreads })
+            : fetchRecordsOnly(url, init);
+        };
   const inbox = screens.inbox;
   const fetchWithInbox: FetchLike =
     inbox === undefined

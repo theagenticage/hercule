@@ -37,7 +37,7 @@ const buildRepoUrl = (repo: string): string => `${GITHUB_WEB_URL}/${repo.toLower
  * Returns the web URL of an issue or a pull request. GitHub's web paths say
  * `issues` for one and `pull`, singular, for the other.
  */
-const buildItemUrl = (item: GithubItem): string =>
+export const buildItemUrl = (item: GithubItem): string =>
   `${buildRepoUrl(item.repo)}/${item.kind === "pr" ? "pull" : "issues"}/${String(item.number)}`;
 
 /** Returns the External Ref of a repository, such as `github:repo:owner/repo`. */

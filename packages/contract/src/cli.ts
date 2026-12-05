@@ -3985,7 +3985,7 @@ export const CLI = {
   },
   "connection.startOAuth": {
     command: "connection start-oauth",
-    help: "Starts a redirect flow and returns the authorization URL to open in a browser. The connection exists only once the provider sends the browser back. The redirect URI is built from --origin, so it must match the one registered with the provider byte for byte. For a type whose plugin ships its own OAuth client, an --origin that client did not register is refused, and the error names the origins that work. Give --connection to reconnect an existing account instead of creating a second one.",
+    help: "Starts a redirect flow and returns the authorization URL to open in a browser. The connection exists only once the provider sends the browser back. Say where the browser comes back to with exactly one of --origin and --redirect-uri. With --origin the provider sends the browser to this controller, at the redirect URI built from the origin; it must match the one registered with the provider byte for byte. With --redirect-uri the browser goes to an address on your own computer, and you finish the flow with `hercule connection finish-oauth` and the address the browser ended on. For a type whose plugin ships its own OAuth client, an address that client did not register is refused, and the error names the ones that work. Give --connection to reconnect an existing account instead of creating a second one. A type whose plugin creates an OAuth client for each account (Slack, for one) takes the values it needs as a JSON object on stdin (--client-values-stdin): a new account must give every field the type declares, and a reconnect may leave them out to sign in with the client the account already has.",
     examples: [
       {
         args: ["--type", "gmail/gmail", "--origin", "https://hercule.example"],
@@ -4000,12 +4000,26 @@ export const CLI = {
           "1f3a9c2e",
         ],
       },
+      {
+        args: [
+          "--type",
+          "slack/slack",
+          "--redirect-uri",
+          "http://127.0.0.1:53682/callback",
+          "--client-values-stdin",
+        ],
+        stdin: '{"configurationToken":"xoxe.xoxp-1-abc"}',
+      },
     ],
     fields: {
       type: { flag: "type", help: "The connection type as a Qualified Id, such as gmail/gmail." },
       origin: {
         flag: "origin",
-        help: "Where the browser is: scheme and host with no path, like https://hercule.example.",
+        help: "Where the browser is, when it reaches this controller: scheme and host with no path, like https://hercule.example. Give this or --redirect-uri.",
+      },
+      redirectUri: {
+        flag: "redirect-uri",
+        help: "The address on your own computer the browser comes back to: http://127.0.0.1:<port>/callback. Give this or --origin, then finish with `hercule connection finish-oauth`.",
       },
       label: {
         flag: "label",
@@ -4023,10 +4037,43 @@ export const CLI = {
         flag: "connection",
         help: "The Connection whose tokens this flow replaces; leave it off to create one.",
       },
+      clientValues: {
+        stdin: true,
+        secret: true,
+        flag: "client-values",
+        help: "The values the type's plugin needs to create its OAuth client, as a JSON object keyed by the type's field names, such as a provider's configuration token. They are used once and never kept.",
+      },
     },
     errors: {
+      validation:
+        "neither or both of --origin and --redirect-uri were given, or the client values do not match the fields the type declares (missing, unknown, empty, or given to a type that creates no client)",
       invalid_state:
-        "the plugin that owns this type has no OAuth client credentials; set them in settings first",
+        "the plugin that owns this type has no OAuth client credentials, or its client did not register the address you gave, or the provider refused to create the client (the message says what to do), or a reconnect has no client yet and needs --client-values-stdin",
+    },
+  },
+  "connection.finishOAuth": {
+    command: "connection finish-oauth",
+    help: "Finishes a redirect flow that start-oauth began with --redirect-uri, and prints the Connection. Give it what the browser came back with: the whole address it ended on, or only its query (code and state). Only the caller that started the flow can finish it, and a flow can be finished once. The address is read from stdin, so give it from a file (`< return.txt`) or from a password manager: it holds a one-time code, and a value typed on the command line stays in your shell history.",
+    examples: [
+      {
+        args: [],
+        stdin: "http://127.0.0.1:53682/callback?code=abc123&state=q2Zt8sKx",
+      },
+    ],
+    fields: {
+      callbackQuery: {
+        stdin: true,
+        secret: true,
+        required: true,
+        flag: "callback-query",
+        help: "The address the browser ended on, or its query: code and state, or error and state.",
+      },
+    },
+    errors: {
+      validation:
+        "the text is not a redirect answer, it is the address of another sign-in, or no sign-in of yours is waiting for it (it was finished, it ran out after 10 minutes, or another caller started it)",
+      invalid_state:
+        "the sign-in did not produce a Connection: you declined, the code could not be exchanged, the provider rejected the account, it is another account than the Connection's own, or the Connection was deleted or signed in again meanwhile; the message says which and what to do",
     },
   },
   "connection.startDeviceFlow": {
@@ -5131,6 +5178,8 @@ export const CLI = {
       { args: ["--task", "3d9f6e21"] },
       { args: ["--kind", "agent", "--kind", "run", "--active-since", "2026-10-09T12:00:00.000Z"] },
       { args: ["--kind", "thread", "--done-since", "2026-10-09T12:00:00.000Z"] },
+      { args: ["--kind", "thread", "--done-before", "2026-10-09T12:00:00.000Z"] },
+      { args: ["--kind", "thread", "--text", "refund runn", "--archived", "false"] },
     ],
     fields: {
       status: {
@@ -5194,6 +5243,14 @@ export const CLI = {
       doneSince: {
         flag: "done-since",
         help: "Only sessions not marked Done, and the ones marked Done at or after this UTC instant, with milliseconds. Sessions that are not Threads are kept, because none is ever Done.",
+      },
+      doneBefore: {
+        flag: "done-before",
+        help: "Only the Threads marked Done before this UTC instant, with milliseconds: the mirror of --done-since, so the two with the same instant split the Done Threads between them. Sessions not marked Done are left out.",
+      },
+      text: {
+        flag: "text",
+        help: "Full-text search over the title and the role: every word must be found, and every word also matches the start of a word, so `refund runn` finds `refund the runner`. Lists the best match first instead of newest first, so it cannot be combined with --sort. Pages are counted by offset, so a session that changes between two pages can be skipped or repeated.",
       },
     },
   },
@@ -5985,6 +6042,23 @@ export const CLI = {
       invalid_state: "the comment was sent, or cannot move to that state from the one it is in",
     },
   },
+  "reviewComment.publish": {
+    command: "review-comment publish",
+    help: "Posts one of your Review Comments to GitHub as your account. It returns the comment with its address there. Only the user posts: a session may not. The comment must be your own, on a pull request's diff, written with its commit, not quoting an outside thread, not posted yet, and open or included. Hercule asks one GitHub account, the default one from Settings, or the only one there is; it never tries another. A posted comment is edited on GitHub, not here. If the call times out, the outcome is unknown and the comment may be on GitHub: check there first. Before posting, Hercule asks GitHub for the same comment by the same account on the same lines and does not post again when it finds it; a lost response followed by a delayed read could still post twice, which is rare.",
+    examples: [{ args: ["0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0"] }],
+    fields: {
+      id: {
+        positional: true,
+        help: "The comment's full id, as `hercule review-comment list` prints it; no tail is resolved here.",
+      },
+    },
+    errors: {
+      forbidden: "you lack review.write or session.read, or you are a session: only the user posts",
+      conflict: "the same comment is being posted right now; wait for that call to end",
+      invalid_state:
+        "the comment cannot be posted (not yours, quotes an outside thread, already posted, sent or dismissed, not on a pull request's diff, or written without its commit), no GitHub account is chosen (set a default in Settings), the source asked to wait (rate-limited), the source could not be read (source-unreadable), or GitHub refused it; the message says which and what to do",
+    },
+  },
   "reviewComment.delete": {
     command: "review-comment delete",
     help: "Deletes a Review Comment that was not sent. A session deletes only the comments it wrote.",
@@ -5997,6 +6071,7 @@ export const CLI = {
     },
     errors: {
       forbidden: "you lack review.write or session.read, or the comment is not yours",
+      conflict: "the comment is being posted to GitHub right now; wait for that call to end",
       invalid_state: "the comment was sent: it belongs to the message that carried it",
     },
   },

@@ -408,16 +408,22 @@ describe("an Entity tab reading its source again", () => {
       expect(card).not.toBeNull();
       return card!;
     });
-    expect(within(done).queryByText("About done.")).toBeNull();
+    // Folded, it shows its head and its first line only.
+    expect(within(done).getByText("1 comment")).not.toBeNull();
     reopened = true;
     await pushEntity(live, PULL_REQUEST.id);
     await waitFor(() => {
       expect(
         within(document.querySelector<HTMLElement>('[data-thread-id="done"]')!).queryByText(
-          "About done.",
+          "1 comment",
         ),
-      ).not.toBeNull();
+      ).toBeNull();
     });
+    expect(
+      within(document.querySelector<HTMLElement>('[data-thread-id="done"]')!).getByText(
+        "About done.",
+      ).className,
+    ).not.toBe("changes-thread-preview");
   });
 });
 

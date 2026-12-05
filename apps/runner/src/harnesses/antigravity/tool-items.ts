@@ -12,10 +12,15 @@
  * flips between `/tmp/...` and `/private/tmp/...` within one call.
  */
 import type { ToolCall } from "@hercule/acp";
-import { MAX_FACT_LENGTH, type ApprovalRequest, type ItemKind } from "@hercule/protocol";
+import {
+  MAX_FACT_LENGTH,
+  MCP_GATEWAY_ANTIGRAVITY_PREFIX,
+  splitGatewayToolName,
+  type ApprovalRequest,
+  type ItemKind,
+} from "@hercule/protocol";
 import type * as Schema from "effect/Schema";
 import { buildEditedPathFields } from "../edited-paths";
-import { splitGatewayToolName } from "../gateway-tool-name";
 import { truncateFact, truncateMessage, truncateWithMarker } from "../text";
 
 /**
@@ -54,9 +59,6 @@ export type ApprovalDescription = ApprovalRequest extends infer Request
     ? { readonly kind: Request["kind"]; readonly detail: Request["detail"] }
     : never
   : never;
-
-/** The prefix Antigravity puts before the name of every tool of the MCP Gateway. */
-const MCP_GATEWAY_TOOL_PREFIX = "mcp_tools_";
 
 /** The name of the tool whose call starts a subagent. */
 export const LAUNCH_TOOL_NAME = "invoke_subagent";
@@ -133,8 +135,8 @@ const readCommandResult = (
 const splitMcpToolName = (
   name: string,
 ): { readonly server: string; readonly tool: string } | undefined =>
-  name.startsWith(MCP_GATEWAY_TOOL_PREFIX)
-    ? splitGatewayToolName(name.slice(MCP_GATEWAY_TOOL_PREFIX.length))
+  name.startsWith(MCP_GATEWAY_ANTIGRAVITY_PREFIX)
+    ? splitGatewayToolName(name.slice(MCP_GATEWAY_ANTIGRAVITY_PREFIX.length))
     : undefined;
 
 /**

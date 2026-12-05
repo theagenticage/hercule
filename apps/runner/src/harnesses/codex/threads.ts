@@ -125,6 +125,8 @@ export const makeCodexThreads = (options: {
    * has no MCP server. Absent when the session has none.
    */
   readonly config: ThreadResumeParams["config"];
+  /** Whether `config` gives the MCP Gateway (see `Normalizing.hasMcpGateway`). */
+  readonly hasMcpGateway: boolean;
   readonly rpc: Rpc;
   readonly emit: (event: HarnessEvent) => void;
   readonly dispatch: (
@@ -181,6 +183,7 @@ export const makeCodexThreads = (options: {
       usage: undefined,
     };
     if (root) thread.state.model = options.spec.modelSelection.model;
+    thread.state.hasMcpGateway = options.hasMcpGateway;
     // A turn is on its way from the moment Codex is asked for it, before its
     // `turn/started` arrives. Only the root takes inputs.
     thread.state.isTurnPending = () =>

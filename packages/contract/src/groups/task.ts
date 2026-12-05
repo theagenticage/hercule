@@ -26,7 +26,7 @@ import {
 import { Actor, ExternalRef, Id, Timestamp } from "../ids";
 import { page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
-import { atMost, bounded } from "../strings";
+import { MAX_SEARCH_TEXT_LENGTH, atMost, bounded } from "../strings";
 import {
   EntityEdge,
   EntityGrouping,
@@ -51,9 +51,6 @@ export const MAX_TASK_DESCRIPTION_LENGTH = 64 * 1024;
 
 /** The longest label. */
 export const MAX_LABEL_LENGTH = 64;
-
-/** The longest search text. Longer than a sentence is not a search. */
-export const MAX_SEARCH_TEXT_LENGTH = 512;
 
 /**
  * The most labels one task carries. Labels are a flat namespace with no
@@ -352,7 +349,9 @@ export type TaskEntityChangedEventPayload = Schema.Schema.Type<
  * The filters of `task.query`. Within one field, a task matches any of the
  * values; across fields, a task must match every field. There is no `or`
  * across fields and no negation. `text` is a full-text search over the title
- * and the description; it never matches labels or refs.
+ * and the description; it never matches labels or refs. A `task.query` text
+ * cursor issued before this version is refused once, and the client starts
+ * the search again.
  */
 export const TaskFilter = Schema.Struct({
   refs: Schema.optionalKey(atMost(ExternalRef, MAX_FILTER_VALUES)),

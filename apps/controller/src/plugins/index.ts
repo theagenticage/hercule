@@ -27,6 +27,7 @@ export {
   type BlocksOutcome,
   type DecidedResolution,
   type LookupObservation,
+  type PublishOutcome,
   type ReadOutcome,
   type SearchOutcome,
   type Unreadable,

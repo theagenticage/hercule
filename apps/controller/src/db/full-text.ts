@@ -5,6 +5,13 @@
  */
 
 /**
+ * Splits a caller's text into its words: everything that is not a letter, a
+ * digit or a combining mark separates them (see `buildMatchExpression`).
+ */
+const splitSearchWords = (text: string): ReadonlyArray<string> =>
+  text.split(/[^\p{L}\p{N}\p{M}]+/u).filter((token) => token.length > 0);
+
+/**
  * Builds the `MATCH` expression for a caller's plain words.
  *
  * - Every token is quoted, so `AND`, `OR` and a stray bracket are search terms
@@ -21,6 +28,21 @@
  * no punctuation either, so such a search can match nothing.
  */
 export const buildMatchExpression = (text: string): string | undefined => {
-  const tokens = text.split(/[^\p{L}\p{N}\p{M}]+/u).filter((token) => token.length > 0);
+  const tokens = splitSearchWords(text);
   return tokens.length === 0 ? undefined : tokens.map((token) => `"${token}"`).join(" AND ");
+};
+
+/**
+ * Builds the `MATCH` expression for a search box that is searched as the user
+ * types. It is `buildMatchExpression` with one difference: every word is also
+ * a prefix, so `run test` finds `runner tests`. The last word has to be one,
+ * because it is unfinished. The earlier words are too, so the answer for
+ * `run test` keeps every row the answer for `run` showed, and a row never
+ * leaves the list because the user typed a space.
+ *
+ * Returns `undefined` when the text contains no word at all.
+ */
+export const buildPrefixMatchExpression = (text: string): string | undefined => {
+  const tokens = splitSearchWords(text);
+  return tokens.length === 0 ? undefined : tokens.map((token) => `"${token}"*`).join(" AND ");
 };

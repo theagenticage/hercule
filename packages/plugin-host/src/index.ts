@@ -49,6 +49,7 @@ export {
   type ConnectionsRuntime,
   type ConnectionSummary,
   type ConnectionTypeContribution,
+  type CreatedOAuthClient,
   type ExternalAccount,
 } from "./connections";
 
@@ -92,6 +93,7 @@ export {
   QualifiedEntityKindDeclaration,
   type EntityInventory,
   type EntityBlockDraft,
+  type ChangeComment,
   type EntityChangeReviewLookup,
   type EntityChangesDraft,
   type EntityReviewThreadsDraft,
@@ -100,6 +102,7 @@ export {
   MAX_CHANGES_CURSOR_LENGTH,
   MAX_REVIEW_THREADS,
   MAX_REVIEW_THREAD_COMMENTS,
+  type PublishedComment,
   type ReviewThreadDraft,
   SourceRateLimited,
   type EntityLookup,

@@ -6,8 +6,8 @@
  * `resource`) and rotates its refresh tokens:
  *
  * - a sign-in ends in `ready` with the server's tools, and uses the client it
- *   registered; a second sign-in uses the same client, and a changed token
- *   endpoint gets a new client;
+ *   registered; each later sign-in registers a fresh client bound to its own
+ *   redirect address;
  * - tokens that are about to expire are refreshed before a request, a token the
  *   server refuses is refreshed and the request is retried, and a refresh the
  *   provider refuses makes the server need sign-in;

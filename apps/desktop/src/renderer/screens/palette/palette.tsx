@@ -12,6 +12,7 @@ import { useMatch, useNavigate, useRouteContext } from "@tanstack/react-router";
 import {
   findGroupRow,
   readErrorMessage,
+  type GroupMember,
   type GroupRow,
   type SessionPresentation,
 } from "@hercule/client-core";
@@ -24,9 +25,16 @@ import { useOpenSessionId, useReadSessionPresentation } from "../../app/session-
 import { SearchIcon } from "../../icons/search";
 import { GlassDialog } from "../glass-dialog";
 import { buildPaletteCommands } from "./palette-commands";
-import { buildPaletteEntries } from "./palette-items";
+import { buildPaletteEntries, buildThreadEntries } from "./palette-items";
 import { PaletteOption, type PaletteRow } from "./palette-rows";
+import { useOlderThreads } from "./use-older-threads";
 import "./palette.css";
+
+/** The most rows "Older threads" shows. */
+const OLDER_THREADS_CAP = 8;
+
+/** The sidebar's rows say nothing of an older thread, which has none, so it draws quiet. */
+const NO_MEMBERS: ReadonlyMap<string, GroupMember> = new Map();
 
 /**
  * Swallows every `keydown` of Enter, before anything below the window sees it,
@@ -70,7 +78,7 @@ const findOpenThreadRow = (
 
 /**
  * Renders the command palette: one box that finds a thread, a project or a
- * command, over a scrim (spec 17 §Command palette).
+ * command, over a scrim (spec 17 §The command palette).
  *
  * The input is a combobox and keeps the focus the whole time. The list below
  * it is a listbox, and the row that ⏎ runs is the input's active descendant.
@@ -94,6 +102,14 @@ const findOpenThreadRow = (
  * through `onOpenDraft`, and with no current project it calls
  * `onStartThread`, where the caller asks for the project.
  *
+ * A thread the sidebar does not hold (a Done one older than 14 days) is found
+ * by the controller: 180 ms after typing stops, the text is sent to
+ * `session.query`, and the answer is ranked like the loaded threads and added
+ * as "Older threads", below every other section and above "New thread: …".
+ * It is appended, so no row on screen moves when it arrives, and an answer
+ * only adds rows: they leave only when the user types. While nothing
+ * else matches and the search is slow, the empty line says it is searching.
+ *
  * Running a row closes the palette first, then acts, because an open modal
  * keeps the focus inside it, so the draft or the thread could not take it.
  * A thread calls `onOpenThread`, a project `onOpenDraft`, and a command does
@@ -101,7 +117,10 @@ const findOpenThreadRow = (
  * `onNewThread` and `onToggleSidebar`.
  *
  * `onClose` is called when the palette closes, whether a row ran or not. The
- * caller then unmounts it.
+ * caller then unmounts it. It is called in the same task as the close, not
+ * when the dialog's `close` event arrives, which a browser queues for a later
+ * task: a caller that opens the palette again in between must not find it
+ * still open. It can be called twice for one close.
  */
 export function Palette({
   onClose,
@@ -151,13 +170,14 @@ export function Palette({
               reopen: doneMoves.reopen,
             },
     });
+    const opens = readThreadOpens(controller.url);
     const entries = buildPaletteEntries({
       sessions: presentation.sessions,
       members: new Map(
         presentation.groupRows.flatMap((each) => each.members).map((m) => [m.sessionId, m]),
       ),
       projects,
-      opens: readThreadOpens(controller.url),
+      opens,
       commands,
     });
     // Where a new thread goes: the open thread's project, or the open draft's.
@@ -167,8 +187,11 @@ export function Palette({
       null;
     return {
       now: Date.now(),
+      projects,
+      opens,
       currentProject: projects.find((project) => project.id === currentProjectId) ?? null,
       entries,
+      localKeys: new Set(entries.map((entry) => entry.key)),
       // The open thread is where the user is, so Recent leaves it out.
       withoutOpen: entries.filter((entry) => entry.key !== `thread:${openId ?? ""}`),
     };
@@ -230,11 +253,45 @@ export function Palette({
           text,
           projectName: snapshot.currentProject?.name ?? null,
         };
+  // The ranker drops what the words do not match, so a controller that ignores
+  // `text` and answers every thread shows nothing wrong. Nothing the palette
+  // already lists is shown twice.
+  const olderThreads = useOlderThreads(controller.client, commandsOnly ? "" : text);
+  const olderMatches = rankPaletteItems(
+    buildThreadEntries({
+      sessions: olderThreads.sessions,
+      members: NO_MEMBERS,
+      projects: snapshot.projects,
+      opens: snapshot.opens,
+    }).filter((entry) => !snapshot.localKeys.has(entry.key)),
+    query,
+    snapshot.now,
+  )
+    .flatMap((section) => section.matches)
+    .slice(0, OLDER_THREADS_CAP);
+  const olderGroups =
+    olderMatches.length === 0
+      ? []
+      : [
+          {
+            label: "Older threads",
+            rows: olderMatches.map((match): PaletteRow => ({
+              kind: "match",
+              key: match.item.key,
+              match,
+            })),
+          },
+        ];
+  const listGroups = [...sectionGroups, ...olderGroups];
   const rows: readonly PaletteRow[] = [
-    ...sectionGroups.flatMap((group) => group.rows),
+    ...listGroups.flatMap((group) => group.rows),
     ...(newThreadRow === null ? [] : [newThreadRow]),
   ];
-  const hasMatches = sectionGroups.length > 0;
+  const hasMatches = listGroups.length > 0;
+  // The selection is pinned to a row the moment the query changes, and what
+  // arrives later (the older threads) is added around it without moving it:
+  // only the user's own keystroke, arrow or pointer moves the selection.
+  if (selectedKey === null && rows.length > 0) setSelectedKey(rows[0]!.key);
   const selectedIndex = Math.max(
     0,
     rows.findIndex((row) => row.key === selectedKey),
@@ -242,9 +299,16 @@ export function Palette({
   const selected = rows[selectedIndex];
   const buildRowId = (index: number): string => `${listId}-${String(index)}`;
 
+  // Closes the dialog and tells the caller at once, because the dialog's own
+  // `close` event comes in a later task.
+  const close = (): void => {
+    dialogRef.current?.close();
+    onClose();
+  };
+
   const runRow = (row: PaletteRow): void => {
     restoresOpenerRef.current = false;
-    dialogRef.current?.close();
+    close();
     if (row.kind === "new-thread") {
       if (snapshot.currentProject === null) onStartThread(row.text);
       else onOpenDraft(snapshot.currentProject.id, row.text);
@@ -353,7 +417,13 @@ export function Palette({
   };
 
   return (
-    <GlassDialog dialogRef={dialogRef} className="palette" label="Search" onClose={onClose}>
+    <GlassDialog
+      dialogRef={dialogRef}
+      className="palette"
+      label="Search"
+      onClose={onClose}
+      onCloseRequest={close}
+    >
       <div className="palette-field">
         <SearchIcon />
         <input
@@ -380,7 +450,13 @@ export function Palette({
       </div>
       {text !== "" && !hasMatches ? (
         <p className="palette-empty">
-          {commandsOnly ? "No commands match." : "No threads, projects or commands match."}
+          {commandsOnly
+            ? "No commands match."
+            : olderThreads.hasFailed
+              ? "Could not search older threads."
+              : olderThreads.isSlow
+                ? "Searching older threads…"
+                : "No threads, projects or commands match."}
         </p>
       ) : null}
       <div
@@ -390,8 +466,8 @@ export function Palette({
         className="palette-results"
         hidden={rows.length === 0}
       >
-        <div ref={listRef} className="pop-sec palette-list" hidden={sectionGroups.length === 0}>
-          {sectionGroups.map((group, groupIndex) => {
+        <div ref={listRef} className="pop-sec palette-list" hidden={listGroups.length === 0}>
+          {listGroups.map((group, groupIndex) => {
             const headingId = `${listId}-group-${String(groupIndex)}`;
             return (
               <div key={group.label} role="group" aria-labelledby={headingId}>

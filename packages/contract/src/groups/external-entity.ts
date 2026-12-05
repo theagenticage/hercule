@@ -47,7 +47,7 @@ import { Actor, ExternalRef, Id, Timestamp } from "../ids";
 import { closedStruct } from "../closed";
 import { Authenticated } from "../security";
 import { markRepeatedShorthand, markShorthand } from "../shorthand";
-import { atMost, bounded } from "../strings";
+import { MAX_SEARCH_TEXT_LENGTH, atMost, bounded } from "../strings";
 import { MAX_CONNECTION_LABEL_LENGTH } from "./connection";
 import {
   EntityChange,
@@ -69,7 +69,7 @@ import {
 } from "./signal";
 import { RunStarted } from "./run";
 import { MAX_CONTEXT_REFERENCES, MAX_THREAD_THINGS } from "./session";
-import { MAX_SEARCH_TEXT_LENGTH, MAX_TASK_TITLE_LENGTH, TaskPriority, TaskStage } from "./task";
+import { MAX_TASK_TITLE_LENGTH, TaskPriority, TaskStage } from "./task";
 import { MAX_INPUT_ANSWERED_SIGNAL_KINDS, MAX_WORKFLOW_NAME_LENGTH } from "./workflow-definition";
 
 export { ENTITY_CONCERNS, EntityRepository, MAX_ENTITY_FACTS };

@@ -47,11 +47,15 @@ interface ReviewCommentRow {
   readonly created_at: string;
   readonly created_by: string;
   readonly updated_at: string;
+  readonly commit_sha: string | null;
+  readonly published_url: string | null;
+  readonly published_at: string | null;
 }
 
 const COLUMNS =
   "id, session_id, anchor_kind, checkout_id, entity_id, path, side, start_line, end_line, " +
-  "excerpt, body, origin, state, sent_input_id, sent_by, created_at, created_by, updated_at";
+  "excerpt, body, origin, state, sent_input_id, sent_by, created_at, created_by, updated_at, " +
+  "commit_sha, published_url, published_at";
 
 /** Returns the anchor a row holds in its flattened columns. */
 const readAnchor = (row: ReviewCommentRow): ReviewCommentAnchor => {
@@ -65,7 +69,12 @@ const readAnchor = (row: ReviewCommentRow): ReviewCommentAnchor => {
   // The table's checks set exactly the id column of the row's anchor kind.
   return row.anchor_kind === "workspaceDiff"
     ? { kind: "workspaceDiff", checkoutId: uuidToString(row.checkout_id!), ...lines }
-    : { kind: "entityDiff", entityId: uuidToString(row.entity_id!), ...lines };
+    : {
+        kind: "entityDiff",
+        entityId: uuidToString(row.entity_id!),
+        ...(row.commit_sha === null ? {} : { commit: row.commit_sha }),
+        ...lines,
+      };
 };
 
 const toComment = (row: ReviewCommentRow): ReviewComment => ({
@@ -74,6 +83,9 @@ const toComment = (row: ReviewCommentRow): ReviewComment => ({
   anchor: readAnchor(row),
   body: row.body,
   ...(row.origin === null ? {} : { origin: JSON.parse(row.origin) as ReviewCommentOrigin }),
+  ...(row.published_url === null || row.published_at === null
+    ? {}
+    : { publication: { url: row.published_url, publishedAt: row.published_at } }),
   state: row.state,
   ...(row.sent_input_id === null || row.sent_by === null
     ? {}
@@ -113,7 +125,8 @@ const make = Effect.gen(function* () {
       return Effect.asVoid(sql`
         INSERT INTO review_comments
           (id, session_id, anchor_kind, checkout_id, entity_id, path, side, start_line, end_line,
-           excerpt, body, origin, external_thread_id, state, created_at, created_by, updated_at)
+           excerpt, body, origin, external_thread_id, state, created_at, created_by, updated_at,
+           commit_sha)
         VALUES (${uuidFromString(comment.id)}, ${uuidFromString(comment.sessionId)}, ${anchor.kind},
                 ${anchor.kind === "workspaceDiff" ? uuidFromString(anchor.checkoutId) : null},
                 ${anchor.kind === "entityDiff" ? uuidFromString(anchor.entityId) : null},
@@ -121,7 +134,8 @@ const make = Effect.gen(function* () {
                 ${anchor.excerpt}, ${comment.body},
                 ${comment.origin === undefined ? null : JSON.stringify(comment.origin)},
                 ${comment.origin?.externalThreadId ?? null}, ${comment.state},
-                ${comment.createdAt}, ${comment.createdBy}, ${comment.updatedAt})
+                ${comment.createdAt}, ${comment.createdBy}, ${comment.updatedAt},
+                ${anchor.kind === "entityDiff" ? (anchor.commit ?? null) : null})
       `);
     },
 
@@ -208,6 +222,25 @@ const make = Effect.gen(function* () {
         SET body = ${change.body}, state = ${change.state}, updated_at = ${change.at}
         WHERE id = ${uuidFromString(id)}
       `),
+
+    /**
+     * Writes the receipt of a comment posted at its entity's source, and
+     * returns how many comments it wrote on: 0 when the comment is gone.
+     */
+    markPublished: (
+      id: string,
+      publication: { readonly url: string; readonly publishedAt: string },
+    ): Effect.Effect<number, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          UPDATE review_comments
+          SET published_url = ${publication.url}, published_at = ${publication.publishedAt},
+              updated_at = ${publication.publishedAt}
+          WHERE id = ${uuidFromString(id)}
+          RETURNING id
+        `,
+        (rows) => rows.length,
+      ),
 
     delete: (id: string): Effect.Effect<void, SqlError> =>
       Effect.asVoid(sql`DELETE FROM review_comments WHERE id = ${uuidFromString(id)}`),
