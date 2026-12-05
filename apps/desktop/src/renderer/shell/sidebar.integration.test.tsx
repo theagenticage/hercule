@@ -12,7 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describePose } from "@hercule/client-core";
+import { describePose, planArchiveAll } from "@hercule/client-core";
 import { buildInboxCounts } from "@hercule/client-core/inbox/testing";
 import type { Runner, Session } from "@hercule/contract";
 import {
@@ -55,10 +55,15 @@ import { ITEM_HEIGHT_PROPERTIES } from "./sidebar-items";
 const readGroupRowHeight = (): number => readLengths(ITEM_HEIGHT_PROPERTIES)["group-row"];
 
 // Every thread row names its thread with `describePose`, so its calls count
-// the rows that drew. The function itself is the real one.
+// the rows that drew. `planArchiveAll` counts the times the Archive all plan
+// was worked out. Both functions are the real ones.
 vi.mock("@hercule/client-core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hercule/client-core")>();
-  return { ...actual, describePose: vi.fn(actual.describePose) };
+  return {
+    ...actual,
+    describePose: vi.fn(actual.describePose),
+    planArchiveAll: vi.fn(actual.planArchiveAll),
+  };
 });
 
 // The Office draws a 3D scene, which jsdom cannot, so a stub stands in for it.
@@ -968,6 +973,29 @@ describe("the sidebar's Done moves", () => {
     });
     expect(within(nav).getByRole("link", { name: /^Bump the Bun pin, / })).toBe(row);
     expect(document.activeElement).toBe(row);
+  });
+
+  it("works out what Archive all archives only once the Done shelf is open, not when a live push changes the rows", async () => {
+    let threads: readonly Session[] = buildLoneThreads(true);
+    const { nav, live } = await startSidebar({ readThreads: () => threads });
+    await waitFor(() => {
+      expect(live.readTopics()).toContain("session");
+    });
+    const planned = vi.mocked(planArchiveAll);
+    planned.mockClear();
+
+    threads = threads.map((session) =>
+      session.id === FIXTURE_THREAD_IDS.flaky ? { ...session, status: "idle" } : session,
+    );
+    act(() => {
+      live.pushInvalidation("session", [FIXTURE_THREAD_IDS.flaky]);
+    });
+    await within(nav).findByRole("link", { name: "Fix flaky webhook tests, idle" });
+    expect(planned).not.toHaveBeenCalled();
+
+    await userEvent.click(within(nav).getByRole("button", { name: "Done 1" }));
+    expect(await within(nav).findByRole("button", { name: "Archive all" })).toBeTruthy();
+    expect(planned).toHaveBeenCalled();
   });
 
   it("keeps the Done shelf closed until its heading is pressed, and reopens a thread from it with an Undo that marks it done again", async () => {

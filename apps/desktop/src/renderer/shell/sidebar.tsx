@@ -14,6 +14,7 @@ import {
   DONE_SHELF_LIMIT,
   DONE_SHELF_STEP,
   planArchiveAll,
+  type ArchivePlan,
   readSidebarPreferences,
 } from "@hercule/client-core";
 import { Link, useLocation, useMatch, useRouteContext } from "@tanstack/react-router";
@@ -47,6 +48,9 @@ import { toggleSidebar } from "./use-sidebar-layout";
 import { WorkSection } from "./work-section";
 import "./sidebar.css";
 import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
+
+/** The plan used while nothing asks for the real one: no row, so nothing is archived. */
+const NO_ARCHIVE_PLAN: ArchivePlan = { rows: [], skippedWorking: 0, leftOver: 0 };
 
 /**
  * Renders the sidebar, as the Bureau book's crew.js draws it:
@@ -255,10 +259,13 @@ export const Sidebar = memo(function Sidebar({
     setArchiving(null);
   }, []);
 
-  // What "Archive all" archives, worked out once for the items and the dialog.
+  // What "Archive all" archives, worked out once for the items and the dialog, and only while
+  // the Done shelf is open (its heading shows the button) or the confirmation is: it filters and
+  // sorts all Done history, which a turn ending must not redo for a closed shelf.
+  const needsArchiveAllPlan = doneShelfLimit !== null || archiving !== null;
   const archiveAllPlan = useMemo(
-    () => planArchiveAll(presentation.groupRows),
-    [presentation.groupRows],
+    () => (needsArchiveAllPlan ? planArchiveAll(presentation.groupRows) : NO_ARCHIVE_PLAN),
+    [needsArchiveAllPlan, presentation.groupRows],
   );
   // The rows the confirmation asks about are read from the sidebar's rows as they are now, so a
   // row that changes while the dialog is open changes the dialog. It closes once none are left,

@@ -499,6 +499,13 @@ describe("buildSidebar", () => {
     expect(buildFixtureSidebar({ threads, selectedId: "s-lead" }).openGroupKey).toBe(PRIMARY_GROUP);
   });
 
+  it("recedes a queued row as it does a busy one, since both sit in the Working shelf", () => {
+    const threads = [...WORLD_THREADS, thread("s-queued", 6, { status: "queued" })];
+    const item = findItem(buildItems({ threads }), "group:session:s-queued");
+
+    expect(item).toMatchObject({ kind: "group-row", receded: true });
+  });
+
   describe("an unread row", () => {
     const UNREAD: Partial<Session> = { seenThroughAt: at(0), lastTurnEndedAt: at(5) };
     const readRow = (threads: Session[], key: string, selectedId: string | null = null) => {

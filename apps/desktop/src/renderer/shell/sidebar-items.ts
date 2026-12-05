@@ -611,7 +611,7 @@ const buildGroupContents = (
       row,
       openId,
       seated,
-      receded: row.status === "working" && !isOpen && !row.unread,
+      receded: row.attention.tier === "working" && !isOpen && !row.unread,
       unread: shown.unread,
       projectOnLine: nameProject ? place.projectName : null,
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
