@@ -144,12 +144,12 @@ export function HowItWorksSection({ assistant }: { readonly assistant: Assistant
               onChange={(event) => accessMode.save(event.target.value as AccessMode)}
             >
               {/* A mode the harness does not support stays listed, greyed
-                  out with its reason in brackets, and cannot be picked. */}
+                  out, and cannot be picked; the hint above names it. Its
+                  reason is not in the option, because a longer option
+                  widens the closed field past the fields above it. */}
               {accessModeSetting.rows.map((row) => (
                 <option key={row.mode} value={row.mode} disabled={row.unsupportedReason !== null}>
-                  {row.unsupportedReason === null
-                    ? row.label
-                    : `${row.label} (${row.unsupportedReason})`}
+                  {row.label}
                 </option>
               ))}
             </select>

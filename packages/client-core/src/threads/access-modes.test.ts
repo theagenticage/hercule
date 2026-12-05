@@ -67,7 +67,7 @@ describe("buildAccessModeMenu", () => {
       ["approval-required", null],
       ["auto-accept-edits", null],
       ["auto", "not supported by Antigravity"],
-      ["full-access", "not supported by Antigravity · runs as Auto-accept edits"],
+      ["full-access", "not supported by Antigravity\u00a0· runs as Auto-accept edits"],
     ]);
   });
 });

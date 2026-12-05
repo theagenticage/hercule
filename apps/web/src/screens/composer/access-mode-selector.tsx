@@ -43,7 +43,11 @@ export function AccessModeSelector({
             <>
               <span className="block">{item.meaning}</span>
               {item.unsupportedReason === null ? null : (
-                <span className="block text-attn">{item.unsupportedReason}</span>
+                // The reason wraps rather than being cut, because its end,
+                // the mode it runs as, matters most.
+                <span className="block whitespace-normal text-balance text-attn">
+                  {item.unsupportedReason}
+                </span>
               )}
             </>
           }

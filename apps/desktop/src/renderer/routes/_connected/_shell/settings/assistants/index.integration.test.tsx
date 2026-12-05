@@ -322,7 +322,7 @@ describe("Settings > Assistants", () => {
 
     const auto = within(
       screen.getByRole("combobox", { name: "Access mode" }),
-    ).getByRole<HTMLOptionElement>("option", { name: "Auto (not supported by Claude Code)" });
+    ).getByRole<HTMLOptionElement>("option", { name: "Auto" });
     expect(auto.disabled).toBe(true);
     expect(
       screen.getByText(

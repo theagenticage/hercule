@@ -23,7 +23,7 @@ describe("the access-mode menu", () => {
       mode: "auto",
       label: "Auto",
       meaning: "lets a harness-side reviewer judge routine actions",
-      unsupportedReason: "not supported by Claude Code · runs as Approval required",
+      unsupportedReason: "not supported by Claude Code\u00a0· runs as Approval required",
     },
   ];
 
@@ -36,7 +36,7 @@ describe("the access-mode menu", () => {
       [
         "Auto" +
           "lets a harness-side reviewer judge routine actions" +
-          "not supported by Claude Code · runs as Approval required",
+          "not supported by Claude Code\u00a0· runs as Approval required",
         true,
       ],
     ]);

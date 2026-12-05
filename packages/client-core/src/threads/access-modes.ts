@@ -66,7 +66,9 @@ export const buildAccessModeMenu = (
             mode === value ? describeRunsAs(mode, harness.declared.accessModes) : null,
           ]
             .filter((part) => part !== null)
-            .join(" · "),
+            // A no-break space keeps the dot on the first line when a menu
+            // wraps the reason.
+            .join("\u00a0· "),
   }));
 
 /** An access mode control in settings: its four rows, and the line under them. */

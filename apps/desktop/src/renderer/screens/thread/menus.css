@@ -229,8 +229,12 @@ button.line:hover {
   font-size: var(--t-11);
   text-overflow: ellipsis;
 }
+/* A warning wraps rather than ending in an ellipsis, because its end is
+   often the part that matters, such as the mode an access mode runs as. */
 .line .grow .line-warning {
   color: var(--you-ink);
+  white-space: normal;
+  text-wrap: balance;
 }
 /* What a row says about itself at the right: a machine's state, a branch's
    badge, why the row cannot be picked, or how long a step's visit took. */
