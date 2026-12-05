@@ -14,7 +14,7 @@ import { sessionQuery, threadAndAgentSessionsQuery } from "./queries";
 /** How long a change waits for its reads before it ends anyway, so a read that never lands cannot keep it forever. */
 const ORDERED_READ_TIMEOUT_MS = 15_000;
 
-/** How many reads in a row one entry may end without landing (cancelled, or answered from the cache) before it is given up. */
+/** How many reads in a row one entry may have cancelled before it is given up. */
 const MAX_READS_WITHOUT_PROGRESS = 3;
 
 /**
@@ -30,8 +30,9 @@ const MAX_READS_WITHOUT_PROGRESS = 3;
  * was called is read once more when that read settles, because the first read began
  * before the answer. Nothing is cancelled. The change ends when every read has
  * settled, whether it succeeded or failed, or after 15 seconds. A read that someone
- * cancelled, or that came back without landing, is read again, at most 3 times
- * in a row for an entry without progress. Returns when it
+ * cancelled is read again, at most 3 times in a row for an entry. Whether a read
+ * landed is told by the read's own promise, not by the cache: a cancel can resolve
+ * the call that started the read with data a manual write left. Returns when it
  * has ended the change, and never fails.
  *
  * Call it without waiting for it, from the mutation's `onSuccess`: that runs
@@ -46,20 +47,39 @@ export const retireAfterOrderedRead = async (
   token: symbol,
 ): Promise<void> => {
   const cache = queryClient.getQueryCache();
-  const list = threadAndAgentSessionsQuery(client);
+  // Starts the entry's read with the client's defaults (its network mode, for one), and returns the
+  // read's own promise: it rejects when the read is cancelled, even when the call that started it
+  // resolves with the data the cancel reverted to.
+  const begin = (
+    entry: { readonly promise: Promise<unknown> | undefined },
+    call: Promise<unknown>,
+  ) => {
+    call.catch(() => undefined);
+    return entry.promise ?? call;
+  };
+  const list = queryClient.defaultQueryOptions(threadAndAgentSessionsQuery(client));
   // Each entry with the call that reads it, typed by its own options.
   const members = [
-    { queryKey: list.queryKey, fetch: () => cache.build(queryClient, list).fetch(list) },
+    {
+      queryKey: list.queryKey,
+      start: () => {
+        const entry = cache.build(queryClient, list);
+        return begin(entry, entry.fetch(list));
+      },
+    },
     ...sessionIds.map((id) => {
-      const record = sessionQuery(client, id);
+      const record = queryClient.defaultQueryOptions(sessionQuery(client, id));
       return {
         queryKey: record.queryKey,
-        fetch: () => cache.build(queryClient, record).fetch(record),
+        start: () => {
+          const entry = cache.build(queryClient, record);
+          return begin(entry, entry.fetch(record));
+        },
       };
     }),
   ].filter(({ queryKey }) => cache.find({ queryKey, exact: true }) !== undefined);
   let over = false;
-  const readEntry = async ({ queryKey, fetch }: (typeof members)[number]): Promise<void> => {
+  const readEntry = async ({ queryKey, start }: (typeof members)[number]): Promise<void> => {
     // An entry that was reading began that read before the answer, so one more read follows it.
     let landingsNeeded =
       cache.find({ queryKey, exact: true })!.state.fetchStatus === "idle" ? 1 : 2;
@@ -67,15 +87,13 @@ export const retireAfterOrderedRead = async (
       let withoutProgress = 0;
       landingsNeeded > 0 && withoutProgress < MAX_READS_WITHOUT_PROGRESS;
     ) {
-      const query = cache.find({ queryKey, exact: true });
-      if (over || query === undefined) return;
-      const landed = query.state.dataUpdateCount;
-      const failed = await fetch().then(
-        () => false,
-        (error: unknown) => !isCancelledError(error),
+      if (over || cache.find({ queryKey, exact: true }) === undefined) return;
+      const outcome = await start().then(
+        () => "landed",
+        (error: unknown) => (isCancelledError(error) ? "cancelled" : "failed"),
       );
-      if (failed) return;
-      if (query.state.dataUpdateCount === landed) {
+      if (outcome === "failed") return;
+      if (outcome === "cancelled") {
         withoutProgress += 1;
         await new Promise((resolve) => setTimeout(resolve, 0));
       } else {
