@@ -258,12 +258,12 @@ const readState = (id: string) =>
   );
 
 describe("reviewComment.create", () => {
-  it("starts the user's comment included and a session's open, stamped with the author", async () => {
+  it("starts the user's comment open, as a session's, stamped with the author", async () => {
     const { result, announced } = await runTest((arranged) =>
       Effect.all([createOnCheckout(USER, arranged), createOnCheckout(REVIEWER, arranged)]),
     );
     const [mine, finding] = result;
-    expect(mine).toMatchObject({ state: "included", createdBy: "user" });
+    expect(mine).toMatchObject({ state: "open", createdBy: "user" });
     expect(finding).toMatchObject({
       state: "open",
       createdBy: `session:${(REVIEWER as { sessionId: string }).sessionId}`,
@@ -413,6 +413,7 @@ describe("reviewComment.update and delete", () => {
         );
         const reopened = yield* as(USER, comments.update(finding.id, { state: "open" }));
         const mine = yield* createOnCheckout(USER, arranged);
+        yield* as(USER, comments.update(mine.id, { state: "included" }));
         const skipped = yield* failureAs(USER, comments.update(mine.id, { state: "dismissed" }));
         return { dismissed, byOther, reopened, skipped };
       }),
@@ -625,7 +626,7 @@ describe("a cancelled input's comments", () => {
       ),
     );
     expect(result.first).toEqual({ state: "dismissed", sent_by: null });
-    expect(result.twin).toEqual({ state: "included", sent_by: null });
+    expect(result.twin).toEqual({ state: "open", sent_by: null });
   });
 
   it("dismisses the later of two given back in one call for the same thread", async () => {
@@ -704,6 +705,7 @@ describe("reviewComment.query", () => {
         for (const actor of [USER, REVIEWER, USER, REVIEWER]) {
           created.push(yield* createOnCheckout(actor, arranged));
         }
+        yield* as(USER, comments.update(created[0]!.id, { state: "included" }));
         const first = yield* as(
           USER,
           comments.query(arranged.sessionId, { state: ["open", "included"], limit: 3 }),
@@ -722,7 +724,7 @@ describe("reviewComment.query", () => {
     const ids = result.created.map((comment) => comment.id);
     expect([...result.first.items, ...result.rest.items].map((comment) => comment.id)).toEqual(ids);
     expect(result.rest.nextCursor).toBeUndefined();
-    expect(result.open.items.map((comment) => comment.id)).toEqual([ids[1], ids[3]]);
+    expect(result.open.items.map((comment) => comment.id)).toEqual([ids[1], ids[2], ids[3]]);
   });
 
   it("reads one session's comments through its index", async () => {

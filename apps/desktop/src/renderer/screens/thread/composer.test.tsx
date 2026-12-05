@@ -1708,7 +1708,7 @@ describe("the Review Comments in the composer", () => {
     expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBe("true");
   });
 
-  it("deletes the user's own comment taken off, and gives a finding back to the margin", async () => {
+  it("gives a comment taken off back to the margin, the user's own too, and deletes none", async () => {
     const user = userEvent.setup();
     const { calls } = await renderComposer(WITH_COMMENTS, {
       handlers: buildReviewCommentHandlers(IDLE.session.id, [OWN, FOUND]),
@@ -1723,7 +1723,7 @@ describe("the Review Comments in the composer", () => {
           .filter((call) => call.path.startsWith("/api/v1/review-comments/"))
           .map((call) => [call.method, call.path, call.body]),
       ).toEqual([
-        ["DELETE", `/api/v1/review-comments/${OWN.id}`, undefined],
+        ["PATCH", `/api/v1/review-comments/${OWN.id}`, { state: "open" }],
         ["PATCH", `/api/v1/review-comments/${FOUND.id}`, { state: "open" }],
       ]);
     });

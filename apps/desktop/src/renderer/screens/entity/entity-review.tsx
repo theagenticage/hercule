@@ -47,6 +47,7 @@ import { EntityHead, EntityNotice } from "./entity-head";
 import { ChecksFold, DetailsFold } from "./entity-folds";
 import { EntityThreads } from "./entity-threads";
 import { useDisplayTimezone } from "./use-display-timezone";
+import { LayoutSwitch } from "../changes/layout-switch";
 import "../changes/changes.css";
 
 export { preloadDiffHighlighter } from "../changes/diff-view";
@@ -449,26 +450,7 @@ export function EntityReview({
               </button>
             )}
             <span className="changes-toolbar-gap" />
-            <div className="seg changes-layout" role="group" aria-label="Layout">
-              <button
-                type="button"
-                aria-pressed={layout === "stacked"}
-                onClick={() => {
-                  pickLayout("stacked");
-                }}
-              >
-                Stacked
-              </button>
-              <button
-                type="button"
-                aria-pressed={layout === "split"}
-                onClick={() => {
-                  pickLayout("split");
-                }}
-              >
-                Split
-              </button>
-            </div>
+            <LayoutSwitch layout={layout} onPick={pickLayout} />
             <button
               type="button"
               className={wrap ? "icon-btn is-on" : "icon-btn"}

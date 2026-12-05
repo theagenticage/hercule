@@ -199,9 +199,9 @@ const make = Effect.gen(function* () {
 
   return {
     /**
-     * Creates a Review Comment for the session `sessionId` and returns it. The
-     * user's comment starts `included`, so it goes with the next message; a
-     * session's starts `open`. A create that quotes an outside review thread
+     * Creates a Review Comment for the session `sessionId` and returns it. It
+     * starts `open`, the user's too: it is kept, and only the user includes it
+     * in a message. A create that quotes an outside review thread
      * the session already has an active comment for returns that comment
      * unchanged. Fails with:
      *
@@ -244,7 +244,7 @@ const make = Effect.gen(function* () {
               anchor: create.anchor,
               body: create.body,
               ...(create.origin === undefined ? {} : { origin: create.origin }),
-              state: actor._tag === "user" ? "included" : "open",
+              state: "open",
               createdAt: at,
               createdBy: buildActorStamp(actor),
               updatedAt: at,

@@ -196,14 +196,12 @@ const renderSurface = async ({
   comments,
   workspaceId,
   handlers,
-  createdState,
   changes,
   diffs,
 }: {
   readonly comments: readonly ReviewComment[];
   readonly workspaceId?: string;
   readonly handlers?: Readonly<Record<string, Handler>>;
-  readonly createdState?: ReviewComment["state"];
   readonly changes?: WorkspaceChanges;
   readonly diffs?: readonly FileDiff[];
 }) => {
@@ -246,7 +244,7 @@ const renderSurface = async ({
             (each) => each.path === new URLSearchParams(call.search).get("path"),
           ),
         }),
-        ...buildReviewCommentHandlers(THREAD.session.id, held, createdState),
+        ...buildReviewCommentHandlers(THREAD.session.id, held),
         [`GET /api/v1/sessions/${SIBLING.id}`]: { body: SIBLING },
         [`GET /api/v1/sessions/${SIBLING.id}/review-comments`]: { body: { items: [] } },
         [`GET /api/v1/sessions/${ELSEWHERE.id}`]: { body: ELSEWHERE },
@@ -291,7 +289,7 @@ describe("the Changes surface's Review Comments", () => {
     expect(screen.getByRole("img", { name: "1 review comment waits on you" })).not.toBeNull();
   });
 
-  it("writes a comment on the lines the gutter's + picks, which goes with the next message", async () => {
+  it("keeps a comment written on the lines the gutter's + picks, until the user adds it to the message", async () => {
     const user = userEvent.setup();
     const { calls } = await renderSurface({ comments: [] });
 
@@ -318,27 +316,24 @@ describe("the Changes surface's Review Comments", () => {
         },
       ]);
     });
-    // The form closes, and the comment's card takes its place under the line.
+    // The form closes, and the kept comment's card takes its place under the line.
     await waitFor(() => {
       expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
     });
-    expect(screen.getByText("Why two?")).not.toBeNull();
-  });
+    const card = document.querySelector<HTMLElement>('[data-note="new:2"]')!;
+    expect(within(card).getByText("Why two?")).not.toBeNull();
+    expect(
+      readBodies(calls, "PATCH", `/api/v1/review-comments/${buildCreatedCommentId(1)}`),
+    ).toEqual([]);
 
-  it("includes the comment when the controller answers with an open one, as an active twin is", async () => {
-    const user = userEvent.setup();
-    const twinId = buildCreatedCommentId(1);
-    const { calls } = await renderSurface({ comments: [], createdState: "open" });
-
-    await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
-    await user.type(screen.getByRole("textbox", { name: "Comment" }), "Again");
-    await user.click(screen.getByRole("button", { name: "Add to message" }));
-
+    // Adding it to the message is the user's next act.
+    await user.click(within(card).getByRole("button", { name: "Add to message" }));
     await waitFor(() => {
-      expect(readBodies(calls, "PATCH", `/api/v1/review-comments/${twinId}`)).toEqual([
-        { state: "included" },
-      ]);
+      expect(
+        readBodies(calls, "PATCH", `/api/v1/review-comments/${buildCreatedCommentId(1)}`),
+      ).toEqual([{ state: "included" }]);
     });
+    expect(await within(card).findByRole("button", { name: "In next message" })).not.toBeNull();
   });
 
   it("cancels the form on Esc, before anything else hears the key", async () => {
@@ -532,7 +527,7 @@ describe("the Changes surface's Review Comments", () => {
 
     await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
     await user.type(screen.getByRole("textbox", { name: "Comment" }), "Why two?");
-    await user.click(screen.getByRole("button", { name: "Add to message" }));
+    await user.click(screen.getByRole("button", { name: "Comment" }));
     await user.click(screen.getByRole("button", { name: "Open Sibling" }));
     const saved = buildComment(buildCreatedCommentId(1), {
       line: 2,
@@ -676,7 +671,7 @@ describe("the Changes surface's Review Comments", () => {
 
     await user.click(screen.getByRole("button", { name: "Comment on line 2" }));
     await user.type(screen.getByRole("textbox", { name: "Comment" }), "Why two?");
-    await user.click(screen.getByRole("button", { name: "Add to message" }));
+    await user.click(screen.getByRole("button", { name: "Comment" }));
 
     // A read after the write answers with it, whatever the first read says later.
     await screen.findByText("Why two?");

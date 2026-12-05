@@ -5822,7 +5822,7 @@ export const CLI = {
   // help and its `<session-id>` positional.
   "reviewComment.create": {
     command: "review-comment add",
-    help: "Writes a Review Comment on lines of a diff, for a session. The diff is a checkout's with --checkout, or a change's such as a pull request's with --entity. A session's comment is a finding: the user reads it in the thread's margin and can add it to their next message. The body is read from stdin. The CLI quotes the lines from the diff (`hercule workspace diff`, the checkout's default scope, or the pages of `hercule entity changes`) and creates nothing when the path is not in the diff, its patch is left out, or the lines are not in a hunk on that side. A comment a session writes starts `open`; the user's starts `included`. Returns the comment; `hercule review-comment list` shows a session's comments.",
+    help: "Writes a Review Comment on lines of a diff, for a session. The diff is a checkout's with --checkout, or a change's such as a pull request's with --entity. A session's comment is a finding: the user reads it in the thread's margin and can add it to their next message. The body is read from stdin. The CLI quotes the lines from the diff (`hercule workspace diff`, the checkout's default scope, or the pages of `hercule entity changes`) and creates nothing when the path is not in the diff, its patch is left out, or the lines are not in a hunk on that side. A comment starts `open`, the user's too. Returns the comment; `hercule review-comment list` shows a session's comments.",
     examples: [
       {
         args: ["1f3a9c2e", "--checkout", "7d4c1b9e", "--path", "src/cart.ts", "--lines", "42-45"],

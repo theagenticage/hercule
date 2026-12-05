@@ -56,7 +56,7 @@ function FindingAuthor({ sessionId }: { readonly sessionId: string }): JSX.Eleme
 
 /**
  * Renders the form a comment is written in, under the lines `place` names:
- * the field, then Cancel and Add to message. ⌘↵ saves too, and Esc cancels.
+ * the field, then Cancel and the save button `saveLabel`. ⌘↵ saves too, and Esc cancels.
  * `onSave` is given the text, trimmed; while it runs, the form waits, and
  * when it fails, the form keeps the text and says why. `initial` fills the
  * field, for editing a comment the user wrote. While `waiting`, such as
@@ -140,7 +140,7 @@ export function CommentForm({
         </p>
       )}
       <div className="changes-form-foot">
-        <span className="changes-form-hint">⌘↵ adds it to your next message</span>
+        <span className="changes-form-hint">⌘↵ saves it</span>
         <button
           type="button"
           className="btn btn--quiet btn--sm"
@@ -167,8 +167,8 @@ export function CommentForm({
  * Renders one comment of the thread `sessionId` in the margin, as its state
  * asks:
  *
- * - `open`: a session's finding, or a comment the user took off the next
- *   message. It offers Add to message, and Dismiss on a finding;
+ * - `open`: a session's finding, or a comment the user wrote and keeps on
+ *   the diff, or took off the next message. It offers Add to message, and Dismiss on a finding;
  * - `included`: it goes with the next message, and says "In next message",
  *   a press of which takes it out again;
  * - `sent`: muted, read only, "Sent".

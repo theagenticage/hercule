@@ -9,7 +9,13 @@ import { useState, type JSX } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
-import { describeThreadPlace, findThreadComment, planQuoteAll } from "@hercule/client-core/changes";
+import {
+  createQuoteComment,
+  describeThreadPlace,
+  findThreadComment,
+  includeComment,
+  planQuoteAll,
+} from "@hercule/client-core/changes";
 import {
   MAX_REVIEW_COMMENTS_PER_INPUT,
   type ReviewComment,
@@ -19,7 +25,6 @@ import { Button, cn } from "@hercule/ui";
 import { reviewCommentsQuery } from "../../app/screen-queries";
 import { useThreadQuote, type ThreadEntity } from "../changes/review-thread-card";
 import {
-  createIncludedComment,
   putIntoComments,
   reviewCommentMutationKey,
   settleComments,
@@ -91,8 +96,14 @@ export function EntityThreads({
     mutationKey: reviewCommentMutationKey(sessionId),
     mutationFn: async ({ owner }: { readonly owner: string }) => {
       const held = await queryClient.ensureQueryData(reviewCommentsQuery(client, owner));
-      for (const payload of planQuoteAll(entity, threads, held).inputs) {
-        putIntoComments(queryClient, client, await createIncludedComment(client, owner, payload));
+      for (const step of planQuoteAll(entity, threads, held).steps) {
+        putIntoComments(
+          queryClient,
+          client,
+          "include" in step
+            ? await includeComment(client, step.include)
+            : await createQuoteComment(client, owner, step.create),
+        );
       }
     },
     onSettled: (_done, _error, { owner }) => settleComments(queryClient, client, owner),
@@ -121,7 +132,7 @@ export function EntityThreads({
         <span className="min-w-0 flex-1 truncate">
           {open.length === 0 ? "none open" : `${String(open.length)} open`}
         </span>
-        {plan.inputs.length === 0 ? null : (
+        {plan.steps.length === 0 ? null : (
           <Button
             variant="quiet"
             aria-disabled={waits || undefined}

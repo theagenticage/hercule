@@ -64,14 +64,6 @@ export const listIncludedComments = (
     .toSorted((a, b) => a.updatedAt.localeCompare(b.updatedAt));
 
 /**
- * Returns what taking a comment off the next message does: the user's own
- * comment is deleted, and a session's goes back to `open`, where it waits in
- * the margin.
- */
-export const decideChipRemoval = (comment: Pick<ReviewComment, "createdBy">): "delete" | "open" =>
-  isOwnComment(comment) ? "delete" : "open";
-
-/**
  * Returns the comments the keys n and p step through: those not sent yet, in
  * the order of `paths`, the files as the surface lists them, then by line.
  * A comment on a file the list does not hold is left out.

@@ -6,7 +6,6 @@
 import type { JSX } from "react";
 import {
   countCommentsOverLimit,
-  decideChipRemoval,
   describeCommentLines,
   describeCommentPlace,
   isOwnComment,
@@ -41,8 +40,8 @@ const describeChip = (comment: ReviewComment): string =>
  *   the comment there. Without a side pane (`workKey` undefined) it opens
  *   nothing, nor does a comment on a checkout's diff of a thread with no
  *   workspace (`workspaceId` undefined);
- * - its × takes the comment off the message: the user's own is deleted, and
- *   a session's goes back to the margin, `open` (`decideChipRemoval`).
+ * - its × takes the comment off the message: it goes back to `open`, kept
+ *   on the diff, also when the user wrote it.
  */
 export function ReviewChips({
   sessionId,
@@ -98,11 +97,7 @@ export function ReviewChips({
               aria-disabled={actions.pending || undefined}
               onClick={() => {
                 if (actions.pending) return;
-                actions.change(
-                  decideChipRemoval(comment) === "delete"
-                    ? { comment, delete: true }
-                    : { comment, update: { state: "open" } },
-                );
+                actions.change({ comment, update: { state: "open" } });
               }}
             >
               <CloseIcon size={12} />

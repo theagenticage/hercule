@@ -10,7 +10,6 @@ import { describe, expect, it } from "vitest";
 import { cutExcerpt } from "./patch-lines";
 import {
   buildReviewContext,
-  decideChipRemoval,
   describeCommentPlace,
   groupCommentsByPath,
   listCheckoutComments,
@@ -273,11 +272,6 @@ describe("the composer's chips", () => {
     expect(describeCommentPlace({ path: "cart.ts", startLine: 11, endLine: 14 })).toBe(
       "cart.ts:11–14",
     );
-  });
-
-  it("deletes the user's own comment and gives a session's back to the margin", () => {
-    expect(decideChipRemoval({ createdBy: "user" })).toBe("delete");
-    expect(decideChipRemoval({ createdBy: "session:01a0" })).toBe("open");
   });
 
   it("counts only open comments as waiting on the user", () => {

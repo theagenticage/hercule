@@ -150,7 +150,7 @@ export function CommentForm({
       )}
       <div className="flex items-center gap-1.5">
         <span className="min-w-0 flex-1 truncate text-fine text-faint">
-          {describeSaveKey()} adds it to your next message
+          {describeSaveKey()} saves it
         </span>
         <Button variant="quiet" onMouseDown={keepFocus} onClick={onCancel} className={CARD_BUTTON}>
           Cancel
@@ -194,7 +194,7 @@ export function DraftCommentForm({
   return (
     <CommentForm
       place={place}
-      saveLabel="Add to message"
+      saveLabel="Comment"
       waiting={actions.pending}
       onSave={async (body) => {
         await actions.create(owner, buildPayload(body));
@@ -209,8 +209,8 @@ export function DraftCommentForm({
  * Renders one comment of the thread `sessionId` in the margin, as its state
  * asks:
  *
- * - `open`: a session's finding, or a comment the user took off the next
- *   message. It offers Add to message, and Dismiss on a finding;
+ * - `open`: a session's finding, or a comment the user wrote and keeps on
+ *   the diff, or took off the next message. It offers Add to message, and Dismiss on a finding;
  * - `included`: it goes with the next message, and says "In next message",
  *   a press of which takes it out again;
  * - `sent`: quiet, read only, "Sent".
