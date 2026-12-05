@@ -1228,8 +1228,9 @@ export const SessionMarkSeenInput = Schema.Struct({
    * The point the user has seen the session through: the `lastTurnEndedAt` of
    * the session as the client showed it, or its `createdAt` when no turn has
    * ended. It is refused with `Validation` when it is later than both, because
-   * a turn end that has not happened cannot be seen. An older point is
-   * accepted and never moves `seenThroughAt` back.
+   * a turn end that has not happened cannot be seen, and when it is no real UTC
+   * time or is before the session's `createdAt`. An older point that is not
+   * before `createdAt` is accepted and never moves `seenThroughAt` back.
    */
   through: Timestamp,
 });

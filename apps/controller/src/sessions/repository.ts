@@ -265,10 +265,11 @@ export interface NewSession {
   /** The actor stamp of the operation that created the session. */
   readonly createdBy: string;
   /**
-   * Whether the user starts the session, which counts as the user having seen
-   * it at creation. Absent for a session an agent or a run starts.
+   * Whether the session is a Thread the user starts, which counts as the user
+   * having seen it at creation. Absent for any other session: one an agent or
+   * a run starts, and an Agent's session or a Conversation, even the user's.
    */
-  readonly startedByUser?: boolean;
+  readonly userStartedThread?: boolean;
   readonly at: string;
 }
 
@@ -802,7 +803,7 @@ const make = Effect.gen(function* () {
                   ${session.requestedAccessMode}, ${session.accessMode},
                   ${session.spec}, ${JSON.stringify(session.modelSelection)}, ${parent},
                   'queued', ${session.createdBy}, ${session.at}, ${session.at},
-                  ${session.startedByUser === true ? session.at : null})
+                  ${session.userStartedThread === true ? session.at : null})
         `;
         yield* announceCardChanges([{ task_id: task }]);
       }),

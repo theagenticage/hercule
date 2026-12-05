@@ -7377,6 +7377,21 @@ describe("session.markSeen", () => {
     });
   });
 
+  it("refuses a point that is no real time, or lies before the session was created", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+
+      for (const through of ["2020-99-99T00:00:00.000Z", "2020-01-01T00:00:00.000Z"]) {
+        const refused = await markSeen(arranged, thread.id, through);
+
+        expect(refused.status, through).toBe(400);
+        expect((await readErrorBody(refused)).code).toBe("validation");
+      }
+      expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
+      expect((await readSession(arranged, thread.id)).seenThroughAt).toBe(thread.createdAt);
+    });
+  });
+
   it("answers not found for a session that does not exist", async () => {
     await withFleet(async (arranged) => {
       const missing = await markSeen(
@@ -7389,15 +7404,37 @@ describe("session.markSeen", () => {
     });
   });
 
-  it("marks an Agent's session and an exited session seen too", async () => {
+  it("marks an Agent's session the user spawned, which starts unseen, and an exited Thread seen too", async () => {
     await withFleet(async (arranged) => {
       const agentSession = await spawnAgentSession(arranged);
-      const exited = await endSession(arranged, await startIdleSession(arranged, "hello"), 4);
+      expect("seenThroughAt" in (await readSession(arranged, agentSession.id))).toBe(false);
 
-      for (const session of [agentSession, exited]) {
-        const marked = await markSeen(arranged, session.id, session.createdAt);
-        expect(marked.status, await marked.clone().text()).toBe(200);
-      }
+      const fromAbsent = await markSeen(arranged, agentSession.id, agentSession.createdAt);
+
+      expect(fromAbsent.status, await fromAbsent.clone().text()).toBe(200);
+      expect(((await fromAbsent.json()) as Session).seenThroughAt).toBe(agentSession.createdAt);
+      expect((await readSession(arranged, agentSession.id)).seenThroughAt).toBe(
+        agentSession.createdAt,
+      );
+
+      const thread = await startIdleSession(arranged, "hello");
+      // The creation can equal the first turn end to the millisecond, so the
+      // advance needs a later turn end.
+      reportTurnStarted(arranged, thread.id, 4);
+      reportTurnCompleted(arranged, thread.id, 5);
+      const ended = await waitForSession(
+        arranged,
+        thread.id,
+        (one) => (one.lastTurnEndedAt ?? "") > one.createdAt,
+      );
+      const exited = await endSession(arranged, ended, 6);
+      expect(exited.seenThroughAt).toBe(exited.createdAt);
+
+      const advanced = await markSeen(arranged, exited.id, exited.lastTurnEndedAt!);
+
+      expect(advanced.status, await advanced.clone().text()).toBe(200);
+      expect((await readSession(arranged, exited.id)).seenThroughAt).toBe(exited.lastTurnEndedAt);
+      expect(exited.lastTurnEndedAt! > exited.createdAt).toBe(true);
     });
   });
 
@@ -7457,7 +7494,7 @@ describe("session.markSeen", () => {
 });
 
 describe("the seen mark at creation and the last turn end", () => {
-  it("sets seenThroughAt to createdAt for a Thread the user starts, and leaves it off a session another session spawns", async () => {
+  it("sets seenThroughAt to createdAt for a Thread the user starts, and leaves it off every other session, even one the user spawns", async () => {
     await withFleet(async (arranged) => {
       const thread = await spawnSessionOrFail(arranged, { prompt: "hello" });
       expect(thread.seenThroughAt).toBe(thread.createdAt);
@@ -7489,6 +7526,11 @@ describe("the seen mark at creation and the last turn end", () => {
       const child = (await response.json()) as Session;
       expect("seenThroughAt" in child).toBe(false);
       expect("seenThroughAt" in (await readSession(arranged, child.id))).toBe(false);
+
+      // An Agent's session the user spawns is not a Thread the user starts.
+      const spawned = await spawnSessionOrFail(arranged, { agentId: agent.id, prompt: "assess" });
+      expect("seenThroughAt" in spawned).toBe(false);
+      expect("seenThroughAt" in (await readSession(arranged, spawned.id))).toBe(false);
     });
   });
 
