@@ -3,32 +3,46 @@
  * drawn beside the transcript or floating over it. Each row is one line; its
  * tooltip and accessible description are `describeCardRow`'s sentence.
  */
-import { useState, type JSX, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import {
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type JSX,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useRouteContext } from "@tanstack/react-router";
 import {
   SUBAGENTS_TAB,
-  nameSubagent,
+  findModelName,
   openSidePaneTab,
   type SidePaneTab,
 } from "@hercule/client-core";
 import {
+  buildSiblingLine,
+  buildSubagentLine,
+  describeAgentLine,
   describeCardRow,
+  describeSiblingRow,
   isWebUrl,
   listSiblingSubagents,
   nestSubagents,
   signalCardRow,
+  splitSiblings,
   type ChangesCardRow,
   type EntityCardRow,
+  type NestedSubagent,
   type SiblingCardRow,
+  type SubagentsCardRow,
   type ThreadCard as ThreadCardModel,
   type ThreadCardRow,
 } from "@hercule/client-core/thread-card";
 import type { Subagent } from "@hercule/contract";
-import { subagentsQuery } from "../../app/queries";
+import { providerAccountsQuery, subagentsQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
 import { BranchIcon } from "../../icons/branch";
-import { ChevronDownIcon } from "../../icons/chevron-down";
 import { ChevronRightIcon } from "../../icons/chevron-right";
 import { CrewIcon } from "../../icons/crew";
 import { DiffIcon } from "../../icons/diff";
@@ -42,7 +56,9 @@ import { CommentBubble } from "../changes/comment-bubble";
 import { EntityStatusIcon } from "../desk/status-shape";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
+import { AgentLineBody, FoldOpenContext } from "./agent-line-body";
 import { useLinkedUnfolded } from "./thread-card-state";
+import { useHeldValue, useHold } from "./use-hold";
 import "./thread-card.css";
 
 /** How far one step of indent moves a row, in px. */
@@ -50,6 +66,8 @@ const INDENT_STEP = 12;
 
 /** The class of a row's press, the part that takes the row's click. */
 const PRESS = "thread-card-press";
+/** The press of an agent row: its name may take two lines. */
+const AGENT_PRESS = "thread-card-press thread-card-press--agent";
 
 /** Renders a row's end: what `signalCardRow` says, in its tone. */
 function Signal({ row }: { readonly row: ThreadCardRow }): JSX.Element | null {
@@ -61,35 +79,90 @@ function Signal({ row }: { readonly row: ThreadCardRow }): JSX.Element | null {
   );
 }
 
-/** The small dot of an agent: filled while it works, a ring at rest. */
-function StateDot({ working }: { readonly working: boolean }): JSX.Element {
-  return (
-    <span className="thread-card-dot" data-working={working ? "" : undefined} aria-hidden="true" />
-  );
-}
-
-/** The chevron that unfolds the rows under a row: a target of its own beside the row's press. */
+/**
+ * The chevron that unfolds the rows under a row: a target of its own beside
+ * the row's press. It turns a quarter while `open`. `onIntent` is called when
+ * the pointer or the focus comes to it, the time to start what the rows under
+ * it need.
+ */
 function Unfold({
   open,
   label,
   onToggle,
+  onIntent,
+  triggerRef,
 }: {
   readonly open: boolean;
   readonly label: string;
   readonly onToggle: () => void;
+  readonly onIntent?: () => void;
+  /** Set to the button, for the fold's body to return the focus to it. */
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
 }): JSX.Element {
   return (
     <button
+      ref={triggerRef}
       type="button"
       className="thread-card-unfold"
       aria-expanded={open}
       aria-label={label}
       title={label}
       onClick={onToggle}
+      onPointerEnter={onIntent}
+      onFocus={onIntent}
     >
-      {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+      <ChevronRightIcon size={12} />
     </button>
   );
+}
+
+/**
+ * The rows of a fold, drawn at their final layout the moment the fold first
+ * opens and kept drawn after, so that closing can animate and opening again
+ * is at once. `thread-card.css` grows and shrinks its height. Closed, the
+ * body is inert at once, so no row takes the keyboard or is read out while
+ * the last pixels of the close play. Focus inside a body that closes goes to
+ * the fold's trigger, `triggerRef`. A fold that is open when it is drawn, remembered or set so, shows
+ * open at once: only a body of a pressed fold grows from 0 when it is inserted.
+ */
+function FoldBody({
+  open,
+  pressed,
+  triggerRef,
+  children,
+}: {
+  readonly open: boolean;
+  /** The fold's trigger, the button that opens and closes it. */
+  readonly triggerRef: RefObject<HTMLElement | null>;
+  /** Whether the user's press of the fold's trigger is what opens it: only a press moves a fold. */
+  readonly pressed: boolean;
+  readonly children: ReactNode;
+}): JSX.Element | null {
+  const outer = useContext(FoldOpenContext);
+  const [opened, setOpened] = useState(open);
+  // Whether the body was inserted by a press, and so grows from 0: kept from
+  // the moment of insertion, whatever `pressed` says after.
+  const [grows, setGrows] = useState(pressed);
+  if (open && !opened) {
+    setOpened(true);
+    setGrows(pressed);
+  }
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (open || body.current === null || !body.current.contains(document.activeElement)) return;
+    triggerRef.current?.focus();
+  }, [open, triggerRef]);
+  return opened ? (
+    <div
+      ref={body}
+      className="thread-card-fold"
+      data-open={open ? "" : undefined}
+      data-pressed={grows ? "" : undefined}
+      inert={!open}
+    >
+      <FoldOpenContext value={outer && open}>{children}</FoldOpenContext>
+    </div>
+  ) : null;
 }
 
 /**
@@ -241,75 +314,109 @@ function EntityRow({
   );
 }
 
-/**
- * How many subagents an agent has, as a mark on its row: the crew glyph and
- * the number, and a dot in the running colour while one of them works.
- */
-function SubagentMark({
-  total,
-  running,
-}: {
-  readonly total: number;
-  readonly running: number;
-}): JSX.Element | null {
+/** How many subagents an agent has, as a mark on its row: the crew glyph and the number. */
+function SubagentMark({ total }: { readonly total: number }): JSX.Element | null {
   if (total === 0) return null;
   return (
-    <span className="thread-card-crew" data-working={running > 0 ? "" : undefined}>
+    <span className="thread-card-crew">
       <CrewIcon size={12} />
       <span className="thread-card-num">{total}</span>
-      {running > 0 ? <span className="thread-card-crew-dot" /> : null}
     </span>
   );
 }
 
 /**
- * The rows of another thread's subagents, read when the row unfolds: the
- * running ones first, at most six, then "and N more". Each opens that
- * subagent's page.
+ * The row of one subagent, nested `indent` steps: it opens the subagent's page
+ * in `sessionId`, the thread that started it, which runs on `parent`'s
+ * account and harness.
  */
-function SiblingSubagentRows({
+function SubagentRow({
+  subagent,
   sessionId,
+  parent,
   indent,
   actions,
 }: {
+  readonly subagent: Subagent;
   readonly sessionId: string;
+  readonly parent: Pick<
+    SiblingCardRow,
+    "providerAccountId" | "harnessId" | "model" | "subagentAsks"
+  >;
   readonly indent: number;
   readonly actions: CardActions;
-}): JSX.Element | null {
+}): JSX.Element {
+  const line = buildSubagentLine(subagent, parent);
   const { client } = useRouteContext({ from: "/_connected" }).controller;
-  // Read again on each unfold: no live topic keeps another thread's subagents current.
-  const subagents = useQuery({
-    ...subagentsQuery(client, sessionId),
-    refetchOnMount: "always",
-    subscribed: useWindowVisible(),
+  const { providerId, modelName } = useSuspenseQuery({
+    ...providerAccountsQuery(client),
+    select: (accounts) => {
+      const account = accounts.find((each) => each.id === parent.providerAccountId);
+      return {
+        providerId: account?.providerId,
+        modelName:
+          subagent.model === undefined
+            ? undefined
+            : findModelName(account, parent.harnessId, subagent.model),
+      };
+    },
   }).data;
-  if (subagents === undefined) return null;
-  const { shown, more } = listSiblingSubagents(subagents);
+  return (
+    <Row
+      indent={indent}
+      press={
+        <Link
+          className={AGENT_PRESS}
+          to="/threads/$sessionId/subagents/$subagentId"
+          params={{ sessionId, subagentId: subagent.id }}
+          title={describeAgentLine(line, modelName)}
+          onClick={actions.onOpened}
+        >
+          <AgentLineBody line={line} providerId={providerId} />
+        </Link>
+      }
+    />
+  );
+}
+
+/**
+ * The rows of another thread's subagents, which its row read as it unfolded:
+ * the most recently active first, at most six, then "and N more". While
+ * `holding`, the rows and the cut-off stay as they were when the hold began.
+ * Each opens that subagent's page.
+ */
+function SiblingSubagentRows({
+  parent,
+  subagents,
+  indent,
+  holding,
+  actions,
+}: {
+  readonly parent: SiblingCardRow;
+  readonly subagents: readonly Subagent[];
+  readonly indent: number;
+  /** Whether the group holds its rows still. */
+  readonly holding: boolean;
+  readonly actions: CardActions;
+}): JSX.Element {
+  const live = listSiblingSubagents(subagents);
+  const held = useHeldValue(live, holding);
+  const { shown, folded } = held === undefined ? live : listSiblingSubagents(subagents, held);
   return (
     <>
       {shown.map((subagent) => (
-        <Row
+        <SubagentRow
           key={subagent.id}
+          subagent={subagent}
+          sessionId={parent.sessionId}
+          parent={parent}
           indent={indent}
-          press={
-            <Link
-              className={PRESS}
-              to="/threads/$sessionId/subagents/$subagentId"
-              params={{ sessionId, subagentId: subagent.id }}
-              onClick={actions.onOpened}
-            >
-              <StateDot working={subagent.status === "running"} />
-              <Label>{nameSubagent(subagent)}</Label>
-              {subagent.status === "running" ? (
-                <span className="thread-card-signal" data-tone="live">
-                  working
-                </span>
-              ) : null}
-            </Link>
-          }
+          actions={actions}
         />
       ))}
-      {more === 0 ? null : <MoreRow indent={indent} text={`and ${String(more)} more`} />}
+      {folded.length === 0 ? null : (
+        <MoreRow indent={indent} text={`and ${String(folded.length)} more`} />
+      )}
     </>
   );
 }
@@ -335,48 +442,105 @@ function MoreRow({
 function SiblingRow({
   row,
   indent,
+  group,
   actions,
 }: {
   readonly row: SiblingCardRow;
   readonly indent: number;
+  readonly group: GroupState;
   readonly actions: CardActions;
 }): JSX.Element {
-  const [open, setOpen] = useState(false);
-  const { total, running } = row.subagentCounts;
+  // The group keeps whether the fold is open, so it stays open when the thread
+  // moves between the shown rows and the folded ones and this row is drawn anew.
+  const open = group.openFolds.has(row.sessionId);
+  // Whether the user pressed the chevron since this row was drawn: only a press grows the body.
+  const [pressed, setPressed] = useState(false);
+  const unfoldRef = useRef<HTMLButtonElement>(null);
+  const { total } = row.subagentCounts;
+  const line = buildSiblingLine(row);
+  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const { providerId, modelName } = useSuspenseQuery({
+    ...providerAccountsQuery(client),
+    select: (accounts) => {
+      const account = accounts.find((each) => each.id === row.providerAccountId);
+      return {
+        providerId: account?.providerId,
+        modelName:
+          row.model === undefined ? undefined : findModelName(account, row.harnessId, row.model),
+      };
+    },
+  }).data;
+  const queryClient = useQueryClient();
+  const visible = useWindowVisible();
+  const read = subagentsQuery(client, row.sessionId);
+  // No live topic keeps another thread's subagents current, and the read
+  // never goes stale on its own: the chevron reads them again as the pointer
+  // or the focus comes to it and as it is pressed, unless the last read is
+  // under 5 s old. Closed, the row reads nothing and listens to no push; rows
+  // read earlier show at once when it opens, and the new read updates them.
+  const readAgain = (): void => {
+    void queryClient.prefetchQuery({ ...read, staleTime: 5_000 });
+  };
+  const subagentsRead = useQuery({ ...read, enabled: open, subscribed: open && visible });
+  const subagents = subagentsRead.data;
   return (
     <>
       <Row
         indent={indent}
         press={
           <Link
-            className={PRESS}
+            className={AGENT_PRESS}
             to="/threads/$sessionId"
             params={{ sessionId: row.sessionId }}
-            title={describeCardRow(row)}
+            title={describeSiblingRow(row, modelName)}
             onClick={actions.onOpened}
           >
-            <StateDot working={row.state === "working"} />
-            <Label>{row.label}</Label>
-            <Signal row={row} />
-            <CommentBubble count={row.findings} />
-            <SubagentMark total={total} running={running} />
+            <AgentLineBody
+              line={line}
+              providerId={providerId}
+              before={
+                <>
+                  <CommentBubble count={row.findings} />
+                  <SubagentMark total={total} />
+                </>
+              }
+            />
           </Link>
         }
         unfold={
           total === 0 ? undefined : (
             <Unfold
               open={open}
-              label={`Subagents of ${row.label}`}
+              label={`Subagents of ${row.name}`}
               onToggle={() => {
-                setOpen(!open);
+                if (!open) readAgain();
+                setPressed(true);
+                group.toggleSiblingFold(row.sessionId);
               }}
+              onIntent={readAgain}
+              triggerRef={unfoldRef}
             />
           )
         }
       />
-      {open ? (
-        <SiblingSubagentRows sessionId={row.sessionId} indent={indent + 1} actions={actions} />
-      ) : null}
+      {/* The body comes once its rows are read, or the read failed, and only while the fold is open, so it opens with them. */}
+      {subagents === undefined && !subagentsRead.isError ? null : (
+        <FoldBody open={open} pressed={pressed} triggerRef={unfoldRef}>
+          {subagents === undefined ? (
+            <MoreRow indent={indent + 1} text="Could not read the subagents" />
+          ) : subagents.length === 0 ? (
+            <MoreRow indent={indent + 1} text="No subagents" />
+          ) : (
+            <SiblingSubagentRows
+              parent={row}
+              subagents={subagents}
+              indent={indent + 1}
+              holding={group.holding}
+              actions={actions}
+            />
+          )}
+        </FoldBody>
+      )}
     </>
   );
 }
@@ -403,27 +567,35 @@ function Fold({
   readonly onToggle: () => void;
   readonly children: ReactNode;
 }): JSX.Element {
+  const [pressed, setPressed] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   return (
     <>
       <Row
         press={
           <button
+            ref={triggerRef}
             type="button"
             className={PRESS}
             aria-expanded={open}
             title={title}
-            onClick={onToggle}
+            onClick={() => {
+              setPressed(true);
+              onToggle();
+            }}
           >
             {icon}
             <Label>{label}</Label>
             <span className="thread-card-end">
               {end}
-              {open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+              <ChevronRightIcon size={12} />
             </span>
           </button>
         }
       />
-      {open ? children : null}
+      <FoldBody open={open} pressed={pressed} triggerRef={triggerRef}>
+        {children}
+      </FoldBody>
     </>
   );
 }
@@ -477,76 +649,96 @@ function LinkedFold({
   );
 }
 
+/** What the Agents group keeps for the rows drawn inside it. */
+interface GroupState {
+  /** Whether the group holds its rows still. */
+  readonly holding: boolean;
+  /**
+   * The sibling threads whose subagent fold is open. Kept here, not in the
+   * row, because a thread that changes state moves between the shown rows and
+   * the folded ones, and its row is then drawn anew.
+   */
+  readonly openFolds: ReadonlySet<string>;
+  readonly toggleSiblingFold: (sessionId: string) => void;
+}
+
 /** The work's other threads past the first five, behind one fold. */
 function FoldedSiblings({
-  agents,
+  folded,
+  label,
+  group,
   actions,
 }: {
-  readonly agents: NonNullable<ThreadCardModel["agents"]>;
+  readonly folded: readonly SiblingCardRow[];
+  readonly label: string;
+  readonly group: GroupState;
   readonly actions: CardActions;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   return (
     <Fold
       icon={<MoreIcon size={16} />}
-      label={agents.foldedLabel ?? ""}
-      title={agents.folded.map(describeCardRow).join(" ")}
+      label={label}
+      title={folded.map(describeCardRow).join(" ")}
       open={open}
       onToggle={() => {
         setOpen(!open);
       }}
     >
-      {agents.folded.map((row) => (
-        <SiblingRow key={row.sessionId} row={row} indent={1} actions={actions} />
+      {folded.map((row) => (
+        <SiblingRow key={row.sessionId} row={row} indent={1} group={group} actions={actions} />
       ))}
     </Fold>
   );
 }
 
+/** What the thread's own subagents are before they are read. */
+const NO_SUBAGENTS: readonly NestedSubagent[] = [];
+
 /** The thread's own subagents, one row each, each under the one that started it. */
 function OwnSubagentRows({
-  sessionId,
+  parent,
+  open,
+  holding,
   actions,
 }: {
-  readonly sessionId: string;
+  readonly parent: SubagentsCardRow;
+  /** Whether its fold is open; closed, the rows listen to no push. */
+  readonly open: boolean;
+  /** Whether the group holds its rows still. */
+  readonly holding: boolean;
   readonly actions: CardActions;
-}): JSX.Element | null {
+}): JSX.Element {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   // The thread's loader read them, and the thread's stream keeps them current.
-  const subagents: readonly Subagent[] | undefined = useQuery(
-    subagentsQuery(client, sessionId),
-  ).data;
-  if (subagents === undefined) return null;
+  const subagents: readonly Subagent[] | undefined = useQuery({
+    ...subagentsQuery(client, parent.sessionId),
+    subscribed: open,
+  }).data;
+  const live = subagents === undefined ? NO_SUBAGENTS : nestSubagents(subagents);
+  const held = useHeldValue(
+    live.map((each) => each.subagent.id),
+    holding,
+  );
+  const nested =
+    subagents === undefined || held === undefined ? live : nestSubagents(subagents, held);
   return (
     <>
-      {nestSubagents(subagents).map(({ subagent, depth }) => (
-        <Row
+      {nested.map(({ subagent, depth }) => (
+        <SubagentRow
           key={subagent.id}
+          subagent={subagent}
+          sessionId={parent.sessionId}
+          parent={parent}
           indent={1 + depth}
-          press={
-            <button
-              type="button"
-              className={PRESS}
-              onClick={() => {
-                openTab(actions, SUBAGENTS_TAB);
-              }}
-            >
-              <StateDot working={subagent.status === "running"} />
-              <Label>{nameSubagent(subagent)}</Label>
-              {subagent.status === "running" ? (
-                <span className="thread-card-signal" data-tone="live">
-                  working
-                </span>
-              ) : null}
-            </button>
-          }
+          actions={actions}
         />
       ))}
     </>
   );
 }
 
-/** The Agents group: the work's other threads by need, then the thread's own subagents. */
+/** The Agents group: the work's other threads most recently active first, then the thread's own subagents. */
 function AgentsGroup({
   agents,
   actions,
@@ -559,13 +751,33 @@ function AgentsGroup({
   // which may answer after the card first draws.
   const [unfolded, setUnfolded] = useState<boolean | undefined>(undefined);
   const subagentsOpen = unfolded ?? subagents?.startsUnfolded ?? false;
+  // The rows hold still, with the split between shown and folded, while the
+  // pointer is over the group, a press is on it or the keyboard is in it.
+  const { holding, handlers } = useHold();
+  const live = splitSiblings(agents.siblings);
+  const heldSplit = useHeldValue(live, holding);
+  const { shown, folded, foldedLabel } =
+    heldSplit === undefined ? live : splitSiblings(agents.siblings, heldSplit);
+  const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
+  const group: GroupState = {
+    holding,
+    openFolds,
+    toggleSiblingFold: (sessionId) => {
+      setOpenFolds((current) => {
+        const next = new Set(current);
+        if (!next.delete(sessionId)) next.add(sessionId);
+        return next;
+      });
+    },
+  };
+  const ownUnfoldRef = useRef<HTMLButtonElement>(null);
   return (
-    <section className="thread-card-group">
-      {agents.siblings.map((row) => (
-        <SiblingRow key={row.sessionId} row={row} indent={0} actions={actions} />
+    <section className="thread-card-group" {...handlers}>
+      {shown.map((row) => (
+        <SiblingRow key={row.sessionId} row={row} indent={0} group={group} actions={actions} />
       ))}
-      {agents.foldedLabel === undefined ? null : (
-        <FoldedSiblings agents={agents} actions={actions} />
+      {foldedLabel === undefined ? null : (
+        <FoldedSiblings folded={folded} label={foldedLabel} group={group} actions={actions} />
       )}
       {subagents === undefined ? null : (
         <>
@@ -579,7 +791,12 @@ function AgentsGroup({
                   openTab(actions, SUBAGENTS_TAB);
                 }}
               >
-                <StateDot working={subagents.running > 0} />
+                <span className="agent-line-glyph">
+                  <CrewIcon size={16} />
+                  {subagents.running > 0 ? (
+                    <span className="agent-line-pip" data-tone="live" />
+                  ) : null}
+                </span>
                 <Label>
                   {subagents.total} {subagents.total === 1 ? "subagent" : "subagents"}
                 </Label>
@@ -593,12 +810,18 @@ function AgentsGroup({
                 onToggle={() => {
                   setUnfolded(!subagentsOpen);
                 }}
+                triggerRef={ownUnfoldRef}
               />
             }
           />
-          {subagentsOpen ? (
-            <OwnSubagentRows sessionId={subagents.sessionId} actions={actions} />
-          ) : null}
+          <FoldBody open={subagentsOpen} pressed={unfolded !== undefined} triggerRef={ownUnfoldRef}>
+            <OwnSubagentRows
+              parent={subagents}
+              open={subagentsOpen}
+              holding={holding}
+              actions={actions}
+            />
+          </FoldBody>
         </>
       )}
     </section>

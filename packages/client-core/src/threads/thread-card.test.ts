@@ -7,7 +7,11 @@ import {
   changeHiddenKinds,
   listCardKindOwners,
   decideThreadCardPlacement,
+  buildSiblingLine,
+  buildSubagentLine,
+  describeAgentLine,
   describeCardRow,
+  describeSiblingRow,
   findCheckoutChangeReviews,
   hasThreadCardRoom,
   isWebUrl,
@@ -16,7 +20,9 @@ import {
   pickCardSession,
   pickWaitingComments,
   signalCardRow,
+  splitSiblings,
   type CardWorkspace,
+  type SiblingCardRow,
   type ThreadCardInputs,
   type ThreadCardSettings,
 } from "./thread-card";
@@ -252,7 +258,7 @@ describe("buildThreadCard", () => {
     expect(signalCardRow(second!)).toEqual({ text: "last known", tone: "quiet" });
   });
 
-  it("orders 25 agents by need, shows five and folds the rest", () => {
+  it("orders 25 agents by how recently they were active, shows five and folds the rest", () => {
     const sessions: Session[] = Array.from({ length: 24 }, (_, index) =>
       buildSession({
         id: `s-${String(index + 2)}`,
@@ -278,27 +284,32 @@ describe("buildThreadCard", () => {
     );
 
     const agents = card.agents!;
-    expect(agents.siblings.map((row) => [row.label, row.state])).toEqual([
+    const { shown, folded, foldedLabel } = splitSiblings(agents.siblings);
+    expect(shown.map((row) => [row.name, row.state])).toEqual([
       ["Agent 24", "waiting"],
       ["Agent 25", "waiting"],
       ["Agent 2", "working"],
       ["Agent 3", "working"],
       ["Agent 4", "working"],
     ]);
-    expect(agents.siblings.slice(0, 2).map(signalCardRow)).toEqual([
+    expect(shown.slice(0, 2).map(signalCardRow)).toEqual([
       { text: "Question", tone: "need" },
       { text: "Approval", tone: "need" },
     ]);
-    expect(agents.siblings[2]!.subagentCounts).toEqual({ total: 3, running: 1 });
+    expect(shown[2]!.subagentCounts).toEqual({ total: 3, running: 1 });
     // Three working threads fold with the 16 at rest, so the fold is not all at rest.
-    expect(agents.folded).toHaveLength(19);
-    expect(agents.foldedLabel).toBe("19 more");
+    expect(folded).toHaveLength(19);
+    expect(foldedLabel).toBe("19 more");
     expect(agents.subagents).toEqual({
       kind: "subagents",
       sessionId: "s-1",
+      providerAccountId: THREAD.providerAccountId,
+      harnessId: THREAD.harnessId,
+      model: "claude-sonnet-5",
       total: 4,
       running: 2,
       startsUnfolded: true,
+      subagentAsks: [],
     });
     expect(describeCardRow(agents.subagents!)).toBe("This thread has 4 subagents, 2 working.");
     expect(signalCardRow(agents.subagents!)).toEqual({ text: "2 working", tone: "quiet" });
@@ -351,14 +362,82 @@ describe("buildThreadCard", () => {
     expect(describeCardRow(changes)).toBe(
       "4 files changed: 79 lines added, 5 lines removed. 3 review comments wait on you.",
     );
-    // A thread at rest with findings comes before one at rest without.
-    expect(card.agents!.siblings.map((row) => [row.label, row.findings])).toEqual([
+    // Findings do not change the order: the working thread comes first, then ties by id.
+    expect(card.agents!.siblings.map((row) => [row.name, row.findings])).toEqual([
       ["Works", 0],
-      ["Reviewer", 2],
       ["Rests", 0],
+      ["Reviewer", 2],
     ]);
-    expect(describeCardRow(card.agents!.siblings[1]!)).toBe(
-      "Reviewer is at rest. 2 review comments wait on you.",
+    expect(describeSiblingRow(card.agents!.siblings[2]!, "Sonnet 5")).toBe(
+      "Reviewer is at rest. 2 review comments wait on you. Runs Sonnet 5.",
+    );
+  });
+
+  it("orders the other threads by how recently they were active", () => {
+    const rested = (id: string, lastActivityAt: string) =>
+      buildSession({ id, taskId: "t-1", title: id, lastActivityAt });
+    const ask = { requestId: "q", itemId: "i", kind: "question", questions: [] } as never;
+    const sessions = [
+      rested("rested-early", "2026-12-03T09:00:00.000Z"),
+      rested("rested-late", "2026-12-03T11:00:00.000Z"),
+      buildSession({ id: "working-old", taskId: "t-1", title: "working-old", status: "busy" }),
+      buildSession({
+        id: "working-new",
+        taskId: "t-1",
+        title: "working-new",
+        status: "busy",
+        createdAt: "2026-12-03T08:00:00.000Z",
+      }),
+      buildSession({
+        id: "waiting",
+        taskId: "t-1",
+        title: "waiting",
+        status: "busy",
+        openRequests: [ask],
+      }),
+    ];
+    const card = build(buildInputs({ sessions: sessions.map(pickCardSession) }));
+    expect(card.agents!.siblings.map((row) => row.name)).toEqual([
+      "waiting",
+      "working-new",
+      "working-old",
+      "rested-late",
+      "rested-early",
+    ]);
+  });
+
+  it("counts an idle thread with a running subagent as working", () => {
+    const delegating = buildSession({
+      id: "s-2",
+      taskId: "t-1",
+      subagentCounts: { total: 1, running: 1 },
+    });
+    const [row] = build(buildInputs({ sessions: [pickCardSession(delegating)] })).agents!.siblings;
+    expect(row).toMatchObject({ state: "working", restedAt: undefined });
+  });
+
+  it("names a Thread by its title with its role as the role label, and any other session by its label", () => {
+    const sessions = [
+      buildSession({ id: "s-2", taskId: "t-1", title: "Fix the refund flow", role: "review" }),
+      buildSession({ id: "s-3", taskId: "t-1", title: "Fix the cart", role: "review" }),
+      buildSession({ id: "s-4", taskId: "t-1", title: "No role" }),
+      buildSession({
+        id: "s-5",
+        taskId: "t-1",
+        title: "Run step",
+        runId: "r-1",
+        agentId: "ag-1",
+        stepId: "lint",
+      }),
+    ];
+    const rows = build(buildInputs({ sessions: sessions.map(pickCardSession) })).agents!.siblings;
+    const byId = (id: string) => rows.find((row) => row.sessionId === id)!;
+    expect([byId("s-2").name, byId("s-2").roleLabel]).toEqual(["Fix the refund flow", "review"]);
+    expect([byId("s-3").name, byId("s-3").roleLabel]).toEqual(["Fix the cart", "review 2"]);
+    expect([byId("s-4").name, byId("s-4").roleLabel]).toEqual(["No role", undefined]);
+    expect([byId("s-5").name, byId("s-5").roleLabel]).toEqual(["lint", undefined]);
+    expect(describeSiblingRow(byId("s-2"), undefined)).toBe(
+      "Fix the refund flow (review) is at rest.",
     );
   });
 
@@ -372,7 +451,7 @@ describe("buildThreadCard", () => {
         sessions: sessions.map(pickCardSession),
       }),
     );
-    expect(card.agents!.foldedLabel).toBe("2 at rest");
+    expect(splitSiblings(card.agents!.siblings).foldedLabel).toBe("2 at rest");
   });
 
   it("keeps the work's threads only: the Task's, else the workspace's, never an archived one", () => {
@@ -459,13 +538,67 @@ describe("buildThreadCard", () => {
 
 describe("pickCardSession", () => {
   it("returns an equal value when only the usage, tool calls and last activity change", () => {
+    const working = { ...THREAD, status: "busy" } as const;
     const later = {
-      ...THREAD,
+      ...working,
       toolCalls: THREAD.toolCalls + 5,
       lastActivityAt: "2026-12-03T10:00:00.000Z",
       usage: { inputTokens: 1, outputTokens: 2 } as never,
     };
-    expect(pickCardSession(later)).toEqual(pickCardSession(THREAD));
+    expect(pickCardSession(later)).toEqual(pickCardSession(working));
+  });
+
+  it("carries what its subagents ask, and stays equal while a push changes nothing else", () => {
+    const request = (subagentId: string | undefined, kind: "question" | "approval") =>
+      ({
+        requestId: `r-${String(subagentId)}-${kind}`,
+        itemId: "i",
+        kind,
+        questions: [],
+        ...(subagentId === undefined ? {} : { subagentId }),
+      }) as never;
+    const asking = {
+      ...THREAD,
+      status: "busy",
+      openRequests: [
+        request("a-1", "question"),
+        request("a-1", "approval"),
+        request(undefined, "approval"),
+        request("a-2", "approval"),
+      ],
+    } as const;
+    const picked = pickCardSession(asking);
+
+    expect(picked.subagentAsks).toEqual([
+      { subagentId: "a-1", asks: "question" },
+      { subagentId: "a-2", asks: "approval" },
+    ]);
+    expect(
+      pickCardSession({ ...asking, toolCalls: 9, lastActivityAt: "2026-12-03T10:00:09.000Z" }),
+    ).toEqual(picked);
+  });
+
+  it("carries the model and the account, and rests only while the session is at rest", () => {
+    const resting = pickCardSession(THREAD);
+    expect(resting).toMatchObject({
+      providerAccountId: "a-anthropic",
+      harnessId: "claude-code/claude-code",
+      model: "claude-sonnet-5",
+      restedAt: THREAD.lastActivityAt,
+    });
+    const working = pickCardSession({
+      ...THREAD,
+      status: "busy",
+      lastActivityAt: "2026-12-03T10:00:00.000Z",
+    });
+    expect(working.restedAt).toBeUndefined();
+    expect(
+      pickCardSession({ ...THREAD, status: "busy", lastActivityAt: "2026-12-03T10:00:01.000Z" }),
+    ).toEqual(working);
+    const delegating = pickCardSession({ ...THREAD, subagentCounts: { total: 1, running: 1 } });
+    expect(delegating.restedAt).toBeUndefined();
+    const asking = { ...THREAD, openPermissionRequests: [{} as never] };
+    expect(pickCardSession(asking).restedAt).toBeUndefined();
   });
 });
 
@@ -479,16 +612,205 @@ describe("decideThreadCardPlacement", () => {
 });
 
 describe("listSiblingSubagents", () => {
-  it("shows six, the running ones first, and counts the rest", () => {
+  it("shows six, the most recently active first, and counts the rest", () => {
     const subagents = Array.from({ length: 9 }, (_, index) =>
       buildSubagent({
         id: `a-${String(index)}`,
         status: index % 3 === 2 ? "running" : "completed",
+        startedAt: `2026-10-05T09:0${String(index)}:00.000Z`,
       }),
     );
-    const { shown, more } = listSiblingSubagents(subagents);
-    expect(shown.map((each) => each.id)).toEqual(["a-2", "a-5", "a-8", "a-0", "a-1", "a-3"]);
-    expect(more).toBe(3);
+    const { shown, folded } = listSiblingSubagents(subagents);
+    expect(shown.map((each) => each.id)).toEqual(["a-8", "a-5", "a-2", "a-7", "a-6", "a-4"]);
+    expect(folded).toHaveLength(3);
+  });
+
+  it("keeps the held rows while one ends, and puts a new subagent last", () => {
+    const at = (index: number): string => `2026-10-05T09:0${String(index)}:00.000Z`;
+    const subagents = Array.from({ length: 8 }, (_, index) =>
+      buildSubagent({ id: `a-${String(index)}`, status: "completed", startedAt: at(index) }),
+    );
+    const held = listSiblingSubagents(subagents);
+    expect(held.shown.map((each) => each.id)).toEqual(["a-7", "a-6", "a-5", "a-4", "a-3", "a-2"]);
+
+    // A shown one is gone and a new one runs, which would sort first.
+    const now = [
+      ...subagents.filter((each) => each.id !== "a-6"),
+      buildSubagent({ id: "a-new", status: "running", startedAt: "2026-10-05T09:09:00.000Z" }),
+    ];
+    const { shown, folded } = listSiblingSubagents(now, held);
+    // The gap stays: a-1 does not move up, and the new one joins the folded rows.
+    expect(shown.map((each) => each.id)).toEqual(["a-7", "a-5", "a-4", "a-3", "a-2"]);
+    expect(folded.map((each) => each.id)).toEqual(["a-1", "a-0", "a-new"]);
+  });
+});
+
+describe("agent lines", () => {
+  const parent = {
+    providerAccountId: "a-anthropic",
+    harnessId: "claude-code/claude-code",
+    model: "claude-sonnet-5",
+    subagentAsks: [],
+  };
+
+  it("draws a sibling Thread and its signal from one source", () => {
+    const [row] = build(
+      buildInputs({
+        sessions: [
+          pickCardSession(
+            buildSession({
+              id: "s-2",
+              taskId: "t-1",
+              title: "Fix the refund flow",
+              role: "review",
+              status: "busy",
+            }),
+          ),
+        ],
+      }),
+    ).agents!.siblings;
+    const line = buildSiblingLine(row!);
+    expect(line).toMatchObject({
+      kind: "thread",
+      name: "Fix the refund flow",
+      roleLabel: "review",
+      signal: signalCardRow(row!),
+      runsOn: { providerAccountId: "a-anthropic", model: "claude-sonnet-5" },
+    });
+    expect(describeAgentLine(line, "Sonnet 5")).toBe(
+      "Fix the refund flow (review) is working. Runs Sonnet 5.",
+    );
+  });
+
+  it("draws a running subagent with its activity, start and own model", () => {
+    const line = buildSubagentLine(
+      buildSubagent({
+        id: "a",
+        description: "Explore the auth module",
+        agentType: "Explore",
+        activity: "Reading auth.ts",
+        model: "claude-haiku-4-5",
+      }),
+      parent,
+    );
+    expect(line).toMatchObject({
+      name: "Explore the auth module",
+      roleLabel: "Explore",
+      signal: { text: "working", tone: "live" },
+      restedAt: undefined,
+      runsOn: {
+        providerAccountId: parent.providerAccountId,
+        harnessId: parent.harnessId,
+        model: "claude-haiku-4-5",
+      },
+      summary: "Reading auth.ts",
+    });
+  });
+
+  it("draws a subagent's own mark only when its model differs from its thread's", () => {
+    const draws = (over: { model?: string }): boolean =>
+      buildSubagentLine(buildSubagent({ id: "a", ...over }), parent).drawsMark;
+    expect(draws({ model: "claude-haiku-4-5" })).toBe(true);
+    expect(draws({ model: "claude-sonnet-5" })).toBe(false);
+    expect(draws({})).toBe(false);
+  });
+
+  it("ends a running subagent that has an open Request with what it asks, in the amber tone", () => {
+    const running = buildSubagent({ id: "a", activity: "Reading auth.ts" });
+    const asking = (asks: "question" | "approval") => ({
+      ...parent,
+      subagentAsks: [{ subagentId: "a", asks }],
+    });
+
+    expect(buildSubagentLine(running, asking("question")).signal).toEqual({
+      text: "Question",
+      tone: "need",
+    });
+    expect(buildSubagentLine(running, asking("approval")).signal).toEqual({
+      text: "Approval",
+      tone: "need",
+    });
+    expect(buildSubagentLine(buildSubagent({ id: "b" }), asking("question")).signal).toEqual({
+      text: "working",
+      tone: "live",
+    });
+    const ended = buildSubagent({ id: "a", status: "completed" });
+    expect(buildSubagentLine(ended, asking("question")).signal).toBeUndefined();
+  });
+
+  it("draws an ended subagent with its result, and no role label when the name is the agent type", () => {
+    const done = buildSubagentLine(
+      buildSubagent({
+        id: "a",
+        description: "Explore the auth module",
+        agentType: "Explore",
+        status: "completed",
+        result: "Found 3 call sites",
+        endedAt: "2026-10-05T09:05:00.000Z",
+      }),
+      parent,
+    );
+    expect(done).toMatchObject({
+      signal: undefined,
+      restedAt: "2026-10-05T09:05:00.000Z",
+      summary: "Found 3 call sites",
+      runsOn: { model: undefined },
+    });
+    expect(describeAgentLine(done, undefined)).toBe(
+      "Explore the auth module (Explore) finished: Found 3 call sites.",
+    );
+    const failed = buildSubagentLine(
+      buildSubagent({ id: "b", agentType: "Explore", status: "failed" }),
+      parent,
+    );
+    expect(failed).toMatchObject({
+      name: "Explore",
+      roleLabel: undefined,
+      signal: { tone: "fail" },
+    });
+    expect(describeAgentLine(failed, "Opus 5.5")).toBe("Explore failed. Runs Opus 5.5.");
+    const stopped = buildSubagentLine(buildSubagent({ id: "c", status: "stopped" }), parent);
+    expect(stopped.signal).toEqual({ text: "stopped", tone: "quiet" });
+  });
+});
+
+describe("splitSiblings while held", () => {
+  const rows = (...ids: string[]) =>
+    ids.map((id) => ({ sessionId: id, state: "resting" }) as SiblingCardRow);
+  const ids = (list: readonly SiblingCardRow[]): string[] => list.map((row) => row.sessionId);
+  const six = rows("a", "b", "c", "d", "e", "f");
+  const held = splitSiblings(six);
+
+  it("splits at the limit while nothing is held", () => {
+    expect([ids(held.shown), ids(held.folded)]).toEqual([["a", "b", "c", "d", "e"], ["f"]]);
+    expect(splitSiblings(six, undefined).foldedLabel).toBe("1 at rest");
+  });
+
+  it("leaves a gap where a shown thread went, and folds the rest as they were", () => {
+    const split = splitSiblings(rows("a", "c", "d", "e", "f"), held);
+    expect(ids(split.shown)).toEqual(["a", "c", "d", "e"]);
+    expect(ids(split.folded)).toEqual(["f"]);
+  });
+
+  it("keeps the held order over the live one", () => {
+    const split = splitSiblings(rows("f", "e", "d", "c", "b", "a"), held);
+    expect(ids(split.shown)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(ids(split.folded)).toEqual(["f"]);
+  });
+
+  it("puts a new thread last among the folded ones while any is folded", () => {
+    const split = splitSiblings(rows("x", ...ids(six)), held);
+    expect(ids(split.shown)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(ids(split.folded)).toEqual(["f", "x"]);
+  });
+
+  it("puts a new thread in the shown ones only while none is folded and there is room", () => {
+    const fewer = splitSiblings(rows("a", "b", "c"));
+    expect(ids(splitSiblings(rows("x", "a", "b", "c"), fewer).shown)).toEqual(["a", "b", "c", "x"]);
+    const full = splitSiblings(rows("a", "b", "c", "d", "e"));
+    const split = splitSiblings(rows("x", "a", "b", "c", "d", "e"), full);
+    expect(ids(split.shown)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(ids(split.folded)).toEqual(["x"]);
   });
 });
 
@@ -499,9 +821,36 @@ describe("nestSubagents", () => {
       buildSubagent({ id: "b", startedAt: "2026-10-05T09:01:00.000Z" }),
       buildSubagent({ id: "a1", parentSubagentId: "a", startedAt: "2026-10-05T09:02:00.000Z" }),
     ]);
+    // Most recently active first at every level.
     expect(nested.map(({ subagent, depth }) => [subagent.id, depth])).toEqual([
+      ["b", 0],
       ["a", 0],
       ["a1", 1],
+    ]);
+  });
+});
+
+describe("nestSubagents while held", () => {
+  const a = buildSubagent({ id: "a", startedAt: "2026-10-05T09:00:00.000Z" });
+  const b = buildSubagent({ id: "b", startedAt: "2026-10-05T09:01:00.000Z" });
+  const a1 = buildSubagent({
+    id: "a1",
+    parentSubagentId: "a",
+    startedAt: "2026-10-05T09:02:00.000Z",
+  });
+  const read = (nested: ReturnType<typeof nestSubagents>) =>
+    nested.map(({ subagent, depth }) => [subagent.id, depth]);
+
+  it("puts a new subagent last among its own parent's children, one step in", () => {
+    const a2 = buildSubagent({
+      id: "a2",
+      parentSubagentId: "a",
+      startedAt: "2026-10-05T09:03:00.000Z",
+    });
+    expect(read(nestSubagents([a, b, a1, a2], ["a", "a1", "b"]))).toEqual([
+      ["a", 0],
+      ["a1", 1],
+      ["a2", 1],
       ["b", 0],
     ]);
   });

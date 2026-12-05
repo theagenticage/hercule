@@ -24,6 +24,7 @@ import {
   listSiblingSubagents,
   nestSubagents,
   signalCardRow,
+  splitSiblings,
   type ChangesCardRow,
   type EntityCardRow,
   type SiblingCardRow,
@@ -338,8 +339,8 @@ function MoreRow({
 
 /**
  * The rows of another thread's subagents, read when the row unfolds: the
- * running ones first, at most six, then "and N more". Each opens that
- * subagent's page.
+ * most recently active first (running ones, then ended ones), at most six,
+ * then "and N more". Each opens that subagent's page.
  */
 function SiblingSubagentRows({
   sessionId,
@@ -356,7 +357,8 @@ function SiblingSubagentRows({
     refetchOnMount: "always",
   }).data;
   if (subagents === undefined) return null;
-  const { shown, more } = listSiblingSubagents(subagents);
+  const { shown, folded } = listSiblingSubagents(subagents);
+  const more = folded.length;
   return (
     <>
       {shown.map((subagent) => (
@@ -413,7 +415,7 @@ function SiblingRow({
             className={cn(PRESS, PRESSABLE)}
           >
             <StateDot working={row.state === "working"} />
-            <Label>{row.label}</Label>
+            <Label>{row.roleLabel ?? row.name}</Label>
             <Signal row={row} />
             <CommentBubble count={row.findings} />
             <SubagentMark total={total} running={running} />
@@ -423,7 +425,7 @@ function SiblingRow({
           total === 0 ? undefined : (
             <Unfold
               open={open}
-              label={`Subagents of ${row.label}`}
+              label={`Subagents of ${row.roleLabel ?? row.name}`}
               onToggle={() => {
                 setOpen(!open);
               }}
@@ -530,24 +532,26 @@ function LinkedFold({
 
 /** The work's other threads past the first five, behind one fold. */
 function FoldedSiblings({
-  agents,
+  folded,
+  label,
   actions,
 }: {
-  readonly agents: NonNullable<ThreadCardModel["agents"]>;
+  readonly folded: readonly SiblingCardRow[];
+  readonly label: string;
   readonly actions: CardActions;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   return (
     <Fold
       glyph="more"
-      label={agents.foldedLabel ?? ""}
-      title={agents.folded.map(describeCardRow).join(" ")}
+      label={label}
+      title={folded.map(describeCardRow).join(" ")}
       open={open}
       onToggle={() => {
         setOpen(!open);
       }}
     >
-      {agents.folded.map((row) => (
+      {folded.map((row) => (
         <SiblingRow key={row.sessionId} row={row} indent={1} actions={actions} />
       ))}
     </Fold>
@@ -592,7 +596,7 @@ function OwnSubagentRows({
   );
 }
 
-/** The Agents group: the work's other threads by need, then the thread's own subagents. */
+/** The Agents group: the work's other threads most recently active first, then the thread's own subagents. */
 function AgentsGroup({
   agents,
   actions,
@@ -605,13 +609,14 @@ function AgentsGroup({
   // which may answer after the card first draws.
   const [unfolded, setUnfolded] = useState<boolean | undefined>(undefined);
   const subagentsOpen = unfolded ?? subagents?.startsUnfolded ?? false;
+  const { shown, folded, foldedLabel } = splitSiblings(agents.siblings);
   return (
     <Group>
-      {agents.siblings.map((row) => (
+      {shown.map((row) => (
         <SiblingRow key={row.sessionId} row={row} indent={0} actions={actions} />
       ))}
-      {agents.foldedLabel === undefined ? null : (
-        <FoldedSiblings agents={agents} actions={actions} />
+      {foldedLabel === undefined ? null : (
+        <FoldedSiblings folded={folded} label={foldedLabel} actions={actions} />
       )}
       {subagents === undefined ? null : (
         <>

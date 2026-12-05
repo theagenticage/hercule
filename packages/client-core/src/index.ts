@@ -884,7 +884,7 @@ export {
 } from "./threads/archive";
 export { isMarkedDone } from "./threads/status";
 export { buildThreadRows, type ThreadRow } from "./threads/rows";
-export { describeAgent } from "./threads/model-name";
+export { describeAgent, findModelName } from "./threads/model-name";
 export {
   buildThreadGroups,
   type DraftPlace,

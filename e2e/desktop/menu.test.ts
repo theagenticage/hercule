@@ -135,7 +135,9 @@ describe("the menu bar", () => {
     await chooseMenuItem(app, "Thread", "Send");
 
     await page.locator(".msg--me .bubble", { hasText: "Add a retry" }).waitFor();
-    expect(await readFieldText(field)).toBe("");
+    // The field empties once the send returns and the session is read again,
+    // which can be after the message shows in the transcript.
+    await expect.poll(() => readFieldText(field)).toBe("");
     await fleet.waitForTurn(thread.id, 2, "running");
   });
 

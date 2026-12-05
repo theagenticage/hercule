@@ -53,11 +53,17 @@ const DESK_PAINT_PROPERTIES = ["filter", "background-color", "rotate"];
  *   under them, as the profile folds or unfolds. The menu is a popover in the
  *   top layer, so a frame lays out the menu alone, and its rows are lines of
  *   one height whose width does not change while they fold.
+ * - The rows of a fold of the Thread Card, as the fold opens or closes. The
+ *   card is a box of its own beside the transcript, so a frame lays out the
+ *   card and its rows, and never the transcript. The rows are one-line
+ *   ellipsis rows, so no frame measures wrapped text, even in the one frame
+ *   where a scroll bar that takes room narrows them as the card starts to scroll.
  */
 export const LAYOUT_TRANSITIONS = [
   { file: "shell/shell.css", rule: ".side-slot", property: "width" },
   { file: "screens/thread/model-menu-list.css", rule: ".ac-body", property: "height" },
   { file: "screens/thread/model-menu-list.css", rule: ".ac-body", property: "margin-bottom" },
+  { file: "screens/thread/thread-card.css", rule: ".thread-card-fold", property: "height" },
 ];
 
 /**

@@ -101,7 +101,7 @@ A session with no Agent behind it, driven by hand. The user starts it, or a sess
 _Avoid_: interactive session, chat-first session, chat (reserved for a possible non-agentic conversation surface); thread for a pull request's discussion of lines (that is a Review Thread)
 
 **Role**:
-A session's one- or two-word name for what it does, such as review, tests or migration. Not a permission. It is given at spawn, or generated with a Thread's title; clients show it in place of the title.
+A session's one- or two-word name for what it does, such as review, tests or migration. Not a permission. It is given at spawn, or generated with a Thread's title; clients show it in place of the title, except the desktop Thread Card's agents list, which names a Thread by its title and shows the role beside it *(amended 2026-12-05, [#1418](https://github.com/theagenticage/hercule/issues/1418))*.
 
 **Subagent**:
 An agent a session's harness delegated work to while the session runs. It works inside that session's process and settings, has turns and a transcript of its own within the session's, and may start subagents of its own. It is not a Session: it is never resumed or forked on its own, and it does not outlive its session's process.
