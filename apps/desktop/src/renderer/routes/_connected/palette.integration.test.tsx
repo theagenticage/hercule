@@ -649,5 +649,23 @@ describe("the command palette", () => {
       expect(within(dialog).queryByRole("group", { name: "Older threads" })).toBeNull();
       failure.mockRestore();
     });
+
+    it("says the search failed when nothing else matches, and keeps the New thread row", async () => {
+      const failure = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { search } = await openApp({
+        handlers: buildSearchHandlers({
+          status: 500,
+          body: buildErrorBody("internal", "search is down"),
+        }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("zzzz");
+
+      expect(await within(dialog).findByText("Could not search older threads.")).toBeTruthy();
+      expect(within(dialog).queryByText("No threads, projects or commands match.")).toBeNull();
+      expect(readOptions(dialog).some((text) => text.includes("New thread"))).toBe(true);
+      failure.mockRestore();
+    });
   });
 });

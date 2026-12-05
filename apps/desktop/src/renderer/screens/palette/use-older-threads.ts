@@ -16,6 +16,8 @@ export interface OlderThreads {
   readonly sessions: readonly Session[];
   /** True once the search for the words has been pending longer than 400 ms. */
   readonly isSlow: boolean;
+  /** True once the search for the words has failed. */
+  readonly hasFailed: boolean;
 }
 
 /**
@@ -78,5 +80,9 @@ export const useOlderThreads = (client: HerculeClient, text: string): OlderThrea
     if (read.error !== null) console.error("Could not search older threads:", read.error);
   }, [read.error]);
 
-  return { sessions: answer?.sessions ?? [], isSlow: isPending && slowText === wanted };
+  return {
+    sessions: answer?.sessions ?? [],
+    isSlow: isPending && slowText === wanted,
+    hasFailed: wanted !== "" && pausedText === wanted && read.isError,
+  };
 };
