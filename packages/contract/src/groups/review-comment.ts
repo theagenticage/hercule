@@ -238,6 +238,44 @@ export const checkPublishable = (
   return { anchor: { ...anchor, commit } };
 };
 
+/** Why a comment is not posted when no default account is set and not exactly one account can post it. */
+export const CHOOSE_A_POSTING_ACCOUNT =
+  "Hercule cannot tell which account posts this comment. Choose a default GitHub account in Settings, then post again.";
+
+/** Why a comment is not posted when the default account cannot post it now. */
+export const DEFAULT_POSTING_ACCOUNT_UNUSABLE =
+  "Your default GitHub account cannot be used now. Fix its Connection, or choose another default in Settings, then post again.";
+
+/**
+ * Chooses the Connection a Review Comment is posted as, from the Connections
+ * that can post it now (`eligible`) and the user's default account
+ * (`defaultConnectionId`). Returns the Connection, or why none is chosen, in
+ * words that say what to do:
+ *
+ * - with a default set, the default when it is eligible, else a refusal. No
+ *   other account replaces it, because whose account posts a comment is not
+ *   for Hercule to guess;
+ * - with no default set, the only eligible Connection, else a refusal.
+ *
+ * The controller decides with it when it posts, and a client decides with it
+ * to name the account before the user posts, so both always agree.
+ */
+export const choosePostingConnection = <C extends { readonly id: string }>(
+  eligible: ReadonlyArray<C>,
+  defaultConnectionId: string | undefined,
+): { readonly connection: C } | { readonly refusal: string } => {
+  if (defaultConnectionId !== undefined) {
+    const preferred = eligible.find(({ id }) => id === defaultConnectionId);
+    return preferred === undefined
+      ? { refusal: DEFAULT_POSTING_ACCOUNT_UNUSABLE }
+      : { connection: preferred };
+  }
+  const [only] = eligible;
+  return eligible.length === 1 && only !== undefined
+    ? { connection: only }
+    : { refusal: CHOOSE_A_POSTING_ACCOUNT };
+};
+
 /** The message of the issue for a comment whose `origin` does not match an `entityDiff` anchor. */
 const ORIGIN_NEEDS_ITS_ENTITY =
   "A comment that quotes an outside review thread points at that entity's diff: give an entityDiff anchor whose entityId is origin.entityId.";

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { checkPublishable, type ReviewComment } from "./review-comment";
+import {
+  CHOOSE_A_POSTING_ACCOUNT,
+  DEFAULT_POSTING_ACCOUNT_UNUSABLE,
+  checkPublishable,
+  choosePostingConnection,
+  type ReviewComment,
+} from "./review-comment";
 
 const lines = { path: "a.ts", side: "new", startLine: 1, endLine: 2, excerpt: "x" } as const;
 
@@ -62,5 +68,35 @@ describe("checkPublishable", () => {
   ])("refuses %s comment, saying why", (_name, comment, message) => {
     const check = checkPublishable(comment);
     expect("refusal" in check ? check.refusal : "posted").toMatch(message);
+  });
+});
+
+describe("choosePostingConnection", () => {
+  const work = { id: "c-work" };
+  const personal = { id: "c-personal" };
+
+  it("chooses the default when it can post", () => {
+    expect(choosePostingConnection([work, personal], "c-personal")).toEqual({
+      connection: personal,
+    });
+  });
+
+  it("refuses a default that cannot post, even when another account could", () => {
+    expect(choosePostingConnection([work], "c-gone")).toEqual({
+      refusal: DEFAULT_POSTING_ACCOUNT_UNUSABLE,
+    });
+  });
+
+  it("chooses the only account when no default is set", () => {
+    expect(choosePostingConnection([work], undefined)).toEqual({ connection: work });
+  });
+
+  it.each([
+    ["no account", []],
+    ["several accounts", [work, personal]],
+  ])("refuses with %s and no default", (_name, eligible) => {
+    expect(choosePostingConnection(eligible, undefined)).toEqual({
+      refusal: CHOOSE_A_POSTING_ACCOUNT,
+    });
   });
 });

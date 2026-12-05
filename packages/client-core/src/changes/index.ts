@@ -13,6 +13,7 @@ export * from "./file-diff-reads";
 export * from "./file-order";
 export * from "./line-pick";
 export * from "./patch-lines";
+export * from "./posting-account";
 export * from "./quote-comments";
 export * from "./readable";
 export * from "./review-comments";

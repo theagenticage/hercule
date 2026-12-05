@@ -26,7 +26,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
-import { summarizeCause } from "@hercule/contract";
+import { choosePostingConnection, summarizeCause } from "@hercule/contract";
 import {
   AuthError,
   ConnectionUnavailable,
@@ -129,27 +129,20 @@ export type ReadOutcome<A> = { readonly read: A } | Unreadable;
  * How `publishComment` ended.
  *
  * - `published`: the source wrote the comment; its address.
- * - `refused`: the comment was not written, or may not have been; the
- *   message tells the user why and what to do.
+ * - `refused`: the comment was not written; the message tells the user why
+ *   and what to do.
+ * - `timedOut`: the call ran past its timeout, so the comment may be written.
  * - `Unreadable`: the source could not be asked now, with the wait when it
  *   asked to wait.
  */
 export type PublishOutcome =
   | { readonly published: PublishedComment }
   | { readonly refused: string }
+  | { readonly timedOut: true }
   | Unreadable;
 
 const NO_PUBLISHING =
   "This thing's source cannot take a comment from Hercule. Write it on the source instead.";
-
-const CHOOSE_AN_ACCOUNT =
-  "Hercule cannot tell which account posts this comment. Choose a default GitHub account in Settings, then post again.";
-
-const DEFAULT_ACCOUNT_UNUSABLE =
-  "Your default GitHub account cannot be used now. Fix its Connection, or choose another default in Settings, then post again.";
-
-const PUBLISH_TIMED_OUT =
-  "The source did not answer in time, so the comment may or may not be posted. Check GitHub before you post it again. Posting checks for the same comment by the same account first and does not post again when it finds it, but a lost response and a delayed read could still post it twice.";
 
 /**
  * How one call to a lookup ended. A `failed` call carries
@@ -587,20 +580,20 @@ const make = Effect.gen(function* () {
      * Writes `comment` on the change `ref` of the plugin `pluginId` through
      * exactly one Connection, and never falls through to another: whose
      * account posts a comment is not for the host to guess. The Connection
-     * is `preferredConnectionId` when it is eligible, else, with no default
-     * set, the only eligible one. Answers `refused`, with words the user can
-     * act on, when:
+     * is the one `choosePostingConnection` chooses from the eligible ones and
+     * `preferredConnectionId`. Answers `refused`, with words the user can act
+     * on, when:
      *
      * - the plugin is not active or cannot write comments;
      * - a default is set and is not eligible now, which includes a deleted
      *   Connection and one of another plugin. No other Connection is tried;
      * - no default is set, and no Connection is eligible or several are;
-     * - the plugin refused, with its own message, so the user sees the
-     *   source's reason;
-     * - the call ran past the timeout, so the comment may be written.
+     * - the plugin refused. The message names the account and gives the
+     *   plugin's own message, so the user sees the source's reason.
      *
-     * Answers `Unreadable` when the source asked to wait, or the Connection
-     * stopped being eligible or its config could not be read.
+     * Answers `timedOut` when the call ran past the timeout, so the comment
+     * may be written, and `Unreadable` when the source asked to wait, or the
+     * Connection stopped being eligible or its config could not be read.
      */
     publishComment: (
       pluginId: string,
@@ -614,14 +607,12 @@ const make = Effect.gen(function* () {
         const publish = changeReview?.publishComment;
         if (Option.isNone(found) || publish === undefined) return { refused: NO_PUBLISHING };
         const { source } = found.value;
-        const eligible = yield* listEligibleConnections(source);
-        const preferred = eligible.find(({ id }) => id === preferredConnectionId);
-        // A default that cannot be used is never replaced by another account.
-        if (preferredConnectionId !== undefined && preferred === undefined) {
-          return { refused: DEFAULT_ACCOUNT_UNUSABLE };
-        }
-        const connection = preferred ?? (eligible.length === 1 ? eligible[0] : undefined);
-        if (connection === undefined) return { refused: CHOOSE_AN_ACCOUNT };
+        const chosen = choosePostingConnection(
+          yield* listEligibleConnections(source),
+          preferredConnectionId,
+        );
+        if ("refusal" in chosen) return { refused: chosen.refusal };
+        const { connection } = chosen;
         const asked = yield* ask(
           source,
           connection,
@@ -632,7 +623,7 @@ const make = Effect.gen(function* () {
             }),
           PUBLISH_TIMEOUT_SECONDS,
         );
-        if (asked.status === "timed-out") return { refused: PUBLISH_TIMED_OUT };
+        if (asked.status === "timed-out") return { timedOut: true };
         if (asked.status === "failed") return { unreadable: true };
         if ("published" in asked.value) return asked.value;
         const { refusal } = asked.value;
@@ -641,7 +632,7 @@ const make = Effect.gen(function* () {
         );
         return refusal instanceof SourceRateLimited
           ? { unreadable: true, retryAfterSeconds: refusal.retryAfterSeconds }
-          : { refused: `The source did not take the comment: ${refusal.message}` };
+          : { refused: `Could not post as @${connection.displayName}: ${refusal.message}` };
       }),
 
     /**

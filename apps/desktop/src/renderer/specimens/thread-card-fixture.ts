@@ -6,13 +6,15 @@
  * thread wrote, which wait on the user. The world is the change views prototype's (branch
  * `prototype/change-views`, Variant A).
  */
-import type {
-  PluginDetail,
-  Resource,
-  ReviewComment,
-  Session,
-  Task,
-  TaskLinkedEntity,
+import {
+  GITHUB_CONNECTION_TYPE,
+  type Connection,
+  type PluginDetail,
+  type Resource,
+  type ReviewComment,
+  type Session,
+  type Task,
+  type TaskLinkedEntity,
 } from "@hercule/contract";
 import { buildRepo } from "@hercule/client-core/threads/testing";
 import { buildPlugin, GITHUB_PLUGIN, LINEAR_PLUGIN, SENTRY_MARK } from "./plugins-fixture";
@@ -28,6 +30,25 @@ import {
 
 /** The Task the Fix thread works on. */
 const TASK_ID = "01a0ec64-7b00-7000-8000-000000000001";
+
+/**
+ * The user's one GitHub Connection, with no default account set, so a
+ * Review Comment on the pull request is posted as it: its card offers "Post
+ * to GitHub as @rogier-reviews".
+ */
+const REVIEW_ACCOUNT: Connection = {
+  id: "01a0ec64-7b00-7000-8000-000000000002",
+  type: GITHUB_CONNECTION_TYPE,
+  label: "rogier-reviews",
+  displayName: "rogier-reviews",
+  status: "connected",
+  labels: [],
+  config: {},
+  feedIntervals: {},
+  credentials: [],
+  createdAt: new Date(SPECIMEN_NOW - 24 * 60 * 60_000).toISOString(),
+  updatedAt: new Date(SPECIMEN_NOW - 24 * 60 * 60_000).toISOString(),
+};
 
 const AT = new Date(SPECIMEN_NOW - 2 * 60 * 60_000).toISOString();
 
@@ -216,6 +237,7 @@ export const CARD_RECORDS: SidebarRecords = {
     },
   ],
   resources: [WEBSHOP_REPO],
+  connections: [REVIEW_ACCOUNT],
 };
 
 /** The Fix thread on the Task, with everything it links. */

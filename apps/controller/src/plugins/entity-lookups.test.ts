@@ -676,7 +676,7 @@ describe("publishComment", () => {
     expect(calls).toEqual([]);
   });
 
-  it("keeps the refusal of the one Connection and never tries another", async () => {
+  it("keeps the refusal of the one Connection, naming its account, and never tries another", async () => {
     const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = (account) =>
@@ -696,7 +696,7 @@ describe("publishComment", () => {
       }),
     );
     expect(outcome).toEqual({
-      refused: "The source did not take the comment: line 4 is not in the diff",
+      refused: "Could not post as @a: line 4 is not in the diff",
     });
     expect(calls).toEqual(["a"]);
   });
@@ -732,9 +732,7 @@ describe("publishComment", () => {
       }),
     );
     expect(early).toBe(false);
-    expect(outcome).toEqual({
-      refused: expect.stringContaining("may or may not be posted") as unknown,
-    });
+    expect(outcome).toEqual({ timedOut: true });
     expect(calls).toEqual(["a"]);
   });
 

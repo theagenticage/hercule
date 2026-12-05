@@ -13,17 +13,20 @@ import {
 import { useRouteContext } from "@tanstack/react-router";
 import type { HerculeClient } from "@hercule/client-core";
 import {
+  choosePostingAccount,
   createQuoteComment,
   includeKeptComments,
   planIncludeKept,
   putReviewComment,
+  type PostingAccount,
 } from "@hercule/client-core/changes";
 import type {
   ReviewComment,
   ReviewCommentCreateInput,
   ReviewCommentUpdateInput,
+  SettingsState,
 } from "@hercule/contract";
-import { reviewCommentsQuery } from "../../app/queries";
+import { connectionsQuery, reviewCommentsQuery, settingsQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
 import { entityReviewThreadsQuery, readSourceAgain } from "../changes/changes-queries";
 
@@ -89,6 +92,10 @@ export const settleComments = async (
   await queryClient.invalidateQueries({ queryKey });
 };
 
+/** Picks the user's default GitHub account from the settings, null when none is set. */
+const pickDefaultConnectionId = (settings: SettingsState): string | null =>
+  settings.user["github.defaultConnectionId"] ?? null;
+
 /** One change to a comment: its new fields, or its deletion. */
 type CommentChange =
   | { readonly comment: ReviewComment; readonly update: ReviewCommentUpdateInput }
@@ -135,6 +142,12 @@ export interface ReviewCommentActions {
   /** Why this caller's last post failed, or null. Posting again is safe. */
   readonly publishError: Error | null;
   /**
+   * The GitHub account `publish` posts as, or why no account can be chosen
+   * (`choosePostingAccount`). Undefined until the Connections and the
+   * settings are read.
+   */
+  readonly postingAccount: PostingAccount | undefined;
+  /**
    * Whether any write to the thread's comments runs, this caller's or
    * another's, such as "Add all to message", or the thread's send does: the
    * caller's buttons wait, so no two writes can include more than one
@@ -170,6 +183,11 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     putIntoComments(queryClient, client, comment);
   };
   const settle = (owner: string): Promise<void> => settleComments(queryClient, client, owner);
+  const connections = useQuery(connectionsQuery(client)).data;
+  const defaultConnectionId = useQuery({
+    ...settingsQuery(client),
+    select: pickDefaultConnectionId,
+  }).data;
   const writeKey = reviewCommentMutationKey(sessionId);
   const writing = useIsMutating({ mutationKey: writeKey }) > 0;
   const sending = useIsMutating({ mutationKey: threadSendMutationKey(sessionId) }) > 0;
@@ -292,6 +310,10 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     },
     publishing: publish.isPending,
     publishError: publish.error,
+    postingAccount:
+      connections === undefined || defaultConnectionId === undefined
+        ? undefined
+        : choosePostingAccount(connections, defaultConnectionId),
     pending: writing || sending,
     error: [create, quote, change, includeKept].find((each) => each.isError)?.error ?? null,
   };

@@ -660,9 +660,7 @@ describe("reviewComment.publish", () => {
         const comments = yield* service;
         const comment = yield* createOnEntity(USER, arranged);
         source.publish = () =>
-          Effect.fail(
-            createInvalidStateError("The source did not take the comment: no such line."),
-          );
+          Effect.fail(createInvalidStateError("Could not post as @a-reviewer: no such line."));
         const refused = yield* failureAs(USER, comments.publish(comment.id));
         source.publish = () => Effect.succeed({ url: POSTED_URL });
         const published = yield* as(USER, comments.publish(comment.id));

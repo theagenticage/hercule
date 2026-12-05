@@ -1414,6 +1414,7 @@ describe("publishReviewComment", () => {
           { unreadable: true, retryAfterSeconds: 30 },
           { unreadable: true },
           { published: { url: "not an address" } },
+          { timedOut: true },
         ];
         const errors = [];
         for (const outcome of outcomes) {
@@ -1434,6 +1435,10 @@ describe("publishReviewComment", () => {
     expect(errors[1]?.message).toContain("30 seconds");
     expect(errors[2]).toMatchObject({ details: { reason: "source-unreadable" } });
     expect(errors[3]?.message).toContain("address Hercule cannot keep");
+    expect(errors[4]).toMatchObject({
+      details: { reason: "publish-timed-out" },
+      message: expect.stringContaining("may already be posted") as unknown,
+    });
   });
 });
 

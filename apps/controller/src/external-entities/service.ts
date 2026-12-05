@@ -164,6 +164,14 @@ const createUnreadableError = (outcome: Unreadable): InvalidState =>
         { reason: "rate-limited" },
       );
 
+/**
+ * The message of the error a post fails with when the source did not answer
+ * in time. The comment may be on the source already, so the user checks
+ * before posting again.
+ */
+const PUBLISH_TIMED_OUT =
+  "GitHub did not answer in time, so the comment may already be posted. Check the pull request before you post again.";
+
 const BAD_ADDRESS =
   "GitHub took the comment but answered an address Hercule cannot keep, so no receipt was written:";
 
@@ -1464,6 +1472,8 @@ const make = Effect.gen(function* () {
      * - `InvalidState`, no reason, with the message of a `refused` outcome
      *   (see `EntityLookups.publishComment`), and when the plugin answered an
      *   address `isReviewThreadUrl` refuses;
+     * - `InvalidState`, reason `publish-timed-out`, when the source did not
+     *   answer in time, so the comment may already be posted;
      * - `InvalidState`, reason `rate-limited` or `source-unreadable`, as
      *   `createUnreadableError` says.
      */
@@ -1483,6 +1493,11 @@ const make = Effect.gen(function* () {
         );
         if ("refused" in outcome) {
           return yield* Effect.fail(createInvalidStateError(outcome.refused));
+        }
+        if ("timedOut" in outcome) {
+          return yield* Effect.fail(
+            createInvalidStateError(PUBLISH_TIMED_OUT, { reason: "publish-timed-out" }),
+          );
         }
         if ("unreadable" in outcome) return yield* Effect.fail(createUnreadableError(outcome));
         const { url } = outcome.published;
