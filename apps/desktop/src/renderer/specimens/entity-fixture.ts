@@ -9,7 +9,8 @@
  *   the 3-D Secure check, which the user already added to the next message,
  *   one open on two lines by a deleted account (`ghost`), one about a whole
  *   file, which cannot be quoted, one outdated on a line the branch has
- *   since changed, and one resolved;
+ *   since changed, and one resolved; and two comments of the user's own, one
+ *   ready to post to GitHub and one already posted;
  * - the Sentry error WEBSHOP-9F2: its stack, its counts and when it was
  *   first seen, or, for the rate-limited state, Sentry asking to wait.
  *
@@ -184,9 +185,12 @@ const PULL_REQUEST_FILES: readonly FileDiff[] = FIX_DIFFS.toSorted((a, b) =>
   a.path < b.path ? -1 : 1,
 );
 
+/** The commit the pull request's branch is at, which a comment posted to GitHub names. */
+const PULL_REQUEST_HEAD = "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d";
+
 const PULL_REQUEST_CHANGES: EntityChanges = {
   base: "4f1c2a9e0b7d3c5a6e8f9b0a1c2d3e4f5a6b7c8d",
-  head: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+  head: PULL_REQUEST_HEAD,
   additions: PULL_REQUEST_FILES.reduce((sum, file) => sum + file.additions, 0),
   deletions: PULL_REQUEST_FILES.reduce((sum, file) => sum + file.deletions, 0),
   files: PULL_REQUEST_FILES,
@@ -279,6 +283,52 @@ const QUOTED_CHECK: ReviewComment = {
   updatedAt: minutesAgo(4),
 };
 
+/** The user's own comment on a line of the pull request, kept on the diff, ready to post to GitHub. */
+const OWN_COMMENT: ReviewComment = {
+  id: "01a23c00-0000-7000-8000-000000000102",
+  sessionId: FIX_SESSION.id,
+  anchor: {
+    kind: "entityDiff",
+    entityId: PULL_REQUEST.id,
+    commit: PULL_REQUEST_HEAD,
+    path: "src/checkout/three-ds.ts",
+    side: "new",
+    startLine: 7,
+    endLine: 7,
+    excerpt: "export const needsThreeDSecure = (result: PaymentIntentResult): boolean =>",
+  },
+  body: "Can this return the reason too, so the checkout can log why it asked for the check?",
+  state: "open",
+  createdAt: minutesAgo(6),
+  createdBy: "user",
+  updatedAt: minutesAgo(6),
+};
+
+/** The user's comment already posted to GitHub: its thread is not in the list, so only its link shows. */
+const POSTED_COMMENT: ReviewComment = {
+  id: "01a23c00-0000-7000-8000-000000000103",
+  sessionId: FIX_SESSION.id,
+  anchor: {
+    kind: "entityDiff",
+    entityId: PULL_REQUEST.id,
+    commit: PULL_REQUEST_HEAD,
+    path: "src/checkout/three-ds.ts",
+    side: "new",
+    startLine: 12,
+    endLine: 12,
+    excerpt: "export async function confirmThreeDSecure(",
+  },
+  body: "The name says what it does. Keep it.",
+  publication: {
+    url: "https://github.com/acme/webshop/pull/1291#discussion_r9",
+    publishedAt: minutesAgo(2),
+  },
+  state: "open",
+  createdAt: minutesAgo(5),
+  createdBy: "user",
+  updatedAt: minutesAgo(2),
+};
+
 /** The sources' answers, by entity id: Sentry's blocks are given by the state. */
 const buildEntityReads = (
   sentryBlocks: NonNullable<EntitySourceRecords["blocks"]>,
@@ -298,7 +348,12 @@ const buildEntityReads = (
 /** The Card thread whose linked things' sources answer, with the check thread in the next message. */
 export const ENTITY_THREAD: ThreadScreenRecords = {
   ...CARD_THREAD,
-  reviewComments: [...(CARD_THREAD.reviewComments ?? []), QUOTED_CHECK],
+  reviewComments: [
+    ...(CARD_THREAD.reviewComments ?? []),
+    QUOTED_CHECK,
+    OWN_COMMENT,
+    POSTED_COMMENT,
+  ],
   entityReads: buildEntityReads(SENTRY_BLOCKS),
 };
 
