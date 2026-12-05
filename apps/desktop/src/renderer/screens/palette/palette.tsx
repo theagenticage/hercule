@@ -8,7 +8,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useRouteContext } from "@tanstack/react-router";
+import { useMatch, useNavigate, useRouteContext } from "@tanstack/react-router";
 import {
   findGroupRow,
   readErrorMessage,
@@ -17,6 +17,7 @@ import {
 } from "@hercule/client-core";
 import { rankPaletteItems } from "@hercule/client-core/palette";
 import { useDoneMoves } from "../../app/done-moves";
+import { isPrimaryModifierHeld } from "../../app/primary-modifier";
 import { projectsQuery } from "../../app/queries";
 import { readThreadOpens } from "../../app/recent-threads";
 import { useOpenSessionId, useReadSessionPresentation } from "../../app/session-presentation";
@@ -87,8 +88,11 @@ const findOpenThreadRow = (
  * ranks again nor moves a row while it is open. With no query it lists the
  * threads the user opened last, the open one left out, and the suggested
  * commands. A query of `>` lists commands only. While there is a query that
- * is not a `>` query, the last row is "New thread: …", which closes the
- * palette and calls `onStartThread` with the text.
+ * is not a `>` query, the last row is "New thread: …", pinned under the list
+ * so it never scrolls away, and ⌘⏎ runs it from any row. It starts a thread
+ * with the text in the current project (the open thread's, or the draft's)
+ * through `onOpenDraft`, and with no current project it calls
+ * `onStartThread`, where the caller asks for the project.
  *
  * Running a row closes the palette first, then acts, because an open modal
  * keeps the focus inside it, so the draft or the thread could not take it.
@@ -110,7 +114,7 @@ export function Palette({
   readonly onClose: () => void;
   readonly onNewThread: () => void;
   readonly onStartThread: (prompt: string) => void;
-  readonly onOpenDraft: (projectId: string | undefined) => void;
+  readonly onOpenDraft: (projectId: string | undefined, prompt?: string) => void;
   readonly onOpenThread: (sessionId: string) => void;
   readonly onToggleSidebar: () => void;
 }): JSX.Element {
@@ -120,6 +124,8 @@ export function Palette({
   const doneMoves = useDoneMoves();
   const openId = useOpenSessionId();
   const readPresentation = useReadSessionPresentation();
+  const draftProjectId = useMatch({ from: "/_connected/_shell/", shouldThrow: false })?.search
+    .project;
 
   const [snapshot] = useState(() => {
     const presentation = readPresentation();
@@ -154,8 +160,14 @@ export function Palette({
       opens: readThreadOpens(controller.url),
       commands,
     });
+    // Where a new thread goes: the open thread's project, or the open draft's.
+    const currentProjectId =
+      presentation.sessions.find((session) => session.id === openId)?.projectId ??
+      draftProjectId ??
+      null;
     return {
       now: Date.now(),
+      currentProject: projects.find((project) => project.id === currentProjectId) ?? null,
       entries,
       // The open thread is where the user is, so Recent leaves it out.
       withoutOpen: entries.filter((entry) => entry.key !== `thread:${openId ?? ""}`),
@@ -201,7 +213,6 @@ export function Palette({
     snapshot.now,
   ).map((section) => ({
     label: section.heading,
-    visibleLabel: true,
     rows: section.matches.map((match): PaletteRow => ({
       kind: "match",
       key: match.item.key,
@@ -209,19 +220,20 @@ export function Palette({
     })),
   }));
   // The row that starts a thread with the text, always last, so it is never the
-  // best match while something else matches.
-  const newThreadGroups =
+  // best match while something else matches. It is pinned under the list.
+  const newThreadRow: PaletteRow | null =
     text === "" || commandsOnly
-      ? []
-      : [
-          {
-            label: "New thread",
-            visibleLabel: false,
-            rows: [{ kind: "new-thread", key: "new-thread", text } satisfies PaletteRow],
-          },
-        ];
-  const groups = [...sectionGroups, ...newThreadGroups];
-  const rows: readonly PaletteRow[] = groups.flatMap((group) => group.rows);
+      ? null
+      : {
+          kind: "new-thread",
+          key: "new-thread",
+          text,
+          projectName: snapshot.currentProject?.name ?? null,
+        };
+  const rows: readonly PaletteRow[] = [
+    ...sectionGroups.flatMap((group) => group.rows),
+    ...(newThreadRow === null ? [] : [newThreadRow]),
+  ];
   const hasMatches = sectionGroups.length > 0;
   const selectedIndex = Math.max(
     0,
@@ -234,7 +246,8 @@ export function Palette({
     restoresOpenerRef.current = false;
     dialogRef.current?.close();
     if (row.kind === "new-thread") {
-      onStartThread(row.text);
+      if (snapshot.currentProject === null) onStartThread(row.text);
+      else onOpenDraft(snapshot.currentProject.id, row.text);
       return;
     }
     const { item } = row.match;
@@ -305,16 +318,38 @@ export function Palette({
         event.preventDefault();
         selectIndex(event.key === "Home" ? 0 : rows.length - 1);
         return;
-      case "Enter":
+      case "Enter": {
+        // ⌘⏎ is also Thread › Send, which a handled key never reaches.
         event.preventDefault();
         // A held key would run the row again and again.
         if (event.repeat) return;
-        if (selected !== undefined) {
-          runRow(selected);
+        const row = isPrimaryModifierHeld(event, bridge.platform) ? newThreadRow : selected;
+        if (row !== null && row !== undefined) {
+          runRow(row);
           swallowHeldEnter();
         }
         return;
+      }
     }
+  };
+
+  const renderOption = (row: PaletteRow): JSX.Element => {
+    const index = rows.indexOf(row);
+    return (
+      <PaletteOption
+        key={row.key}
+        id={buildRowId(index)}
+        row={row}
+        selected={index === selectedIndex}
+        platform={bridge.platform}
+        onSelect={(event) => {
+          selectOnPointerMove(event, row.key);
+        }}
+        onRun={() => {
+          runRow(row);
+        }}
+      />
+    );
   };
 
   return (
@@ -349,42 +384,30 @@ export function Palette({
         </p>
       ) : null}
       <div
-        ref={listRef}
         id={listId}
         role="listbox"
         aria-label="Results"
-        className="pop-sec palette-list"
+        className="palette-results"
         hidden={rows.length === 0}
       >
-        {groups.map((group, groupIndex) => {
-          const headingId = `${listId}-group-${String(groupIndex)}`;
-          return (
-            <div key={group.label} role="group" aria-labelledby={headingId}>
-              {/* The New thread row's group has no visible heading, but a name. */}
-              <div id={headingId} className={group.visibleLabel ? "q-h" : "visually-hidden"}>
-                {group.label}
+        <div ref={listRef} className="pop-sec palette-list" hidden={sectionGroups.length === 0}>
+          {sectionGroups.map((group, groupIndex) => {
+            const headingId = `${listId}-group-${String(groupIndex)}`;
+            return (
+              <div key={group.label} role="group" aria-labelledby={headingId}>
+                <div id={headingId} className="q-h">
+                  {group.label}
+                </div>
+                {group.rows.map(renderOption)}
               </div>
-              {group.rows.map((row) => {
-                const index = rows.indexOf(row);
-                return (
-                  <PaletteOption
-                    key={row.key}
-                    id={buildRowId(index)}
-                    row={row}
-                    selected={index === selectedIndex}
-                    platform={bridge.platform}
-                    onSelect={(event) => {
-                      selectOnPointerMove(event, row.key);
-                    }}
-                    onRun={() => {
-                      runRow(row);
-                    }}
-                  />
-                );
-              })}
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
+        {newThreadRow === null ? null : (
+          <div className="pop-sec palette-pinned" role="group" aria-label="New thread">
+            {renderOption(newThreadRow)}
+          </div>
+        )}
       </div>
     </GlassDialog>
   );

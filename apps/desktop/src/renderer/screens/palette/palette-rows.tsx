@@ -14,10 +14,16 @@ import type { PaletteEntry, ThreadEntry } from "./palette-items";
 /** The size of a row's leading mark, in CSS pixels. */
 const LEAD_SIZE = 16;
 
-/** What the list shows in one row: a match, or the "New thread: …" row that ends the list. */
+/** What the list shows in one row: a match, or the "New thread: …" row pinned under the list. */
 export type PaletteRow =
   | { readonly kind: "match"; readonly key: string; readonly match: PaletteMatch<PaletteEntry> }
-  | { readonly kind: "new-thread"; readonly key: string; readonly text: string };
+  | {
+      readonly kind: "new-thread";
+      readonly key: string;
+      readonly text: string;
+      /** The project the thread starts in, or `null` when the user picks it. */
+      readonly projectName: string | null;
+    };
 
 /**
  * Returns `text` cut into the parts `ranges` mark and the parts between them,
@@ -142,7 +148,13 @@ function PaletteRowContent({
           <ComposeIcon size={LEAD_SIZE} />
         </span>
         <span className="palette-title">
-          <span className="palette-prefix">New thread: </span>“{row.text}”
+          <span className="palette-prefix">
+            {row.projectName === null ? "New thread: " : `New thread in ${row.projectName}: `}
+          </span>
+          “{row.text}”
+        </span>
+        <span className="palette-meta">
+          <kbd>{formatAccelerator(MENU_ACCELERATORS.send, platform)}</kbd>
         </span>
       </>
     );
