@@ -42,8 +42,9 @@ const listSourcePluginIds = (card: WorkCard): readonly string[] => [
 
 /**
  * Renders one card of the board: its title, on the second line what broke,
- * what it asks, what the user answered while that answer is held, or else its
- * summary ("Writing a summary" until there is one),
+ * what it asks, what the user answered while that answer is held, what its
+ * working agent said last, or else its summary ("Writing a summary" while
+ * the first one is coming),
  * its age, and the colleague behind its top edge. A card in
  * Landed is a card like any other.
  *

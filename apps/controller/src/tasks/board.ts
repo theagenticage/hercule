@@ -33,6 +33,7 @@ import {
   MAX_CARD_QUESTION,
   MAX_ENTITY_MARKS,
   MAX_FAILURE_CAUSE,
+  MAX_WORKING_MESSAGE,
   type EntityEdge,
   type EntityGrouping,
   type EntityMark,
@@ -62,6 +63,8 @@ export interface BoardSessionFact {
   readonly createdAt: string;
   /** The Requests the session has open, oldest first. */
   readonly openRequests: ReadonlyArray<SessionRequest>;
+  /** The first line of the latest message the session's own agent finished, if it finished one. */
+  readonly latestMessage: string | undefined;
 }
 
 /** Why the run a Task shows as failed failed. */
@@ -213,12 +216,14 @@ const findOpenQuestion = (
  *   leave it unset.
  * - `failure`: set when the Task shows a failed run, beside everything else.
  * - `workingSessionId`: the newest live session of any kind.
+ * - `workingMessage`: the `latestMessage` of that session, when it has one.
  * - `openSessionId`: the Thread with the open question, else the newest
  *   Thread, else the newest session of any kind. It is for navigation only.
  * - `lastActivityAt`: the latest of the Task's creation, the last time a
  *   session of it ended a turn and the last time a run of it ended.
  * - `summary`: the Task's summary, once it has one. It is only a description,
  *   so it never decides `openQuestion`, `failure` or any other fact above.
+ * - `summaryDue`: copied from the Task: a summary is coming.
  * - `initiativeId`: copied from the Task. The card carries only the id; the
  *   screen reads the Initiatives apart.
  * - `blockedBy` and `blockedByCount`: copied from `blocking`, the Tasks that
@@ -279,8 +284,12 @@ export const buildWorkCard = (
         }),
     ...(openSessionId === undefined ? {} : { openSessionId }),
     ...(task.summary === undefined ? {} : { summary: task.summary }),
+    summaryDue: task.summaryDue,
     threadCount: facts.threadCount,
     ...(working === undefined ? {} : { workingSessionId: working.id }),
+    ...(working?.latestMessage === undefined
+      ? {}
+      : { workingMessage: cutText(working.latestMessage, MAX_WORKING_MESSAGE) }),
     createdAt: task.createdAt,
     stageChangedAt: task.stageChangedAt,
     lastActivityAt,

@@ -71,6 +71,7 @@ const TASK: BoardTask = {
   stageCauseSessionId: undefined,
   stageRevision: 0,
   summary: undefined,
+  summaryDue: false,
 };
 
 const NO_FACTS: BoardCardFacts = {
@@ -118,6 +119,7 @@ const buildSession = (fields: Partial<BoardSessionFact> = {}): BoardSessionFact 
     status: "idle",
     createdAt: `2026-10-20T10:${String(sessionCounter % 60).padStart(2, "0")}:00.000Z`,
     openRequests: [],
+    latestMessage: undefined,
     ...fields,
   };
 };
@@ -144,6 +146,7 @@ describe("buildWorkCard", () => {
       createdAt: AT,
       stageChangedAt: AT,
       lastActivityAt: AT,
+      summaryDue: false,
       entityMarks: [],
       contextRefs: [],
       blockedBy: [],
@@ -412,6 +415,19 @@ describe("buildWorkCard", () => {
       expect(
         buildWorkCard(TASK, { ...NO_FACTS, sessions: [agent] }, NOT_BLOCKED).workingSessionId,
       ).toBe(agent.id);
+    });
+
+    it("carries what the working session said last, and nothing once the work stops", () => {
+      const said = { latestMessage: "Tests pass; now wiring the CLI row." };
+      const working = buildSession({ status: "busy", ...said });
+      const stopped = buildSession({ status: "idle", ...said });
+
+      expect(
+        buildWorkCard(TASK, { ...NO_FACTS, sessions: [working] }, NOT_BLOCKED).workingMessage,
+      ).toBe(said.latestMessage);
+      expect(
+        buildWorkCard(TASK, { ...NO_FACTS, sessions: [stopped] }, NOT_BLOCKED),
+      ).not.toHaveProperty("workingMessage");
     });
   });
 

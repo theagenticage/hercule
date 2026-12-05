@@ -1571,10 +1571,11 @@ One row of 36px glass controls, from the shared parts, 10px from the top. It sta
 *(Added 2026-11-07, [#1031](https://github.com/theagenticage/hercule/issues/1031), [ADR 0053](../adr/0053-a-text-generation-describes-a-task-it-never-moves-one.md).)* A card's second line is the Task's summary line when nothing outranks it: about six words, such as "Three designs, depots worried."
 
 - **What takes the line, in order:** what broke, then what a Thread asks, then the summary line. The summary is never drawn beside a failure or a question, and it stays in the details.
-- **Before the first summary,** the card shows its title and "Writing a summary" in `--faint`. When Text Generation cannot run (the setting is Off, or no runner can run it), no summary is coming, so the card shows its title alone and promises nothing.
+- **While the work runs,** the line is what the working agent said last: `workingMessage`, the first line of its latest finished message, after what broke, what a Thread asks, a held answer and what the card waits on, and before the summary. *(Amended 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* It is one quiet line in `--muted`, cut with an ellipsis like a subagent's row, with no mark of its own. When the work stops the field is gone and the summary line returns.
+- **Before the first summary,** the card shows its title and "Writing a summary" in `--faint`. When Text Generation cannot run (the setting is Off, or no runner can run it), no summary is coming, so the card shows its title alone and promises nothing. *(Amended 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* It says "Writing a summary" only when one is coming: the Task's summary is due (`summaryDue`) and Text Generation can run. A Task that has not changed since summaries began shows its title alone.
 - **A stale summary draws exactly like a fresh one.** The card has no mark for "newer work since". The pane says it, quietly ([The details pane](#the-details-pane)).
 - **Title and line share three lines,** and the foot sits alone at the bottom right. A two-line title leaves the line one line, with an ellipsis if it must, so a new summary never moves a neighbour.
-- **A screen reader reads** the title, what broke, what it asks, the stage, the summary, then the age. A card with no summary yet reads "Summary being written".
+- **A screen reader reads** the title, what broke, what it asks, the stage, the summary, then the age. A card with no summary yet reads "Summary being written". *(Amended 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* While the work runs it reads the working agent's line in the summary's place, and "Summary being written" only when a summary is coming.
 - **Find** looks through summaries as well as titles, in client-core, over the board already read.
 
 ### The details pane
@@ -1585,7 +1586,7 @@ From the top:
 
 1. **Crumbs and title.** The Project, *(Amended 2026-11-08, [#1036](https://github.com/theagenticage/hercule/issues/1036).)* then the Initiative, then the title at 20/26. A colleague on the Task rides the sheet's top edge.
 2. **The stage path.** The five stages, the current one in ink. Choosing a stage moves the Task there, as a move on the board does.
-3. **Where it stands.** The summary's `standing` text, with a faint line under it: "Written 12 minutes ago", and " · newer work since" when the summary is stale, which is as soon as the Task changes. It is never red. With no summary yet, the line reads "Writing a summary". When Text Generation is Off or cannot run, it reads "Summaries are off", linked to the Text Generation setting; a stale summary then adds " · summaries are off".
+3. **Where it stands.** The summary's `standing` text, with a faint line under it: "Written 12 minutes ago", and " · newer work since" when the summary is stale, which is as soon as the Task changes. It is never red. With no summary yet, the line reads "Writing a summary". When Text Generation is Off or cannot run, it reads "Summaries are off", linked to the Text Generation setting; a stale summary then adds " · summaries are off". *(Amended 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* With no summary yet, "Writing a summary" shows only when one is due and `controller.read` has said Text Generation can run; with none due, or before that read answers, the pane draws no line there.
 4. **A failure or an open question,** only if the Task has one. A failure leads: the colleague with the plaster, the card's words with the failed mark, **Try again** (filled, and Return does it), then **Open the run**. A question sits under it when both exist. See [Answering from the pane](#answering-from-the-pane).
 5. **What is left.** The summary's `left` text, when there is one.
 6. **Blocked by and Blocks.** *(Added 2026-11-08, [#1036](https://github.com/theagenticage/hercule/issues/1036).)* Blocks is drawn only when a Task waits on this one. Blocked by always has its heading, with the number of blockers beside it only when there are some, and **Add a blocker** is always its last row, since it is how the first blocker is made ([Initiatives and blockers](#initiatives-and-blockers)).
@@ -1845,7 +1846,7 @@ Stated before the slices build it ([Performance](#performance), as [ADR 0037](..
 | Switching to the Office and back | The Office's cost as measured today, plus the board's first read | The perf script |
 | Summary pushes | *(Added 2026-11-07, [#1031](https://github.com/theagenticage/hercule/issues/1031).)* A written summary is one derived `task` push, so a burst is still at most one board read a second; the board reply grows by about 300 bytes for each card with a summary | A speed test; the perf script, with 4 busy agents |
 | Opening the pane | One `task.readDetail`, under 15 ms; the open moves one empty sheet by size and everything else by `transform` and `opacity`; no timer while it is open | A speed test and the perf script |
-| Summary model calls | At most one per Task every 5 minutes and 2 at once, none while the board is quiet; at most 24 KiB in and three short fields out. This is a controller cost, not the desktop's | A controller test with a fake clock, which stays ([./09-tasks.md](./09-tasks.md#task-summaries)) |
+| Summary model calls | ~~At most one per Task every 5 minutes~~ *(Amended 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* At most one per Task every 5 minutes, and every 15 minutes while the Task works, and 2 at once, none while the board is quiet; at most 24 KiB in and three short fields out. This is a controller cost, not the desktop's | A controller test with a fake clock, which stays ([./09-tasks.md](./09-tasks.md#task-summaries)) |
 | Bundle, the pane | Inside the `/work` chunk; the growth is stated in the PR | `scripts/check-bundle-budget.ts` |
 | Board read with Initiatives and blockers *(added 2026-11-08, [#1036](https://github.com/theagenticage/hercule/issues/1036))* | Two more statements (the blockers and the Done counts), still a fixed number; under 25 ms at 300 Tasks and 20 Initiatives | A speed test |
 | Initiative read | One small read, on Work only; `initiative` is subscribed by the Work route alone and drops while the window is hidden | The perf script |
@@ -6643,6 +6644,17 @@ The reads are the file diffs `workspace.readFileDiff` served, counted by `perf:c
 | Main's startup file | - | 174.3 kB both times |
 
 - **Verdict:** no read, push, process or timer added, nothing per streamed token, and memory within run-to-run noise. The board draws more cards because Landed is no longer folded away, which is the change.
+
+**What the working agent said last, and "Writing a summary" only when one is coming,** measured 2026-12-05 for [#1112](https://github.com/theagenticage/hercule/issues/1112) by CI's counts check (`perf:counts`, `main` at `68a528a4f` against the branch). `perf -- --work-only` was not run: the machine was shared and loaded (load average 15 to 21), which moves its timings more than this change could. The counts world holds 300 Tasks with no summary and none due. Judged before against after only (ADR 0051). *(Added 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)*
+
+| Measure | Target | Measured, before to after |
+|---|---|---|
+| Reads, pushes, processes, timers | none added | none added: the line and `summaryDue` come in the board's existing read, and the line changes once per finished agent message, never per streamed token |
+| Board reply | - | +19 bytes a card (`"summaryDue":false`): 150,982 to 156,682 bytes at 300 Tasks, 503,379 to 522,379 at 1,000 |
+| Work, opening on 300 Tasks | - | 740 to 700 elements, 350 to 300 renders, 770 to 680 elements restyled, the same 40 cards: a card with no summary due draws no "Writing a summary", so it has one element less and does not draw again when `controller.read` answers |
+| The renderer's JavaScript | smaller or equal | +302 bytes, and 202 bytes smaller gzipped (2,262,898 to 2,262,696); the first screen 572,932 to 572,912 gzipped |
+
+- **Verdict:** no read, push, process or timer added, and nothing per streamed token. The board reply grows by one boolean a card; Work draws less.
 
 ## Slices
 

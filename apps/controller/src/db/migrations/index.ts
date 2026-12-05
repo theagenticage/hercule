@@ -151,6 +151,7 @@ import checkoutBranchLists from "./0143-checkout-branch-lists";
 import reviewCommentPublication from "./0144-review-comment-publication";
 import sessionSearch from "./0145-session-search";
 import oauthCreatedClients from "./0146-oauth-created-clients";
+import sessionLatestMessage from "./0147-session-latest-message";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -296,6 +297,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [144, "review-comment-publication", Effect.succeed(reviewCommentPublication)],
   [145, "session-search", Effect.succeed(sessionSearch)],
   [146, "oauth-created-clients", Effect.succeed(oauthCreatedClients)],
+  [147, "session-latest-message", Effect.succeed(sessionLatestMessage)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */

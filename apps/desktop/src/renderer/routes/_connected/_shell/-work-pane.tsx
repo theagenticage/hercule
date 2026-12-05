@@ -41,9 +41,6 @@ const GONE_LINE_MS = 1_600;
 /** The open Initiatives before they are read: none, so the crumb and the menu fill in when they arrive. */
 const NO_INITIATIVES: readonly Initiative[] = [];
 
-/** What Text Generation says when the controller has not been read yet: that it can run, so no note says summaries are off. */
-const TEXT_GENERATION_UNKNOWN = { unavailableReason: null } as const;
-
 /**
  * Renders the details of the Task whose id is in the address, on the sheet
  * that opens out of its card, and closes back into it. It reads the Task's
@@ -266,7 +263,7 @@ function PresentedTask({
   // Gated on the window being visible like the Work screen's own read of the list, so a push
   // while the window is hidden does not read it.
   const initiatives = useWorkInitiatives(client).data ?? NO_INITIATIVES;
-  const textGeneration = controller.data?.textGeneration ?? TEXT_GENERATION_UNKNOWN;
+  const textGeneration = controller.data?.textGeneration;
   const summary = detail.data?.card.summary;
 
   // The note under "where it stands" counts the age of the summary.
@@ -279,7 +276,7 @@ function PresentedTask({
   const standing: SummaryStanding | null =
     detail.data === undefined
       ? null
-      : describeSummaryStanding(summary, new Date(nowMs), textGeneration);
+      : describeSummaryStanding(detail.data.card, new Date(nowMs), textGeneration);
 
   // A read that says the Task is gone wins over the details kept from before:
   // the cache keeps the old data after a failed refetch, and a deleted Task
