@@ -128,32 +128,6 @@
   scale: 0.992;
 }
 
-/* A landed card is only words: no sheet, a faint regular title, and its words
-   stand on the column's left edge under the stage's name. */
-.desk-card[data-state="landed"] .card-stock {
-  background: transparent;
-  box-shadow: none;
-}
-.desk-card[data-state="landed"] .card-stock::before {
-  display: none;
-}
-.desk-card[data-state="landed"] {
-  padding-left: 0;
-  padding-right: 0;
-  min-height: 0;
-}
-.desk-card[data-state="landed"] .card-title {
-  color: var(--faint);
-  font-weight: var(--w-regular);
-}
-.desk-card[data-state="landed"] .card-words {
-  min-height: 0;
-}
-.desk-card[data-state="landed"] .card-meta,
-.desk-card[data-state="landed"] .card-also {
-  display: none;
-}
-
 /* Words. A title of up to two lines, then a summary of a few words: three
    lines in all. The age sits alone at the bottom right. The height never
    changes, so a new summary can never move a neighbour. */

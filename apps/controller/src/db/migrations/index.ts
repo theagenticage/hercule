@@ -148,7 +148,9 @@ import reviewComments from "./0140-review-comments";
 import reviewGrants from "./0141-review-grants";
 import sessionSeen from "./0142-session-seen";
 import checkoutBranchLists from "./0143-checkout-branch-lists";
+import reviewCommentPublication from "./0144-review-comment-publication";
 import sessionSearch from "./0145-session-search";
+import oauthCreatedClients from "./0146-oauth-created-clients";
 import transcriptPrefixIndex from "./0149-transcript-prefix-index";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
@@ -292,7 +294,9 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [141, "review-grants", Effect.succeed(reviewGrants)],
   [142, "session-seen", Effect.succeed(sessionSeen)],
   [143, "checkout-branch-lists", Effect.succeed(checkoutBranchLists)],
+  [144, "review-comment-publication", Effect.succeed(reviewCommentPublication)],
   [145, "session-search", Effect.succeed(sessionSearch)],
+  [146, "oauth-created-clients", Effect.succeed(oauthCreatedClients)],
   [149, "transcript-prefix-index", Effect.succeed(transcriptPrefixIndex)],
 ];
 

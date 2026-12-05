@@ -287,6 +287,7 @@ const COMMANDS: Record<string, string> = {
   "connection.setCredentials": "connection set-credentials",
   "connection.listChoices": "connection list-choices",
   "connection.startOAuth": "connection start-oauth",
+  "connection.finishOAuth": "connection finish-oauth",
   "connection.startDeviceFlow": "connection start-device-flow",
   "connection.pollDeviceFlow": "connection poll-device-flow",
 
@@ -366,6 +367,7 @@ const COMMANDS: Record<string, string> = {
   "reviewComment.query": "review-comment list",
   "reviewComment.read": "review-comment read",
   "reviewComment.update": "review-comment update",
+  "reviewComment.publish": "review-comment publish",
   "reviewComment.delete": "review-comment delete",
 
   "transcript.read": "transcript read",
@@ -387,6 +389,8 @@ const STDIN_FIELDS = [
   "secret.set value",
   "connection.create credentials",
   "connection.setCredentials credentials",
+  "connection.startOAuth clientValues",
+  "connection.finishOAuth callbackQuery",
   "task.create description",
   "task.update description",
   "notification.create body",
@@ -762,6 +766,7 @@ describe("the resolvers", () => {
       "input.update inputId",
       "reviewComment.read id",
       "reviewComment.update id",
+      "reviewComment.publish id",
       "reviewComment.delete id",
       "discussion.query resourceId",
       "discussion.query sessionId",

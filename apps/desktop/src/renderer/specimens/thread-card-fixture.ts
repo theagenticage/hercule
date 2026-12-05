@@ -6,19 +6,28 @@
  * thread wrote, which wait on the user. The world is the change views prototype's (branch
  * `prototype/change-views`, Variant A).
  */
-import type {
-  PluginDetail,
-  Resource,
-  ReviewComment,
-  Session,
-  Task,
-  TaskLinkedEntity,
+import {
+  GITHUB_CONNECTION_TYPE,
+  type Connection,
+  type PluginDetail,
+  type Resource,
+  type ReviewComment,
+  type Session,
+  type Task,
+  type TaskLinkedEntity,
 } from "@hercule/contract";
 import { buildRepo } from "@hercule/client-core/threads/testing";
 import { buildPlugin, GITHUB_PLUGIN, LINEAR_PLUGIN, SENTRY_MARK } from "./plugins-fixture";
 import { REVIEW_COMMENTS } from "./review-fixture";
 import type { SidebarRecords, ThreadScreenRecords } from "./shell-page";
-import { buildSpecimenSession, CLAUDE_SONNET, SPECIMEN_NOW } from "./sidebar-fixture";
+import {
+  buildSpecimenProviderAccount,
+  buildSpecimenSession,
+  CLAUDE_SONNET,
+  GPT,
+  SPECIMEN_NOW,
+  type SpecimenModel,
+} from "./sidebar-fixture";
 import {
   FIX_SESSION,
   FIX_THREAD_WITH_SUBAGENTS,
@@ -28,6 +37,34 @@ import {
 
 /** The Task the Fix thread works on. */
 const TASK_ID = "01a0ec64-7b00-7000-8000-000000000001";
+
+/**
+ * The user's work GitHub Connection, which the webshop repository
+ * designates, so a Review Comment on its pull request is posted as it, not as
+ * the user's default account (`PERSONAL_ACCOUNT`): its card offers "Post to
+ * GitHub as @rogier-acme".
+ */
+const REVIEW_ACCOUNT: Connection = {
+  id: "01a0ec64-7b00-7000-8000-000000000002",
+  type: GITHUB_CONNECTION_TYPE,
+  label: "acme work",
+  displayName: "rogier-acme",
+  status: "connected",
+  labels: [],
+  config: {},
+  feedIntervals: {},
+  credentials: [],
+  createdAt: new Date(SPECIMEN_NOW - 24 * 60 * 60_000).toISOString(),
+  updatedAt: new Date(SPECIMEN_NOW - 24 * 60 * 60_000).toISOString(),
+};
+
+/** The user's personal GitHub Connection, their default GitHub account. */
+const PERSONAL_ACCOUNT: Connection = {
+  ...REVIEW_ACCOUNT,
+  id: "01a0ec64-7b00-7000-8000-000000000003",
+  label: "personal",
+  displayName: "rogier",
+};
 
 const AT = new Date(SPECIMEN_NOW - 2 * 60 * 60_000).toISOString();
 
@@ -49,19 +86,20 @@ const CARD_TASK: Task = {
 };
 
 /** webshop's repo, whose canonical remote the pull request's head is on. */
-const WEBSHOP_REPO: Resource = buildRepo(
-  "r-webshop",
-  "https://github.com/acme/webshop",
-  "github.com/acme/webshop",
-  ["p-webshop"],
-);
+const WEBSHOP_REPO: Resource = {
+  ...buildRepo("r-webshop", "https://github.com/acme/webshop", "github.com/acme/webshop", [
+    "p-webshop",
+  ]),
+  connectionId: REVIEW_ACCOUNT.id,
+};
 
 /** Returns a linked entity with the fields every one of the fixture's shares. */
 const buildLinked = (
   over: Pick<TaskLinkedEntity, "id" | "kind" | "noun" | "identifier" | "title"> &
     Partial<TaskLinkedEntity>,
 ): TaskLinkedEntity => ({
-  ref: `${over.kind}:${over.identifier}`,
+  // A qualified kind (`github/pull-request`) becomes a valid external ref (`github:pull-request:#1291`).
+  ref: `${over.kind.replace("/", ":")}:${over.identifier}`,
   url: `https://example.com/${over.identifier}`,
   facts: [],
   pace: "slow",
@@ -152,7 +190,21 @@ const CARD_COMMENTS: readonly ReviewComment[] = [
   },
 ];
 
-/** The other threads of the work: one asks the user a question, one rests with its subagents. */
+/** A Gemini model in Antigravity, on a Google account only the card's records hold. */
+const GEMINI: SpecimenModel = {
+  providerAccountId: "a-google",
+  harnessId: "antigravity/antigravity",
+  slug: "gemini-3-pro",
+  name: "Gemini 3 Pro",
+  imageInput: { maxBytes: null },
+  options: [],
+};
+
+/**
+ * The other threads of the work: one asks the user a question, one works
+ * with a title too long for two lines, one rests with its subagents, and one
+ * with a short title rests with its role beside it.
+ */
 const OTHER_THREADS: readonly Session[] = [
   buildSpecimenSession({
     id: REVIEW_THREAD_ID,
@@ -190,6 +242,26 @@ const OTHER_THREADS: readonly Session[] = [
     model: CLAUDE_SONNET,
     subagentCounts: { total: 2, running: 0 },
   }),
+  buildSpecimenSession({
+    id: "s-keys",
+    title:
+      "Move the Stripe keys to the new config and drop the old environment variables from every deploy script",
+    role: "config",
+    projectId: "p-webshop",
+    taskId: TASK_ID,
+    status: "busy",
+    minutesAgo: 3,
+    model: GPT,
+  }),
+  buildSpecimenSession({
+    id: "s-trace",
+    title: "Trace the webhooks",
+    role: "checkout",
+    projectId: "p-webshop",
+    taskId: TASK_ID,
+    minutesAgo: 45,
+    model: GEMINI,
+  }),
 ];
 
 /** The sidebar's records, with the Fix thread on the Task, its branch's Change Totals and webshop's repo. */
@@ -215,6 +287,14 @@ export const CARD_RECORDS: SidebarRecords = {
     },
   ],
   resources: [WEBSHOP_REPO],
+  accounts: [
+    ...THREAD_PAGE_RECORDS.accounts,
+    buildSpecimenProviderAccount(GEMINI.providerAccountId, "google/google", GEMINI.harnessId, [
+      GEMINI,
+    ]),
+  ],
+  connections: [REVIEW_ACCOUNT, PERSONAL_ACCOUNT],
+  userSettings: { "github.defaultConnectionId": PERSONAL_ACCOUNT.id },
 };
 
 /** The Fix thread on the Task, with everything it links. */

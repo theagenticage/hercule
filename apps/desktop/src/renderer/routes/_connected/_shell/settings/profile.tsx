@@ -123,7 +123,7 @@ function DefaultGitHubAccountRow(): JSX.Element {
   return (
     <SettingRow
       label="Default GitHub account"
-      hint="A thread working in a checkout acts through that repo's own Connection. Every other thread, and every assistant, acts through this account."
+      hint="A thread working in a checkout acts through that repo's own Connection. Every other thread, and every assistant, acts through this account. So does a Review Comment you post on a pull request whose repo names no Connection."
       error={account.error}
       control={(labels) => (
         <span className="field field--select">

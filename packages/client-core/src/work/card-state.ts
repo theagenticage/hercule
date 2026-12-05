@@ -12,31 +12,32 @@ import { shortenTitle } from "./card-title";
  *
  * - `failed`: a run on it failed, whatever else is true of it;
  * - `question`: a Thread of it has an open question;
- * - `landed`: it is finished;
  * - `blocked`: it waits (`isCardWaiting`) and none of the above is true;
+ * - `landed`: it is finished, from the agents' side;
  * - `open`: none of these.
  */
-export type CardState = "failed" | "question" | "landed" | "blocked" | "open";
+export type CardState = "failed" | "question" | "blocked" | "landed" | "open";
 
 /**
  * Returns whether `card` waits: a Task that has not finished holds it back
  * (`blockedByCount` counts only blockers that still block). This is a fact
- * about the card. How the card looks is `decideCardState`, where a failure, a
- * question or a landing outranks waiting. The Blocked filter asks this.
+ * about the card. How the card looks is `decideCardState`, where a failure or
+ * a question outranks waiting. The Blocked filter asks this.
  */
 export const isCardWaiting = (card: WorkCard): boolean => card.blockedByCount > 0;
 
 /**
  * Returns the state of `card`. A failure outranks everything: a failed card
- * shows as a failed card even in Landed and even while it waits, because the
- * run needs the user either way. A question outranks waiting for the same
- * reason, and a card at Landed never looks blocked, whatever it waits on.
+ * shows as a failed card even while it waits, because the run needs the user
+ * either way. A question outranks waiting for the same reason. A card at
+ * Landed looks like a card at any other stage, so it looks blocked while it
+ * waits.
  */
 export const decideCardState = (card: WorkCard): CardState => {
   if (card.failure !== undefined) return "failed";
   if (card.openQuestion !== undefined) return "question";
-  if (card.stage === "landed") return "landed";
-  return isCardWaiting(card) ? "blocked" : "open";
+  if (isCardWaiting(card)) return "blocked";
+  return card.stage === "landed" ? "landed" : "open";
 };
 
 /** What a blocked card says about what it waits on. */

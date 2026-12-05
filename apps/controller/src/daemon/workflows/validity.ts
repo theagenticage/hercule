@@ -2,7 +2,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { AgentObserver } from "../../agents";
-import { ConnectionObserver } from "../../connections";
 import { type AuditLog, EventKindsLayer } from "../../events";
 import type { Notifier } from "../../notifications";
 import { ProviderAccountObserver } from "../../provider-accounts";
@@ -16,7 +15,7 @@ import { absorbFailures } from "../../absorbing";
  * the change must still answer as done. A mark this misses is set right at
  * the next change or the next start.
  */
-const revalidate = (validity: WorkflowValidity["Service"]): Effect.Effect<void> =>
+export const revalidateAfterChange = (validity: WorkflowValidity["Service"]): Effect.Effect<void> =>
   absorbFailures(
     "The stored workflows could not be validated again after a change",
     validity.revalidateStoredWorkflows(),
@@ -39,12 +38,14 @@ export const revalidateStoredWorkflowsOrLog: Effect.Effect<void, never, Workflow
   );
 
 /**
- * Provides the observer ports of the plugins, agents, provider accounts and
- * connections domains from the workflows domain's `WorkflowValidity`, and the
- * validity service itself for the boot step that validates every stored
- * workflow once the plugins have started. It lives in the controller daemon
- * because the workflows domain depends on these domains (on provider accounts
- * through the agents domain), so none of them can import it without a cycle.
+ * Provides the observer ports of the plugins, agents and provider accounts
+ * domains from the workflows domain's `WorkflowValidity`, and the validity
+ * service itself for the boot step that validates every stored workflow once
+ * the plugins have started. It lives in the controller daemon because the
+ * workflows domain depends on these domains (on provider accounts through the
+ * agents domain), so none of them can import it without a cycle. The
+ * connections domain's port is implemented in `daemon/connections`, which
+ * calls `revalidateAfterChange` for a delete.
  *
  * Every port validates every stored workflow again, not only those that name
  * the changed plugin, agent or Connection. Finding those would repeat what
@@ -57,29 +58,24 @@ export const revalidateStoredWorkflowsOrLog: Effect.Effect<void, never, Workflow
  * none of its own.
  */
 export const WorkflowValidityObserversLayer: Layer.Layer<
-  PluginObserver | AgentObserver | ProviderAccountObserver | ConnectionObserver | WorkflowValidity,
+  PluginObserver | AgentObserver | ProviderAccountObserver | WorkflowValidity,
   never,
   SqlClient.SqlClient | AuditLog | Notifier | PluginHost
 > = Layer.mergeAll(
   Layer.effect(PluginObserver)(
     Effect.map(WorkflowValidity, (validity) => ({
-      pluginStatusChanged: () => revalidate(validity),
+      pluginStatusChanged: () => revalidateAfterChange(validity),
     })),
   ),
   Layer.effect(AgentObserver)(
     Effect.map(WorkflowValidity, (validity) => ({
-      agentDeleted: () => revalidate(validity),
-      agentHarnessChanged: () => revalidate(validity),
+      agentDeleted: () => revalidateAfterChange(validity),
+      agentHarnessChanged: () => revalidateAfterChange(validity),
     })),
   ),
   Layer.effect(ProviderAccountObserver)(
     Effect.map(WorkflowValidity, (validity) => ({
-      defaultHarnessChanged: () => revalidate(validity),
-    })),
-  ),
-  Layer.effect(ConnectionObserver)(
-    Effect.map(WorkflowValidity, (validity) => ({
-      connectionDeleted: () => revalidate(validity),
+      defaultHarnessChanged: () => revalidateAfterChange(validity),
     })),
   ),
 ).pipe(
