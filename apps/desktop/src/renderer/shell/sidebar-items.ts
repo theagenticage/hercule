@@ -156,12 +156,10 @@ export type SidebarItemContent =
       readonly canMarkUnread: boolean;
       /** Whether the row's context menu offers anything: marking unread, or snoozing the row. */
       readonly hasMenu: boolean;
-      /**
-       * Set for a row in the Snoozed shelf: its snooze, and the time its wake
-       * is written against ("Tomorrow 09:00" is relative to it). `null` for
-       * any other row.
-       */
-      readonly wake: { readonly snooze: RowSnooze; readonly now: number } | null;
+      /** Set for a row in the Snoozed shelf: its snooze. `null` for any other row. */
+      readonly wake: RowSnooze | null;
+      /** The time the sidebar was selected at, which a wake time is written against ("Tomorrow 09:00" is relative to it). */
+      readonly now: number;
       /**
        * The name of the group's project, which the second line shows after the
        * state, or `null` when a heading above the row already names it, as in
@@ -648,7 +646,8 @@ const buildGroupContents = (
       unread: shown.unread,
       canMarkUnread,
       hasMenu: canMarkUnread || canSnoozeRow(row),
-      wake: "snooze" in shown ? { snooze: shown.snooze, now: sources.now } : null,
+      wake: "snooze" in shown ? shown.snooze : null,
+      now: sources.now,
       projectOnLine: nameProject ? place.projectName : null,
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
       unfolded,

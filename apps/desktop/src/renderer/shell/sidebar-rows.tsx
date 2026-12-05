@@ -518,8 +518,8 @@ function RowLinePartText({
   readonly statusId: string;
   readonly askId: string;
   readonly onScreen: boolean;
-  /** The time a `wake` part is written against: given for every row in the Snoozed shelf, which alone has one. */
-  readonly now?: number;
+  /** The time a `wake` part is written against. */
+  readonly now: number;
 }): JSX.Element {
   switch (part.kind) {
     case "state":
@@ -551,7 +551,7 @@ function RowLinePartText({
     case "wake":
       return (
         <span id={statusId} className="side-age">
-          {formatWake(part.until === null ? null : new Date(part.until), new Date(now!), true)}
+          {formatWake(part.until === null ? null : new Date(part.until), new Date(now), true)}
         </span>
       );
   }
@@ -958,18 +958,20 @@ export const GroupRow = memo(function GroupRow({
       secondLine={
         <>
           <DetailLine
-            parts={buildRowSecondLine(row, item.projectOnLine ?? undefined, item.wake?.snooze).map(
-              (part) => (
-                <RowLinePartText
-                  key={part.kind}
-                  part={part}
-                  statusId={statusId}
-                  askId={askId}
-                  onScreen={onScreen}
-                  {...(item.wake === null ? {} : { now: item.wake.now })}
-                />
-              ),
-            )}
+            parts={buildRowSecondLine(
+              row,
+              item.projectOnLine ?? undefined,
+              item.wake ?? undefined,
+            ).map((part) => (
+              <RowLinePartText
+                key={part.kind}
+                part={part}
+                statusId={statusId}
+                askId={askId}
+                onScreen={onScreen}
+                now={item.now}
+              />
+            ))}
           />
           {/* A screen reader reads the model and where the thread works
               from this text, which is never drawn: the model, the project,

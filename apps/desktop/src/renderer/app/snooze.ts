@@ -4,7 +4,7 @@
  * the thread's More menu, and the clock that wakes a snoozed row.
  */
 import { useEffect, useState } from "react";
-import { hashKey, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import {
   nextSnoozeWakeAt,
@@ -15,10 +15,13 @@ import {
 import type { Session } from "@hercule/contract";
 import { useDoneMoves } from "./done-moves";
 import { ageClock, NEVER } from "./age-clock";
-import { readCachedCopies } from "./cached-session-copies";
-import { isLater } from "./mark-unread";
+import {
+  isLater,
+  readCachedCopies,
+  retireWhenCopiesShow,
+  type CachedCopies,
+} from "./cached-session-copies";
 import type { PendingSessionChanges, SessionPatch } from "./pending-session-changes";
-import { sessionQuery, threadAndAgentSessionsQuery } from "./queries";
 
 /** What the snooze a user asks for is: `"end"` to end it, else when it ends, `null` until news. */
 type SnoozeRequest = { readonly until: Date | null } | "end";
@@ -57,12 +60,7 @@ const hasHeard = (request: SnoozeRequest, acknowledgedAt: string, copy: Session)
  * on screen. For a snooze, news on any member of the call (`showsNews`)
  * retires the change of all of them: the controller ends the snooze of every
  * session of the call on one member's news, so a sibling that shows no snooze
- * and no news of its own has still been woken. It looks at the updates and
- * removals of the list and of the members' records only, and once at the
- * start, since a copy may already hold the answer. The push that announced the
- * change refreshes the list, again after any read in flight; a record no
- * screen reads is only marked stale by that push, so each is read here,
- * without cancelling a read the thread's loader may be waiting on.
+ * and no news of its own has still been woken.
  */
 const retireWhenAcknowledged = (
   queryClient: QueryClient,
@@ -72,39 +70,22 @@ const retireWhenAcknowledged = (
   request: SnoozeRequest,
   acknowledgedAt: string,
 ): void => {
-  const recordKeys = [...members.keys()].map((id) => sessionQuery(client, id).queryKey);
-  const watchedHashes = new Set(
-    [threadAndAgentSessionsQuery(client).queryKey, ...recordKeys].map((queryKey) =>
-      hashKey(queryKey),
-    ),
+  const present = (copies: CachedCopies): Session[] =>
+    [copies.list, copies.record].filter((copy) => copy !== undefined);
+  retireWhenCopiesShow(
+    queryClient,
+    store,
+    client,
+    new Map([...members].map(([id, member]) => [id, member.change])),
+    (_id, copies) =>
+      (request !== "end" &&
+        [...members].some(([memberId, member]) =>
+          present(readCachedCopies(queryClient, client, memberId)).some((copy) =>
+            showsNews(member.turnEndedAt, copy),
+          ),
+        )) ||
+      present(copies).every((copy) => hasHeard(request, acknowledgedAt, copy)),
   );
-  const remaining = new Map(members);
-  const copiesOf = (id: string): Session[] => {
-    const { list, record } = readCachedCopies(queryClient, client, id);
-    return [list, record].filter((copy) => copy !== undefined);
-  };
-  const retire = (): boolean => {
-    const isNews =
-      request !== "end" &&
-      [...members].some(([id, member]) =>
-        copiesOf(id).some((copy) => showsNews(member.turnEndedAt, copy)),
-      );
-    for (const [id, member] of remaining) {
-      if (!isNews && !copiesOf(id).every((copy) => hasHeard(request, acknowledgedAt, copy))) {
-        continue;
-      }
-      store.remove(member.change);
-      remaining.delete(id);
-    }
-    return remaining.size === 0;
-  };
-  const stopWatching = queryClient.getQueryCache().subscribe((event) => {
-    if (watchedHashes.has(event.query.queryHash) && retire()) stopWatching();
-  });
-  if (retire()) stopWatching();
-  for (const queryKey of recordKeys) {
-    void queryClient.invalidateQueries({ queryKey, refetchType: "all" }, { cancelRefetch: false });
-  }
 };
 
 /**
