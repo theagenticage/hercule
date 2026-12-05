@@ -386,6 +386,37 @@ describe("the Changes surface's Review Comments", () => {
     });
   });
 
+  it("deletes the quote of an outside review thread when its toggle takes it out, and offers it no Edit", async () => {
+    const user = userEvent.setup();
+    const quote = {
+      ...OUTDATED,
+      origin: {
+        entityId: "01a06d02-7500-7000-8000-000000000002",
+        entityRef: "github:pull_request:acme/shop#12",
+        externalThreadId: "PRRT_1",
+        author: { name: "Ada" },
+        url: "https://github.com/acme/shop/pull/12#discussion_r1",
+      },
+    } as ReviewComment;
+    const { calls } = await renderSurface({ comments: [quote] });
+    await screen.findByRole("button", { name: "In next message" });
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "In next message" }));
+
+    await waitFor(() => {
+      expect(
+        calls.filter((call) => call.method === "DELETE" && call.path.endsWith(quote.id)),
+      ).toHaveLength(1);
+    });
+    expect(calls.some((call) => call.method === "PATCH")).toBe(false);
+  });
+
+  it("offers the user's own comment an Edit", async () => {
+    await renderSurface({ comments: [OUTDATED] });
+    expect(await screen.findByRole("button", { name: "Edit" })).not.toBeNull();
+  });
+
   it("steps through the comments with n and p, and adds the focused one with a", async () => {
     const user = userEvent.setup();
     const { calls } = await renderSurface({ comments: [FINDING, OUTDATED] });

@@ -201,11 +201,12 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
   const includeKept = useMutation({
     mutationKey: writeKey,
     mutationFn: async (owner: string): Promise<void> => {
-      // A fresh read: a list marked stale would plan past the most a message carries.
-      const held = await queryClient.fetchQuery({
-        ...reviewCommentsQuery(client, owner),
-        staleTime: 0,
-      });
+      // A fresh read: a list marked stale would plan past the most a message
+      // carries, and a read already on its way may have been asked before a
+      // write, so it is cancelled rather than joined.
+      const options = reviewCommentsQuery(client, owner);
+      await queryClient.cancelQueries({ queryKey: options.queryKey });
+      const held = await queryClient.fetchQuery({ ...options, staleTime: 0 });
       const { add } = planIncludeKept(held);
       const { included, failed } = await includeKeptComments(client, add);
       for (const comment of included) put(comment);

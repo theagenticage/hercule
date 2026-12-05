@@ -11,10 +11,11 @@ import type { HerculeClient } from "../client";
 import { cutExcerpt } from "./patch-lines";
 import {
   buildReviewContext,
-  decideChipRemoval,
+  decideRemovalFromMessage,
   describeCommentPlace,
   describeCommentRange,
   includeKeptComments,
+  planInclusionToggle,
   showsReviewRow,
   groupCommentsByPath,
   listCheckoutComments,
@@ -449,10 +450,20 @@ describe("showsReviewRow", () => {
   });
 });
 
-describe("decideChipRemoval", () => {
+describe("decideRemovalFromMessage", () => {
   it("deletes a quote of an outside thread, and moves anything else back to open", () => {
-    expect(decideChipRemoval({ origin: QUOTE_ORIGIN })).toBe("delete");
-    expect(decideChipRemoval({})).toBe("open");
+    expect(decideRemovalFromMessage({ origin: QUOTE_ORIGIN })).toBe("delete");
+    expect(decideRemovalFromMessage({})).toBe("open");
+  });
+});
+
+describe("planInclusionToggle", () => {
+  it("includes a kept comment, and takes an included one out as its removal is decided", () => {
+    expect(planInclusionToggle({ state: "open" })).toEqual({ update: { state: "included" } });
+    expect(planInclusionToggle({ state: "included" })).toEqual({ update: { state: "open" } });
+    expect(planInclusionToggle({ state: "included", origin: QUOTE_ORIGIN })).toEqual({
+      delete: true,
+    });
   });
 });
 

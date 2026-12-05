@@ -552,6 +552,28 @@ describe("the comments a message carries", () => {
     expect(result[2]?.message).toContain("dismissed");
   });
 
+  it("lets a session send an included comment and its own open one, never the user's kept one", async () => {
+    const { result } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const kept = yield* createOnCheckout(USER, arranged, "Kept, not chosen.");
+        const included = yield* createOnCheckout(USER, arranged, "Chosen.");
+        yield* as(USER, comments.update(included.id, { state: "included" }));
+        const own = yield* createOnCheckout(REVIEWER, arranged, "My finding.");
+        const refusal = yield* readRefusal(send(REVIEWER, arranged.sessionId, [kept.id]));
+        const sentBySession = yield* send(REVIEWER, arranged.sessionId, [included.id, own.id]);
+        const sentByUser = yield* send(USER, arranged.sessionId, [kept.id]);
+        return { refusal, sentBySession, sentByUser, keptId: kept.id };
+      }),
+    );
+    expect(result.refusal.code).toBe("invalid_state");
+    expect(result.refusal.message).toContain(result.keptId);
+    expect(result.refusal.message).toContain("not yours");
+    expect(result.sentBySession.block).toContain("Chosen.");
+    expect(result.sentBySession.block).toContain("My finding.");
+    expect(result.sentByUser.block).toContain("Kept, not chosen.");
+  });
+
   it("refuses words and comments together longer than a prompt, at context", async () => {
     const { result } = await runTest((arranged) =>
       Effect.gen(function* () {

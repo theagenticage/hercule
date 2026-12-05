@@ -216,13 +216,28 @@ export const showsReviewRow = (comments: readonly ReviewComment[]): boolean =>
   listIncludedComments(comments).length > 0 || planIncludeKept(comments).add.length > 0;
 
 /**
- * Returns what taking a comment's chip off the message does to it: a quote
+ * Returns what taking a comment off the message does to it, whichever way the
+ * user does it (its chip's x, or its card's "In next message" toggle): a quote
  * of an outside review thread (it has an `origin`) is `delete`d, since the
  * user wrote none of it and adding the thread again makes it anew; the
  * user's own words and a session's finding go back to `open`, kept on the diff.
  */
-export const decideChipRemoval = (comment: Pick<ReviewComment, "origin">): "delete" | "open" =>
-  comment.origin === undefined ? "open" : "delete";
+export const decideRemovalFromMessage = (
+  comment: Pick<ReviewComment, "origin">,
+): "delete" | "open" => (comment.origin === undefined ? "open" : "delete");
+
+/**
+ * Returns the write that flips a comment's place in the next message: an
+ * included one comes out as `decideRemovalFromMessage` says, any other goes in.
+ */
+export const planInclusionToggle = (
+  comment: Pick<ReviewComment, "origin" | "state">,
+): { readonly delete: true } | { readonly update: { readonly state: "open" | "included" } } => {
+  if (comment.state !== "included") return { update: { state: "included" } };
+  return decideRemovalFromMessage(comment) === "delete"
+    ? { delete: true }
+    : { update: { state: "open" } };
+};
 
 /**
  * Includes `comments` in the user's next message, one write after another. A
