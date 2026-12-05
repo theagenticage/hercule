@@ -413,7 +413,7 @@ function SiblingRow({
             className={cn(PRESS, PRESSABLE)}
           >
             <StateDot working={row.state === "working"} />
-            <Label>{row.label}</Label>
+            <Label>{row.name}</Label>
             <Signal row={row} />
             <CommentBubble count={row.findings} />
             <SubagentMark total={total} running={running} />
@@ -423,7 +423,7 @@ function SiblingRow({
           total === 0 ? undefined : (
             <Unfold
               open={open}
-              label={`Subagents of ${row.label}`}
+              label={`Subagents of ${row.name}`}
               onToggle={() => {
                 setOpen(!open);
               }}

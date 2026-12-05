@@ -30,7 +30,8 @@ import type {
   TaskLinkedEntity,
   Workspace,
 } from "@hercule/contract";
-import { buildSubagentTree, type SubagentNode } from "../subagents/tree";
+import { nameSubagent } from "../subagents/name";
+import { buildSubagentTree, compareSubagentActivity, type SubagentNode } from "../subagents/tree";
 import { nameTaskStage } from "../work/stage-names";
 import { labelWorkspaceSessions } from "./siblings";
 import { formatRepoName } from "./workspaces";
@@ -46,6 +47,18 @@ export interface CardSession {
   readonly stepId: string | null;
   readonly createdAt: string;
   readonly status: Session["status"];
+  readonly providerAccountId: string;
+  readonly harnessId: string;
+  readonly model: string;
+  /**
+   * When the session last came to rest: its last activity while it is at rest
+   * (nothing asked of the user, not queued, starting or busy, and no running
+   * subagent), null while it works or waits. A working session's last activity
+   * changes every second and a resting one's does not, so the card stays equal
+   * while a session works. It can still move while the session rests, when the
+   * harness reports something: the session then honestly was active.
+   */
+  readonly restedAt: string | null;
   /** What the session asks of the user, oldest first: a question, an approval, or nothing. */
   readonly asks: "question" | "approval" | null;
   readonly subagentCounts: Session["subagentCounts"];
@@ -59,6 +72,14 @@ export interface CardSession {
  */
 export const pickCardSession = (session: Session): CardSession => {
   const request = session.openRequests[0];
+  const asks: CardSession["asks"] =
+    request !== undefined
+      ? request.kind === "question"
+        ? "question"
+        : "approval"
+      : session.openPermissionRequests.length > 0
+        ? "approval"
+        : null;
   return {
     id: session.id,
     kind: session.kind,
@@ -69,14 +90,18 @@ export const pickCardSession = (session: Session): CardSession => {
     stepId: session.stepId,
     createdAt: session.createdAt,
     status: session.status,
-    asks:
-      request !== undefined
-        ? request.kind === "question"
-          ? "question"
-          : "approval"
-        : session.openPermissionRequests.length > 0
-          ? "approval"
-          : null,
+    providerAccountId: session.providerAccountId,
+    harnessId: session.harnessId,
+    model: session.modelSelection.model,
+    restedAt:
+      decideSiblingState({
+        asks,
+        status: session.status,
+        subagentCounts: session.subagentCounts,
+      }) === "resting"
+        ? session.lastActivityAt
+        : null,
+    asks,
     subagentCounts: session.subagentCounts,
     archived: session.archived !== undefined,
   };
@@ -221,8 +246,15 @@ export interface TaskCardRow {
 export interface SiblingCardRow {
   readonly kind: "sibling";
   readonly sessionId: string;
-  /** Its name among the work's sessions (`labelWorkspaceSessions`). */
-  readonly label: string;
+  /** What it is called: a Thread's title, else its label among the work's sessions (`labelWorkspaceSessions`). */
+  readonly name: string;
+  /** A Thread's label among the work's sessions, such as "review 2", when it differs from `name`. */
+  readonly mark: string | undefined;
+  readonly providerAccountId: string;
+  readonly harnessId: string;
+  readonly model: string;
+  /** When it came to rest; null while it works or waits. */
+  readonly restedAt: string | null;
   readonly state: "waiting" | "working" | "resting";
   readonly asks: CardSession["asks"];
   readonly subagentCounts: Session["subagentCounts"];
@@ -260,9 +292,9 @@ export interface LinkedGroup {
   readonly count: number;
 }
 
-/** The agents of the work: the other threads by need, then the thread's own subagents. */
+/** The agents of the work: the other threads, most recently active first, then the thread's own subagents. */
 export interface AgentsGroup {
-  /** At most `SIBLING_ROWS`, by need. */
+  /** At most `SIBLING_ROWS`, most recently active first. */
   readonly siblings: readonly SiblingCardRow[];
   /** The threads past those, behind one row. */
   readonly folded: readonly SiblingCardRow[];
@@ -406,20 +438,33 @@ export const promoteEntities = (
 };
 
 /**
- * Returns where a thread's row goes among the other threads': what needs
- * the user comes first, then what works, then a thread at rest with
- * findings, then the rest.
+ * Compares two sessions of the work by how recently they were active, the
+ * most recent first: what waits on the user, then what works (each newest
+ * session first), then every one at rest by when it came to rest. Ties break
+ * by id. A row moves only when its session changes state, never per token.
  */
-const rankSibling = (row: SiblingCardRow): number =>
-  row.state === "waiting" ? 0 : row.state === "working" ? 1 : row.findings > 0 ? 2 : 3;
+const compareSiblingActivity = (a: CardSession, b: CardSession): number => {
+  const tier = (session: CardSession): number =>
+    session.restedAt !== null ? 2 : session.asks !== null ? 0 : 1;
+  const moment = (session: CardSession): number =>
+    Date.parse(session.restedAt ?? session.createdAt);
+  return tier(a) - tier(b) || moment(b) - moment(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+};
 
-/** Returns what `session` is doing, as its row orders and says it. */
-const decideSiblingState = (session: CardSession): SiblingCardRow["state"] =>
+/**
+ * Returns what a session is doing, as its row orders and says it. A session
+ * whose own agent is idle still works while a background subagent runs.
+ */
+const decideSiblingState = (
+  session: Pick<CardSession, "asks" | "status" | "subagentCounts">,
+): SiblingCardRow["state"] =>
   session.asks !== null
     ? "waiting"
     : session.status === "queued" || session.status === "starting" || session.status === "busy"
       ? "working"
-      : "resting";
+      : session.subagentCounts.running > 0
+        ? "working"
+        : "resting";
 
 /** The fields that tell which work a session belongs to. */
 type WorkOf = Pick<CardSession, "id" | "taskId" | "workspaceId">;
@@ -485,17 +530,26 @@ const buildAgents = (
   const labels = labelWorkspaceSessions(work);
   const siblings = work
     .slice(1)
-    .map((each): SiblingCardRow => ({
-      kind: "sibling",
-      sessionId: each.id,
-      label: labels.get(each.id) ?? each.title,
-      state: decideSiblingState(each),
-      asks: each.asks,
-      subagentCounts: each.subagentCounts,
-      findings: waitingComments.filter((comment) => comment.createdBy === `session:${each.id}`)
-        .length,
-    }))
-    .toSorted((a, b) => rankSibling(a) - rankSibling(b));
+    .toSorted(compareSiblingActivity)
+    .map((each): SiblingCardRow => {
+      const label = labels.get(each.id) ?? each.title;
+      const name = each.kind === "thread" ? each.title : label;
+      return {
+        kind: "sibling",
+        sessionId: each.id,
+        name,
+        mark: each.kind === "thread" && label !== name ? label : undefined,
+        providerAccountId: each.providerAccountId,
+        harnessId: each.harnessId,
+        model: each.model,
+        restedAt: each.restedAt,
+        state: decideSiblingState(each),
+        asks: each.asks,
+        subagentCounts: each.subagentCounts,
+        findings: waitingComments.filter((comment) => comment.createdBy === `session:${each.id}`)
+          .length,
+      };
+    });
   const { total, running } = session.subagentCounts;
   const subagents: SubagentsCardRow | undefined =
     total === 0
@@ -529,7 +583,7 @@ const buildAgents = (
  *   (`promoteEntities`).
  * - Linked: the Task and every entity not promoted; left out when
  *   `hideLinked` is on, and when there is nothing to fold.
- * - Agents: the work's other threads by need, then the thread's subagents.
+ * - Agents: the work's other threads, most recently active first, then the thread's subagents.
  *
  * `hiddenKinds` hides its kinds from Active work and Linked alike.
  */
@@ -665,6 +719,96 @@ export const signalCardRow = (row: ThreadCardRow): CardSignal | undefined => {
   }
 };
 
+/** What either kind of agent row draws: a Thread of the work or a subagent. */
+export interface AgentLine {
+  readonly kind: "thread" | "subagent";
+  /** A Thread's title, or the subagent's name (`nameSubagent`). */
+  readonly name: string;
+  /** A Thread's role label, or the agent type of a subagent named by its description; undefined when the name already is it. */
+  readonly mark: string | undefined;
+  /** What its end says: a question or approval (need), working (live), failed (fail), stopped (quiet); undefined at rest. */
+  readonly signal: CardSignal | undefined;
+  /** When it came to rest, for an age at the end when there is no signal. */
+  readonly restedAt: string | undefined;
+  /** When a running subagent started, for a duration; undefined otherwise. */
+  readonly startedAt: string | undefined;
+  /** What it runs on. A subagent has its session's account and harness; its model is its own and never falls back to the session's. */
+  readonly model: {
+    readonly providerAccountId: string;
+    readonly harnessId: string;
+    readonly model: string | undefined;
+  };
+  /** A running subagent's activity, or an ended one's result; undefined for a Thread. */
+  readonly activity: string | undefined;
+}
+
+/** Returns the line of another Thread of the work. */
+export const buildSiblingLine = (row: SiblingCardRow): AgentLine => ({
+  kind: "thread",
+  name: row.name,
+  mark: row.mark,
+  signal: signalCardRow(row),
+  restedAt: row.restedAt ?? undefined,
+  startedAt: undefined,
+  model: { providerAccountId: row.providerAccountId, harnessId: row.harnessId, model: row.model },
+  activity: undefined,
+});
+
+/** Returns the line of `subagent`, which runs on the account and harness of its session `parent`. */
+export const buildSubagentLine = (
+  subagent: Subagent,
+  parent: Pick<CardSession, "providerAccountId" | "harnessId">,
+): AgentLine => {
+  const name = nameSubagent(subagent);
+  const running = subagent.status === "running";
+  return {
+    kind: "subagent",
+    name,
+    mark: subagent.agentType === name ? undefined : subagent.agentType,
+    signal:
+      subagent.status === "running"
+        ? { text: "working", tone: "live" }
+        : subagent.status === "failed"
+          ? { text: "failed", tone: "fail" }
+          : subagent.status === "stopped"
+            ? { text: "stopped", tone: "quiet" }
+            : undefined,
+    restedAt: subagent.endedAt,
+    startedAt: running ? subagent.startedAt : undefined,
+    model: {
+      providerAccountId: parent.providerAccountId,
+      harnessId: parent.harnessId,
+      model: subagent.model,
+    },
+    activity: running ? subagent.activity : subagent.result,
+  };
+};
+
+/**
+ * Returns a sentence or two for an agent row's tooltip: its name and mark, what
+ * it is doing, what it did or does (`activity`), and the model it runs on.
+ * `modelName` is the model's display name; without it the line's raw model id
+ * is used, and without that no model is named.
+ */
+export const describeAgentLine = (line: AgentLine, modelName: string | undefined): string => {
+  const mark = line.mark === undefined ? "" : ` (${line.mark})`;
+  const activity = line.activity === undefined ? "" : `: ${line.activity}`;
+  const doing =
+    line.signal?.tone === "need"
+      ? `waits on you (${line.signal.text.toLowerCase()}).`
+      : line.signal?.tone === "live"
+        ? `is working${activity}.`
+        : line.signal?.tone === "fail"
+          ? `failed${activity}.`
+          : line.signal?.tone === "quiet"
+            ? `was stopped${activity}.`
+            : line.kind === "thread"
+              ? "is at rest."
+              : `finished${activity}.`;
+  const model = modelName ?? line.model.model;
+  return `${line.name}${mark} ${doing}${model === undefined ? "" : ` Runs ${model}.`}`;
+};
+
 /** Returns `subagentCounts` in words, such as "4 subagents, 2 working". */
 const describeSubagents = ({ total, running }: Session["subagentCounts"]): string =>
   `${countSubagents(total)}, ${running === 0 ? "none working" : `${String(running)} working`}`;
@@ -724,7 +868,8 @@ export const describeCardRow = (row: ThreadCardRow): string => {
             : "is at rest.";
       const subagents =
         row.subagentCounts.total === 0 ? "" : ` ${describeSubagents(row.subagentCounts)}.`;
-      return `${row.label} ${state}${subagents}${describeWaiting(row.findings)}`;
+      const mark = row.mark === undefined ? "" : ` (${row.mark})`;
+      return `${row.name}${mark} ${state}${subagents}${describeWaiting(row.findings)}`;
     }
     case "subagents":
       return `This thread has ${describeSubagents({ total: row.total, running: row.running })}.`;
@@ -747,21 +892,18 @@ export const nestSubagents = (subagents: readonly Subagent[]): readonly NestedSu
       { subagent: node.subagent, depth },
       ...walk(node.children, depth + 1),
     ]);
-  return walk(buildSubagentTree(subagents), 0);
+  return walk(buildSubagentTree(subagents, compareSubagentActivity), 0);
 };
 
 /**
  * Returns the rows another thread's subagents unfold into: at most
- * `SIBLING_SUBAGENT_ROWS`, the running ones first, each group in start
- * order, and how many more it has.
+ * `SIBLING_SUBAGENT_ROWS`, the most recently active first (running
+ * ones, then ended ones), and how many more it has.
  */
 export const listSiblingSubagents = (
   subagents: readonly Subagent[],
 ): { readonly shown: readonly Subagent[]; readonly more: number } => {
-  const ordered = [
-    ...subagents.filter((each) => each.status === "running"),
-    ...subagents.filter((each) => each.status !== "running"),
-  ];
+  const ordered = subagents.toSorted(compareSubagentActivity);
   return {
     shown: ordered.slice(0, SIBLING_SUBAGENT_ROWS),
     more: Math.max(0, ordered.length - SIBLING_SUBAGENT_ROWS),
