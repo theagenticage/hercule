@@ -1,0 +1,18 @@
+/* The line that ends the list when its next page could not be read: the
+   error in faint ink, and the Retry that reads the page again. */
+.list-failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 14px 8px;
+  color: var(--faint);
+  font-size: var(--t-12);
+}
+.list-failure > span {
+  min-width: 0;
+}
+.list-failure > .btn {
+  flex: none;
+}

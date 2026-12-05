@@ -83,7 +83,7 @@ import {
   stopChild,
   type Run,
 } from "../process";
-import { keepStderrTail } from "../stderr-tail";
+import { keepStderrTail, STDERR_WAIT } from "../stderr-tail";
 import {
   isRealFolder,
   PLAIN_ID_PATTERN,
@@ -1560,8 +1560,8 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
    * model (`Held.startup`), the session's exit is recorded instead of
    * reported.
    *
-   * Returns a function that waits until pi's error output is read to the end
-   * and returns its last lines, joined by newlines.
+   * Returns a function that waits until pi's error output is read to the end,
+   * or `STDERR_WAIT` at most, and returns its last lines, joined by newlines.
    */
   const watchChild = (held: Held, agent: RunningAgent): (() => Promise<string>) => {
     const child = agent.child;
@@ -1572,13 +1572,27 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
       [...(agent.readFailure === undefined ? [] : [agent.readFailure]), ...stderr.lastLines()].join(
         "\n",
       );
+    // A descendant of pi that holds the pipe open keeps it from ending, and
+    // the lines read so far are then all there is.
+    const waitForStderrEnd = (): Promise<void> =>
+      Effect.runPromise(
+        Effect.asVoid(
+          Effect.timeoutOption(
+            Effect.promise(() => stderr.ended),
+            STDERR_WAIT,
+          ),
+        ),
+      );
     const onChildGone = async (code: number | undefined): Promise<void> => {
       // `stopSession` waits for this exit and reports its own reason. A pi
       // that exited by itself has nobody else to report it.
       if (held.stopping) return;
       // pi's last stderr lines can still be in the pipe when the exit arrives.
       // Wait for them, so a crash is reported with its reason.
-      await stderr.ended;
+      await waitForStderrEnd();
+      // A stop, or a stop and a resume under the same id, can finish while the
+      // wait lasts. The exit is then not this process's to report.
+      if (held.stopping || !isRunning(held, agent)) return;
       const message = code === 0 && agent.readFailure === undefined ? "" : describeFailure();
       if (!isSubagent(agent)) {
         if (held.startup._tag === "checking") {
@@ -1598,7 +1612,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
     };
     void child.exited.then(onChildGone, () => onChildGone(undefined));
     return async () => {
-      await stderr.ended;
+      await waitForStderrEnd();
       return describeFailure();
     };
   };
@@ -1943,7 +1957,9 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           // discarded: the failure message is stored in the audit log and
           // shown in Settings, and error output can hold a credential or quote
           // the input.
-          const drained = (async () => {
+          // Nothing waits for it to end: a descendant of pi that holds the pipe
+          // open would keep the call from settling.
+          void (async () => {
             try {
               const lines = child.stderr[Symbol.asyncIterator]();
               while ((await lines.next()).done !== true);
@@ -2004,7 +2020,6 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           // If pi exits before the turn ends, there is no turn to wait for.
           Effect.runFork(
             agent.rpc.pump.pipe(
-              Effect.andThen(Effect.promise(() => drained)),
               Effect.andThen(
                 Effect.sync(() =>
                   Deferred.doneUnsafe(

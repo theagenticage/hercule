@@ -34,7 +34,7 @@ import {
 } from "../testing";
 import { makePiAdapter, type PiSeam } from "./adapter";
 
-export { CWD, createLines, PRIOR, settle, filterByTag, waitUntil, WAIT_MS } from "../testing";
+export { CWD, createLines, PRIOR, settle, filterByTag, waitUntil } from "../testing";
 
 /** The private agent folders the fake pi was started in, which no session has removed yet. */
 const agentFolders = new Set<string>();
@@ -207,6 +207,11 @@ export interface Spawn {
    */
   readonly crash: (...complaints: ReadonlyArray<string>) => void;
   /**
+   * Like `crash`, but stderr stays open, as when a descendant of pi holds the
+   * pipe after pi is gone.
+   */
+  readonly crashHoldingStderr: (...complaints: ReadonlyArray<string>) => void;
+  /**
    * Makes reading pi's stdout fail, as a line over the limit does, while pi
    * itself keeps running until the adapter stops it. `complaints` are written
    * to stderr first.
@@ -311,6 +316,11 @@ export interface FakePiBehaviour {
   readonly atSpawn?: (env: Readonly<Record<string, string | undefined>>) => void;
   /** A pi that exits at once without responding, like a broken install. */
   readonly dies?: boolean;
+  /**
+   * A pi whose stderr stays open when it exits or is killed, as when a
+   * descendant of pi holds the pipe.
+   */
+  readonly holdsStderr?: boolean;
   /** A pi that keeps running after its stdin closes, like one waiting on an approval. */
   readonly lingers?: boolean;
   /** A pi that, once killed, exits only when this promise resolves, like one that shuts down slowly. */
@@ -364,7 +374,7 @@ export const buildFakePiSeam = (
     if (behaviour.dies === true) {
       err.push("pi: could not start");
       out.end();
-      err.end();
+      if (behaviour.holdsStderr !== true) err.end();
       resolveExited(1);
     }
     const handleLine = (line: string): void => {
@@ -408,7 +418,7 @@ export const buildFakePiSeam = (
       kill: () => {
         kills += 1;
         out.end();
-        err.end();
+        if (behaviour.holdsStderr !== true) err.end();
         void (behaviour.exitsAfterKill ?? Promise.resolve()).then(() =>
           resolveExited(behaviour.exitCodeAfterKill ?? 143),
         );
@@ -431,6 +441,11 @@ export const buildFakePiSeam = (
         for (const line of complaints) err.push(line);
         out.end();
         err.end();
+        resolveExited(1);
+      },
+      crashHoldingStderr: (...complaints) => {
+        for (const line of complaints) err.push(line);
+        out.end();
         resolveExited(1);
       },
     });
