@@ -485,7 +485,7 @@ const buildThreadPageRecords = (session: Session): SidebarRecords => ({
   ),
   projects: MCP_PROJECTS,
   connections: CONNECTIONS,
-  plugins: CONNECTIONS_PLUGINS,
+  plugins: [...PROVIDER_PLUGINS, ...CONNECTIONS_PLUGINS],
 });
 
 /**

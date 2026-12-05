@@ -38,6 +38,7 @@ import { buildCheckout, buildWorkspace } from "@hercule/client-core/threads/test
 import type { EventBody } from "../app/testing";
 import { ADA, buildAssistantSession } from "./assistant-states-fixture";
 import type { SidebarRecords, ThreadScreenRecords } from "./shell-page";
+import { PROVIDER_PLUGINS } from "./settings-providers-fixture";
 import {
   buildSpecimenSession,
   CLAUDE_OPUS,
@@ -756,9 +757,14 @@ export const FIX_THREAD_ASKING_QUESTIONS: ThreadScreenRecords = {
   queuedInputs: [],
 };
 
-/** Every list the shell reads: the sidebar specimen's, with Fix and Read in `FIX_WORKSPACE`. */
+/**
+ * Every list the shell reads: the sidebar specimen's, with Fix and Read in
+ * `FIX_WORKSPACE`, and the provider plugins, so the Thread Card's agent rows
+ * draw each provider's own mark as the app does.
+ */
 export const THREAD_PAGE_RECORDS: SidebarRecords = {
   ...SPECIMEN_RECORDS,
+  plugins: PROVIDER_PLUGINS,
   threads: SPECIMEN_RECORDS.threads.map((thread) =>
     thread.id === FIX_THREAD_ID
       ? FIX_SESSION

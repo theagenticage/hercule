@@ -1,5 +1,5 @@
 /**
- * Tests `compareSubagentStarts`, `buildSubagentTree`,
+ * Tests `compareSubagentStarts`, `compareSubagentActivity`, `buildSubagentTree`,
  * `listSubagentAncestors` and `listSubagentDescendants`, which arrange a session's subagents by who
  * started whom.
  */
@@ -8,6 +8,7 @@ import type { Subagent } from "@hercule/contract";
 import { buildSubagent } from "./subagents.testing";
 import {
   buildSubagentTree,
+  compareSubagentActivity,
   compareSubagentStarts,
   listSubagentAncestors,
   listSubagentDescendants,
@@ -58,7 +59,50 @@ describe("compareSubagentStarts", () => {
   });
 });
 
+describe("compareSubagentActivity", () => {
+  it("puts running subagents first, newest start first, then ended ones, newest end first", () => {
+    const sorted = [
+      buildSubagent({
+        id: "old-end",
+        status: "completed",
+        startedAt: "2026-10-05T09:05:00.000Z",
+        endedAt: "2026-10-05T09:06:00.000Z",
+      }),
+      buildSubagent({ id: "run-old", startedAt: "2026-10-05T09:01:00.000Z" }),
+      buildSubagent({
+        id: "late-end",
+        status: "failed",
+        startedAt: "2026-10-05T09:00:00.000Z",
+        endedAt: "2026-10-05T09:30:00.000Z",
+      }),
+      buildSubagent({ id: "run-new", startedAt: "2026-10-05T09:20:00.000Z" }),
+      buildSubagent({ id: "no-end", status: "stopped", startedAt: "2026-10-05T09:10:00.000Z" }),
+    ].sort(compareSubagentActivity);
+    expect(sorted.map((each) => each.id)).toEqual([
+      "run-new",
+      "run-old",
+      "late-end",
+      "no-end",
+      "old-end",
+    ]);
+  });
+
+  it("breaks a tie by id", () => {
+    const sorted = [buildSubagent({ id: "b" }), buildSubagent({ id: "a" })].sort(
+      compareSubagentActivity,
+    );
+    expect(sorted.map((each) => each.id)).toEqual(["a", "b"]);
+  });
+});
+
 describe("buildSubagentTree", () => {
+  it("sorts each level by the comparator it is given", () => {
+    expect(readIds(buildSubagentTree(ALL, compareSubagentActivity))).toEqual([
+      "b",
+      ["a", ["a2", ["a1", ["a1x"]]]],
+    ]);
+  });
+
   it("nests each subagent under the one that started it, siblings oldest first", () => {
     expect(readIds(buildSubagentTree(ALL))).toEqual([["a", [["a1", ["a1x"]], "a2"]], "b"]);
   });
