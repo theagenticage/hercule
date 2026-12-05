@@ -12,6 +12,7 @@ import { useNavigate, useRouteContext } from "@tanstack/react-router";
 import {
   findGroupRow,
   readErrorMessage,
+  type GroupMember,
   type GroupRow,
   type SessionPresentation,
 } from "@hercule/client-core";
@@ -23,9 +24,16 @@ import { useOpenSessionId, useReadSessionPresentation } from "../../app/session-
 import { SearchIcon } from "../../icons/search";
 import { GlassDialog } from "../glass-dialog";
 import { buildPaletteCommands } from "./palette-commands";
-import { buildPaletteEntries } from "./palette-items";
+import { buildPaletteEntries, buildThreadEntries } from "./palette-items";
 import { PaletteOption, type PaletteRow } from "./palette-rows";
+import { useOlderThreads } from "./use-older-threads";
 import "./palette.css";
+
+/** The most rows "Older threads" shows. */
+const OLDER_THREADS_CAP = 8;
+
+/** The sidebar's rows say nothing of an older thread, which has none, so it draws quiet. */
+const NO_MEMBERS: ReadonlyMap<string, GroupMember> = new Map();
 
 /**
  * Swallows every `keydown` of Enter, before anything below the window sees it,
@@ -90,6 +98,13 @@ const findOpenThreadRow = (
  * is not a `>` query, the last row is "New thread: …", which closes the
  * palette and calls `onStartThread` with the text.
  *
+ * A thread the sidebar does not hold (a Done one older than 14 days) is found
+ * by the controller: 180 ms after typing stops, the text is sent to
+ * `session.query`, and the answer is ranked like the loaded threads and added
+ * as "Older threads", below every other section and above "New thread: …".
+ * It is appended, so no row on screen moves when it arrives. While nothing
+ * else matches and the search is slow, the empty line says it is searching.
+ *
  * Running a row closes the palette first, then acts, because an open modal
  * keeps the focus inside it, so the draft or the thread could not take it.
  * A thread calls `onOpenThread`, a project `onOpenDraft`, and a command does
@@ -145,18 +160,22 @@ export function Palette({
               reopen: doneMoves.reopen,
             },
     });
+    const opens = readThreadOpens(controller.url);
     const entries = buildPaletteEntries({
       sessions: presentation.sessions,
       members: new Map(
         presentation.groupRows.flatMap((each) => each.members).map((m) => [m.sessionId, m]),
       ),
       projects,
-      opens: readThreadOpens(controller.url),
+      opens,
       commands,
     });
     return {
       now: Date.now(),
+      projects,
+      opens,
       entries,
+      localKeys: new Set(entries.map((entry) => entry.key)),
       // The open thread is where the user is, so Recent leaves it out.
       withoutOpen: entries.filter((entry) => entry.key !== `thread:${openId ?? ""}`),
     };
@@ -217,9 +236,39 @@ export function Palette({
             rows: [{ kind: "new-thread", key: "new-thread", text } satisfies PaletteRow],
           },
         ];
-  const groups = [...sectionGroups, ...newThreadGroups];
+  // The ranker drops what the words do not match, so a controller that ignores
+  // `text` and answers every thread shows nothing wrong. Nothing the palette
+  // already lists is shown twice.
+  const olderThreads = useOlderThreads(controller.client, commandsOnly ? "" : text);
+  const olderMatches = rankPaletteItems(
+    buildThreadEntries({
+      sessions: olderThreads.sessions,
+      members: NO_MEMBERS,
+      projects: snapshot.projects,
+      opens: snapshot.opens,
+    }).filter((entry) => !snapshot.localKeys.has(entry.key)),
+    query,
+    snapshot.now,
+  )
+    .flatMap((section) => section.matches)
+    .slice(0, OLDER_THREADS_CAP);
+  const olderGroups =
+    olderMatches.length === 0
+      ? []
+      : [
+          {
+            label: "Older threads",
+            visibleLabel: true,
+            rows: olderMatches.map((match): PaletteRow => ({
+              kind: "match",
+              key: match.item.key,
+              match,
+            })),
+          },
+        ];
+  const groups = [...sectionGroups, ...olderGroups, ...newThreadGroups];
   const rows: readonly PaletteRow[] = groups.flatMap((group) => group.rows);
-  const hasMatches = sectionGroups.length > 0;
+  const hasMatches = sectionGroups.length > 0 || olderGroups.length > 0;
   const selectedIndex = Math.max(
     0,
     rows.findIndex((row) => row.key === selectedKey),
@@ -331,7 +380,11 @@ export function Palette({
       </div>
       {text !== "" && !hasMatches ? (
         <p className="palette-empty">
-          {commandsOnly ? "No commands match." : "No threads, projects or commands match."}
+          {commandsOnly
+            ? "No commands match."
+            : olderThreads.isSlow
+              ? "Searching older threads…"
+              : "No threads, projects or commands match."}
         </p>
       ) : null}
       <div

@@ -1044,6 +1044,45 @@ export const entitySearchQuery = (client: HerculeClient, search: EntitySearchQue
     gcTime: 0,
   });
 
+/** How many older threads the palette asks for; it shows at most 8 of them. */
+const PALETTE_OLDER_THREADS_LIMIT = 20;
+
+/**
+ * Searches every Thread by `text` (`session.query`), the Done ones that left
+ * the sidebar's read included, for the command palette's "Older threads". The
+ * answer carries the text it was asked for, so the palette can tell which
+ * words it answers. With no `text` it reads nothing.
+ *
+ * The key sits outside every live prefix (not `sessions`), so a push never
+ * reads it again, and a newer search aborts the older request through the
+ * signal. The answer is not kept (`gcTime: 0`): the palette asks again each
+ * time it opens, and a thread's state changes meanwhile.
+ */
+export const paletteOlderThreadsQuery = (client: HerculeClient, text: string | undefined) =>
+  queryOptions({
+    queryKey: ["palette-older-threads", text ?? null],
+    queryFn:
+      text === undefined
+        ? skipToken
+        : async ({ signal }) => {
+            const page = await client.session.query(
+              {
+                query: {
+                  kind: ["thread"],
+                  text,
+                  archived: false,
+                  limit: PALETTE_OLDER_THREADS_LIMIT,
+                },
+              },
+              { signal },
+            );
+            return { text, sessions: page.items };
+          },
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+  });
+
 /**
  * Reads every workflow: the workflow list's rows. The shell holds no
  * `workflow` topic, because the controller pushes on it at every cron fire.
