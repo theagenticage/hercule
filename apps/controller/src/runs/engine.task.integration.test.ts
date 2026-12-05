@@ -347,15 +347,16 @@ describe("the card of a Task, when a run of it starts or ends", () => {
         const task = yield* tasks.create({ title: "Add a refund button", description: "" });
         const run = yield* runs.startOnTask({ definition: FILE_DEFINITION }, task.id);
         yield* waitForRunToEnd(run.runId);
-        yield* waitForAnnouncements(published, task.id, 1);
+        yield* waitForAnnouncements(published, task.id, 2);
         return task.id;
       }),
       published,
     );
 
-    expect(cardChanges(published, taskId)).toEqual([
-      { _tag: "record", topic: "task", id: taskId, kind: "updated", derived: true },
-    ]);
+    // The run ending, and the Task's summary turning due: the run's end is the
+    // first change since its last summary.
+    const derived = { _tag: "record", topic: "task", id: taskId, kind: "updated", derived: true };
+    expect(cardChanges(published, taskId)).toEqual([derived, derived]);
   });
 
   it("is announced as a plain change when a failure starts and when it ends, and as a derived one when the retry's run ends", async () => {
@@ -369,9 +370,10 @@ describe("the card of a Task, when a run of it starts or ends", () => {
         yield* waitForRunToEnd(failing.runId);
         const retry = yield* runs.startOnTask({ definition: FILE_DEFINITION }, task.id);
         yield* waitForRunToEnd(retry.runId);
-        // The failure starting (plain), the first run ending (derived), the
-        // retry starting and ending the failure (plain), and the retry ending (derived).
-        yield* waitForAnnouncements(published, task.id, 4);
+        // The failure starting (plain), the first run ending and the summary
+        // turning due with it (derived, twice), the retry starting and ending
+        // the failure (plain), and the retry ending (derived).
+        yield* waitForAnnouncements(published, task.id, 5);
         return task.id;
       }),
       published,
@@ -380,7 +382,7 @@ describe("the card of a Task, when a run of it starts or ends", () => {
     // The sidebar's failure dot follows plain pushes only, so a failure
     // starting or ending must send one. The rest of the card stays derived.
     const changes = cardChanges(published, taskId);
-    expect(changes.map((change) => "derived" in change)).toEqual([false, true, false, true]);
+    expect(changes.map((change) => "derived" in change)).toEqual([false, true, true, false, true]);
   });
 
   it("announces the linked entity, and no plain task push, when a run starts and ends on a Task that links one", async () => {

@@ -3763,9 +3763,14 @@ describe("the card of a Task", () => {
       ),
     );
 
-    // One for the question opening and one for it closing. The coalescing
-    // window merges them for the client.
-    expect(changes).toEqual([buildCardChange(taskId), buildCardChange(taskId)]);
+    // One for the question opening, one for the Task's summary turning due
+    // (the question is the first change since its last summary), and one for
+    // the question closing. The coalescing window merges them for the client.
+    expect(changes).toEqual([
+      buildCardChange(taskId),
+      buildCardChange(taskId),
+      buildCardChange(taskId),
+    ]);
   });
 
   it("is announced for both Tasks when a session moves from one to the other, as a reopened Thread does", async () => {
