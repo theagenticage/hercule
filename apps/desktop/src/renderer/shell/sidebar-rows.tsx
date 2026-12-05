@@ -864,7 +864,7 @@ function GroupRowFrame({
  * where the lead works (`item.row.placeLabel`, see `PlaceText`); then, for a
  * row with no state, its age. While `item.projectOnLine` has the project's
  * name (the By state grouping), the line is the state and the project, or the
- * project and the age; the question and the place are then only in the row's
+ * age and the project; the question and the place are then only in the row's
  * description and the card on hover.
  *
  * - While `item.receded` is true, the row's title is drawn in the muted ink

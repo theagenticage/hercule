@@ -88,15 +88,15 @@ describe("buildRowSecondLine", () => {
     ]);
   });
 
-  it("ends a row with no state with its age after the project when the project's name is given", () => {
+  it("puts the project last, after the age, on a row with no state when the project's name is given", () => {
     expect(
       buildRowSecondLine(
         { status: "age", activityAt: ACTIVITY_AT, ask: null, placeLabel: PLACE },
         "No project",
       ),
     ).toEqual([
-      { kind: "project", name: "No project" },
       { kind: "age", at: ACTIVITY_AT },
+      { kind: "project", name: "No project" },
     ]);
   });
 });

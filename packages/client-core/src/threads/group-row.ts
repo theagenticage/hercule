@@ -516,11 +516,13 @@ export type RowLinePart =
  *
  * `projectName` is given where nothing else names the row's project, as in
  * the By state grouping. The line is then short: the state word, when the
- * row has one, then the project, else the project, then the age. The detail
+ * row has one, else the age, then the project. The project comes last
+ * because its name is the part that is cut, with an ellipsis, and a cut name
+ * ending the line leaves no gap before what follows. The detail
  * is left out, because the long line cut the project and the detail both
  * ("Approval · pay… · Run pnpm run pay…"); it stays in the hover card and
  * the row's description, and the question shows in Waiting on you. So
- * "Working · webshop", "Approval · payments-api" and "webshop · 20m".
+ * "Working · webshop", "Approval · payments-api" and "20m · webshop".
  */
 export const buildRowSecondLine = (
   row: Pick<GroupRow, "status" | "activityAt" | "ask" | "placeLabel">,
@@ -529,7 +531,7 @@ export const buildRowSecondLine = (
   if (projectName !== undefined) {
     const project: RowLinePart = { kind: "project", name: projectName };
     return row.status === "age"
-      ? [project, { kind: "age", at: row.activityAt }]
+      ? [{ kind: "age", at: row.activityAt }, project]
       : [{ kind: "state", state: row.status, word: describeThreadRowState(row.status) }, project];
   }
   const detail: RowLinePart =
