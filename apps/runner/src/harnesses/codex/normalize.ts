@@ -27,6 +27,7 @@ import * as Option from "effect/Option";
 import {
   MAX_TODO_STEPS,
   MCP_GATEWAY_ENTRY_NAME,
+  splitGatewayToolName,
   type ImageGenerationDetail,
   type ItemKind,
   type ItemStatus,
@@ -47,7 +48,6 @@ import { clampCount, buildEnvelope, buildRaw, toJson, type Envelope } from "../n
 import { judgeAnswer, type HarnessAnswer } from "../structured-result";
 import { ensureId } from "../events";
 import { buildEditedPathFields } from "../edited-paths";
-import { splitGatewayToolName } from "../gateway-tool-name";
 import { requireText, truncateFact, truncateMessage } from "../text";
 import { buildUnknownItemLabel } from "../message-reporting";
 import type { NotificationFrame } from "./rpc";
