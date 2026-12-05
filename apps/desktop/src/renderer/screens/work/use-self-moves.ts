@@ -9,7 +9,7 @@
  * 2. `noteReleased`: the board hands back the change it released.
  * 3. `draw`: the board commits the read that moves the card. The card crosses
  *    to the end of its new cell on `self`, wearing the same label; the place it
- *    left stays open as a dent; a card that is now only a line ("3 landed", a
+ *    left stays open as a dent; a card that is now only a line ("13 more", a
  *    folded lane's count) fades on the way into that line; and the dent closes
  *    once the hand is out of its lane.
  *
@@ -98,7 +98,7 @@ const findCardElements = (scroller: HTMLElement, cardId: string): readonly HTMLE
 
 /**
  * Returns the place a card that is now only a line was sent to: the folded
- * lane's count, or the "N landed" line of its cell.
+ * lane's count, or the "13 more" line of its cell.
  */
 const buildHidingPlace = (scroller: HTMLElement, laneId: string, stage: BoardStage): DropPlace =>
   scroller.querySelector(`[data-fold-row="${CSS.escape(laneId)}"]`) === null

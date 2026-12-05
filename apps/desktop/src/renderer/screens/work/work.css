@@ -12,7 +12,7 @@
      step more on the dark themes, as the drawing has it. */
   --band: color-mix(in oklab, var(--ink) var(--band-share), var(--desk));
   --col-gap: 14px;
-  --cols: repeat(4, minmax(150px, 1fr)) minmax(112px, 0.72fr);
+  --cols: repeat(5, minmax(150px, 1fr));
   position: relative;
   flex: 1;
   min-height: 0;
@@ -357,9 +357,6 @@
   .board-more .ic {
     transition: transform var(--m-base) var(--m-ease);
   }
-}
-.board-cell[data-stage="landed"] > .board-more {
-  margin-top: 0;
 }
 
 /* ---------- Stacks ----------

@@ -591,7 +591,7 @@ describe("the Work screen's keys", () => {
     ).toBeTruthy();
   });
 
-  it("puts focus on the line that holds the card when a move hides it behind 'landed'", async () => {
+  it("keeps the focus on a card moved into Landed, where it stays a card", async () => {
     const user = userEvent.setup();
     await openMovableWork();
     await user.click(await screen.findByRole("button", { name: /^Renew the payment gateway/ }));
@@ -599,8 +599,9 @@ describe("the Work screen's keys", () => {
     await user.keyboard(withShift("{ArrowRight}"));
     await user.keyboard(withShift("{ArrowRight}"));
 
-    expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "1 landed" }));
+    const card = screen.getByRole("button", { name: /^Renew the payment gateway/ });
+    expect(card.dataset["stage"]).toBe("landed");
+    expect(document.activeElement).toBe(card);
   });
 
   it("moves a card to a stage with 1 to 5, and the Display switch turns the single keys off but not the arrows", async () => {

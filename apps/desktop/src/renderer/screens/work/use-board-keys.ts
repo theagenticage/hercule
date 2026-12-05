@@ -227,7 +227,7 @@ export const useBoardKeys = (input: BoardKeysInput): BoardKeys => {
     moves.moveCardWithMotion(move, describeCardMove(card, move, projects, initiatives));
     if (!hadFocus || focusCard(at)) return;
     // The cell shows only some of its cards, and the moved one is behind its
-    // line ("3 landed", "13 more"). Focus goes to that line.
+    // line ("13 more"). Focus goes to that line.
     scrollRef.current
       ?.querySelector<HTMLElement>(
         `[data-more-cell-id="${CSS.escape(buildCellId(laneId, stage))}"]`,
