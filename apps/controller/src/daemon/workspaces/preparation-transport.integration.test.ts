@@ -156,16 +156,18 @@ describe("preparation after a real runner process dies", () => {
         import { makeCredentialRelay } from ${JSON.stringify(join(moduleRoot, "credentials/index.ts"))};
         import { harnessLogins } from ${JSON.stringify(join(moduleRoot, "harnesses/index.ts"))};
         import { sessions } from ${JSON.stringify(join(moduleRoot, "sessions/index.ts"))};
+        import { makeSessionLanes } from ${JSON.stringify(join(moduleRoot, "sessions/lanes.ts"))};
         import { makeWorkspaceSteps } from ${JSON.stringify(join(moduleRoot, "workspace-steps/index.ts"))};
         import { makeWorkspaces } from ${JSON.stringify(join(moduleRoot, "workspaces/index.ts"))};
         const { pin, facts, storageDir, gitEnv } = await Bun.file(${JSON.stringify(optionsPath)}).json();
         const socketPath = storageDir + "/credential.sock";
         await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
         const workspaces = yield* makeWorkspaces({ storageDir, gitEnv });
+        const sessionLanes = yield* makeSessionLanes;
         yield* connect(buildFixtureConnectOptions({
           pin, facts, storageDir, workspaces, socketPath,
           workspaceSteps: makeWorkspaceSteps({ storageDir, workspaces, socketPath, baseEnv: process.env }),
-          credentials: makeCredentialRelay(), harnessLogins, sessions,
+          credentials: makeCredentialRelay(), harnessLogins, sessions, sessionLanes,
         }));
         })));
       `;
