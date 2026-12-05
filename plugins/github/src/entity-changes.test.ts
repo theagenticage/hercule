@@ -11,12 +11,14 @@ import { extractPatchLines, readFirstSection, readPatchSide } from "@hercule/cli
 import {
   PluginError,
   SourceRateLimited,
+  type ChangeComment,
   type EntityLookupContext,
   type IngestConnection,
 } from "@hercule/plugin-host";
 import { readJsonBody, TEST_TOKEN } from "./actions/testing";
 import {
   convertChangedFile,
+  publishPullRequestComment,
   quoteGitPath,
   readPullRequestFiles,
   readPullRequestReviewThreads,
@@ -530,6 +532,115 @@ describe("reading the review threads of a pull request", () => {
     const result = await runAgainstStub(readPullRequestReviewThreads(TEST_TOKEN, REF), stub);
 
     expect(Result.isFailure(result) && result.failure.message).toContain("could not find");
+  });
+});
+
+const POSTED_URL = "https://github.com/acme/shop/pull/87#discussion_r500";
+
+/** A comment on one line of the new side, which a test changes by override. */
+const comment = (overrides: Partial<ChangeComment> = {}): ChangeComment => ({
+  commit: HEAD,
+  path: "src/cart.ts",
+  side: "new",
+  startLine: 12,
+  endLine: 12,
+  body: "Why not a Map?",
+  ...overrides,
+});
+
+/** A stub of GitHub that answers the comment post with `post` and every GraphQL read with `threads`. */
+const stubCommenting = (post: StubResponse, threads: ReadonlyArray<unknown> = []) =>
+  stubGithub((request) =>
+    request.method === "POST" && request.url.endsWith("/pulls/87/comments")
+      ? post
+      : threadsAnswer(threads),
+  );
+
+const seenPosts = (stub: ReturnType<typeof stubCommenting>) =>
+  stub.requests.filter((request) => request.url.endsWith("/pulls/87/comments"));
+
+describe("publishing a comment on a pull request", () => {
+  it.each([
+    ["one line on the new side", comment(), { line: 12, side: "RIGHT" }],
+    [
+      "several lines on the old side",
+      comment({ side: "old", startLine: 8, endLine: 12 }),
+      { line: 12, side: "LEFT", start_line: 8, start_side: "LEFT" },
+    ],
+  ])("posts %s, with a range only when it spans lines", async (_name, input, expected) => {
+    const stub = stubCommenting({ status: 201, body: { html_url: POSTED_URL } });
+
+    const published = Result.getOrThrow(
+      await runAgainstStub(publishPullRequestComment(TEST_TOKEN, REF, input), stub),
+    );
+
+    expect(readJsonBody(seenPosts(stub)[0])).toEqual({
+      body: "Why not a Map?",
+      commit_id: HEAD,
+      path: "src/cart.ts",
+      ...expected,
+    });
+    expect(published).toEqual({ url: POSTED_URL });
+  });
+
+  it("returns the existing comment's address and posts nothing when the same comment is already there", async () => {
+    const existing = thread("t1", {
+      startLine: null,
+      comments: {
+        nodes: [{ ...thread("t1").comments.nodes[0], body: "Why not a Map?\r\n", url: POSTED_URL }],
+      },
+    });
+    const stub = stubCommenting({ status: 201, body: { html_url: "unused" } }, [existing]);
+
+    const published = Result.getOrThrow(
+      await runAgainstStub(publishPullRequestComment(TEST_TOKEN, REF, comment()), stub),
+    );
+
+    expect(published).toEqual({ url: POSTED_URL });
+    expect(seenPosts(stub)).toHaveLength(0);
+  });
+
+  it("posts when the existing thread differs in its lines", async () => {
+    const stub = stubCommenting({ status: 201, body: { html_url: POSTED_URL } }, [
+      thread("t1", {
+        comments: { nodes: [{ ...thread("t1").comments.nodes[0], body: "Why not a Map?" }] },
+      }),
+    ]);
+
+    await runAgainstStub(publishPullRequestComment(TEST_TOKEN, REF, comment()), stub);
+
+    // The existing thread starts at line 10, the new comment is one line.
+    expect(seenPosts(stub)).toHaveLength(1);
+  });
+
+  it("passes GitHub's reason on when it refuses the lines", async () => {
+    const stub = stubCommenting({
+      status: 422,
+      body: { message: "Unprocessable Entity", errors: ["line must be part of the diff"] },
+    });
+
+    const result = await runAgainstStub(
+      publishPullRequestComment(TEST_TOKEN, REF, comment()),
+      stub,
+    );
+
+    const message = Result.isFailure(result) ? result.failure.message : "";
+    expect(message).toContain("not part of the diff");
+    expect(message).toContain("Unprocessable Entity");
+  });
+
+  it("tells the user to finish their pending review when GitHub says there is one", async () => {
+    const stub = stubCommenting({
+      status: 422,
+      body: { message: "User can only have one pending review per pull request" },
+    });
+
+    const result = await runAgainstStub(
+      publishPullRequestComment(TEST_TOKEN, REF, comment()),
+      stub,
+    );
+
+    expect(Result.isFailure(result) && result.failure.message).toContain("github.com first");
   });
 });
 

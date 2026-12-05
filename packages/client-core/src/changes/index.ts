@@ -18,4 +18,5 @@ export * from "./review-comments";
 export * from "./review-placement";
 export * from "./review-threads";
 export * from "./scope";
+export * from "./suggestions";
 export * from "./viewed-files";

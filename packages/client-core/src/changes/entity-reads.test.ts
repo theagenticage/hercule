@@ -97,8 +97,14 @@ describe("mergeChangesPages", () => {
   it("lists each file once, where it was first listed, across pages, an empty one among them", () => {
     const a = { path: "a.ts", revision: 1 };
     const b = { path: "b.ts", revision: 1 };
-    expect(
-      mergeChangesPages([{ files: [a] }, { files: [] }, { files: [{ ...a, revision: 2 }, b] }]),
-    ).toEqual([a, b]);
+    const pages = [
+      { head: "1".repeat(40), files: [a] },
+      { head: "2".repeat(40), files: [] },
+      { head: "3".repeat(40), files: [{ ...a, revision: 2 }, b] },
+    ];
+    expect(mergeChangesPages(pages)).toEqual([
+      { ...a, head: "1".repeat(40) },
+      { ...b, head: "3".repeat(40) },
+    ]);
   });
 });

@@ -4,7 +4,7 @@
  *
  * - `recognize` is pure. It asks every active plugin's lookup what the text
  *   names, with no credentials and no request.
- * - `search`, `resolve`, `readBlocks`, `readFiles` and `readReviewThreads`
+ * - `search`, `resolve`, `readBlocks`, `readFiles`, `readReviewThreads` and `publishComment`
  *   call one plugin's lookup through its eligible
  *   Connections: `connected` or `error`, of a plugin that is active, oldest
  *   first. Credentials are read by the plugin at the moment of each call, and
@@ -41,7 +41,9 @@ import {
   type EntityMissing,
   type EntityResolution,
   type EntityReviewThreadsDraft,
+  type ChangeComment,
   type IngestConnection,
+  type PublishedComment,
 } from "@hercule/plugin-host";
 import {
   connectionRepository,
@@ -119,6 +121,29 @@ export type BlocksOutcome = { readonly blocks: ReadonlyArray<EntityBlockDraft> }
 
 /** What `readFiles` and `readReviewThreads` return: the draft a Connection read, or `Unreadable`. */
 export type ReadOutcome<A> = { readonly read: A } | Unreadable;
+
+/**
+ * How `publishComment` ended. It asks one Connection and never another, so
+ * the outcome says why that one did not write the comment.
+ *
+ * - `published`: the source wrote it; the comment's address.
+ * - `unsupported`: the plugin is not active or has no `changeReview`.
+ * - `choose`: no Connection is eligible, or several are and none is the
+ *   preferred one, so the host cannot tell whose account posts.
+ * - `refused`: the Connection was asked and the plugin failed; its message
+ *   says why.
+ * - `unavailable`: the Connection stopped being eligible, or its config
+ *   could not be read, so it was not asked.
+ * - `timed-out`: the call ran past the timeout, so the comment may or may
+ *   not be written.
+ */
+export type PublishOutcome =
+  | { readonly published: PublishedComment }
+  | { readonly unsupported: true }
+  | { readonly choose: true }
+  | { readonly refused: AuthError | PluginError | SourceRateLimited }
+  | { readonly unavailable: true }
+  | { readonly timedOut: true };
 
 /**
  * How one call to a lookup ended. A `failed` call carries
@@ -551,6 +576,40 @@ const make = Effect.gen(function* () {
         }),
         (outcome) => ("unsupported" in outcome ? { unreadable: true } : outcome),
       ),
+
+    /**
+     * Writes `comment` on the change `ref` of the plugin `pluginId` through
+     * exactly one Connection, and never falls through to another: whose
+     * account posts a comment is not for the host to guess. The Connection is
+     * `preferredConnectionId` when it is eligible, else the only eligible
+     * one, else none (`choose`). Unlike a read, a refusal keeps the plugin's
+     * own message, so the user sees the source's reason.
+     */
+    publishComment: (
+      pluginId: string,
+      preferredConnectionId: string | undefined,
+      ref: string,
+      comment: ChangeComment,
+    ): Effect.Effect<PublishOutcome> =>
+      Effect.gen(function* () {
+        const found = yield* findLookupSource(pluginId);
+        const changeReview = Option.isSome(found) ? found.value.lookup.changeReview : undefined;
+        if (Option.isNone(found) || changeReview === undefined) return { unsupported: true };
+        const { source } = found.value;
+        const eligible = yield* listEligibleConnections(source);
+        const connection =
+          eligible.find(({ id }) => id === preferredConnectionId) ??
+          (eligible.length === 1 ? eligible[0] : undefined);
+        if (connection === undefined) return { choose: true };
+        const asked = yield* ask(source, connection, (ingestConnection, context) =>
+          Effect.match(changeReview.publishComment(ingestConnection, context, ref, comment), {
+            onSuccess: (published) => ({ published }),
+            onFailure: (refused) => ({ refused }),
+          }),
+        );
+        if (asked.status === "timed-out") return { timedOut: true };
+        return asked.status === "failed" ? { unavailable: true } : asked.value;
+      }),
 
     /**
      * Reads the thing `target` names through the eligible Connections of the

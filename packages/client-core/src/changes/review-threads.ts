@@ -159,15 +159,18 @@ export const findThreadComment = (
 /**
  * Returns the comments of `comments` the Review mode of the entity
  * `entityId` draws in its margin: those on its diff, never a dismissed one,
- * and never one that quotes a thread of `threads`, which the thread's own
- * card stands for, so no thread shows twice.
+ * and never one a thread of `threads` already stands for, so no thread shows
+ * twice: one that quotes the thread (its `origin`), and one posted on GitHub
+ * as the thread (its `publication.url` is the thread's first comment's
+ * `url`). A posted comment whose thread is not in `threads` yet still shows.
  */
 export const listEntityComments = (
   comments: readonly ReviewComment[],
   entityId: string,
-  threads: readonly Pick<ReviewThread, "id">[],
+  threads: readonly Pick<ReviewThread, "id" | "comments">[],
 ): readonly ReviewComment[] => {
   const shown = new Set(threads.map((thread) => thread.id));
+  const shownUrls = new Set(threads.map((thread) => thread.comments[0]?.url));
   return comments.filter(
     (comment) =>
       comment.anchor.kind === "entityDiff" &&
@@ -177,9 +180,28 @@ export const listEntityComments = (
         comment.origin?.entityId === entityId &&
         comment.origin.externalThreadId !== undefined &&
         shown.has(comment.origin.externalThreadId)
-      ),
+      ) &&
+      !(comment.publication !== undefined && shownUrls.has(comment.publication.url)),
   );
 };
+
+/**
+ * Checks whether `comment` may be posted on its pull request on GitHub, so
+ * its card offers "Post to GitHub". The controller enforces the same rules.
+ * It is the user's own (`createdBy`), because an agent's comment is not the
+ * user's to publish; it quotes no outside thread (`origin`), which is
+ * already on GitHub; it is not posted yet (`publication`); it is still
+ * wanted (`open` or `included`, not `sent` or `dismissed`); and it is on an
+ * entity's diff with the commit it was written against, which GitHub
+ * numbers lines by.
+ */
+export const isPublishable = (comment: ReviewComment): boolean =>
+  comment.createdBy === "user" &&
+  comment.origin === undefined &&
+  comment.publication === undefined &&
+  (comment.state === "open" || comment.state === "included") &&
+  comment.anchor.kind === "entityDiff" &&
+  comment.anchor.commit !== undefined;
 
 /**
  * Returns why `thread` cannot be quoted in a message, in words a card shows

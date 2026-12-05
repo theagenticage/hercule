@@ -15,6 +15,7 @@ import {
   type EntityBlockDraft,
   type EntityChangesDraft,
   type EntityReviewThreadsDraft,
+  type PublishedComment,
   type EntityLookup,
   type EntityLookupContext,
   type EntityObservation,
@@ -51,6 +52,7 @@ interface FakeLookup {
   readBlocks: Behavior<ReadonlyArray<EntityBlockDraft>>;
   readFiles: Behavior<EntityChangesDraft>;
   readReviewThreads: Behavior<EntityReviewThreadsDraft>;
+  publishComment: Behavior<PublishedComment>;
   /** The ref and cursor of every `readFiles` call, and the ref of every `readReviewThreads` call. */
   readonly reads: Array<string>;
 }
@@ -82,6 +84,7 @@ const buildFakeLookup = (withOptionalReads = true): FakeLookup => {
     readBlocks: () => Effect.succeed([]),
     readFiles: () => Effect.fail(new PluginError({ message: "not scripted" })),
     readReviewThreads: () => Effect.fail(new PluginError({ message: "not scripted" })),
+    publishComment: () => Effect.fail(new PluginError({ message: "not scripted" })),
     reads: [],
     lookup: {
       recognize: () => {
@@ -119,6 +122,11 @@ const buildFakeLookup = (withOptionalReads = true): FakeLookup => {
                   fake.calls.push(connection.accountId);
                   fake.reads.push(ref);
                   return fake.readReviewThreads(connection.accountId);
+                }),
+              publishComment: (connection: IngestConnection) =>
+                Effect.suspend(() => {
+                  fake.calls.push(connection.accountId);
+                  return fake.publishComment(connection.accountId);
                 }),
             },
           }
@@ -556,6 +564,130 @@ describe("readBlocks", () => {
       }),
     );
     expect(answer).toEqual({ unreadable: true });
+  });
+});
+
+describe("publishComment", () => {
+  const COMMENT = {
+    commit: "b".repeat(40),
+    path: "src/cart.ts",
+    side: "new" as const,
+    startLine: 3,
+    endLine: 4,
+    body: "Round this.",
+  };
+  const POSTED: PublishedComment = { url: "https://tracker.example/1#c1" };
+
+  /** Returns the id of the Connection of each account. */
+  const readConnectionIds = Effect.gen(function* () {
+    const connections = yield* connectionRepository;
+    const all = yield* Effect.orDie(connections.ofPlugin("tracker"));
+    return new Map(all.map((connection) => [connection.accountId, connection.id]));
+  });
+
+  it("asks the preferred Connection and no other", async () => {
+    const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.publishComment = () => Effect.succeed(POSTED);
+        const ids = yield* readConnectionIds;
+        return {
+          outcome: yield* lookups.publishComment(
+            "tracker",
+            ids.get("b"),
+            "tracker:change:1",
+            COMMENT,
+          ),
+          calls: fake.calls,
+        };
+      }),
+    );
+    expect(outcome).toEqual({ published: POSTED });
+    expect(calls).toEqual(["b"]);
+  });
+
+  it("asks the only eligible Connection when none is preferred", async () => {
+    const { outcome, calls } = await runWith([["a", "disabled"], "b"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.publishComment = () => Effect.succeed(POSTED);
+        return {
+          outcome: yield* lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT),
+          calls: fake.calls,
+        };
+      }),
+    );
+    expect(outcome).toEqual({ published: POSTED });
+    expect(calls).toEqual(["b"]);
+  });
+
+  it("asks no Connection when several are eligible and none is preferred, or the preferred one is not eligible", async () => {
+    const { unset, disabled, calls } = await runWith(
+      ["a", ["b", "disabled"], "c"],
+      (fake, lookups) =>
+        Effect.gen(function* () {
+          const ids = yield* readConnectionIds;
+          return {
+            unset: yield* lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT),
+            disabled: yield* lookups.publishComment(
+              "tracker",
+              ids.get("b"),
+              "tracker:change:1",
+              COMMENT,
+            ),
+            calls: fake.calls,
+          };
+        }),
+    );
+    expect(unset).toEqual({ choose: true });
+    expect(disabled).toEqual({ choose: true });
+    expect(calls).toEqual([]);
+  });
+
+  it("keeps the refusal of the one Connection and never tries another", async () => {
+    const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.publishComment = (account) =>
+          account === "a"
+            ? Effect.fail(new PluginError({ message: "line 4 is not in the diff" }))
+            : Effect.succeed(POSTED);
+        const ids = yield* readConnectionIds;
+        return {
+          outcome: yield* lookups.publishComment(
+            "tracker",
+            ids.get("a"),
+            "tracker:change:1",
+            COMMENT,
+          ),
+          calls: fake.calls,
+        };
+      }),
+    );
+    expect(outcome).toEqual({ refused: new PluginError({ message: "line 4 is not in the diff" }) });
+    expect(calls).toEqual(["a"]);
+  });
+
+  it("says the outcome is unknown when the call passes the timeout, without asking another Connection", async () => {
+    const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.publishComment = () => Effect.never;
+        const ids = yield* readConnectionIds;
+        const fiber = yield* Effect.forkChild(
+          lookups.publishComment("tracker", ids.get("a"), "tracker:change:1", COMMENT),
+        );
+        yield* TestClock.adjust("20 seconds");
+        return { outcome: yield* Fiber.join(fiber), calls: [...fake.calls] };
+      }),
+    );
+    expect(outcome).toEqual({ timedOut: true });
+    expect(calls).toEqual(["a"]);
+  });
+
+  it("is unsupported for a plugin whose lookup has no changeReview", async () => {
+    const outcome = await runWith(
+      ["a"],
+      (_fake, lookups) => lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT),
+      false,
+    );
+    expect(outcome).toEqual({ unsupported: true });
   });
 });
 

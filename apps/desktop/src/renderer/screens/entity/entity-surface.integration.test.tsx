@@ -187,7 +187,7 @@ const TAX = thread("tax", 9, [
 ]);
 /** On a line the diff no longer holds: in the outdated strip. */
 const GONE = thread("gone", 2, [" const total = 0;", "+const fee = 5;"], { outdated: true });
-/** Resolved, so the overlay leaves it out and the counts do not count it. */
+/** Resolved, so the overlay folds it and the counts do not count it. */
 const DONE = thread("done", 2, [" const total = 0;", "-const fee = 1;", "+const fee = 2;"], {
   resolved: true,
 });
@@ -266,6 +266,45 @@ describe("Review mode", () => {
     // The head draws what Hercule stores, and the toolbar offers no Viewed.
     expect(screen.getByRole("heading", { name: "#87 Charge the fee" })).not.toBeNull();
     expect(screen.queryByRole("checkbox", { name: "Viewed" })).toBeNull();
+  });
+
+  it("draws a thread's comments as Markdown with a time that links to them, and a suggestion as a suggested change", async () => {
+    const [first] = TAX.comments;
+    const rich: ReviewThread = {
+      ...TAX,
+      comments: [
+        { ...first!, body: "Use **const** here.\n\n<!-- bot: hidden -->" },
+        {
+          author: { name: "dev-sam" },
+          body: "Try:\n```suggestion\nconst tax = 4;\n```",
+          createdAt: "2026-09-10T09:05:00.000Z",
+          url: "https://github.com/acme/webshop/pull/87#discussion_reply",
+        },
+      ],
+    };
+    await renderEntity(PULL_REQUEST, [], {
+      [`GET ${SOURCE}/review-threads`]: { body: { threads: [rich], truncated: false } },
+    });
+
+    const card = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-thread-id="tax"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(card.querySelector("strong")?.textContent).toBe("const");
+    expect(card.textContent).not.toContain("bot: hidden");
+    const suggestion = card.querySelector(".changes-suggest")!;
+    expect(suggestion.textContent).toContain("Suggested change");
+    expect(
+      [...suggestion.querySelectorAll("[data-kind]")].map(
+        (line) => `${line.getAttribute("data-kind")}:${line.textContent}`,
+      ),
+    ).toEqual(["removed:-const tax = 3;", "added:+const tax = 4;"]);
+    const times = [...card.querySelectorAll<HTMLAnchorElement>("a.changes-thread-time")];
+    expect(times.map((link) => link.href)).toEqual([
+      first!.url,
+      "https://github.com/acme/webshop/pull/87#discussion_reply",
+    ]);
   });
 
   it("adds a thread to the next message with its origin, and includes the open comment that already quotes it", async () => {
@@ -461,7 +500,7 @@ const renderOverlay = (
 };
 
 describe("the Changes surface's pull request overlay", () => {
-  it("overlays the branch's pull request's open threads by their text, and shows one already in the message", async () => {
+  it("overlays the branch's pull request's threads by their text, folds a resolved one, and shows one already in the message", async () => {
     await renderOverlay([PULL_REQUEST, ERROR], [buildQuote(QUOTE_ID, "tax", "included")]);
 
     const tax = await waitFor(() => {
@@ -472,8 +511,10 @@ describe("the Changes surface's pull request overlay", () => {
       return card!;
     });
     expect(within(tax).getByRole("button", { name: "In next message" })).not.toBeNull();
-    // The resolved thread is left out, and the quoting comment has no card of its own.
-    expect(document.querySelector('[data-thread-id="done"]')).toBeNull();
+    // The resolved thread shows folded to its head and is not counted; the quoting comment has no card of its own.
+    const done = document.querySelector<HTMLElement>('[data-thread-id="done"]');
+    expect(done).not.toBeNull();
+    expect(within(done!).queryByText("About done.")).toBeNull();
     expect(screen.queryByText("marta-vos: About tax.")).toBeNull();
     expect(screen.getByRole("img", { name: "2 open review threads" })).not.toBeNull();
   });

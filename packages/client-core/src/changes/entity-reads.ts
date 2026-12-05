@@ -5,7 +5,13 @@
  * reads again on its own: the user presses Refresh, or a push about the
  * thing reads it again.
  */
-import type { Block, ChangeBlock, ChecksBlock, TaskLinkedEntity } from "@hercule/contract";
+import type {
+  Block,
+  ChangeBlock,
+  ChecksBlock,
+  EntityChanges,
+  TaskLinkedEntity,
+} from "@hercule/contract";
 import { hasInvalidStateReason, readErrorMessage } from "../errors";
 import { isKnownBlock } from "../signal-blocks";
 
@@ -126,17 +132,21 @@ export const isRepeatedCursor = (
 /**
  * Returns the files of `pages`, the pages of a change's files read so far,
  * in their order, each path once: a source that lists a file on two pages
- * shows it once, where it first listed it.
+ * shows it once, where it first listed it. Each file carries the `head` of
+ * the page that listed it, the commit its patch is of, which a comment
+ * written on the file names (`EntityDiffAnchor.commit`).
  */
 export const mergeChangesPages = <File extends { readonly path: string }>(
-  pages: readonly { readonly files: readonly File[] }[],
-): readonly File[] => {
+  pages: readonly { readonly head: EntityChanges["head"]; readonly files: readonly File[] }[],
+): readonly (File & { readonly head: EntityChanges["head"] })[] => {
   const seen = new Set<string>();
   return pages.flatMap((page) =>
-    page.files.filter((file) => {
-      if (seen.has(file.path)) return false;
-      seen.add(file.path);
-      return true;
-    }),
+    page.files
+      .filter((file) => {
+        if (seen.has(file.path)) return false;
+        seen.add(file.path);
+        return true;
+      })
+      .map((file) => ({ ...file, head: page.head })),
   );
 };

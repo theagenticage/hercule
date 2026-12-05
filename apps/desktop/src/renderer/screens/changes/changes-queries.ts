@@ -107,7 +107,8 @@ export const workspaceFileDiffQuery = (
  * a linked thing's source (its blocks, a pull request's files and review
  * threads): kept while a tab shows them. An open tab reads again on Refresh
  * and on a push that names the entity (`useEntityPush`, `readSourceAgain`),
- * never on a timer, a focus or a reconnect; a closed tab's reads are marked
+ * never on a focus or a reconnect, and on no timer but the review threads'
+ * (`entityReviewThreadsQuery`); a closed tab's reads are marked
  * stale by such a push (`useSourceStaleness`) and read again when it opens.
  * None retries on its own, a tab opened again included, and a read whose
  * last attempt failed, with or without an earlier answer kept, is not read
@@ -158,9 +159,20 @@ export const entitySurfaceBlocksQuery = (client: HerculeClient, entityId: string
   });
 
 /**
+ * How often the review threads of a shown pull request are read again. A
+ * comment written on GitHub reaches no poll Hercule makes, so only a read
+ * finds it; one read a minute per open view costs one GraphQL point a minute,
+ * far under the 5,000 points GitHub allows an hour.
+ */
+const REVIEW_THREADS_REFETCH_MS = 60_000;
+
+/**
  * Returns the query that reads the review threads of the entity `entityId`
  * from its source (`externalEntity.readReviewThreads`). Its Review tab and
- * the Changes surface of the checkout on its branch share it.
+ * the Changes surface of the checkout on its branch share it. While a view
+ * shows it, it reads again every minute, but not in the background and not
+ * after a read that failed: the source may have asked to wait, so only
+ * Refresh reads again then.
  */
 export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string) =>
   queryOptions({
@@ -168,6 +180,9 @@ export const entityReviewThreadsQuery = (client: HerculeClient, entityId: string
     queryFn: ({ signal }) =>
       client.externalEntity.readReviewThreads({ params: { id: entityId } }, { signal }),
     ...ENTITY_SOURCE_READ_OPTIONS,
+    refetchInterval: (query) =>
+      query.state.status === "error" ? false : REVIEW_THREADS_REFETCH_MS,
+    refetchIntervalInBackground: false,
   });
 
 /**

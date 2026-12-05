@@ -19,7 +19,7 @@
 import { Schema } from "effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
-import { DiffPath } from "@hercule/protocol";
+import { CommitSha, DiffPath } from "@hercule/protocol";
 import { closedStruct } from "../closed";
 import {
   Conflict,
@@ -106,10 +106,16 @@ export const WorkspaceDiffAnchor = closedStruct({
   ...ANCHOR_LINE_FIELDS,
 }).check(refuseReversedLines);
 
-/** Lines of an External Entity's diff, such as a pull request's. */
+/**
+ * Lines of an External Entity's diff, such as a pull request's. `commit` is
+ * the head commit of the pull request page that supplied the file's patch
+ * when the comment was written: GitHub numbers lines against a commit, so
+ * posting the comment needs it.
+ */
 export const EntityDiffAnchor = closedStruct({
   kind: Schema.Literal("entityDiff"),
   entityId: Id,
+  commit: Schema.optionalKey(CommitSha),
   ...ANCHOR_LINE_FIELDS,
 }).check(refuseReversedLines);
 
@@ -143,6 +149,18 @@ export const ReviewCommentOrigin = closedStruct({
 
 export type ReviewCommentOrigin = Schema.Schema.Type<typeof ReviewCommentOrigin>;
 
+/**
+ * The receipt of a comment the user posted at its entity's source: the
+ * address of the comment there, and when it was posted. It is not `origin`,
+ * which says a comment quotes an outside thread.
+ */
+export const ReviewCommentPublication = closedStruct({
+  url: ReviewThreadUrl,
+  publishedAt: Timestamp,
+});
+
+export type ReviewCommentPublication = Schema.Schema.Type<typeof ReviewCommentPublication>;
+
 /** The text of a Review Comment. */
 const ReviewCommentBody = bounded(1, MAX_REVIEW_COMMENT_BODY_LENGTH);
 
@@ -153,6 +171,8 @@ export const ReviewComment = Schema.Struct({
   anchor: ReviewCommentAnchor,
   body: ReviewCommentBody,
   origin: Schema.optionalKey(ReviewCommentOrigin),
+  /** Present once the user posted the comment at its entity's source (`reviewComment.publish`). */
+  publication: Schema.optionalKey(ReviewCommentPublication),
   state: ReviewCommentState,
   /** The input that carried it; present exactly when `state` is `sent`. */
   sentInputId: Schema.optionalKey(Id),
@@ -280,10 +300,15 @@ export const reviewComment = HttpApiGroup.make("reviewComment")
       success: ReviewComment,
       error: [Unauthenticated, Forbidden, Validation, NotFound, Conflict, InvalidState, Internal],
     }),
+    HttpApiEndpoint.post("publish", "/review-comments/:id/publish", {
+      params: { id: Id },
+      success: ReviewComment,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, Conflict, InvalidState, Internal],
+    }),
     HttpApiEndpoint.delete("delete", "/review-comments/:id", {
       params: { id: Id },
       success: Schema.Struct({}),
-      error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
+      error: [Unauthenticated, Forbidden, Validation, NotFound, Conflict, InvalidState, Internal],
     }),
   )
   .middleware(Authenticated);

@@ -901,6 +901,40 @@ export interface EntityChangeReviewLookup {
     context: EntityLookupContext,
     ref: string,
   ) => Effect.Effect<EntityReviewThreadsDraft, AuthError | PluginError | SourceRateLimited>;
+  /**
+   * Writes one comment on lines of the change `ref` at the source, as the
+   * Connection's account and published at once, not into a pending review.
+   * Returns the posted comment's address. Idempotent: when a thread of the
+   * change already starts with the same comment (same path, side and lines,
+   * same body, trailing whitespace and line-ending style ignored), it returns
+   * that comment's address and posts nothing, so a retry after an unknown
+   * outcome never posts twice.
+   */
+  readonly publishComment: (
+    connection: IngestConnection,
+    context: EntityLookupContext,
+    ref: string,
+    comment: ChangeComment,
+  ) => Effect.Effect<PublishedComment, AuthError | PluginError | SourceRateLimited>;
+}
+
+/** A comment that was written at the source: `url` is its address. */
+export interface PublishedComment {
+  readonly url: string;
+}
+
+/**
+ * A comment to write on lines of a change, as `EntityChangeReviewLookup.publishComment`
+ * takes it. `commit` is the commit the lines are numbered at. `startLine` is
+ * at most `endLine`, and both are lines of `side`.
+ */
+export interface ChangeComment {
+  readonly commit: string;
+  readonly path: string;
+  readonly side: "old" | "new";
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly body: string;
 }
 
 /**

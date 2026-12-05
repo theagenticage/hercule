@@ -394,11 +394,12 @@ export const registerEventSourceContribution = (
     const changeReview = pluginLookup?.changeReview;
     const readsChanges =
       typeof changeReview?.readFiles === "function" &&
-      typeof changeReview.readReviewThreads === "function";
+      typeof changeReview.readReviewThreads === "function" &&
+      typeof changeReview.publishComment === "function";
     if (changeReviewKind !== undefined && !readsChanges) {
       return yield* Effect.fail(
         new PluginError({
-          message: `the entity kind ${changeReviewKind.word} of the event source ${id} is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview with the functions readFiles and readReviewThreads to read its files and review threads. Add them to the entityLookup, or leave changeReview out of the kind.`,
+          message: `the entity kind ${changeReviewKind.word} of the event source ${id} is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview with the functions readFiles, readReviewThreads and publishComment to read its files and review threads and to write comments. Add them to the entityLookup, or leave changeReview out of the kind.`,
         }),
       );
     }

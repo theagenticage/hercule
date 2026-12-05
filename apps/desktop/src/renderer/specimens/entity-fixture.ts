@@ -92,11 +92,17 @@ const CHECK_THREAD: ReviewThread = {
   comments: [
     remark(
       "marta-vos",
-      "Should a declined 3-D Secure check show its own error, rather than the card's?",
+      "Should a declined 3-D Secure check show **its own error**, rather than the card's?\n\nSee `reportCheckoutError`.\n\n<!-- review-bot: 3ds -->",
       50,
       1,
     ),
-    remark("dev-sam", "Good point, the bank's message is clearer.", 44, 2),
+    remark(
+      "dev-sam",
+      "Good point, the bank's message is clearer. Something like:\n```suggestion\n  if (needsThreeDSecure(result) && !result.declined) {\n```",
+      44,
+      2,
+    ),
+    remark("marta-vos", "Works for me.", 40, 8),
   ],
 };
 

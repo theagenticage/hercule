@@ -20,6 +20,7 @@ import {
   findThreadComment,
   formatReviewThreadBody,
   groupThreadsByPath,
+  isPublishable,
   listEntityComments,
   placeReviewThreads,
   planQuoteAll,
@@ -199,6 +200,61 @@ describe("listEntityComments", () => {
         thread("t1"),
       ]),
     ).toEqual([own, ofThreadNotShown]);
+  });
+
+  it("leaves out a comment posted on GitHub once its thread is shown, and keeps it until then", () => {
+    const posted = {
+      ...quoting("c1", "pr-87", undefined, "included"),
+      publication: {
+        url: "https://github.com/acme/shop/pull/87#discussion_r1",
+        publishedAt: "2026-12-04T10:00:00.000Z",
+      },
+    } as ReviewComment;
+    expect(listEntityComments([posted], "pr-87", [thread("t1")])).toEqual([]);
+    expect(listEntityComments([posted], "pr-87", [])).toEqual([posted]);
+  });
+});
+
+describe("isPublishable", () => {
+  const withCommit = (over: Partial<ReviewComment>): ReviewComment =>
+    ({
+      ...quoting("c1", "pr-87", undefined, "open"),
+      anchor: { ...quoting("c1", "pr-87", undefined, "open").anchor, commit: "a".repeat(40) },
+      createdBy: "user",
+      ...over,
+    }) as ReviewComment;
+
+  it("allows the user's own open or included comment on an entity's diff with its commit", () => {
+    expect(isPublishable(withCommit({}))).toBe(true);
+    expect(isPublishable(withCommit({ state: "included" }))).toBe(true);
+  });
+
+  it.each([
+    ["an agent's comment", { createdBy: "session:s-1" }],
+    ["a quote of an outside thread", { origin: quoting("c1", "pr-87", "t1", "open").origin }],
+    [
+      "a posted comment",
+      { publication: { url: "https://x.test/1", publishedAt: "2026-12-04T10:00:00.000Z" } },
+    ],
+    ["a sent comment", { state: "sent" }],
+    ["a dismissed comment", { state: "dismissed" }],
+    ["a comment with no commit", { anchor: quoting("c1", "pr-87", undefined, "open").anchor }],
+    [
+      "a comment on a checkout's diff",
+      {
+        anchor: {
+          kind: "workspaceDiff",
+          checkoutId: "k-1",
+          path: "a.ts",
+          side: "new",
+          startLine: 1,
+          endLine: 1,
+          excerpt: "x",
+        },
+      },
+    ],
+  ] as const)("refuses %s", (_name, over) => {
+    expect(isPublishable(withCommit(over as Partial<ReviewComment>))).toBe(false);
   });
 });
 

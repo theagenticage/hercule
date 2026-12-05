@@ -18,8 +18,10 @@ import {
   MAX_REVIEW_THREADS,
   PluginError,
   type EntityChangesDraft,
+  type ChangeComment,
   type EntityReviewThreadsDraft,
   type FileDiffDraft,
+  type PublishedComment,
   type ReviewThreadDraft,
 } from "@hercule/plugin-host";
 import {
@@ -28,6 +30,7 @@ import {
   fetchGraphql,
   type FeedError,
 } from "./github-client";
+import { readGithubExplanation } from "./api";
 import { parseItemRef, splitRepoName } from "./subject";
 
 /** The most files GitHub lists for one pull request, and so the most pages. */
@@ -409,4 +412,108 @@ export const readPullRequestReviewThreads = (
       ],
       truncated: threads.totalCount > nodes.length,
     };
+  });
+
+/** The part of the comment GitHub created that the publish reads. */
+const CreatedReviewComment = Schema.Struct({ html_url: Schema.String });
+
+/**
+ * Turns a refusal of GitHub's comment endpoint into a message the user can
+ * act on, with GitHub's own words after it.
+ */
+const explainCommentRefusal = (status: number, body: Schema.Json, ref: string): string => {
+  const explanation = readGithubExplanation(body);
+  const detail = explanation === "" ? "" : ` GitHub said: ${explanation}`;
+  if (status === 422 && /pending review/i.test(explanation)) {
+    return `GitHub refused the comment because this Connection's account has a pending review on ${ref}. Finish or discard your pending review on github.com first.${detail}`;
+  }
+  if (status === 422) {
+    return `GitHub refused the comment: the lines are not part of the diff of ${ref}, or the commit is not in the pull request.${detail}`;
+  }
+  return `GitHub refused the comment: this Connection's account cannot comment on this repository, or ${ref} no longer exists.${detail}`;
+};
+
+/** Returns `text` with CRLF as LF and trailing whitespace removed, to compare two bodies. */
+const normalizeCommentBody = (text: string): string => text.replaceAll("\r\n", "\n").trimEnd();
+
+/**
+ * Finds the address of a thread that already holds `comment` as its first
+ * comment: on the same path and side, ending and starting on the same lines,
+ * with the same body. An outdated thread is numbered by `originalLine`.
+ */
+const findPostedComment = (
+  threads: ReadonlyArray<ReviewThreadDraft>,
+  comment: ChangeComment,
+): string | undefined =>
+  threads.find((thread) => {
+    const first = thread.comments[0];
+    const endLine = thread.outdated ? thread.originalLine : thread.line;
+    const startLine = comment.startLine < comment.endLine ? comment.startLine : null;
+    return (
+      first !== undefined &&
+      thread.path === comment.path &&
+      thread.side === comment.side &&
+      endLine === comment.endLine &&
+      thread.startLine === startLine &&
+      normalizeCommentBody(first.body) === normalizeCommentBody(comment.body)
+    );
+  })?.comments[0]?.url;
+
+/**
+ * Posts one comment on lines of the pull request `ref` names, as the
+ * token's account and published at once, not into a pending review, and
+ * returns its address. Idempotent: the threads are read first, and a thread
+ * that already starts with the same comment (see `findPostedComment`) makes
+ * this return that comment's address without posting, so a retry after an
+ * unknown outcome never posts twice. Fails as `fetchFeedResponse` fails, and
+ * with a `PluginError` that GitHub's message explains for a refusal.
+ */
+export const publishPullRequestComment = (
+  token: string,
+  ref: string,
+  comment: ChangeComment,
+): Effect.Effect<PublishedComment, FeedError, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const item = parseItemRef(ref);
+    if (item?.kind !== "pr") {
+      return yield* new PluginError({
+        message: `GitHub comments on a pull request, and ${ref} is not one.`,
+      });
+    }
+    const existing = findPostedComment(
+      (yield* readPullRequestReviewThreads(token, ref)).threads,
+      comment,
+    );
+    if (existing !== undefined) return { url: existing };
+    const sideName = (side: "old" | "new") => (side === "old" ? "LEFT" : "RIGHT");
+    const response = yield* fetchFeedResponse(
+      {
+        method: "POST",
+        path: `/repos/${item.repo}/pulls/${String(item.number)}/comments`,
+        token,
+        body: {
+          body: comment.body,
+          commit_id: comment.commit,
+          path: comment.path,
+          line: comment.endLine,
+          side: sideName(comment.side),
+          // GitHub refuses a one-line range given as start_line equal to line.
+          ...(comment.startLine < comment.endLine
+            ? { start_line: comment.startLine, start_side: sideName(comment.side) }
+            : {}),
+        },
+      },
+      [201, 403, 404, 422],
+    );
+    if (response.status !== 201) {
+      return yield* new PluginError({
+        message: explainCommentRefusal(response.status, response.body, ref),
+      });
+    }
+    const created = yield* decodeGithubValue(
+      CreatedReviewComment,
+      response.body,
+      "the posted comment",
+    );
+    return { url: created.html_url };
   });

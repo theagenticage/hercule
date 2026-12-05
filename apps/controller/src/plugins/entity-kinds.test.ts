@@ -630,6 +630,7 @@ describe("registerEventSourceContribution with entity kinds", () => {
     const changeReview = {
       readFiles: () => Effect.die("never read"),
       readReviewThreads: () => Effect.die("never read"),
+      publishComment: () => Effect.die("never read"),
     };
     const capabilities: PluginManifest["capabilities"] = ["event-sources", "events", "entities"];
 
@@ -640,7 +641,7 @@ describe("registerEventSourceContribution with entity kinds", () => {
           buildSource({ entityKinds: [buildKind("change", { changeReview: true })] }),
         ),
       ).toBe(
-        "the entity kind acme/change of the event source acme/tracker is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview with the functions readFiles and readReviewThreads to read its files and review threads. Add them to the entityLookup, or leave changeReview out of the kind.",
+        "the entity kind acme/change of the event source acme/tracker is invalid: it declares changeReview, but the plugin's entityLookup has no changeReview with the functions readFiles, readReviewThreads and publishComment to read its files and review threads and to write comments. Add them to the entityLookup, or leave changeReview out of the kind.",
       );
     });
 
@@ -667,7 +668,9 @@ describe("registerEventSourceContribution with entity kinds", () => {
             entityLookup: { ...lookup, changeReview: malformed },
           }),
         ),
-      ).toContain("has no changeReview with the functions readFiles and readReviewThreads");
+      ).toContain(
+        "has no changeReview with the functions readFiles, readReviewThreads and publishComment",
+      );
     });
 
     it("registers when the entityLookup has changeReview", async () => {

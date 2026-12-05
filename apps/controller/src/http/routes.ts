@@ -935,6 +935,7 @@ const reviewCommentRoutes = HttpApiBuilder.group(api, "reviewComment", (handlers
       .handle("query", ({ params, query }) => withApiErrors(comments.query(params.id, query)))
       .handle("read", ({ params }) => withApiErrors(comments.read(params.id)))
       .handle("update", ({ params, payload }) => withApiErrors(comments.update(params.id, payload)))
+      .handle("publish", ({ params }) => withApiErrors(comments.publish(params.id)))
       .handle("delete", ({ params }) => withApiErrors(Effect.as(comments.delete(params.id), {})));
   }),
 );
@@ -1033,6 +1034,14 @@ const ExternalEntityDomainLayer = ExternalEntityServiceLayer.pipe(
 );
 
 /**
+ * The Review Comment service, provided the External Entity service it posts
+ * comments through. Every group that needs the service shares this layer.
+ */
+const ReviewCommentDomainLayer = ReviewCommentServiceLayer.pipe(
+  Layer.provide(ExternalEntityDomainLayer),
+);
+
+/**
  * Placement, provided the External Entity service it needs. It is one layer
  * so every group that uses placement shares one instance of it.
  */
@@ -1067,7 +1076,7 @@ const RunDomainLayer = RunServiceLayer.pipe(
       Layer.provide(
         Layer.mergeAll(PlacementDomainLayer, LiveLayer).pipe(
           Layer.provide(DispatchWithTasksLayer),
-          Layer.provide(ReviewCommentServiceLayer),
+          Layer.provide(ReviewCommentDomainLayer),
         ),
       ),
     ),
@@ -1328,7 +1337,7 @@ const operationServices = Layer.mergeAll(
     Layer.provideMerge(DispatchWithTasksLayer),
     // `Live` checks and marks the Review Comments a message carries, and the
     // routes serve the comments' own operations.
-    Layer.provideMerge(ReviewCommentServiceLayer),
+    Layer.provideMerge(ReviewCommentDomainLayer),
   ),
   ProvisioningLayer,
   WorkspaceDiffsLayer,

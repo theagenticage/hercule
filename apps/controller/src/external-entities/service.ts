@@ -85,6 +85,8 @@ import {
 } from "@hercule/contract";
 import {
   PluginError,
+  SourceRateLimited,
+  type ChangeComment,
   type EntityRecognition,
   type EntityMissing,
   type QualifiedEntityKindDeclaration,
@@ -161,6 +163,15 @@ const createUnreadableError = (outcome: Unreadable): InvalidState =>
         `The source asked to wait before it is read again. Try again in ${String(Math.max(1, Math.ceil(outcome.retryAfterSeconds)))} seconds.`,
         { reason: "rate-limited" },
       );
+
+const CHOOSE_AN_ACCOUNT =
+  "Hercule cannot tell which account posts this comment. Choose a default GitHub account in Settings, then publish again.";
+
+const NO_PUBLISHING =
+  "This thing's source cannot take a comment from Hercule. Write it on the source instead.";
+
+const PUBLISH_TIMED_OUT =
+  "The source did not answer in time, so the comment may or may not be posted. Publish it again: a comment that is already there is not posted twice.";
 
 /** Decodes the page of files a plugin read against the contract's bounds. */
 const decodeChangesDraft = Schema.decodeUnknownEffect(EntityChanges);
@@ -354,6 +365,35 @@ const make = Effect.gen(function* () {
   });
 
   /**
+   * Reads the entity `id` and the plugin that declares its kind, for a
+   * thing that is a change to review. Fails with `NotFound` for an unknown
+   * id, a partial record or a place, and `InvalidState`, reason
+   * `no-change-review`, when the kind does not declare `changeReview` or its
+   * plugin is not active.
+   */
+  const readChangeEntityOrFail = (
+    id: string,
+  ): Effect.Effect<
+    { readonly record: TaskableEntity; readonly owner: CatalogKind },
+    NotFound | InvalidState | SqlError
+  > =>
+    Effect.gen(function* () {
+      const record = yield* readTaskableEntityOrFail(id);
+      if (!record.isWorkRecord)
+        return yield* Effect.fail(createNotFoundError("no such external entity"));
+      const owner = (yield* readCatalog).kinds.get(record.kind);
+      if (owner?.declaration.changeReview !== true) {
+        return yield* Effect.fail(
+          createInvalidStateError(
+            "This thing is not a change to review, so it has no files or review threads to read. Read its blocks instead.",
+            { reason: "no-change-review" },
+          ),
+        );
+      }
+      return { record, owner };
+    });
+
+  /**
    * Reads one part of a change at its source, for `readChanges` and
    * `readReviewThreads`: checks the grants and the entity, asks `read` with
    * the kind's plugin, the entity's ref and the Connections that observed
@@ -385,18 +425,7 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* requireGrant("task.read");
       yield* requireGrant("signal.query");
-      const record = yield* readTaskableEntityOrFail(id);
-      if (!record.isWorkRecord)
-        return yield* Effect.fail(createNotFoundError("no such external entity"));
-      const owner = (yield* readCatalog).kinds.get(record.kind);
-      if (owner?.declaration.changeReview !== true) {
-        return yield* Effect.fail(
-          createInvalidStateError(
-            "This thing is not a change to review, so it has no files or review threads to read. Read its blocks instead.",
-            { reason: "no-change-review" },
-          ),
-        );
-      }
+      const { record, owner } = yield* readChangeEntityOrFail(id);
       const unreadable = createInvalidStateError(SOURCE_UNREADABLE_MESSAGE, {
         reason: "source-unreadable",
       });
@@ -1424,6 +1453,69 @@ const make = Effect.gen(function* () {
         decodeReviewThreadsDraft,
         boundReviewThreads,
       ),
+
+    /**
+     * Writes `comment` on the change `id` names at its source, as one of the
+     * user's accounts, and returns the address of the comment there. An
+     * internal step of `reviewComment.publish`, not an operation: it checks
+     * no grant, and the caller has checked the actor. It holds no
+     * transaction.
+     *
+     * The account is the user's `github.defaultConnectionId` when that names
+     * an eligible Connection of the entity's plugin, else the only eligible
+     * Connection. Never another one (`EntityLookups.publishComment`). Fails
+     * with:
+     *
+     * - `NotFound` and `InvalidState` as `readChangeEntityOrFail` says;
+     * - `InvalidState`, no reason, when no account is chosen, when the
+     *   plugin refused (its message kept, so the user sees the source's
+     *   reason), and when the call timed out, which says the comment may be
+     *   written and that trying again is safe;
+     * - `InvalidState`, reason `rate-limited` or `source-unreadable`, as
+     *   `createUnreadableError` says.
+     */
+    publishReviewComment: (
+      userId: string,
+      entityId: string,
+      comment: ChangeComment,
+    ): Effect.Effect<{ readonly url: string }, NotFound | InvalidState | SqlError> =>
+      Effect.gen(function* () {
+        const { record, owner } = yield* readChangeEntityOrFail(entityId);
+        const stored = yield* settings.allForUser(userId);
+        const outcome = yield* lookups.publishComment(
+          owner.pluginId,
+          stored["github.defaultConnectionId"] ?? undefined,
+          record.ref,
+          comment,
+        );
+        if ("published" in outcome) return { url: outcome.published.url };
+        if ("unsupported" in outcome) {
+          return yield* Effect.fail(
+            createInvalidStateError(NO_PUBLISHING, { reason: "no-change-review" }),
+          );
+        }
+        if ("choose" in outcome) {
+          return yield* Effect.fail(createInvalidStateError(CHOOSE_AN_ACCOUNT));
+        }
+        if ("timedOut" in outcome) {
+          return yield* Effect.fail(createInvalidStateError(PUBLISH_TIMED_OUT));
+        }
+        if ("unavailable" in outcome) {
+          return yield* Effect.fail(createUnreadableError({ unreadable: true }));
+        }
+        const { refused } = outcome;
+        yield* Effect.logWarning(
+          `The source refused a Review Comment on ${record.ref}: ${refused.message}`,
+        );
+        return yield* Effect.fail(
+          refused instanceof SourceRateLimited
+            ? createUnreadableError({
+                unreadable: true,
+                retryAfterSeconds: refused.retryAfterSeconds,
+              })
+            : createInvalidStateError(`The source did not take the comment: ${refused.message}`),
+        );
+      }),
 
     /**
      * Returns the active Task of the entity, or makes one, and says which.

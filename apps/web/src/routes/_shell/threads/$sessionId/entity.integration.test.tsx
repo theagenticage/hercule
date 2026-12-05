@@ -1018,8 +1018,10 @@ describe("Changes: the pull request overlay", () => {
     // A thread a message already carried says so, and has no second card.
     expect(within(tax).getByText("Sent")).not.toBeNull();
     expect(screen.queryByText("marta-vos: About tax.", { selector: "p" })).toBeNull();
-    // The resolved thread is left out; the header counts the open ones beside the source's mark.
-    expect(document.querySelector('[data-thread-id="done"]')).toBeNull();
+    // The resolved thread shows folded to its head; the header counts the open ones beside the source's mark.
+    const done = document.querySelector<HTMLElement>('[data-thread-id="done"]');
+    expect(done).not.toBeNull();
+    expect(within(done!).queryByText("About done.")).toBeNull();
     const count = screen.getByRole("img", { name: "2 open review threads" });
     expect(count.querySelector("svg")).not.toBeNull();
     expect(count.className).not.toContain("text-attn");

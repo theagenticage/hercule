@@ -443,6 +443,7 @@ export {
   ReviewCommentAnchor,
   ReviewCommentCreateInput,
   ReviewCommentOrigin,
+  ReviewCommentPublication,
   ReviewCommentQuery,
   ReviewCommentSide,
   ReviewCommentState,

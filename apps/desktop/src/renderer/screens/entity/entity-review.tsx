@@ -366,7 +366,12 @@ export function EntityReview({
                     sessionId={sessionId}
                     comments={commentsByPath.get(line.item.key) ?? NO_COMMENTS}
                     canComment
-                    anchorFor={(anchor) => ({ kind: "entityDiff", entityId: entity.id, ...anchor })}
+                    anchorFor={(anchor) => ({
+                      kind: "entityDiff",
+                      entityId: entity.id,
+                      commit: line.item.file.head,
+                      ...anchor,
+                    })}
                     focusCommentId={focusCommentId}
                     onCommentFocused={clearFocus}
                     threads={threadsByPath.get(line.item.key) ?? NO_THREADS}

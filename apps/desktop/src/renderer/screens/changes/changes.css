@@ -577,8 +577,103 @@ button.changes-scope:hover {
   flex: none;
   color: var(--muted);
 }
-.changes-thread-comment > b {
+.changes-thread-time {
+  flex: none;
+  color: var(--faint);
   font-size: var(--t-12);
+  text-decoration: none;
+}
+.changes-thread-time:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.changes-thread-folded {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+/* A comment of the thread: a reply sits under a hairline, with its author and time. */
+.changes-thread-comment {
+  margin-top: 6px;
+}
+.changes-thread-comment + .changes-thread-comment {
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+}
+.changes-thread-reply-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.changes-thread-reply-author {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-12);
+  font-weight: var(--w-bold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.changes-thread-body {
+  font-size: var(--t-13);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.changes-thread-body + .changes-thread-body,
+.changes-thread-body + .changes-suggest,
+.changes-suggest + .changes-thread-body {
+  margin-top: 6px;
+}
+/* A suggested change: the lines it replaces, then its own, in the diff's colours. */
+.changes-suggest {
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: var(--r-xs);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+.changes-suggest-head {
+  padding: 3px 10px;
+  background: var(--sunken);
+  color: var(--muted);
+  font-size: var(--t-11);
+  font-weight: var(--w-medium);
+}
+.changes-suggest-lines {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-12);
+}
+.changes-suggest-line {
+  display: flex;
+  padding-right: 10px;
+}
+.changes-suggest-line[data-kind="removed"] {
+  background: color-mix(in oklab, var(--fail) 14%, transparent);
+}
+.changes-suggest-line[data-kind="added"] {
+  background: color-mix(in oklab, var(--ok) 16%, transparent);
+}
+.changes-suggest-sign {
+  flex: none;
+  width: 22px;
+  text-align: center;
+  user-select: none;
+}
+.changes-suggest-line[data-kind="removed"] .changes-suggest-sign {
+  color: var(--fail-ink);
+}
+.changes-suggest-line[data-kind="added"] .changes-suggest-sign {
+  color: var(--ok);
+}
+.changes-suggest-line code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+  white-space: pre;
 }
 
 /* A file's open outside review threads (diff-file-card.tsx), counted from
