@@ -1694,6 +1694,29 @@ export const sessionQuery = (client: HerculeClient, id: string) =>
   });
 
 /**
+ * Replaces each of `sessionIds` with what `update` returns for it, in the
+ * cached thread list and in the session's own cached record. A session with
+ * no cached record is left alone, in both places. The sidebar draws an open
+ * Done Thread that is too old for its list from such a record.
+ */
+export const updateCachedSessions = (
+  queryClient: QueryClient,
+  client: HerculeClient,
+  sessionIds: readonly string[],
+  update: (session: Session) => Session,
+): void => {
+  const moved = new Set(sessionIds);
+  queryClient.setQueryData(threadAndAgentSessionsQuery(client).queryKey, (sessions) =>
+    sessions?.map((session) => (moved.has(session.id) ? update(session) : session)),
+  );
+  for (const id of sessionIds) {
+    queryClient.setQueryData(sessionQuery(client, id).queryKey, (cached) =>
+      cached === undefined ? undefined : update(cached),
+    );
+  }
+};
+
+/**
  * Reads one Task: its title and stage, which a thread's card draws. A plain
  * `task` push that names it reads it again.
  */

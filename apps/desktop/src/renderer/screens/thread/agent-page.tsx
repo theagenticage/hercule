@@ -11,6 +11,7 @@ import type { Session, Subagent } from "@hercule/contract";
 import { isOpenedAtLaunch } from "../../app/last-screen";
 import { ArchivedNotice } from "./archived-notice";
 import { ThreadComposer } from "./composer";
+import { SeenTracker } from "./seen-tracker";
 import { ThreadServersProvider } from "./thread-servers";
 import { useHasMcpLine } from "./use-has-mcp-line";
 import { ThreadHeader } from "./thread-header";
@@ -157,6 +158,8 @@ export function AgentPage({
 
   const page = (
     <>
+      {/* The session's own transcript is on screen here, so it counts as seen. A subagent's page shows another agent's. */}
+      {subagentId === undefined ? <SeenTracker key={sessionId} sessionId={sessionId} /> : null}
       {subagentParts === undefined ? <ThreadHeader session={session} /> : subagentParts.header}
       <Transcript
         sessionId={sessionId}

@@ -484,6 +484,34 @@ describe("buildSidebar", () => {
     expect(isReceded(PRIMARY_ROW, "s-lead")).toBe(false);
     expect(buildFixtureSidebar({ threads, selectedId: "s-lead" }).openGroupKey).toBe(PRIMARY_GROUP);
   });
+
+  describe("an unread row", () => {
+    const UNREAD: Partial<Session> = { seenThroughAt: at(0), lastTurnEndedAt: at(5) };
+    const readRow = (threads: Session[], key: string, selectedId: string | null = null) => {
+      const item = findItem(buildItems({ threads, selectedId }), key);
+      if (item.kind !== "group-row") throw new Error(`${key} is not a group row`);
+      return item;
+    };
+
+    it("is marked, and a working one does not recede", () => {
+      const threads = [...WORLD_THREADS];
+      const flaky = threads.findIndex((each) => each.id === "s-flaky");
+      threads[flaky] = { ...threads[flaky]!, ...UNREAD };
+
+      expect(readRow(threads, "group:session:s-flaky")).toMatchObject({
+        unread: true,
+        receded: false,
+      });
+      expect(readRow(threads, "group:session:s-bun").unread).toBe(false);
+    });
+
+    it("is not marked while it holds the open session", () => {
+      const threads = [thread("s-open", 1, UNREAD), thread("s-other", 2, UNREAD)];
+
+      expect(readRow(threads, rowOf("s-open"), "s-open").unread).toBe(false);
+      expect(readRow(threads, rowOf("s-other"), "s-open").unread).toBe(true);
+    });
+  });
 });
 
 describe("buildSidebar groups", () => {

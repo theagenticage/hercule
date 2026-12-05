@@ -749,6 +749,7 @@ function GroupRowFrame({
   describedBy,
   secondLine,
   action,
+  unread,
   officeOpen,
   onToggleGroup,
 }: {
@@ -758,6 +759,8 @@ function GroupRowFrame({
   readonly describedBy: string | undefined;
   readonly secondLine: ReactNode;
   readonly action: ReactNode;
+  /** Whether the row is marked unread: a dot before the title, and the title a weight heavier. */
+  readonly unread: boolean;
   readonly officeOpen: boolean;
   readonly onToggleGroup: (groupKey: string, unfold: boolean) => void;
 }): JSX.Element {
@@ -773,6 +776,7 @@ function GroupRowFrame({
     "side-item",
     ...(summary === null ? [] : ["has-crew"]),
     ...(unfolded ? ["is-unfolded"] : []),
+    ...(unread ? ["is-unread"] : []),
   ];
   return (
     <div
@@ -808,6 +812,7 @@ function GroupRowFrame({
           {secondLine}
         </span>
       </ThreadLink>
+      {unread ? <span className="side-unread" aria-hidden="true" /> : null}
       {action}
       {summary === null ? null : (
         <DotsButton
@@ -838,6 +843,9 @@ function GroupRowFrame({
  *   focus is in it. A working group's row recedes, unless it holds the open
  *   session. The row's words say what it is doing; the quieter title only
  *   lets the eye skip it.
+ * - While `item.unread` is true, the group holds a result the user has not
+ *   seen: a small accent dot sits before the title, which is a weight
+ *   heavier, and the row never recedes. The link's name ends "unread".
  * - When `item.unsent` is true, a composer of the group holds work the user
  *   has not sent: the row is tinted and a pencil sits before the title.
  * - While the pointer is on the row, or the keyboard's focus is in it, a
@@ -891,7 +899,7 @@ export const GroupRow = memo(function GroupRow({
     <GroupRowFrame
       item={item}
       modifier={item.receded ? "is-receded" : null}
-      label={`${row.title}, ${describePose(row.pose)}${unsent ? ", unsent message" : ""}`}
+      label={`${row.title}, ${describePose(row.pose)}${item.unread ? ", unread" : ""}${unsent ? ", unsent message" : ""}`}
       describedBy={describedBy}
       secondLine={
         <>
@@ -927,6 +935,7 @@ export const GroupRow = memo(function GroupRow({
           />
         )
       }
+      unread={item.unread}
       officeOpen={officeOpen}
       onToggleGroup={onToggleGroup}
     />
@@ -961,7 +970,8 @@ const buildFoldOnLeftArrow =
  *
  * The line is the session's link, marked as the current page while the
  * session is open, and carries the session's full title as its tooltip. It
- * is named `member.accessibleName`. A
+ * is named `member.accessibleName`, with ", unread" after it while
+ * `item.unread` is true, and a dot in its left margin. A
  * screen reader reads "In <group title>" after the name, and then the status
  * in words except "Working", because a flat, virtualized list cannot wrap
  * the lines in a group. It opens the session in the Office's drawer while
@@ -1000,7 +1010,7 @@ export const GroupLine = memo(function GroupLine({
         className="side-m"
         data-key={item.key}
         title={member.title}
-        aria-label={member.accessibleName}
+        aria-label={item.unread ? `${member.accessibleName}, unread` : member.accessibleName}
         aria-describedby={member.status === "working" ? groupId : `${groupId} ${statusId}`}
         onKeyDown={buildFoldOnLeftArrow(item.groupKey, onToggleGroup)}
       >
@@ -1014,6 +1024,7 @@ export const GroupLine = memo(function GroupLine({
           onScreen={onScreen}
         />
       </ThreadLink>
+      {item.unread ? <span className="side-unread side-unread--line" aria-hidden="true" /> : null}
       <span hidden id={groupId}>{`In ${item.groupTitle}`}</span>
     </div>
   );
@@ -1187,6 +1198,7 @@ export const DoneGroupRow = memo(function DoneGroupRow({
           />
         </span>
       }
+      unread={false}
       officeOpen={officeOpen}
       onToggleGroup={onToggleGroup}
     />
