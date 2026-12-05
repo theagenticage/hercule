@@ -487,47 +487,25 @@ describe("the Changes surface's focus in a long list", () => {
   const waitForNextReadToRun = (): Promise<void> =>
     new Promise((resolve) => setTimeout(resolve, 50));
 
-  /**
-   * Scrolls the list until files 7 to 15 are drawn. File 7 is one the first
-   * read still holds, so that read stays out, and the files after the first
-   * read wait behind it to be asked for.
-   */
-  const scrollBehindFirstRead = async (): Promise<void> => {
+  it("sends no read after the tab closes", async () => {
+    const { calls, fake, answerReads } = await openWithFirstReadOut();
+
+    // Files 7 to 15 are drawn; the first read is still out, and the new ones go out beside it.
     scrollListTo(2000);
     await waitFor(() => {
       expect(findFold("src/file-15.ts")).not.toBeNull();
     });
-  };
-
-  it("never sends a read still waiting behind the one out after its file leaves the window", async () => {
-    const { calls, first, answerReads } = await openWithFirstReadOut();
-
-    await scrollBehindFirstRead();
-    scrollListTo(1000);
     await waitFor(() => {
-      expect(findFold("src/file-15.ts")).toBeNull();
+      expect(listFileDiffReads(calls)).toContain("src/file-15.ts");
     });
-    answerReads();
-    await waitForNextReadToRun();
-    const sent = listFileDiffReads(calls);
-    expect(sent.slice(0, first.length)).toEqual(first);
-    // Files 13 to 15 were drawn at 2000 and are out of the window at 1000.
-    for (const left of ["src/file-13.ts", "src/file-14.ts", "src/file-15.ts"]) {
-      expect(sent).not.toContain(left);
-    }
-  });
-
-  it("never sends a read still waiting behind the one out after the tab closes", async () => {
-    const { calls, fake, first, answerReads } = await openWithFirstReadOut();
-
-    await scrollBehindFirstRead();
     act(() => {
       fake.sendMenuCommand("toggleChanges");
     });
     expect(screen.queryByRole("complementary", { name: "Side pane" })).toBeNull();
+    const sentBeforeClosing = listFileDiffReads(calls);
     answerReads();
     await waitForNextReadToRun();
-    expect(listFileDiffReads(calls)).toEqual(first);
+    expect(listFileDiffReads(calls)).toEqual(sentBeforeClosing);
   });
 
   it("moves the focus to a far file picked from the file list, once the list draws it", async () => {

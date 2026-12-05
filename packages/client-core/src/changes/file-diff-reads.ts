@@ -59,7 +59,11 @@ interface SentBatch {
 /** What one path came to: its File Diff, or why it could not be read. */
 type ReadOutcome = { readonly file: FileDiff } | { readonly error: Error };
 
-/** The calls for one target: the ones waiting, and how many requests are out for it. */
+/**
+ * The calls for one target: the ones waiting, and how many requests are out
+ * for it. The lane stays while one is out, because that request may return
+ * paths to the queue.
+ */
 interface Lane {
   readonly target: FileDiffTarget;
   queue: PendingRead[];
@@ -88,11 +92,11 @@ const buildLaneKey = (target: FileDiffTarget): string =>
  *
  * Calls for one target (workspace, checkout and scope) that arrive in the
  * same task go out as one `workspace.readFileDiffs` request, in the order
- * they were made, at most `MAX_FILE_DIFFS_PER_READ` paths to a request. A
- * target has at most one request out: calls that arrive meanwhile wait, and
- * the next request takes all of them. Paths the runner left unanswered (it
- * answers a prefix) go first in the next request. Across all targets, at
- * most `MAX_FILE_DIFF_READS` requests are out at once.
+ * they were made, at most `MAX_FILE_DIFFS_PER_READ` paths to a request. Calls
+ * of a later task go in a request of their own, as soon as fewer than
+ * `MAX_FILE_DIFF_READS` requests are out across all targets; a target may have
+ * several out, so a call never waits for an earlier request to end. Paths the
+ * runner left unanswered (it answers a prefix) go first in the next request.
  *
  * Calls never join: a request names each path once, so a call for a path
  * that is already waiting or out goes in a later request. A read made after
@@ -196,10 +200,10 @@ export const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatch
   };
 
   /**
-   * Sends every request that may go now: a lane whose calls are gathered
-   * sends one when it has none out (or any, when reading one by one) and
-   * fewer than `MAX_FILE_DIFF_READS` are out in all. Lanes take turns, so
-   * one target's long queue does not keep the others waiting.
+   * Sends every request that may go now: each lane whose calls are gathered
+   * sends one while fewer than `MAX_FILE_DIFF_READS` requests are out in all.
+   * Lanes take turns, so one target's long queue does not keep the others
+   * waiting.
    */
   const sendReady = (): void => {
     let sent = true;
@@ -208,7 +212,6 @@ export const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatch
       for (const [key, lane] of [...lanes]) {
         if (running >= MAX_FILE_DIFF_READS) break;
         if (lane.timer !== undefined || lane.queue.length === 0) continue;
-        if (lane.active > 0 && !readsOneByOne) continue;
         lanes.delete(key);
         lanes.set(key, lane);
         lane.active += 1;
@@ -273,16 +276,16 @@ export const createFileDiffBatcher = (client: FileDiffClient): ReadFileDiffBatch
       };
       signal.addEventListener("abort", leave, { once: true });
       ownLane.queue.push(read);
-      // A lane with a request out sends this call in its turn, unless reads go
-      // one by one. Otherwise the calls of one task are gathered before the
-      // first request goes.
-      if ((ownLane.active > 0 && !readsOneByOne) || ownLane.timer !== undefined) return;
+      // The calls of one task are gathered before their request goes. Calls
+      // of a later task start a window of their own, whatever is out.
+      if (ownLane.timer !== undefined) return;
       ownLane.timer = setTimeout(() => {
         ownLane.timer = undefined;
         sendReady();
       }, 0);
     });
 };
+
 /** A File Diff as the surface holds it: what the runner answered, and when it was asked. */
 export type ReadFileDiff = FileDiff & {
   /** When the read was sent, in milliseconds since the epoch. */
