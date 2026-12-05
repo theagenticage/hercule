@@ -7295,12 +7295,12 @@ describe("session.markDone and session.reopen", () => {
 const markSeen = (
   arranged: Arranged,
   id: string,
-  through: string,
+  seenThroughAt: string,
   token = arranged.token,
 ): Promise<Response> =>
   send("POST", arranged.harness.base, `/api/v1/sessions/${id}/seen`, {
     token,
-    body: { through },
+    body: { seenThroughAt },
   });
 
 describe("session.markSeen", () => {
@@ -7318,7 +7318,7 @@ describe("session.markSeen", () => {
 
       const entries = await arranged.harness.audit("session.seen");
       expect(entries.map((one) => [one.actor, one.payload])).toEqual([
-        ["user", { sessionId: thread.id, through: ended.lastTurnEndedAt }],
+        ["user", { sessionId: thread.id, seenThroughAt: ended.lastTurnEndedAt }],
       ]);
     });
   });
@@ -7381,14 +7381,39 @@ describe("session.markSeen", () => {
     await withFleet(async (arranged) => {
       const thread = await startIdleSession(arranged, "hello");
 
-      for (const through of ["2020-99-99T00:00:00.000Z", "2020-01-01T00:00:00.000Z"]) {
-        const refused = await markSeen(arranged, thread.id, through);
+      for (const seenThroughAt of ["2020-99-99T00:00:00.000Z", "2020-01-01T00:00:00.000Z"]) {
+        const refused = await markSeen(arranged, thread.id, seenThroughAt);
 
-        expect(refused.status, through).toBe(400);
+        expect(refused.status, seenThroughAt).toBe(400);
         expect((await readErrorBody(refused)).code).toBe("validation");
       }
       expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
       expect((await readSession(arranged, thread.id)).seenThroughAt).toBe(thread.createdAt);
+    });
+  });
+
+  it("refuses a point that is no real time even when it falls between the creation and the latest turn end", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      // Two hours apart, so a minute of 75 is later than the creation and
+      // earlier than the turn end, and only its being no real time refuses it.
+      await Effect.runPromise(
+        Effect.orDie(
+          withTransaction(
+            arranged.harness.sql,
+            arranged.harness.sql`UPDATE sessions
+                                 SET created_at = '2026-12-05T10:00:00.000Z',
+                                     last_turn_ended_at = '2026-12-05T12:00:00.000Z'
+                                 WHERE id = unhex(replace(${thread.id}, '-', ''))`,
+          ),
+        ),
+      );
+
+      const refused = await markSeen(arranged, thread.id, "2026-12-05T10:75:00.000Z");
+
+      expect(refused.status, await refused.clone().text()).toBe(400);
+      expect((await readErrorBody(refused)).code).toBe("validation");
+      expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
     });
   });
 
@@ -7541,6 +7566,33 @@ describe("the seen mark at creation and the last turn end", () => {
       const read = await readSession(arranged, thread.id);
 
       expect(typeof read.lastTurnEndedAt).toBe("string");
+    });
+  });
+
+  it("counts a session that exits in the middle of a turn as ending that turn, so a seen session turns unread", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const ended = await readSession(arranged, thread.id);
+      await markSeen(arranged, thread.id, ended.lastTurnEndedAt!);
+      // The process dies while the turn runs, so no `turn.completed` comes.
+      reportTurnStarted(arranged, thread.id, 4);
+      await waitForSession(arranged, thread.id, (one) => one.status === "busy");
+
+      const exited = await endSession(arranged, ended, 5);
+
+      expect(exited.lastTurnEndedAt! > ended.lastTurnEndedAt!).toBe(true);
+      expect(exited.lastTurnEndedAt! > exited.seenThroughAt!).toBe(true);
+    });
+  });
+
+  it("leaves lastTurnEndedAt alone when a session exits between turns", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      const ended = await readSession(arranged, thread.id);
+
+      const exited = await endSession(arranged, ended, 5);
+
+      expect(exited.lastTurnEndedAt).toBe(ended.lastTurnEndedAt);
     });
   });
 

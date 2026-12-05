@@ -7,7 +7,7 @@
  * The clock is faked after the app has loaded, with the focus held away, so
  * the 250 ms the tracker waits starts exactly when the test gives the focus.
  */
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "@hercule/contract";
 import {
@@ -84,8 +84,10 @@ const settle = async (ms = 50): Promise<void> => {
  */
 const openThread = async (
   session: Session,
-  answerWrite: (through: string, nth: number) => Answer | Promise<Answer> = (through) => ({
-    body: { ...session, seenThroughAt: through },
+  answerWrite: (seenThroughAt: string, nth: number) => Answer | Promise<Answer> = (
+    seenThroughAt,
+  ) => ({
+    body: { ...session, seenThroughAt },
   }),
 ) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
@@ -100,10 +102,10 @@ const openThread = async (
     ...buildThreadHandlers({ ...THREAD, session }),
     [`POST ${SEEN_PATH}`]: (call) => {
       written.push(call.body);
-      const { through } = call.body as { through: string };
+      const { seenThroughAt } = call.body as { seenThroughAt: string };
       // The controller keeps the mark, as later reads of the session show.
-      held.session = { ...held.session, seenThroughAt: through };
-      return answerWrite(through, written.length);
+      held.session = { ...held.session, seenThroughAt };
+      return answerWrite(seenThroughAt, written.length);
     },
     [`GET /api/v1/sessions/${SESSION_ID}`]: () => ({ body: held.session }),
   });
@@ -111,7 +113,7 @@ const openThread = async (
   const { router, live } = await renderApp(fake, { path: `/threads/${SESSION_ID}` });
   await screen.findByRole("textbox");
   // The app reads everything again once its live connection opens, which would
-  // put back what a write patched into the cache; let that finish first.
+  // replace the session mid-test; let that finish first.
   await waitFor(() => {
     expect(live.isConnected()).toBe(true);
   });
@@ -128,9 +130,9 @@ describe("the seen tracker", () => {
     await wait(249);
     expect(written).toEqual([]);
     await wait(1);
-    expect(written).toEqual([{ through: TURN_ENDED_AT }]);
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
 
-    // The answer is in the cache, so a second render has nothing left to write.
+    // A point that was written once is not written again.
     setWindowFocus(false);
     setWindowFocus(true);
     await wait(1000);
@@ -145,7 +147,7 @@ describe("the seen tracker", () => {
 
     setWindowFocus(true);
     await wait(250);
-    expect(written).toEqual([{ through: TURN_ENDED_AT }]);
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
   });
 
   it("writes nothing when the window loses the focus within 250 ms", async () => {
@@ -181,15 +183,15 @@ describe("the seen tracker", () => {
     expect(written).toEqual([]);
   });
 
-  it("writes the turn that ended while an earlier write was in flight, once that write settles", async () => {
+  it("writes the turn whose dwell passed while an earlier write was in flight as soon as that write settles", async () => {
     const later = "2026-09-10T09:20:00.000Z";
     const first = holdAnswer();
-    const { written, live, held } = await openThread(UNSEEN, (through, nth) =>
-      nth === 1 ? first.handler() : { body: { ...UNSEEN, seenThroughAt: through } },
+    const { written, live, held } = await openThread(UNSEEN, (seenThroughAt, nth) =>
+      nth === 1 ? first.handler() : { body: { ...UNSEEN, seenThroughAt } },
     );
     setWindowFocus(true);
     await wait(250);
-    expect(written).toEqual([{ through: TURN_ENDED_AT }]);
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
 
     // Another turn ends, and its dwell passes, while the first write is out.
     held.session = { ...UNSEEN, lastTurnEndedAt: later };
@@ -199,13 +201,38 @@ describe("the seen tracker", () => {
     await wait(1000);
     expect(written).toHaveLength(1);
 
+    // No further dwell: the turn was on screen for a second already.
     first.answer({ body: { ...UNSEEN, seenThroughAt: TURN_ENDED_AT } });
-    await wait(250);
+    await settle();
+    // Far less than the dwell: the query library hands its results on from a timer.
+    await wait(10);
 
-    expect(written).toEqual([{ through: TURN_ENDED_AT }, { through: later }]);
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }, { seenThroughAt: later }]);
   });
 
-  it("does not write a through again that failed", async () => {
+  it("writes nothing for a turn that waited for a write in flight when the window lost the focus meanwhile", async () => {
+    const later = "2026-09-10T09:20:00.000Z";
+    const first = holdAnswer();
+    const { written, live, held } = await openThread(UNSEEN, (seenThroughAt, nth) =>
+      nth === 1 ? first.handler() : { body: { ...UNSEEN, seenThroughAt } },
+    );
+    setWindowFocus(true);
+    await wait(250);
+    held.session = { ...UNSEEN, lastTurnEndedAt: later };
+    act(() => {
+      live.pushInvalidation("session", [SESSION_ID]);
+    });
+    await wait(1000);
+
+    setWindowFocus(false);
+    first.answer({ body: { ...UNSEEN, seenThroughAt: TURN_ENDED_AT } });
+    await settle();
+    await wait(1000);
+
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+  });
+
+  it("does not write a point again that failed", async () => {
     const { written } = await openThread(UNSEEN, () => ({
       status: 500,
       body: buildErrorBody("internal", "boom"),
@@ -214,23 +241,6 @@ describe("the seen tracker", () => {
     setWindowFocus(true);
     await wait(2000);
 
-    expect(written).toEqual([{ through: TURN_ENDED_AT }]);
-  });
-
-  it("keeps the row read after the write, with no push to say so", async () => {
-    const { written, router } = await openThread(UNSEEN);
-    setWindowFocus(true);
-    await wait(250);
-    expect(written).toHaveLength(1);
-    await settle();
-
-    await act(async () => {
-      await router.navigate({ to: "/" });
-    });
-    await wait(1000);
-
-    const nav = screen.getByRole("navigation", { name: "Threads" });
-    expect(within(nav).getAllByRole("link").length).toBeGreaterThan(0);
-    expect(nav.querySelector(".side-unread")).toBeNull();
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
   });
 });

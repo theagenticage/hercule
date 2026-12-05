@@ -316,9 +316,7 @@ const listLines = (
     row.members
       .filter(
         (member) =>
-          member.dot === "quiet" &&
-          member.sessionId !== selectedId &&
-          !(row.unread && member.unread && !member.done),
+          member.dot === "quiet" && member.sessionId !== selectedId && !member.markedUnread,
       )
       .map((member) => member.sessionId),
   );

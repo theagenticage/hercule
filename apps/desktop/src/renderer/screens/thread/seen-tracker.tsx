@@ -3,10 +3,10 @@
  * is on screen (`session.markSeen`). The sidebar's unread mark follows from it.
  */
 import { useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { decideMarkSeenThrough } from "@hercule/client-core";
-import { sessionQuery, updateCachedSessions } from "../../app/queries";
+import { sessionQuery } from "../../app/queries";
 import { isWindowVisible, useWindowVisible } from "../../app/window-visibility";
 
 /**
@@ -35,20 +35,22 @@ const isWindowFocused = (): boolean => document.hasFocus();
  * on screen for `SEEN_DWELL_MS`, through the end of its latest turn.
  *
  * Mount it with the transcript pane only, keyed by the session, never with a
- * row or a loading pane. It reads one value from the session, the `through`
- * time `decideMarkSeenThrough` returns, so it neither draws again nor works
+ * row or a loading pane. It reads one value from the session, the point
+ * `decideMarkSeenThrough` returns, so it neither draws again nor works
  * per streamed token: it is its own component so that a change of focus draws
  * neither the thread nor the sidebar.
  *
- * A write waits for the one in flight, then the latest `through` is written if
- * it is still ahead. A write that fails is not repeated by itself: the next
- * turn that ends tries again. A `through` that was written once is not written
- * again, whether it failed or a read that started earlier puts the old session
- * back in the cache.
+ * A write waits for the one in flight. A point whose dwell passed meanwhile is
+ * written as soon as that write settles, if the window still has the focus and
+ * the point is still the one to write; it does not start its dwell again. A
+ * write that fails is not repeated by itself: the next turn that ends tries
+ * again. A `seenThroughAt` that was written once is not written again,
+ * whether it failed or a read that started earlier puts the old session back
+ * in the cache. What a write changes in the cache is the controller's push of
+ * the session, as for every other change of a session.
  */
 export function SeenTracker({ sessionId }: { readonly sessionId: string }): null {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
-  const queryClient = useQueryClient();
   const visible = useWindowVisible();
   const focused = useSyncExternalStore(subscribeToFocus, isWindowFocused);
   const attended = focused && visible;
@@ -58,42 +60,39 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
     subscribed: visible,
   });
   const lastWritten = useRef<string | null>(null);
+  // The point whose dwell has passed and which waits for a write in flight.
+  const dwelled = useRef<string | null>(null);
   const { mutate, isPending } = useMutation({
-    mutationFn: (written: string) =>
-      client.session.markSeen({ params: { id: sessionId }, payload: { through: written } }),
-    // Only `seenThroughAt` is taken from the answer, and only when it moves
-    // forward: a push may already have brought a later turn or a Request.
-    onSuccess: ({ seenThroughAt }) => {
-      if (seenThroughAt === undefined) return;
-      updateCachedSessions(queryClient, client, [sessionId], (session) =>
-        session.seenThroughAt !== undefined &&
-        Date.parse(session.seenThroughAt) >= Date.parse(seenThroughAt)
-          ? session
-          : { ...session, seenThroughAt },
-      );
-    },
+    mutationFn: (seenThroughAt: string) =>
+      client.session.markSeen({ params: { id: sessionId }, payload: { seenThroughAt } }),
   });
 
-  // Called when the dwell has passed. The window is checked again, because
-  // the focus can have gone in the meantime without the effect having run.
-  const write = useEffectEvent((written: string) => {
-    if (!isWindowFocused() || !isWindowVisible()) return;
-    if (lastWritten.current === written) return;
-    lastWritten.current = written;
-    mutate(written);
+  // Called when the dwell has passed, and when a write settles. The window is
+  // checked again, because the focus can have gone in the meantime without the
+  // effect having run.
+  const writeSeenThrough = useEffectEvent((seenThroughAt: string) => {
+    if (isPending || !isWindowFocused() || !isWindowVisible()) return;
+    if (lastWritten.current === seenThroughAt) return;
+    lastWritten.current = seenThroughAt;
+    mutate(seenThroughAt);
   });
 
   useEffect(() => {
-    // While a write is in flight the effect waits: when it settles, the effect
-    // runs again, so a turn that ended meanwhile is written then.
-    if (through === undefined || through === null || !attended || isPending) return;
+    if (through === undefined || through === null || !attended) return;
     const timer = setTimeout(() => {
-      write(through);
+      dwelled.current = through;
+      writeSeenThrough(through);
     }, SEEN_DWELL_MS);
     return () => {
       clearTimeout(timer);
+      dwelled.current = null;
     };
-  }, [through, attended, isPending]);
+  }, [through, attended]);
+
+  // A point whose dwell passed during a write is written as that write settles.
+  useEffect(() => {
+    if (!isPending && dwelled.current !== null) writeSeenThrough(dwelled.current);
+  }, [isPending]);
 
   return null;
 }

@@ -74,6 +74,7 @@ const insertSession = (
       modelSelection: { model: "clever", options: {} },
       parentSessionId: undefined,
       createdBy: "user",
+      seenThroughAt: undefined,
       at,
     });
     return id;
@@ -1085,6 +1086,7 @@ const insertResumableSession = Effect.gen(function* () {
     modelSelection: { model: "clever", options: {} },
     parentSessionId: undefined,
     createdBy: "user",
+    seenThroughAt: undefined,
     at,
   });
   yield* sessions.bind(sessionId, uuidToString(runner), providerAccountId, "native-1");

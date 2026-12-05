@@ -47,7 +47,8 @@ const longTests = process.env["HERCULE_LONG_TESTS"] === "1";
  *   name of the thread that asks when it is not the row's lead, as
  *   "Thread 1, waiting on you: Run pnpm test?" or
  *   "Thread 1, waiting on you: Thread 3 asks · Run pnpm test?";
- * - a row of one thread: its accessible name and its second line, which
+ * - a row of one thread: its accessible name, which ends ", unread" while
+ *   the thread ended a turn the user has not seen, and its second line, which
  *   starts with the state in words while the row has one and ends with the
  *   age when it has none, as "Thread 1, working | Working · main",
  *   "Thread 4, working | Queued · studio" or "Thread 5, idle | laptop · now".
@@ -192,15 +193,18 @@ describe("the sidebar", () => {
     // lists Thread 3's question under the row's name. Both threads on the
     // offline laptop are away: the idle one shows "offline", and the exited
     // one shows its age, as spec 17's pose table has it for a session that
-    // has exited on an offline runner.
+    // has exited on an offline runner. A thread the user starts counts as seen
+    // when it starts, so a turn that ends while it is not open leaves its row
+    // unread, and the name ends ", unread": Thread 5 ended its turn, and Thread
+    // 6 crashed in the middle of one, which ends the turn too.
     await expect
       .poll(() => readSidebarItems(page))
       .toEqual([
         "Waiting on you 1",
         "Thread 1, waiting on you: Thread 3 asks · Run pnpm test?",
         "project Payments",
-        "Thread 6, can't be reached | laptop · now",
-        "Thread 5, can't be reached | Offline · laptop",
+        "Thread 6, can't be reached, unread | laptop · now",
+        "Thread 5, can't be reached, unread | Offline · laptop",
         "Thread 4, working | Queued · studio",
         "project Webshop",
         "Thread 2, working | Working · studio",
@@ -318,10 +322,11 @@ describe("the sidebar", () => {
     runner.completeTurn(idle!.id);
     await waitForStatus(idle!.id, "idle");
     const { page } = await openSignedIn(url);
+    // Thread 2 ended a turn nobody has seen, so its name ends ", unread".
     const before = [
       "project No project",
       "New thread | Draft",
-      "Thread 2, idle | laptop · now",
+      "Thread 2, idle, unread | laptop · now",
       "Thread 1, working | Working · laptop",
     ];
     await expect.poll(() => readSidebarItems(page)).toEqual(before);
@@ -332,7 +337,7 @@ describe("the sidebar", () => {
       .toEqual([
         "project No project",
         "New thread | Draft",
-        "Thread 2, can't be reached | Offline · laptop",
+        "Thread 2, can't be reached, unread | Offline · laptop",
         "Thread 1, can't be reached | Offline · laptop",
       ]);
     expect(await readCounts(page)).toBe("0 working · 0 waiting · 0 idle");

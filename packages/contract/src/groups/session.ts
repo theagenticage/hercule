@@ -1232,7 +1232,7 @@ export const SessionMarkSeenInput = Schema.Struct({
    * time or is before the session's `createdAt`. An older point that is not
    * before `createdAt` is accepted and never moves `seenThroughAt` back.
    */
-  through: Timestamp,
+  seenThroughAt: Timestamp,
 });
 
 export type SessionMarkSeenInput = Schema.Schema.Type<typeof SessionMarkSeenInput>;

@@ -709,18 +709,18 @@ const ONLY_THE_USER_MOVES_A_THREAD =
 const ONLY_THE_USER_SEES_A_SESSION =
   "only the user may mark a session seen: it records what the user has looked at, so a session may not; there is nothing for you to do";
 
-/** Returns the refusal of `session.markSeen` for a `through` that lies after anything the session has done. */
-const describeSeenThroughTooLate = (through: string, latest: string): string =>
-  `${through} is later than the latest point of this session the user could have seen (${latest}), because no turn has ended since; send the lastTurnEndedAt of the session you showed, or its createdAt when no turn has ended`;
+/** Returns the refusal of `session.markSeen` for a `seenThroughAt` that lies after anything the session has done. */
+const describeSeenThroughTooLate = (seenThroughAt: string, latest: string): string =>
+  `${seenThroughAt} is later than the latest point of this session the user could have seen (${latest}), because no turn has ended since; send the lastTurnEndedAt of the session you showed, or its createdAt when no turn has ended`;
 
-/** Returns the refusal of `session.markSeen` for a `through` that is no real moment, or lies before the session existed. */
-const describeSeenThroughImpossible = (through: string, createdAt: string): string =>
-  `${through} is not a point of this session the user could have seen: it is no real UTC time, or it is before the session was created (${createdAt}); send the lastTurnEndedAt of the session you showed, or its createdAt when no turn has ended`;
+/** Returns the refusal of `session.markSeen` for a `seenThroughAt` that is no real moment, or lies before the session existed. */
+const describeSeenThroughImpossible = (seenThroughAt: string, createdAt: string): string =>
+  `${seenThroughAt} is not a point of this session the user could have seen: it is no real UTC time, or it is before the session was created (${createdAt}); send the lastTurnEndedAt of the session you showed, or its createdAt when no turn has ended`;
 
-/** Checks that `through` is a real moment written the canonical way, such as `2026-09-10T09:10:00.000Z`. */
-const isCanonicalInstant = (through: string): boolean => {
-  const time = Date.parse(through);
-  return !Number.isNaN(time) && new Date(time).toISOString() === through;
+/** Checks that `seenThroughAt` is a real moment written the canonical way, such as `2026-09-10T09:10:00.000Z`. */
+const isCanonicalInstant = (seenThroughAt: string): boolean => {
+  const time = Date.parse(seenThroughAt);
+  return !Number.isNaN(time) && new Date(time).toISOString() === seenThroughAt;
 };
 
 /** Returns the refusal of `session.moveToTask` for the session `id`, which is not a Thread. */
@@ -2329,19 +2329,19 @@ const make = Effect.gen(function* () {
       }),
 
     /**
-     * Records that the user has seen the session through `input.through`, and
+     * Records that the user has seen the session through `input.seenThroughAt`, and
      * returns the session. Only the user marks a session seen: a session is
      * refused with `Forbidden`, whatever grants it holds. Any session can be
      * marked, a Thread or an Agent's, and an exited one too.
      *
-     * The mark only moves forward: an older `through` is accepted and changes
+     * The mark only moves forward: an older `seenThroughAt` is accepted and changes
      * nothing. When the mark moves, it writes one `session.seen` audit entry,
      * which announces the session. When it does not, nothing is written and
      * nothing is announced, so two windows showing the same session cost one
      * push.
      *
      * Fails with `NotFound` when there is no such session, and with
-     * `Validation` when `through` is no real UTC time (`2020-99-99T00:00:00.000Z`),
+     * `Validation` when `seenThroughAt` is no real UTC time (`2020-99-99T00:00:00.000Z`),
      * is before the session's creation, or is later than both the session's
      * creation and its last turn end, because a turn end that has not happened
      * cannot have been seen.
@@ -2357,33 +2357,39 @@ const make = Effect.gen(function* () {
           sql,
           Effect.gen(function* () {
             const session = yield* readSession(id);
-            const latest =
+            const latestSeeablePoint =
               session.lastTurnEndedAt !== null && session.lastTurnEndedAt > session.createdAt
                 ? session.lastTurnEndedAt
                 : session.createdAt;
-            if (!isCanonicalInstant(input.through) || input.through < session.createdAt) {
+            if (
+              !isCanonicalInstant(input.seenThroughAt) ||
+              input.seenThroughAt < session.createdAt
+            ) {
               return yield* Effect.fail(
                 createValidationError([
                   {
-                    path: ["through"],
-                    message: describeSeenThroughImpossible(input.through, session.createdAt),
+                    path: ["seenThroughAt"],
+                    message: describeSeenThroughImpossible(input.seenThroughAt, session.createdAt),
                   },
                 ]),
               );
             }
-            if (input.through > latest) {
+            if (input.seenThroughAt > latestSeeablePoint) {
               return yield* Effect.fail(
                 createValidationError([
-                  { path: ["through"], message: describeSeenThroughTooLate(input.through, latest) },
+                  {
+                    path: ["seenThroughAt"],
+                    message: describeSeenThroughTooLate(input.seenThroughAt, latestSeeablePoint),
+                  },
                 ]),
               );
             }
-            if (yield* sessions.markSeen(id, input.through)) {
+            if (yield* sessions.markSeen(id, input.seenThroughAt)) {
               yield* audit.append({
                 kind: "session.seen",
                 actor: stamp,
                 record: { topic: "session", id, conversationId: session.conversationId },
-                payload: { sessionId: id, through: input.through },
+                payload: { sessionId: id, seenThroughAt: input.seenThroughAt },
               });
             }
             const composeRecord = yield* recordComposer;
@@ -2880,7 +2886,7 @@ const make = Effect.gen(function* () {
           modelSelection: open.spec.modelSelection,
           parentSessionId: open.parentSessionId,
           createdBy: actor,
-          userStartedThread: actor === USER_ACTOR && open.agentId === undefined,
+          seenThroughAt: actor === USER_ACTOR && open.agentId === undefined ? open.at : undefined,
           at: open.at,
         });
         // The stream is new, so this notice is its first event. A fork has a

@@ -76,6 +76,12 @@ export interface GroupMember extends SessionTab {
   readonly dot: SessionDot;
   /** Whether the session's agent ended a turn the user has not seen yet, as `isSessionUnread` decides it. */
   readonly unread: boolean;
+  /**
+   * Whether the session's line is drawn with the unread mark: it is unread, it
+   * is not a Done Thread, and its row is marked unread. A client that shows the
+   * open session without the mark adds that itself.
+   */
+  readonly markedUnread: boolean;
   /** The oldest open Request's question, or `null` when nothing waits in this session. */
   readonly question: string | null;
 }
@@ -311,19 +317,25 @@ export const describeGroupRows = ({
         working: WORKING_STATUSES.has(session.status),
         dot: decideDot(counted, pose),
         unread: isSessionUnread(session),
+        // Decided below, once the row's own unread mark is known.
+        markedUnread: false,
         question: oldest === null ? null : formatRequestQuestion(oldest),
       };
     };
     // The lead is described apart, so the row can fall back to it with no lookup.
     const lead = describeMember(group.lead);
-    const members = group.sessions.map((session) =>
+    const described = group.sessions.map((session) =>
       session.id === group.lead.id ? lead : describeMember(session),
     );
-    const countedMembers = members.filter((member) => member.counted);
+    const countedMembers = described.filter((member) => member.counted);
     const unread =
       countedMembers.some((member) => member.unread) ||
       (countedMembers.length > 0 &&
-        members.some((member) => member.kind === "agent" && !member.counted && member.unread));
+        described.some((member) => member.kind === "agent" && !member.counted && member.unread));
+    const members = described.map((member): GroupMember => ({
+      ...member,
+      markedUnread: unread && member.unread && !member.done,
+    }));
 
     // The session that asked first is the one that has been still the longest. It decides both the
     // status and the second line, so the two never describe different sessions.

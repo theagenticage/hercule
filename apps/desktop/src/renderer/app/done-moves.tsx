@@ -29,7 +29,7 @@ import {
   type DoneToastStore,
   type DoneUndo,
 } from "./done-toast-store";
-import { sessionQuery, threadAndAgentSessionsQuery, updateCachedSessions } from "./queries";
+import { sessionQuery, threadAndAgentSessionsQuery } from "./queries";
 
 /**
  * Returns the session as it is once `move` has been applied at `at`: done
@@ -101,6 +101,29 @@ const readThreadsAgain = (
   invalidateWithoutCancelling(queryClient, threadAndAgentSessionsQuery(client).queryKey);
   for (const id of sessionIds) {
     invalidateWithoutCancelling(queryClient, sessionQuery(client, id).queryKey);
+  }
+};
+
+/**
+ * Replaces each of `sessionIds` with what `update` returns for it, in the
+ * cached thread list and in the session's own cached record. A session with
+ * no cached record is left alone, in both places. The sidebar draws an open
+ * Done Thread that is too old for its list from such a record.
+ */
+const updateCachedSessions = (
+  queryClient: QueryClient,
+  client: HerculeClient,
+  sessionIds: readonly string[],
+  update: (session: Session) => Session,
+): void => {
+  const moved = new Set(sessionIds);
+  queryClient.setQueryData(threadAndAgentSessionsQuery(client).queryKey, (sessions) =>
+    sessions?.map((session) => (moved.has(session.id) ? update(session) : session)),
+  );
+  for (const id of sessionIds) {
+    queryClient.setQueryData(sessionQuery(client, id).queryKey, (cached) =>
+      cached === undefined ? undefined : update(cached),
+    );
   }
 };
 

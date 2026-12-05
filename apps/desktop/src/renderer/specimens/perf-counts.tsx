@@ -328,6 +328,13 @@ const handlers: Record<string, Handler> = {
     ),
   }),
   ...world.handlers,
+  // The thread on screen is marked seen once it has shown for a moment.
+  [`POST /api/v1/sessions/${CHANGES_THREAD.id}/seen`]: (call: Call) => ({
+    body: {
+      ...CHANGES_THREAD,
+      seenThroughAt: (call.body as { seenThroughAt: string }).seenThroughAt,
+    },
+  }),
 };
 const { calls, sockets, context } = await mountProductionApp({
   handlers,

@@ -265,11 +265,11 @@ export interface NewSession {
   /** The actor stamp of the operation that created the session. */
   readonly createdBy: string;
   /**
-   * Whether the session is a Thread the user starts, which counts as the user
-   * having seen it at creation. Absent for any other session: one an agent or
-   * a run starts, and an Agent's session or a Conversation, even the user's.
+   * How far the user has seen the session at creation: the creation time for a
+   * Thread the user starts, `undefined` for any other session (one an agent or
+   * a run starts, and an Agent's session or a Conversation, even the user's).
    */
-  readonly userStartedThread?: boolean;
+  readonly seenThroughAt: string | undefined;
   readonly at: string;
 }
 
@@ -803,7 +803,7 @@ const make = Effect.gen(function* () {
                   ${session.requestedAccessMode}, ${session.accessMode},
                   ${session.spec}, ${JSON.stringify(session.modelSelection)}, ${parent},
                   'queued', ${session.createdBy}, ${session.at}, ${session.at},
-                  ${session.userStartedThread === true ? session.at : null})
+                  ${session.seenThroughAt ?? null})
         `;
         yield* announceCardChanges([{ task_id: task }]);
       }),
@@ -1290,6 +1290,9 @@ const make = Effect.gen(function* () {
      * - `startedAt` is written once, when the session first becomes `idle` or
      *   `busy`. A session resumed later keeps its first start time.
      * - `exitedAt` is the last exit, so every move to `exited` sets it again.
+     * - `lastTurnEndedAt` is set to `at` by an exit from `busy`: a process that
+     *   dies mid-turn never reports `turn.completed`, and the turn it was in
+     *   ended all the same.
      * - A status with no process behind it clears the token hash in the same
      *   write. The table's constraint rejects the row otherwise (migration
      *   0023).
@@ -1311,6 +1314,8 @@ const make = Effect.gen(function* () {
           started_at = CASE WHEN started_at IS NULL AND ${status} IN ('idle', 'busy') THEN ${at}
                             ELSE started_at END,
           exited_at = CASE WHEN ${status} = 'exited' THEN ${at} ELSE exited_at END,
+          last_turn_ended_at = CASE WHEN ${status} = 'exited' AND status = 'busy' THEN ${at}
+                                    ELSE last_turn_ended_at END,
           token_hash = CASE WHEN ${status} IN ('starting', 'idle', 'busy') THEN token_hash
                             ELSE NULL END
         WHERE id = ${uuidFromString(sessionId)} AND status <> 'exited'
@@ -1519,17 +1524,17 @@ const make = Effect.gen(function* () {
 
     /**
      * Moves the point the user has seen the session through forward to
-     * `through`. Returns whether it changed the row: `false` when the session
-     * was already seen through `through` or later, or does not exist. It never
+     * `seenThroughAt`. Returns whether it changed the row: `false` when the session
+     * was already seen through `seenThroughAt` or later, or does not exist. It never
      * moves the point back, and checks nothing else; the service decides which
      * points a client may name.
      */
-    markSeen: (sessionId: string, through: string): Effect.Effect<boolean, SqlError> =>
+    markSeen: (sessionId: string, seenThroughAt: string): Effect.Effect<boolean, SqlError> =>
       Effect.map(
         sql<{ readonly id: Uint8Array }>`
-          UPDATE sessions SET seen_through_at = ${through}
+          UPDATE sessions SET seen_through_at = ${seenThroughAt}
           WHERE id = ${uuidFromString(sessionId)}
-            AND (seen_through_at IS NULL OR seen_through_at < ${through})
+            AND (seen_through_at IS NULL OR seen_through_at < ${seenThroughAt})
           RETURNING id
         `,
         (rows) => rows.length > 0,

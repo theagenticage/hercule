@@ -521,17 +521,6 @@ const buildProjectPlace = (
 });
 
 /**
- * Checks whether `member` is drawn with the unread mark: its session is unread
- * and counts toward its row's unread mark, and it is not a Done Thread or the
- * open session, which the user is looking at.
- */
-const isMemberMarkedUnread = (
-  row: GroupRow,
-  member: GroupMember,
-  selectedId: string | null,
-): boolean => row.unread && member.unread && !member.done && member.sessionId !== selectedId;
-
-/**
  * Returns the lines of the unfolded group of `shown`: a line for each session
  * it shows, then the "n quiet" line when quiet sessions are folded away.
  */
@@ -548,7 +537,7 @@ const buildLineContents = (
           groupKey: row.key,
           groupTitle: row.title,
           member: line.member,
-          unread: isMemberMarkedUnread(row, line.member, selectedId),
+          unread: line.member.markedUnread && line.member.sessionId !== selectedId,
           last,
         }
       : {
@@ -583,9 +572,7 @@ const buildGroupContents = (
       seated,
       receded: row.status === "working" && !isOpen && !row.unread,
       // The open session is never marked, but a member beside it can be.
-      unread: isOpen
-        ? row.members.some((member) => isMemberMarkedUnread(row, member, selectedId))
-        : row.unread,
+      unread: row.members.some((member) => member.markedUnread && member.sessionId !== selectedId),
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
       unfolded,
       details: buildHoverDetails(row, place),
