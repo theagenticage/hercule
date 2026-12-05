@@ -31,7 +31,6 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -403,6 +402,8 @@ const describeMissingClient = (
  *   started with. Nothing was claimed.
  * - `connection-changed`: the Connection being reconnected was deleted, or its
  *   credentials were replaced, while the user was at the provider.
+ * - `plugin-not-running`: the type's plugin was disabled, or failed to start,
+ *   by the time the answer arrived. The provider was not called.
  * - The other four are the `Outcome` words of the same name.
  */
 type FinishFailure =
@@ -411,6 +412,7 @@ type FinishFailure =
   | "connection-changed"
   | "denied"
   | "exchange-failed"
+  | "plugin-not-running"
   | "rejected"
   | "other-account";
 
@@ -442,7 +444,9 @@ interface AccountCheckFailed {
 const decideCallbackOutcome = (failure: FinishFailure): Outcome =>
   failure === "no-live-attempt" || failure === "wrong-address" || failure === "connection-changed"
     ? "expired"
-    : failure;
+    : failure === "plugin-not-running"
+      ? "exchange-failed"
+      : failure;
 
 /**
  * Returns the sentence that tells the user what to do when the app a
@@ -507,6 +511,12 @@ const buildFinishRefusal = (
       return createInvalidStateError(
         "the provider did not accept the code, or could not be reached, so nothing was " +
           `changed. Start the sign-in again.${appHint}`,
+      );
+    case "plugin-not-running":
+      return createInvalidStateError(
+        "the plugin of this Connection type is not running (disabled, or failed to start), so " +
+          "the sign-in was not finished and nothing was changed. Enable the plugin, or see why " +
+          "it failed in Settings › Plugins, then start the sign-in again",
       );
     case "rejected":
       return createInvalidStateError(
@@ -711,55 +721,6 @@ const make = Effect.gen(function* () {
   const pluginIntake = yield* PluginIntake;
 
   const pending = yield* pendingOAuthSetups;
-  const serviceScope = yield* Effect.scope;
-
-  /**
-   * Runs the `write` that creates a Connection and, in the same uninterruptible
-   * step, starts the work `ConnectionObserver` does for it, so no interrupt can
-   * land between the durable commit and that start. Without this, a client that
-   * hangs up just as the commit finishes would leave a Connection that nothing
-   * ever tells the observer about, and a reconnect never repairs that.
-   *
-   * `describeCreated` says, from the write's result, which Connection was
-   * created and who created it, or `undefined` when the write created none.
-   * The observer's work runs in a fiber of the service's own scope and never
-   * fails. Returns the write's result and that fiber. The caller waits for it
-   * with `awaitObserver`, and a cancelled caller stops waiting without stopping
-   * the work.
-   */
-  const writeAndStartObserver = <A, E, R>(
-    write: Effect.Effect<A, E, R>,
-    describeCreated: (
-      result: A,
-    ) => Effect.Effect<{ readonly connection: Connection; readonly actor: Actor } | undefined>,
-  ): Effect.Effect<
-    { readonly result: A; readonly observer: Fiber.Fiber<void> | undefined },
-    E,
-    R
-  > =>
-    Effect.uninterruptible(
-      Effect.gen(function* () {
-        const result = yield* write;
-        const created = yield* describeCreated(result);
-        const started =
-          created === undefined
-            ? undefined
-            : yield* Effect.forkIn(
-                observer.connectionCreated({
-                  connectionId: created.connection.id,
-                  type: created.connection.type,
-                  actor: created.actor,
-                }),
-                serviceScope,
-              );
-        return { result, observer: started };
-      }),
-    );
-
-  /** Waits for the observer's work that `writeAndStartObserver` started, if any. */
-  const awaitObserver = (started: Fiber.Fiber<void> | undefined): Effect.Effect<void> =>
-    started === undefined ? Effect.void : Fiber.join(started);
-
   const buildSecretOwner = (id: string): SecretOwner => ({ kind: "connection", id });
 
   /** Returns the registered connection type with this name, or fails with `validation`. */
@@ -776,6 +737,28 @@ const make = Effect.gen(function* () {
         onSome: Effect.succeed,
       }),
     );
+
+  /**
+   * Returns the registered connection type with this name, for work that
+   * starts a sign-in. Fails with `validation` when no plugin defines the type,
+   * and with `invalid_state` when the plugin is not running (disabled, or failed
+   * to start): a plugin that is not running starts no new work, and its
+   * provider must not be called.
+   */
+  const readActiveTypeOrFail = (
+    type: string,
+  ): Effect.Effect<RegisteredConnectionType, Validation | InvalidState> =>
+    Effect.gen(function* () {
+      const registered = yield* readTypeOrFail(type);
+      if (!(yield* activePlugins.isActive(registered.pluginId))) {
+        return yield* Effect.fail(
+          createInvalidStateError(
+            `the plugin ${registered.pluginId} is not running (disabled, or failed to start), so it cannot start a sign-in: enable it, or see why it failed in Settings › Plugins`,
+          ),
+        );
+      }
+      return registered;
+    });
 
   /**
    * Returns the registered type of a stored connection. Fails with
@@ -1116,6 +1099,10 @@ const make = Effect.gen(function* () {
    * moved, so of two sign-ins started from the same credentials the first to
    * finish wins, and a client created for the second is not stored over the
    * first's tokens.
+   *
+   * A new Connection is reported to `ConnectionObserver` as part of the
+   * commit (`runAfterCommitUninterruptibly`), so a caller that hangs up at the
+   * commit cannot leave a Connection the observer never hears about.
    */
   const writeConnectionFromTokens = ({
     setup,
@@ -1125,6 +1112,7 @@ const make = Effect.gen(function* () {
     actor,
     oauthClientId,
     credentialsGeneration,
+    observedActor,
     onCommitted,
   }: {
     readonly setup: StoredSetupTarget;
@@ -1135,6 +1123,11 @@ const make = Effect.gen(function* () {
     readonly actor: string;
     readonly oauthClientId: string | undefined;
     readonly credentialsGeneration: number | undefined;
+    /**
+     * The actor `ConnectionObserver` is told created a new Connection. Defaults
+     * to the current actor.
+     */
+    readonly observedActor?: Actor;
     /**
      * Runs once the transaction that writes the connection has committed, and
      * never when it rolls back. The caller learns from it that the write is
@@ -1204,6 +1197,15 @@ const make = Effect.gen(function* () {
           record: { topic: "connection", id },
           at: now,
         });
+        if (setup.kind === "create") {
+          yield* runAfterCommitUninterruptibly(
+            observer.connectionCreated({
+              connectionId: id,
+              type: setup.type,
+              actor: observedActor ?? (yield* CurrentActor),
+            }),
+          );
+        }
         return {
           _tag: "written",
           connection: yield* Effect.orDie(readConnectionOrFail(id)),
@@ -1422,6 +1424,11 @@ const make = Effect.gen(function* () {
           if (callback.error !== undefined || callback.code === undefined) {
             return yield* Effect.fail("denied" as const);
           }
+          // A plugin that is not running starts no new work, and the provider is
+          // not called. The cleanup below deletes the client the flow created.
+          if (registered !== undefined && !(yield* activePlugins.isActive(registered.pluginId))) {
+            return yield* Effect.fail("plugin-not-running" as const);
+          }
           const oauth = registered?.contribution.oauth;
           const client =
             registered === undefined || oauth === undefined
@@ -1467,43 +1474,32 @@ const make = Effect.gen(function* () {
               ),
             );
 
-          const { result: written, observer: started } = yield* Effect.orDie(
-            writeAndStartObserver(
-              writeConnectionFromTokens({
-                setup,
-                connectionType: registered,
-                account,
-                tokens,
-                // The caller that started this setup was authenticated. The browser
-                // may come back without a credential, but the actor is still the one
-                // who started it. A flow from before the actor was recorded was the
-                // user's.
-                actor: setup.actor ?? USER_ACTOR,
-                oauthClientId: setup.clientId,
-                credentialsGeneration: setup.credentialsGeneration,
-                onCommitted: () => {
-                  connectionCommitted = true;
-                },
-              }),
-              (result) =>
-                Effect.map(CurrentActor, (current) =>
-                  result._tag === "written" && setup.kind === "create"
-                    ? {
-                        connection: result.connection,
-                        // The controller's callback has no credential, so nobody's
-                        // grants can be checked there: the observer is told the
-                        // actor is unknown. The starter's own finish passes its own.
-                        actor: claimant.kind === "controller" ? NO_ACTOR : current,
-                      }
-                    : undefined,
-                ),
-            ),
+          const written = yield* Effect.orDie(
+            writeConnectionFromTokens({
+              setup,
+              connectionType: registered,
+              account,
+              tokens,
+              // The caller that started this setup was authenticated. The browser
+              // may come back without a credential, but the actor is still the one
+              // who started it. A flow from before the actor was recorded was the
+              // user's.
+              actor: setup.actor ?? USER_ACTOR,
+              oauthClientId: setup.clientId,
+              credentialsGeneration: setup.credentialsGeneration,
+              // The controller's callback has no credential, so nobody's grants
+              // can be checked there: the observer is told the actor is unknown.
+              // The starter's own finish passes its own.
+              ...(claimant.kind === "controller" ? { observedActor: NO_ACTOR } : {}),
+              onCommitted: () => {
+                connectionCommitted = true;
+              },
+            }),
           );
           if (written._tag === "other-account") {
             return yield* Effect.fail("other-account" as const);
           }
           if (written._tag !== "written") return yield* Effect.fail("connection-changed" as const);
-          yield* awaitObserver(started);
           return written.connection;
         });
 
@@ -1596,44 +1592,47 @@ const make = Effect.gen(function* () {
         const credentials = yield* checkCredentialFields(contribution, decoded.credentials);
         const account = yield* validateCredentials(contribution, credentials);
 
-        const { result: created, observer: started } = yield* writeAndStartObserver(
-          withTransaction(
-            sql,
-            Effect.gen(function* () {
-              const at = yield* nowIso;
-              const row = yield* connections.insert({
+        const created = yield* withTransaction(
+          sql,
+          Effect.gen(function* () {
+            const at = yield* nowIso;
+            const row = yield* connections.insert({
+              pluginId,
+              type: decoded.type,
+              label:
+                decoded.label ?? buildDefaultLabel(account.displayName, contribution.displayName),
+              displayName: account.displayName,
+              accountId: account.accountId,
+              ...buildWarningField(account),
+              labels: decoded.labels ?? [],
+              config,
+              at,
+            });
+            yield* replaceSecrets(row.id, credentials);
+            yield* audit.append({
+              kind: "connection.created",
+              actor: yield* currentStamp,
+              // Credential names only, never values: the Intake views read the
+              // audit log, and it is kept for 90 days.
+              payload: {
+                connectionId: row.id,
                 pluginId,
-                type: decoded.type,
-                label:
-                  decoded.label ?? buildDefaultLabel(account.displayName, contribution.displayName),
-                displayName: account.displayName,
-                accountId: account.accountId,
-                ...buildWarningField(account),
-                labels: decoded.labels ?? [],
-                config,
-                at,
-              });
-              yield* replaceSecrets(row.id, credentials);
-              yield* audit.append({
-                kind: "connection.created",
-                actor: yield* currentStamp,
-                // Credential names only, never values: the Intake views read the
-                // audit log, and it is kept for 90 days.
-                payload: {
-                  connectionId: row.id,
-                  pluginId,
-                  type: row.type,
-                  credentials: Object.keys(credentials),
-                },
-                record: { topic: "connection", id: row.id },
-                at,
-              });
-              return yield* readConnectionRecord(row);
-            }),
-          ),
-          (connection) => Effect.map(CurrentActor, (actor) => ({ connection, actor })),
+                type: row.type,
+                credentials: Object.keys(credentials),
+              },
+              record: { topic: "connection", id: row.id },
+              at,
+            });
+            yield* runAfterCommitUninterruptibly(
+              observer.connectionCreated({
+                connectionId: row.id,
+                type: row.type,
+                actor: yield* CurrentActor,
+              }),
+            );
+            return yield* readConnectionRecord(row);
+          }),
         );
-        yield* awaitObserver(started);
         return created;
       }),
 
@@ -1904,7 +1903,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* requireGrant("connection.startOAuth");
         const decoded = yield* Effect.mapError(decodeStart(input), createDecodeValidationError);
-        const { pluginId, contribution } = yield* readTypeOrFail(decoded.type);
+        const { pluginId, contribution } = yield* readActiveTypeOrFail(decoded.type);
         const oauth = contribution.oauth;
         if (oauth === undefined) {
           const message =
@@ -2287,23 +2286,15 @@ const make = Effect.gen(function* () {
               "Start again to get a new code",
           } as const;
         }
-        const { result: written, observer: started } = yield* writeAndStartObserver(
-          writeConnectionFromTokens({
-            setup,
-            connectionType: registered,
-            account: account.success,
-            tokens: exchange.tokens,
-            actor: yield* currentStamp,
-            oauthClientId: undefined,
-            credentialsGeneration: undefined,
-          }),
-          (result) =>
-            Effect.map(CurrentActor, (actor) =>
-              result._tag === "written" && setup.kind === "create"
-                ? { connection: result.connection, actor }
-                : undefined,
-            ),
-        );
+        const written = yield* writeConnectionFromTokens({
+          setup,
+          connectionType: registered,
+          account: account.success,
+          tokens: exchange.tokens,
+          actor: yield* currentStamp,
+          oauthClientId: undefined,
+          credentialsGeneration: undefined,
+        });
         switch (written._tag) {
           case "connection-gone":
             return {
@@ -2323,7 +2314,6 @@ const make = Effect.gen(function* () {
               message: describeOtherAccount(account.success, written.connectionDisplayName),
             } as const;
           case "written":
-            yield* awaitObserver(started);
             return { status: "done", connection: written.connection } as const;
         }
       }),

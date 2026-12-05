@@ -37,6 +37,7 @@ import type { ConnectionOAuthStartInput } from "@hercule/contract";
 import { CurrentActor, type Actor } from "../actor";
 import { buildHomePaths, HerculeHome } from "../config";
 import { EntityObservationsLayer, IngestExecutorLayer, OpenSignalsLayer } from "../daemon/ingest";
+import { AfterCommit, type AfterCommitListener } from "../db/after-commit";
 import { holdWriter, withReadSnapshot } from "../db/client";
 import { inTransaction, TestDatabase } from "../db/testing";
 import { AuditLogLayer, PlatformEventsLayer } from "../events";
@@ -45,6 +46,7 @@ import { PluginConfigsLayer, PluginHostLayer } from "../plugins";
 import { PromotionState } from "../promotion";
 import { ServingPromotionStateLayer } from "../promotion/testing";
 import { masterKeyLayer, SecretLayer, Secrets, secretsLayer, type SecretOwner } from "../secrets";
+import { ActivePlugins } from "./active-plugins";
 import { ConnectionEntityFacts } from "./entity-facts";
 import { ConnectionObserver } from "./observer";
 import { SETUP_LIFETIME_MS } from "./oauth";
@@ -323,6 +325,18 @@ interface StackOptions {
   /** The observer the service reports a created Connection to. By default one that does nothing. */
   readonly observer?: ConnectionObserver["Service"];
   /**
+   * Whether the plugin of the test type is running. By default it is, and a
+   * test sets `current` to `false` to disable it.
+   */
+  readonly pluginActive?: { current: boolean };
+  /**
+   * The listener that receives the changes of each committed transaction. It
+   * runs after the commit and before the work given to
+   * `runAfterCommitUninterruptibly`, so a test that holds it is at a real
+   * commit boundary. By default one that does nothing.
+   */
+  readonly afterCommit?: AfterCommitListener;
+  /**
    * Runs once, just before the first read of a Connection's token set by
    * `Secrets.get`, which is where a refresh reads the tokens beside the row, so
    * another operation can commit between the two reads. The effect is taken out
@@ -409,6 +423,11 @@ const buildStack = (home: string, options: StackOptions) => {
         },
       ),
     ),
+    Layer.provide(
+      Layer.succeed(ActivePlugins)({
+        isActive: () => Effect.sync(() => options.pluginActive?.current ?? true),
+      }),
+    ),
     Layer.provideMerge(
       PluginHostLayer.pipe(
         Layer.provide([IngestExecutorLayer, OpenSignalsLayer, EntityObservationsLayer]),
@@ -423,6 +442,11 @@ const buildStack = (home: string, options: StackOptions) => {
     Layer.provideMerge(PlatformEventsLayer),
     Layer.provideMerge(promotion),
     Layer.provideMerge(TestDatabase),
+    Layer.provideMerge(
+      options.afterCommit === undefined
+        ? Layer.empty
+        : Layer.succeed(AfterCommit)(options.afterCommit),
+    ),
     Layer.provideMerge(Layer.succeed(HerculeHome, buildHomePaths(home, join(home, "data")))),
   );
 };
@@ -465,6 +489,24 @@ const run = <A, E>(
 
 /** Lets fibers that were waiting on the test clock or on a callback finish their work. */
 const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+
+/**
+ * Builds a listener of committed changes that tells the test a commit is done
+ * and then holds for a moment, so the test can interrupt a request at a real
+ * commit boundary: after the commit, before the work registered with
+ * `runAfterCommitUninterruptibly` runs.
+ */
+const buildCommitLatch = () => {
+  const committed = Promise.withResolvers<void>();
+  const afterCommit: AfterCommitListener = {
+    publish: () =>
+      Effect.andThen(
+        Effect.sync(() => committed.resolve()),
+        settle,
+      ),
+  };
+  return { committed: committed.promise, afterCommit };
+};
 
 /** The `state` of an authorization URL. */
 const readState = (authorizationUrl: string): string =>
@@ -1257,38 +1299,6 @@ const waitUntil = (condition: Effect.Effect<boolean, unknown, SqlClient.SqlClien
   });
 
 describe("deciding whether to delete the client of a sign-in that did not end cleanly", () => {
-  it("keeps the client of a Connection whose write committed, when the finish is interrupted afterwards", async () => {
-    const token = startProvider();
-    const { type, log } = buildCreatedClientType(token.base);
-    // The finish reports the new Connection to the observer after the write
-    // committed, so an observer that never answers holds the finish there.
-    const observer = {
-      connectionCreated: () => Effect.never,
-      connectionDeleted: () => Effect.void,
-    };
-
-    const stored = await run(
-      [type],
-      Effect.gen(function* () {
-        const service = yield* ConnectionService;
-        const started = yield* service.startOAuth(startInput());
-        const finish = yield* Effect.forkChild(
-          service.finishOAuth({
-            callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
-          }),
-        );
-        yield* waitUntil(Effect.map(readStoredClientIds, (ids) => ids.length > 0));
-        yield* Fiber.interrupt(finish);
-        yield* settle;
-        return yield* readStoredClientIds;
-      }),
-      { stack: { observer } },
-    );
-
-    expect(stored).toEqual(["made-1"]);
-    expect(log.deleted).toEqual([]);
-  });
-
   it("deletes the client when the finish is interrupted before the write", async () => {
     const token = startProvider();
     const { type, log } = buildCreatedClientType(token.base);
@@ -1694,6 +1704,59 @@ describe("a start that is interrupted while the provider creates the app", () =>
   });
 });
 
+describe("a plugin that is not running", () => {
+  it("refuses a new sign-in before it calls the provider, and stores nothing", async () => {
+    const token = startProvider();
+    const { type, log } = buildCreatedClientType(token.base);
+    const pluginActive = { current: false };
+
+    const { failure, setups } = await run(
+      [type],
+      Effect.gen(function* () {
+        const service = yield* ConnectionService;
+        const sql = yield* SqlClient.SqlClient;
+        const failure = yield* Effect.flip(service.startOAuth(startInput()));
+        return { failure, setups: yield* sql`SELECT state FROM oauth_setups` };
+      }),
+      { stack: { pluginActive } },
+    );
+
+    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
+    expect(readMessage(failure)).toContain("the plugin forge is not running");
+    expect(log.created).toEqual([]);
+    expect(setups).toEqual([]);
+  });
+
+  it("refuses to finish a sign-in that began while it ran, deletes the app it created, and stores nothing", async () => {
+    const token = startProvider();
+    const { type, log } = buildCreatedClientType(token.base);
+    const pluginActive = { current: true };
+
+    const { failure, stored } = await run(
+      [type],
+      Effect.gen(function* () {
+        const service = yield* ConnectionService;
+        const started = yield* service.startOAuth(startInput());
+        pluginActive.current = false;
+        const failure = yield* Effect.flip(
+          service.finishOAuth({
+            callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
+          }),
+        );
+        yield* settle;
+        return { failure, stored: yield* readStoredClientIds };
+      }),
+      { stack: { pluginActive } },
+    );
+
+    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
+    expect(readMessage(failure)).toContain("is not running");
+    expect(token.requests).toEqual([]);
+    expect(stored).toEqual([]);
+    expect(log.deleted).toEqual(["made-1"]);
+  });
+});
+
 describe("a plugin's refusal when it creates the client", () => {
   it("shows the plugin's words with every pasted value removed from them", async () => {
     const token = startProvider();
@@ -1922,17 +1985,7 @@ describe("the clean-up of a created client, when the finish is cut short or the 
   it("keeps the client of a committed Connection, although a read snapshot older than the commit is open", async () => {
     const token = startProvider();
     const { type, log } = buildCreatedClientType(token.base);
-    const committed = Promise.withResolvers<void>();
-    // The observer is told after the commit and never answers, so the finish
-    // stays there until it is interrupted.
-    const observer = {
-      connectionCreated: () =>
-        Effect.andThen(
-          Effect.sync(() => committed.resolve()),
-          Effect.never,
-        ),
-      connectionDeleted: () => Effect.void,
-    };
+    const { committed, afterCommit } = buildCommitLatch();
 
     const stored = await run(
       [type],
@@ -1960,14 +2013,14 @@ describe("the clean-up of a created client, when the finish is cut short or the 
             callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
           }),
         );
-        yield* Effect.promise(() => committed.promise);
+        yield* Effect.promise(() => committed);
         yield* Fiber.interrupt(finish);
         yield* settle;
         yield* Deferred.succeed(releaseSnapshot, undefined);
         yield* settle;
         return yield* readStoredClientIds;
       }),
-      { stack: { observer } },
+      { stack: { afterCommit } },
     );
 
     expect(stored).toEqual(["made-1"]);
@@ -2091,9 +2144,8 @@ describe("the clean-up of a created client, when the finish is cut short or the 
 });
 
 describe("what the observer is told about a created Connection", () => {
-  it("is told once, although the request is interrupted just as the commit finishes", async () => {
-    const token = startProvider();
-    const { type } = buildCreatedClientType(token.base);
+  /** An observer that records the Connections it is told about. */
+  const buildRecordingObserver = () => {
     const told: Array<string> = [];
     const observer = {
       connectionCreated: (created: { readonly connectionId: string }) =>
@@ -2102,13 +2154,49 @@ describe("what the observer is told about a created Connection", () => {
         }),
       connectionDeleted: () => Effect.void,
     };
+    return { told, observer };
+  };
+
+  it("is told once, and the client is kept, although the request is interrupted just after the commit", async () => {
+    const token = startProvider();
+    const { type, log } = buildCreatedClientType(token.base);
+    const { told, observer } = buildRecordingObserver();
+    const { committed, afterCommit } = buildCommitLatch();
+
+    const stored = await run(
+      [type],
+      Effect.gen(function* () {
+        const service = yield* ConnectionService;
+        const started = yield* service.startOAuth(startInput());
+        const finish = yield* Effect.forkChild(
+          service.finishOAuth({
+            callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
+          }),
+        );
+        yield* Effect.promise(() => committed);
+        yield* Fiber.interrupt(finish);
+        yield* settle;
+        return yield* readStoredClientIds;
+      }),
+      { stack: { observer, afterCommit } },
+    );
+
+    expect(stored).toEqual(["made-1"]);
+    expect(told).toHaveLength(1);
+    expect(log.deleted).toEqual([]);
+  });
+
+  it("is told nothing, and the created client is deleted, when the request is interrupted before the commit", async () => {
+    const token = startProvider();
+    const { type, log } = buildCreatedClientType(token.base);
+    const { told, observer } = buildRecordingObserver();
     const holder: { fiber?: Fiber.Fiber<unknown, unknown> } = {};
-    // The interrupt is sent from inside the transaction that writes the
-    // Connection, so it is delivered as soon as the transaction's
-    // uninterruptible step ends, before anything after the commit can run.
+    // The tokens are written inside the transaction. The interrupt arrives while
+    // the write waits here, so it lands before the commit.
     const onTokenWrite = {
-      current: Effect.sync(() => {
-        if (holder.fiber !== undefined) Effect.runFork(Fiber.interrupt(holder.fiber));
+      current: Effect.suspend(() => {
+        Effect.runFork(Fiber.interrupt(holder.fiber as Fiber.Fiber<unknown, unknown>));
+        return settle;
       }) as Effect.Effect<void> | undefined,
     };
 
@@ -2129,8 +2217,9 @@ describe("what the observer is told about a created Connection", () => {
       { stack: { observer, onTokenWrite } },
     );
 
-    expect(stored).toEqual(["made-1"]);
-    expect(told).toHaveLength(1);
+    expect(stored).toEqual([]);
+    expect(told).toEqual([]);
+    expect(log.deleted).toEqual(["made-1"]);
   });
 });
 

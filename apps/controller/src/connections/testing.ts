@@ -22,6 +22,7 @@ import { NotifierLayer } from "../notifications";
 import { PluginConfigsLayer, PluginHostLayer } from "../plugins";
 import { ServingPromotionStateLayer } from "../promotion/testing";
 import { masterKeyLayer, SecretLayer, secretsLayer } from "../secrets";
+import { ActivePlugins } from "./active-plugins";
 import { ConnectionEntityFacts } from "./entity-facts";
 import { ConnectionObserver } from "./observer";
 import { ConnectionReferences } from "./references";
@@ -128,6 +129,9 @@ export const buildConnectionServiceStack = (home: string) =>
         connectionDeleted: () => Effect.void,
       }),
     ),
+    // The test types are registered by hand and no plugin was booted for them,
+    // so the plugin host would report every one as not running.
+    Layer.provide(Layer.succeed(ActivePlugins)({ isActive: () => Effect.succeed(true) })),
     Layer.provideMerge(
       PluginHostLayer.pipe(
         Layer.provide([IngestExecutorLayer, OpenSignalsLayer, EntityObservationsLayer]),
