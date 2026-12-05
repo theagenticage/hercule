@@ -89,8 +89,13 @@ export const ReturnedFrom = Schema.Literals(["resolved", "archived"]);
 
 export type ReturnedFrom = Schema.Schema.Type<typeof ReturnedFrom>;
 
-/** Why an issue left the watched set without being resolved or archived. */
-export const LeftReason = Schema.Literals(["unmatched", "aged-out", "deleted"]);
+/**
+ * Why an issue left the watched set without being resolved or archived.
+ * `deleted` is only for an issue Sentry says it is deleting or merging away.
+ * `unavailable` is an issue the lookup did not return, which can also be one
+ * the token cannot see, or one in a status this plugin does not know.
+ */
+export const LeftReason = Schema.Literals(["unmatched", "aged-out", "deleted", "unavailable"]);
 
 export type LeftReason = Schema.Schema.Type<typeof LeftReason>;
 
