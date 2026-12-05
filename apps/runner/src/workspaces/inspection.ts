@@ -1,22 +1,11 @@
 /** Observes current filesystem and Git facts without changing preparation receipts. */
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import {
-  MAX_BRANCHES,
-  type ChangeTotals,
-  type CheckoutReport,
-  type WorkspaceReport,
-} from "@hercule/protocol";
+import type { ChangeTotals, CheckoutReport, WorkspaceReport } from "@hercule/protocol";
 import { CHANGE_TOTALS_DEADLINE } from "./changes/limits";
 import { readChangeTotals } from "./changes/read";
 import { describeReadFailure } from "./changes/read-only-git";
-import {
-  readCurrentBranch,
-  readDefaultBranch,
-  listLocalBranches,
-  runGit,
-  type GitEnv,
-} from "./git";
+import { readCurrentBranch, readDefaultBranch, runGit, type GitEnv } from "./git";
 import { hasExpectedCheckoutIdentity } from "./identity";
 import { isStillOnDisk, type RegisteredCheckout, type RegisteredWorkspace } from "./registry";
 
@@ -26,24 +15,13 @@ const inspectCheckout = (
 ): Effect.Effect<CheckoutReport, Error> =>
   Effect.gen(function* () {
     const remoteName = checkout.remoteName ?? "origin";
-    const [branch, branches, defaultBranch, head, remoteRefs, form] = yield* Effect.all(
+    const [branch, defaultBranch, head, form] = yield* Effect.all(
       [
         readCurrentBranch(checkout.path, env),
-        listLocalBranches(checkout.path, env),
         readDefaultBranch(checkout.path, env, remoteName),
         // HEAD as a ref, never peeled: peeling reads an object, and a partial
         // clone's promisor would run to fetch one it lacks.
         runGit(["-C", checkout.path, "rev-parse", "--verify", "--quiet", "HEAD"], { env }),
-        runGit(
-          [
-            "-C",
-            checkout.path,
-            "for-each-ref",
-            "--format=%(refname)",
-            `refs/remotes/${remoteName}`,
-          ],
-          { env },
-        ),
         runGit(
           [
             "-C",
@@ -59,23 +37,31 @@ const inspectCheckout = (
       { concurrency: "unbounded" },
     );
     const [gitDirectory, commonDirectory] = form.stdout.split("\n");
+    // Reads the one remote-tracking ref, as of the last fetch, never every branch.
+    const branchOnRemote =
+      branch !== null &&
+      (yield* runGit(
+        [
+          "-C",
+          checkout.path,
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `refs/remotes/${remoteName}/${branch}`,
+        ],
+        { env },
+      )).ok;
     return {
       checkoutId: checkout.checkoutId,
       branch,
-      branches: branches.slice(0, MAX_BRANCHES),
+      // An older controller still requires the key; a current one reads
+      // branches live with a `BranchListRequest`.
+      branches: [],
       defaultBranch,
       headCommit: head.ok ? head.stdout : null,
       baseCommit: checkout.baseCommit ?? null,
       startingRevision: checkout.startingRevision ?? null,
-      remoteBranches: remoteRefs.stdout
-        .split("\n")
-        .filter(
-          (ref) =>
-            ref.startsWith(`refs/remotes/${remoteName}/`) &&
-            ref !== `refs/remotes/${remoteName}/HEAD`,
-        )
-        .map((ref) => ref.slice(`refs/remotes/${remoteName}/`.length))
-        .slice(0, MAX_BRANCHES),
+      branchOnRemote,
       form: checkout.form ?? (gitDirectory !== commonDirectory ? "worktree" : "clone"),
     };
   });

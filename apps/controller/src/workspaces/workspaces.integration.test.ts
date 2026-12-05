@@ -319,10 +319,6 @@ describe("the runner's workspace report", () => {
         (one) => one.checkouts[0]?.branch === "feature/what-the-agent-did",
       );
       expect(after.status).toBe("ready");
-      expect([...(after.checkouts[0]?.branches ?? [])].sort()).toEqual([
-        "feature/what-the-agent-did",
-        "main",
-      ]);
     });
   });
 
@@ -382,7 +378,6 @@ describe("the runner's workspace report", () => {
       expect(after.status).toBe("deleted");
       // Still the branch it was opened with, not the one in the stale report.
       expect(after.checkouts[0]?.branch).toBe(opened.branch);
-      expect(after.checkouts[0]?.branches ?? []).toEqual([]);
     });
   });
 
@@ -426,7 +421,7 @@ describe("the runner's workspace report", () => {
     });
   });
 
-  it("moves a provisioning primary to ready and stores each checkout's branches", async () => {
+  it("moves a provisioning primary to ready and stores each checkout's branch", async () => {
     await withWorkspaces(async (arranged) => {
       const web = await createRepo(arranged, "https://github.com/acme/web");
       const workspace = await provisionWorkspaceOrFail(arranged, {
@@ -452,11 +447,7 @@ describe("the runner's workspace report", () => {
 
       const ready = await waitForWorkspace(arranged, workspace.id, (one) => one.status === "ready");
       expect(ready.provisionedAt).not.toBeNull();
-      expect(ready.checkouts[0]).toMatchObject({
-        branch: "feature/x",
-        branches: ["main", "feature/x"],
-        defaultBranch: "main",
-      });
+      expect(ready.checkouts[0]).toMatchObject({ branch: "feature/x", defaultBranch: "main" });
     });
   });
 
@@ -542,6 +533,45 @@ describe("workspace.query and workspace.read", () => {
         (await queryWorkspaces(arranged, "?status=provisioning")).map((one) => one.id).sort(),
       ).toEqual([primary.id, other.id].sort());
       expect((await queryWorkspaces(arranged, "?status=ready")).map((one) => one.id)).toEqual([]);
+    });
+  });
+
+  /**
+   * A repo can have thousands of branches. When every checkout carried them
+   * all, the shell's workspace list grew to tens of megabytes (#918), so the
+   * list holds none, even from a runner that still reports them.
+   */
+  it("hands back no branch lists, even from a runner that still reports them", async () => {
+    await withWorkspaces(async (arranged) => {
+      const web = await createRepo(arranged, "https://github.com/acme/web");
+      const workspace = await provisionWorkspaceOrFail(arranged, {
+        resourceId: web,
+        runnerId: arranged.runnerId,
+      });
+      await waitForFrameTagged(arranged.wire, "workspaceProvision");
+      const names = Array.from({ length: 1000 }, (_, index) => `feature/branch-${String(index)}`);
+
+      arranged.wire.send({
+        _tag: "workspaceReport",
+        workspaceId: workspace.id,
+        status: "ready",
+        observedAt: new Date().toISOString(),
+        checkouts: [
+          {
+            checkoutId: readCheckoutId(workspace.checkouts[0]!),
+            branch: "main",
+            branches: ["main", ...names],
+            remoteBranches: ["main", ...names],
+            defaultBranch: "main",
+          },
+        ],
+      });
+      await waitForWorkspace(arranged, workspace.id, (one) => one.status === "ready");
+
+      const [listed] = await queryWorkspaces(arranged, `?resourceId=${web}`);
+      expect(listed!.checkouts[0]).toMatchObject({ branch: "main", defaultBranch: "main" });
+      expect(listed!.checkouts[0]).not.toHaveProperty("branches");
+      expect(listed!.checkouts[0]).not.toHaveProperty("remoteBranches");
     });
   });
 

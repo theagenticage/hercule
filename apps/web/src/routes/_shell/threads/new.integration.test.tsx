@@ -30,7 +30,7 @@ import type {
   Session,
   Workspace,
 } from "@hercule/contract";
-import { queryKeys } from "@hercule/client-core";
+import { MENU_BRANCHES_PER_KIND, queryKeys } from "@hercule/client-core";
 import { HARNESSES } from "@hercule/client-core/testing";
 import { buildRunner, buildThreadsWorld } from "@hercule/client-core/threads/testing";
 import {
@@ -1854,7 +1854,6 @@ const buildCheckout = (
   resourceId: string,
   form: "clone" | "worktree",
   branch: string,
-  branches: readonly string[],
   defaultBranch: string,
 ) => ({
   checkoutId: id,
@@ -1862,9 +1861,7 @@ const buildCheckout = (
   form,
   subdirectory: null,
   branch,
-  branches,
   defaultBranch,
-  remoteBranches: [],
   headCommit: null,
   baseCommit: null,
   startingRevision: null,
@@ -1920,7 +1917,6 @@ const W_THREAD_8A0 = buildWorkspace(
       R_WEBSHOP.id,
       "worktree",
       "hercule/thread-8a0",
-      ["hercule/thread-8a0"],
       "main",
     ),
   ],
@@ -1931,32 +1927,14 @@ const W_PRIMARY_INFRA = buildWorkspace(
   "01a06d02-7200-7000-8000-000000000004",
   "primary",
   RUNNER.id,
-  [
-    buildCheckout(
-      "01a06d02-7300-7000-8000-000000000004",
-      R_INFRA.id,
-      "clone",
-      "master",
-      ["master", "hetzner-migration"],
-      "master",
-    ),
-  ],
+  [buildCheckout("01a06d02-7300-7000-8000-000000000004", R_INFRA.id, "clone", "master", "master")],
 );
 
 const W_PRIMARY_RUNBOOKS = buildWorkspace(
   "01a06d02-7200-7000-8000-000000000005",
   "primary",
   RUNNER.id,
-  [
-    buildCheckout(
-      "01a06d02-7300-7000-8000-000000000005",
-      R_RUNBOOKS.id,
-      "clone",
-      "main",
-      ["main"],
-      "main",
-    ),
-  ],
+  [buildCheckout("01a06d02-7300-7000-8000-000000000005", R_RUNBOOKS.id, "clone", "main", "main")],
 );
 
 const buildThread = (
@@ -2477,6 +2455,9 @@ describe("Composer: the workspace selector", () => {
   });
 });
 
+/** The route the branch menu reads webshop's branches from. */
+const BRANCHES_PATH = `/api/v1/resources/${R_WEBSHOP.id}/branches`;
+
 describe("Composer: the branch selector", () => {
   it("shows the actual main branch without offering to switch shared files", async () => {
     await openDraftAt(buildProjectDraftPath(WEBSHOP.id));
@@ -2487,16 +2468,84 @@ describe("Composer: the branch selector", () => {
 
   it("offers explicit starting sources and updates the lead for a local branch", async () => {
     const user = userEvent.setup();
-    await openDraftAt(buildProjectDraftPath(WEBSHOP.id), {});
+    const { api } = await openDraftAt(
+      buildProjectDraftPath(WEBSHOP.id),
+      {},
+      {
+        [`GET ${BRANCHES_PATH}`]: {
+          body: { local: ["release/2.4", "main"], remote: ["main"], more: false },
+        },
+      },
+    );
     const menu = await openBranchMenu(user, /^From remote default$/);
     expect(readPageText(menu)).toContain("Starting revision");
     expect(readPageText(menu)).toContain("Current working copy");
     expect(readPageText(menu)).toContain("Remote sources fetch before creating the new branch");
+    await within(menu).findByRole("button", { name: /^Remote branch: main/ });
+    // The menu asks the main workspace's runner, with no text yet.
+    expect(api.calls.find((call) => call.path === BRANCHES_PATH)?.search).toBe(
+      `?runnerId=${RUNNER.id}&text=&maxBranches=${MENU_BRANCHES_PER_KIND}`,
+    );
     await pickRow(user, /^Local branch: release\/2\.4/);
     expect(
       await screen.findByRole("button", { name: /^From local branch release\/2\.4$/ }),
     ).toBeDefined();
     expect(readPageText()).toContain("on a new branch from local branch release/2.4.");
+  });
+
+  it("searches the runner for the typed text, keeps the fixed rows, and says when more branches match", async () => {
+    const user = userEvent.setup();
+    const { api } = await openDraftAt(
+      buildProjectDraftPath(WEBSHOP.id),
+      {},
+      {
+        [`GET ${BRANCHES_PATH}`]: (call) => ({
+          body: call.search.includes("text=fix")
+            ? { local: ["fix/cart"], remote: [], more: false }
+            : { local: ["main"], remote: [], more: true },
+        }),
+      },
+    );
+    const menu = await openBranchMenu(user, /^From remote default$/);
+    expect(await within(menu).findByText(/More branches match/)).toBeDefined();
+
+    await user.type(within(menu).getByRole("textbox", { name: "Filter branches" }), "fix");
+
+    expect(
+      await within(menu).findByRole("button", { name: /^Local branch: fix\/cart/ }),
+    ).toBeDefined();
+    expect(within(menu).queryByRole("button", { name: /^Local branch: main/ })).toBeNull();
+    expect(within(menu).queryByText(/More branches match/)).toBeNull();
+    // Typing three keys sent one search, not one per key.
+    expect(
+      api.calls.filter((call) => call.path === BRANCHES_PATH).map((call) => call.search),
+    ).toEqual([
+      `?runnerId=${RUNNER.id}&text=&maxBranches=${MENU_BRANCHES_PER_KIND}`,
+      `?runnerId=${RUNNER.id}&text=fix&maxBranches=${MENU_BRANCHES_PER_KIND}`,
+    ]);
+    expect(within(menu).getByRole("button", { name: /^Current working copy/ })).toBeDefined();
+    expect(within(menu).getByRole("button", { name: /^Remote default/ })).toBeDefined();
+  });
+
+  it("says why the runner could not list branches, and still offers the fixed rows", async () => {
+    const user = userEvent.setup();
+    await openDraftAt(
+      buildProjectDraftPath(WEBSHOP.id),
+      {},
+      {
+        [`GET ${BRANCHES_PATH}`]: {
+          body: {
+            local: [],
+            remote: [],
+            more: false,
+            unavailableReason: "moss is too old to list branches",
+          },
+        },
+      },
+    );
+    const menu = await openBranchMenu(user, /^From remote default$/);
+    expect(await within(menu).findByText("moss is too old to list branches")).toBeDefined();
+    expect(within(menu).getByRole("button", { name: /^Remote default/ })).toBeDefined();
   });
 
   it("shows one starting revision per repository without a combined picker", async () => {

@@ -276,7 +276,7 @@ describe("a workspace whose directory is gone", () => {
 });
 
 describe("reporting a primary after a session ran in it", () => {
-  it("re-reads the branch the session left the checkout on", async () => {
+  it("re-reads the branch the session left the checkout on, and whether the remote has it", async () => {
     const remote = makeRemote();
     const storageDir = createStorageDir();
     const workspaceId = createId();
@@ -300,11 +300,12 @@ describe("reporting a primary after a session ran in it", () => {
     expect(report?.status).toBe("ready");
     expect(report?.workspaceId).toBe(workspaceId);
     expect(report?.checkouts?.[0]?.branch).toBe("feature/what-the-agent-did");
-    expect([...(report?.checkouts?.[0]?.branches ?? [])].sort()).toEqual([
-      "feature/what-the-agent-did",
-      `hercule/main-${workspaceId}`,
-      "main",
-    ]);
+    expect(report?.checkouts?.[0]?.branches).toEqual([]);
+    expect(report?.checkouts?.[0]?.branchOnRemote).toBe(false);
+
+    runGitOrThrow(folder, "checkout", "main");
+    const pushed = await Effect.runPromise(workspaces.reportAfterSession(workspaceId));
+    expect(pushed?.checkouts?.[0]?.branchOnRemote).toBe(true);
   });
 
   it("returns undefined for a workspace the runner does not have", async () => {
