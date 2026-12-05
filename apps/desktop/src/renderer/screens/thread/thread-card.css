@@ -109,6 +109,31 @@
   background: var(--hover);
   color: var(--ink);
 }
+/* An agent's press is at least the height of the other rows and grows with
+   its name's second line. Its parts stand on the first line, each centred on
+   it: the vertical padding is what is left of the row's height round one
+   line. */
+.thread-card-press--agent,
+.thread-card-row[data-indent] .thread-card-press--agent {
+  align-items: flex-start;
+  height: auto;
+  min-height: 30px;
+  padding-block: calc((30px - 1lh) / 2);
+}
+.thread-card-row[data-indent] .thread-card-press--agent {
+  min-height: 28px;
+  padding-block: calc((28px - 1lh) / 2);
+}
+/* A row with a chevron fills as a whole while its press is hovered, the
+   chevron's room included; the chevron keeps its own fill when it is the
+   one hovered. The press then leaves the fill to the row. */
+.thread-card-row[data-unfolds]:has(> :is(button, a).thread-card-press:hover) {
+  border-radius: var(--r-xs);
+  background: var(--hover);
+}
+.thread-card-row[data-unfolds] > :is(button, a).thread-card-press:hover {
+  background: none;
+}
 .thread-card-press > .ic:first-child,
 .thread-card-press > .thread-card-icon {
   flex: none;
@@ -168,8 +193,9 @@
    only where a measurement shows it is cheap (rule 2, the Thread Card's
    folds): a frame lays out the card, which is a box of its own beside the
    transcript, never the transcript. A scroll bar that takes room (a classic one) narrows the rows
-   once, as a fold makes the card start to scroll; they are one-line ellipsis
-   rows, so no frame measures wrapped text. */
+   once, as a fold makes the card start to scroll. The rows are drawn at their
+   final layout before the fold grows, so the text they wrap to is measured
+   once, not per frame. */
 .thread-card-fold {
   height: 0;
   opacity: 0;
@@ -307,10 +333,11 @@
   font-size: var(--t-12);
 }
 
-/* An agent's row (agent-line-body.tsx): the provider's mark in a 16px box,
+/* An agent's row (agent-line-body.tsx): the provider's mark (a nested subagent
+   of its thread's model has none, and its pip stands in the empty box) in a 16px box,
    muted until the row is hovered, with the agent's state as a 6px pip on its
    corner, cut out of the mark so it reads over it; the name,
-   which has the room first; its mark, which is cut before the name is; and
+   which has the room first, up to two lines; its mark, which is cut before the name is; and
    at the end what is not normal, or else the age. The pip never pulses
    (spec 17 rule 2). */
 .agent-line-glyph {
@@ -320,6 +347,7 @@
   place-items: center;
   width: 16px;
   height: 16px;
+  margin-block: calc((1lh - 16px) / 2);
   color: var(--muted);
 }
 .agent-line-glyph > svg {
@@ -327,6 +355,9 @@
 }
 .thread-card-press:hover .agent-line-glyph > svg {
   opacity: 1;
+}
+.agent-line-glyph:not(:has(> svg)) > .agent-line-pip {
+  position: static;
 }
 /* The pip's ring is a cutout in the mark, not a stroke in a colour, so it
    reads the same on the card, on a hovered row and in every theme. */
@@ -355,16 +386,18 @@
 .agent-line-text {
   display: flex;
   flex: 0 1 auto;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   min-width: 0;
 }
 .agent-line-name {
+  display: -webkit-box;
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 /* The mark shrinks a thousand times faster than the name. Its gate, a box of
    no width and one line's height, and its text, which never shrinks, sit in
@@ -380,6 +413,7 @@
   overflow: clip;
   color: var(--faint);
   font-size: var(--t-12);
+  line-height: calc(var(--t-13) * 1.45);
 }
 .agent-line-gate {
   flex: none;
@@ -394,6 +428,8 @@
   display: flex;
   flex: none;
   align-items: center;
+  align-self: flex-start;
+  height: 1lh;
   gap: 8px;
   margin-left: auto;
 }

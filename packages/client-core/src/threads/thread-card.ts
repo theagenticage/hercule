@@ -291,9 +291,10 @@ export interface SiblingCardRow {
 export interface SubagentsCardRow {
   readonly kind: "subagents";
   readonly sessionId: string;
-  /** The account and harness the thread, and so its subagents, run on. */
+  /** The account, harness and model the thread runs on; its subagents run on its account and harness. */
   readonly providerAccountId: string;
   readonly harnessId: string;
+  readonly model: string;
   readonly subagentAsks: CardSession["subagentAsks"];
   readonly total: number;
   readonly running: number;
@@ -587,6 +588,7 @@ const buildAgents = (
           sessionId: session.id,
           providerAccountId: session.providerAccountId,
           harnessId: session.harnessId,
+          model: session.model,
           subagentAsks: session.subagentAsks,
           total,
           running,
@@ -831,6 +833,8 @@ export interface AgentLine {
   };
   /** A running subagent's activity, or an ended one's result; undefined for a Thread. */
   readonly summary: string | undefined;
+  /** Whether the row draws the provider's mark: a Thread always, a subagent only when its model differs from its thread's (an unknown model counts as the same). */
+  readonly drawsMark: boolean;
 }
 
 /** Returns the line of another Thread of the work. */
@@ -842,16 +846,17 @@ export const buildSiblingLine = (row: SiblingCardRow): AgentLine => ({
   restedAt: row.restedAt,
   runsOn: { providerAccountId: row.providerAccountId, harnessId: row.harnessId, model: row.model },
   summary: undefined,
+  drawsMark: true,
 });
 
 /**
  * Returns the line of `subagent`, which runs on the account and harness of
- * its session `parent`. A running subagent that has an open Request of
+ * its session `parent`, and draws its own mark only when it runs another model. A running subagent that has an open Request of
  * `parent`'s ends with "Question" or "Approval" instead of working.
  */
 export const buildSubagentLine = (
   subagent: Subagent,
-  parent: Pick<CardSession, "providerAccountId" | "harnessId" | "subagentAsks">,
+  parent: Pick<CardSession, "providerAccountId" | "harnessId" | "model" | "subagentAsks">,
 ): AgentLine => {
   const name = nameSubagent(subagent);
   const running = subagent.status === "running";
@@ -876,6 +881,7 @@ export const buildSubagentLine = (
       model: subagent.model,
     },
     summary: running ? subagent.activity : subagent.result,
+    drawsMark: subagent.model !== undefined && subagent.model !== parent.model,
   };
 };
 

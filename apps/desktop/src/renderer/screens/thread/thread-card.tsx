@@ -66,6 +66,8 @@ const INDENT_STEP = 12;
 
 /** The class of a row's press, the part that takes the row's click. */
 const PRESS = "thread-card-press";
+/** The press of an agent row: its name may take two lines. */
+const AGENT_PRESS = "thread-card-press thread-card-press--agent";
 
 /** Renders a row's end: what `signalCardRow` says, in its tone. */
 function Signal({ row }: { readonly row: ThreadCardRow }): JSX.Element | null {
@@ -337,25 +339,37 @@ function SubagentRow({
 }: {
   readonly subagent: Subagent;
   readonly sessionId: string;
-  readonly parent: Pick<SiblingCardRow, "providerAccountId" | "harnessId" | "subagentAsks">;
+  readonly parent: Pick<
+    SiblingCardRow,
+    "providerAccountId" | "harnessId" | "model" | "subagentAsks"
+  >;
   readonly indent: number;
   readonly actions: CardActions;
 }): JSX.Element {
   const line = buildSubagentLine(subagent, parent);
   const { client } = useRouteContext({ from: "/_connected" }).controller;
-  const providerId = useSuspenseQuery({
+  const { providerId, modelName } = useSuspenseQuery({
     ...providerAccountsQuery(client),
-    select: (accounts) => accounts.find((each) => each.id === parent.providerAccountId)?.providerId,
+    select: (accounts) => {
+      const account = accounts.find((each) => each.id === parent.providerAccountId);
+      return {
+        providerId: account?.providerId,
+        modelName:
+          subagent.model === undefined
+            ? undefined
+            : findModelName(account, parent.harnessId, subagent.model),
+      };
+    },
   }).data;
   return (
     <Row
       indent={indent}
       press={
         <Link
-          className={PRESS}
+          className={AGENT_PRESS}
           to="/threads/$sessionId/subagents/$subagentId"
           params={{ sessionId, subagentId: subagent.id }}
-          title={describeAgentLine(line, undefined)}
+          title={describeAgentLine(line, modelName)}
           onClick={actions.onOpened}
         >
           <AgentLineBody line={line} providerId={providerId} />
@@ -475,7 +489,7 @@ function SiblingRow({
         indent={indent}
         press={
           <Link
-            className={PRESS}
+            className={AGENT_PRESS}
             to="/threads/$sessionId"
             params={{ sessionId: row.sessionId }}
             title={describeSiblingRow(row, modelName)}

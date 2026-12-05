@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { nameSubagent, resolveWorkKey } from "@hercule/client-core";
-import type { ReviewComment, Session, Task, Workspace } from "@hercule/contract";
+import type { ReviewComment, Session, Subagent, Task, Workspace } from "@hercule/contract";
 import type { Handler } from "@hercule/client-core/testing";
 import {
   buildErrorBody,
@@ -608,6 +608,38 @@ describe("the Thread Card", () => {
         `/threads/${SESSION_ID}/subagents/${FIXTURE_SUBAGENT.id}`,
       );
     });
+  });
+
+  it("draws a subagent's own mark and the model's name only when its model differs from its thread's", async () => {
+    const other: Subagent = {
+      ...FIXTURE_SUBAGENT,
+      id: "agent-2",
+      description: "Audit the retry policy",
+      model: "claude-opus-5",
+    };
+    const same: Subagent = {
+      ...FIXTURE_SUBAGENT,
+      id: "agent-3",
+      description: "Read the webhook logs",
+      model: THREAD.session.modelSelection.model,
+    };
+    await openApp(`/threads/${SESSION_ID}`, 1400, {
+      handlers: {
+        "GET /api/v1/settings": {
+          body: { controller: {}, user: { "ui.threadCard.subagents": true } },
+        },
+        [`GET /api/v1/sessions/${SESSION_ID}/subagents`]: { body: { items: [other, same] } },
+      },
+    });
+    const card = await screen.findByRole("complementary", { name: "Thread card" });
+
+    const differing = await within(card).findByRole("link", { name: /Audit the retry policy/ });
+    const alike = within(card).getByRole("link", { name: /Read the webhook logs/ });
+
+    expect(differing.querySelector(".agent-line-glyph svg")).not.toBeNull();
+    expect(differing.title).toContain("Runs Claude Opus 5.");
+    expect(alike.querySelector(".agent-line-glyph svg")).toBeNull();
+    expect(alike.querySelector(".agent-line-glyph")).not.toBeNull();
   });
 
   it("keeps a thread's own subagents folded when its sibling unfolded its own", async () => {

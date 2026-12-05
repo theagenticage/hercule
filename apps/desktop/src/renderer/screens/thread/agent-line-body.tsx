@@ -1,7 +1,8 @@
 /**
  * What one agent row of the Thread Card draws inside its press: the
  * provider's mark with the agent's state on its corner, the agent's name and
- * role label, and its end. The row is one line, and the name has the room first.
+ * role label, and its end. The name has the room first and takes two lines
+ * when it needs them; everything else stands on the first line.
  */
 import { createContext, useContext, type JSX, type ReactNode } from "react";
 import type { AgentLine } from "@hercule/client-core/thread-card";
@@ -43,7 +44,7 @@ export function AgentLineBody({
   return (
     <>
       <span className="agent-line-glyph">
-        <AgentProviderMark providerId={providerId} />
+        {line.drawsMark ? <AgentProviderMark providerId={providerId} /> : null}
         {signal === undefined || signal.tone === "quiet" ? null : (
           <span className="agent-line-pip" data-tone={signal.tone} />
         )}

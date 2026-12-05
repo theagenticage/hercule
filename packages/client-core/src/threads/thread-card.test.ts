@@ -305,6 +305,7 @@ describe("buildThreadCard", () => {
       sessionId: "s-1",
       providerAccountId: THREAD.providerAccountId,
       harnessId: THREAD.harnessId,
+      model: "claude-sonnet-5",
       total: 4,
       running: 2,
       startsUnfolded: true,
@@ -648,6 +649,7 @@ describe("agent lines", () => {
   const parent = {
     providerAccountId: "a-anthropic",
     harnessId: "claude-code/claude-code",
+    model: "claude-sonnet-5",
     subagentAsks: [],
   };
 
@@ -703,6 +705,14 @@ describe("agent lines", () => {
       },
       summary: "Reading auth.ts",
     });
+  });
+
+  it("draws a subagent's own mark only when its model differs from its thread's", () => {
+    const draws = (over: { model?: string }): boolean =>
+      buildSubagentLine(buildSubagent({ id: "a", ...over }), parent).drawsMark;
+    expect(draws({ model: "claude-haiku-4-5" })).toBe(true);
+    expect(draws({ model: "claude-sonnet-5" })).toBe(false);
+    expect(draws({})).toBe(false);
   });
 
   it("ends a running subagent that has an open Request with what it asks, in the amber tone", () => {
