@@ -30,6 +30,7 @@ import {
   fetchGraphql,
   type FeedError,
 } from "./github-client";
+import { isReviewThreadUrl } from "@hercule/contract";
 import { readGithubExplanation } from "./api";
 import { parseItemRef, splitRepoName } from "./subject";
 
@@ -436,14 +437,25 @@ const explainCommentRefusal = (status: number, body: Schema.Json, ref: string): 
 /** Returns `text` with CRLF as LF and trailing whitespace removed, to compare two bodies. */
 const normalizeCommentBody = (text: string): string => text.replaceAll("\r\n", "\n").trimEnd();
 
+const ViewerAnswer = Schema.Struct({ viewer: Schema.Struct({ login: Schema.String }) });
+
+/** Reads the login of the account the token belongs to. */
+const readViewerLogin = (token: string): Effect.Effect<string, FeedError, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const data = yield* fetchGraphql(token, "query { viewer { login } }", {});
+    return (yield* decodeGithubValue(ViewerAnswer, data, "the token's account")).viewer.login;
+  });
+
 /**
  * Finds the address of a thread that already holds `comment` as its first
- * comment: on the same path and side, ending and starting on the same lines,
- * with the same body. An outdated thread is numbered by `originalLine`.
+ * comment, written by the account `login`: on the same path and side, ending
+ * and starting on the same lines, with the same body. A comment by another
+ * account never matches. An outdated thread is numbered by `originalLine`.
  */
 const findPostedComment = (
   threads: ReadonlyArray<ReviewThreadDraft>,
   comment: ChangeComment,
+  login: string,
 ): string | undefined =>
   threads.find((thread) => {
     const first = thread.comments[0];
@@ -451,6 +463,7 @@ const findPostedComment = (
     const startLine = comment.startLine < comment.endLine ? comment.startLine : null;
     return (
       first !== undefined &&
+      first.author.name === login &&
       thread.path === comment.path &&
       thread.side === comment.side &&
       endLine === comment.endLine &&
@@ -462,10 +475,11 @@ const findPostedComment = (
 /**
  * Posts one comment on lines of the pull request `ref` names, as the
  * token's account and published at once, not into a pending review, and
- * returns its address. Idempotent: the threads are read first, and a thread
- * that already starts with the same comment (see `findPostedComment`) makes
- * this return that comment's address without posting, so a retry after an
- * unknown outcome never posts twice. Fails as `fetchFeedResponse` fails, and
+ * returns its address. The threads are read first, and a thread that already
+ * starts with the same comment by the token's own account (see
+ * `findPostedComment`) makes this return that comment's address without
+ * posting. A lost response followed by a delayed read could still post
+ * twice, which is rare. Fails as `fetchFeedResponse` fails, and
  * with a `PluginError` that GitHub's message explains for a refusal.
  */
 export const publishPullRequestComment = (
@@ -480,9 +494,11 @@ export const publishPullRequestComment = (
         message: `GitHub comments on a pull request, and ${ref} is not one.`,
       });
     }
+    const login = yield* readViewerLogin(token);
     const existing = findPostedComment(
       (yield* readPullRequestReviewThreads(token, ref)).threads,
       comment,
+      login,
     );
     if (existing !== undefined) return { url: existing };
     const sideName = (side: "old" | "new") => (side === "old" ? "LEFT" : "RIGHT");
@@ -515,5 +531,9 @@ export const publishPullRequestComment = (
       response.body,
       "the posted comment",
     );
+    const refusal = `GitHub took the comment but answered an address Hercule cannot keep: ${created.html_url}`;
+    if (!isReviewThreadUrl(created.html_url)) {
+      return yield* new PluginError({ message: refusal });
+    }
     return { url: created.html_url };
   });

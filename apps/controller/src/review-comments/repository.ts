@@ -223,17 +223,24 @@ const make = Effect.gen(function* () {
         WHERE id = ${uuidFromString(id)}
       `),
 
-    /** Writes the receipt of a comment posted at its entity's source. */
+    /**
+     * Writes the receipt of a comment posted at its entity's source, and
+     * returns how many comments it wrote on: 0 when the comment is gone.
+     */
     markPublished: (
       id: string,
       publication: { readonly url: string; readonly publishedAt: string },
-    ): Effect.Effect<void, SqlError> =>
-      Effect.asVoid(sql`
-        UPDATE review_comments
-        SET published_url = ${publication.url}, published_at = ${publication.publishedAt},
-            updated_at = ${publication.publishedAt}
-        WHERE id = ${uuidFromString(id)}
-      `),
+    ): Effect.Effect<number, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          UPDATE review_comments
+          SET published_url = ${publication.url}, published_at = ${publication.publishedAt},
+              updated_at = ${publication.publishedAt}
+          WHERE id = ${uuidFromString(id)}
+          RETURNING id
+        `,
+        (rows) => rows.length,
+      ),
 
     delete: (id: string): Effect.Effect<void, SqlError> =>
       Effect.asVoid(sql`DELETE FROM review_comments WHERE id = ${uuidFromString(id)}`),

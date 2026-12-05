@@ -548,13 +548,15 @@ const comment = (overrides: Partial<ChangeComment> = {}): ChangeComment => ({
   ...overrides,
 });
 
-/** A stub of GitHub that answers the comment post with `post` and every GraphQL read with `threads`. */
+/** A stub of GitHub that answers the comment post with `post`, the token's account read with `marta-vos`, and every other GraphQL read with `threads`. */
 const stubCommenting = (post: StubResponse, threads: ReadonlyArray<unknown> = []) =>
-  stubGithub((request) =>
-    request.method === "POST" && request.url.endsWith("/pulls/87/comments")
-      ? post
-      : threadsAnswer(threads),
-  );
+  stubGithub((request) => {
+    if (request.method === "POST" && request.url.endsWith("/pulls/87/comments")) return post;
+    const { query } = readJsonBody(request) as { readonly query: string };
+    return query.includes("viewer")
+      ? { status: 200, body: { data: { viewer: { login: "marta-vos" } } } }
+      : threadsAnswer(threads);
+  });
 
 const seenPosts = (stub: ReturnType<typeof stubCommenting>) =>
   stub.requests.filter((request) => request.url.endsWith("/pulls/87/comments"));
@@ -598,6 +600,26 @@ describe("publishing a comment on a pull request", () => {
 
     expect(published).toEqual({ url: POSTED_URL });
     expect(seenPosts(stub)).toHaveLength(0);
+  });
+
+  it("posts when the same comment was written by another account", async () => {
+    const byAnother = thread("t1", {
+      startLine: null,
+      comments: {
+        nodes: [
+          {
+            ...thread("t1").comments.nodes[0],
+            author: { login: "octocat" },
+            body: "Why not a Map?",
+          },
+        ],
+      },
+    });
+    const stub = stubCommenting({ status: 201, body: { html_url: POSTED_URL } }, [byAnother]);
+
+    await runAgainstStub(publishPullRequestComment(TEST_TOKEN, REF, comment()), stub);
+
+    expect(seenPosts(stub)).toHaveLength(1);
   });
 
   it("posts when the existing thread differs in its lines", async () => {

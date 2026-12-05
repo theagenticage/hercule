@@ -40,6 +40,7 @@ import {
   createValidationError,
   DEFAULT_PAGE_LIMIT,
   formatReviewContext,
+  isReviewThreadUrl,
   MAX_PROMPT_LENGTH,
   ReviewCommentCreateInput,
   ReviewCommentQuery,
@@ -119,6 +120,10 @@ const NOT_ON_AN_ENTITY_DIFF =
   "Only a comment on a pull request's diff is posted to GitHub. Write it again on the pull request's diff.";
 const NO_COMMIT =
   "This comment was written without the commit GitHub numbers its lines against. Write it again on the pull request's diff.";
+const GONE_AFTER_POSTING =
+  "The comment was posted on GitHub, but it was deleted here meanwhile. It is on GitHub at";
+const BAD_ADDRESS =
+  "GitHub took the comment but answered an address Hercule cannot keep, so no receipt was written:";
 const ACTIVE_TWIN =
   "Another open or included Review Comment of this session quotes the same outside review thread. Dismiss that one first.";
 
@@ -175,6 +180,29 @@ const make = Effect.gen(function* () {
       }
       inFlight.add(id);
       return Effect.void;
+    });
+
+  /**
+   * Claims the comment `id` for posting and reads it, in one transaction, so
+   * a mutation that began first has committed and is seen, and one that
+   * begins after sees the claim. Fails with `Conflict` when it is claimed.
+   * The claim is held after this returns; the caller releases it.
+   */
+  const claimAndRead = (id: string): Effect.Effect<ReviewComment, NotFound | Conflict | SqlError> =>
+    Effect.suspend(() => {
+      let claimed = false;
+      return withTransaction(
+        sql,
+        Effect.gen(function* () {
+          const comment = yield* readOrFail(id);
+          yield* claimForPosting(id);
+          claimed = true;
+          return comment;
+        }),
+      ).pipe(
+        // A failed commit leaves no comment claimed.
+        Effect.tapError(() => Effect.sync(() => claimed && inFlight.delete(id))),
+      );
     });
 
   /**
@@ -458,9 +486,10 @@ const make = Effect.gen(function* () {
 
     /**
      * Posts a comment to its entity's source, as the user's account, and
-     * returns it with its `publication`. Only the user posts. The source
-     * call runs outside any transaction; one transaction then writes the
-     * receipt and the audit entry. While it runs, `update`, `delete` and a
+     * returns it with its `publication`. Only the user posts. One
+     * transaction claims the comment and reads it, so a mutation that began
+     * first is seen; the source call runs outside any transaction; one
+     * transaction then writes the receipt and the audit entry. While it runs, `update`, `delete` and a
      * message carrying the comment are refused, so an edit cannot race the
      * post. Fails with:
      *
@@ -480,10 +509,9 @@ const make = Effect.gen(function* () {
           return yield* Effect.fail(createForbiddenError("review.write", ONLY_THE_USER_POSTS));
         }
         return yield* Effect.acquireUseRelease(
-          claimForPosting(id),
-          () =>
+          claimAndRead(id),
+          (comment) =>
             Effect.gen(function* () {
-              const comment = yield* readOrFail(id);
               const { anchor, commit } = yield* requirePostable(comment);
               const { url } = yield* entities.publishReviewComment(actor.userId, anchor.entityId, {
                 commit,
@@ -496,8 +524,17 @@ const make = Effect.gen(function* () {
               return yield* withTransaction(
                 sql,
                 Effect.gen(function* () {
+                  const refusal = `${BAD_ADDRESS} ${url}`;
+                  if (!isReviewThreadUrl(url)) {
+                    return yield* Effect.fail(createInvalidStateError(refusal));
+                  }
                   const publishedAt = yield* nowIso;
-                  yield* comments.markPublished(id, { url, publishedAt });
+                  const written = yield* comments.markPublished(id, { url, publishedAt });
+                  if (written === 0) {
+                    return yield* Effect.fail(
+                      createInvalidStateError(`${GONE_AFTER_POSTING} ${url}`),
+                    );
+                  }
                   yield* audit.append({
                     kind: "reviewComment.updated",
                     actor: buildActorStamp(actor),

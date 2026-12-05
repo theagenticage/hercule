@@ -127,9 +127,11 @@ export type ReadOutcome<A> = { readonly read: A } | Unreadable;
  * the outcome says why that one did not write the comment.
  *
  * - `published`: the source wrote it; the comment's address.
- * - `unsupported`: the plugin is not active or has no `changeReview`.
- * - `choose`: no Connection is eligible, or several are and none is the
- *   preferred one, so the host cannot tell whose account posts.
+ * - `unsupported`: the plugin is not active or cannot write comments.
+ * - `choose`: no default is set, and no Connection is eligible or several
+ *   are, so the host cannot tell whose account posts.
+ * - `defaultUnusable`: a default is set and is not eligible now. No other
+ *   Connection is tried.
  * - `refused`: the Connection was asked and the plugin failed; its message
  *   says why.
  * - `unavailable`: the Connection stopped being eligible, or its config
@@ -141,6 +143,7 @@ export type PublishOutcome =
   | { readonly published: PublishedComment }
   | { readonly unsupported: true }
   | { readonly choose: true }
+  | { readonly defaultUnusable: true }
   | { readonly refused: AuthError | PluginError | SourceRateLimited }
   | { readonly unavailable: true }
   | { readonly timedOut: true };
@@ -581,7 +584,8 @@ const make = Effect.gen(function* () {
      * Writes `comment` on the change `ref` of the plugin `pluginId` through
      * exactly one Connection, and never falls through to another: whose
      * account posts a comment is not for the host to guess. The Connection is
-     * `preferredConnectionId` when it is eligible, else the only eligible
+     * `preferredConnectionId` when it is eligible (`defaultUnusable` when it
+     * is set and is not), else, with no default set, the only eligible
      * one, else none (`choose`). Unlike a read, a refusal keeps the plugin's
      * own message, so the user sees the source's reason.
      */
@@ -594,15 +598,19 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const found = yield* findLookupSource(pluginId);
         const changeReview = Option.isSome(found) ? found.value.lookup.changeReview : undefined;
-        if (Option.isNone(found) || changeReview === undefined) return { unsupported: true };
+        const publish = changeReview?.publishComment;
+        if (Option.isNone(found) || publish === undefined) return { unsupported: true };
         const { source } = found.value;
         const eligible = yield* listEligibleConnections(source);
-        const connection =
-          eligible.find(({ id }) => id === preferredConnectionId) ??
-          (eligible.length === 1 ? eligible[0] : undefined);
+        const preferred = eligible.find(({ id }) => id === preferredConnectionId);
+        // A default that cannot be used is never replaced by another account.
+        if (preferredConnectionId !== undefined && preferred === undefined) {
+          return { defaultUnusable: true };
+        }
+        const connection = preferred ?? (eligible.length === 1 ? eligible[0] : undefined);
         if (connection === undefined) return { choose: true };
         const asked = yield* ask(source, connection, (ingestConnection, context) =>
-          Effect.match(changeReview.publishComment(ingestConnection, context, ref, comment), {
+          Effect.match(publish(ingestConnection, context, ref, comment), {
             onSuccess: (published) => ({ published }),
             onFailure: (refused) => ({ refused }),
           }),

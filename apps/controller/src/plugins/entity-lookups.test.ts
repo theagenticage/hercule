@@ -619,26 +619,35 @@ describe("publishComment", () => {
     expect(calls).toEqual(["b"]);
   });
 
-  it("asks no Connection when several are eligible and none is preferred, or the preferred one is not eligible", async () => {
-    const { unset, disabled, calls } = await runWith(
-      ["a", ["b", "disabled"], "c"],
-      (fake, lookups) =>
-        Effect.gen(function* () {
-          const ids = yield* readConnectionIds;
-          return {
-            unset: yield* lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT),
-            disabled: yield* lookups.publishComment(
-              "tracker",
-              ids.get("b"),
-              "tracker:change:1",
-              COMMENT,
-            ),
-            calls: fake.calls,
-          };
-        }),
+  it("asks no Connection when several are eligible and none is preferred", async () => {
+    const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
+      Effect.gen(function* () {
+        return {
+          outcome: yield* lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT),
+          calls: fake.calls,
+        };
+      }),
     );
-    expect(unset).toEqual({ choose: true });
-    expect(disabled).toEqual({ choose: true });
+    expect(outcome).toEqual({ choose: true });
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a default that is not eligible, and refuses a default that is not eligible even when another Connection is", async () => {
+    const { disabled, calls } = await runWith(["a", ["b", "disabled"]], (fake, lookups) =>
+      Effect.gen(function* () {
+        const ids = yield* readConnectionIds;
+        return {
+          disabled: yield* lookups.publishComment(
+            "tracker",
+            ids.get("b"),
+            "tracker:change:1",
+            COMMENT,
+          ),
+          calls: fake.calls,
+        };
+      }),
+    );
+    expect(disabled).toEqual({ defaultUnusable: true });
     expect(calls).toEqual([]);
   });
 

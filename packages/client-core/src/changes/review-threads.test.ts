@@ -189,14 +189,13 @@ describe("findThreadComment", () => {
   });
 
   describe("a comment posted as the thread", () => {
-    const posted = (state: ReviewComment["state"]): ReviewComment =>
-      ({
-        ...quoting("p1", "pr-87", undefined, state),
-        publication: {
-          url: "https://github.com/acme/shop/pull/87#discussion_r1",
-          publishedAt: "2026-12-04T10:00:00.000Z",
-        },
-      }) as ReviewComment;
+    const posted = (state: ReviewComment["state"]): ReviewComment => ({
+      ...quoting("p1", "pr-87", undefined, state),
+      publication: {
+        url: "https://github.com/acme/shop/pull/87#discussion_r1",
+        publishedAt: "2026-12-04T10:00:00.000Z",
+      },
+    });
     const alone = thread("t1", { comments: [thread("t1").comments[0]!] });
 
     it("stands for the thread, its replies or not, until it is sent", () => {

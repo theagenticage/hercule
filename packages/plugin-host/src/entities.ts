@@ -904,13 +904,15 @@ export interface EntityChangeReviewLookup {
   /**
    * Writes one comment on lines of the change `ref` at the source, as the
    * Connection's account and published at once, not into a pending review.
-   * Returns the posted comment's address. Idempotent: when a thread of the
-   * change already starts with the same comment (same path, side and lines,
-   * same body, trailing whitespace and line-ending style ignored), it returns
-   * that comment's address and posts nothing, so a retry after an unknown
-   * outcome never posts twice.
+   * Returns the posted comment's address. Optional: a source that cannot
+   * write comments leaves it out, and the host then says the source cannot.
+   * Before posting, check the source for the same comment by the same
+   * account (same path, side and lines, same body, trailing whitespace and
+   * line-ending style ignored) and return that comment's address without
+   * posting when it is there. A lost response followed by a delayed read
+   * could still post twice, which is rare.
    */
-  readonly publishComment: (
+  readonly publishComment?: (
     connection: IngestConnection,
     context: EntityLookupContext,
     ref: string,

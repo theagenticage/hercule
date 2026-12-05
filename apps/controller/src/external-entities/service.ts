@@ -167,11 +167,14 @@ const createUnreadableError = (outcome: Unreadable): InvalidState =>
 const CHOOSE_AN_ACCOUNT =
   "Hercule cannot tell which account posts this comment. Choose a default GitHub account in Settings, then publish again.";
 
+const DEFAULT_ACCOUNT_UNUSABLE =
+  "Your default GitHub account cannot be used now. Fix its Connection, or choose another default in Settings, then publish again.";
+
 const NO_PUBLISHING =
   "This thing's source cannot take a comment from Hercule. Write it on the source instead.";
 
 const PUBLISH_TIMED_OUT =
-  "The source did not answer in time, so the comment may or may not be posted. Publish it again: a comment that is already there is not posted twice.";
+  "The source did not answer in time, so the comment may or may not be posted. Check GitHub before you publish it again. Publishing checks for the same comment by the same account first and does not post again when it finds it, but a lost response and a delayed read could still post it twice.";
 
 /** Decodes the page of files a plugin read against the contract's bounds. */
 const decodeChangesDraft = Schema.decodeUnknownEffect(EntityChanges);
@@ -1462,15 +1465,16 @@ const make = Effect.gen(function* () {
      * transaction.
      *
      * The account is the user's `github.defaultConnectionId` when that names
-     * an eligible Connection of the entity's plugin, else the only eligible
-     * Connection. Never another one (`EntityLookups.publishComment`). Fails
+     * an eligible Connection of the entity's plugin, else, with no default
+     * set, the only eligible Connection. Never another one (`EntityLookups.publishComment`). Fails
      * with:
      *
      * - `NotFound` and `InvalidState` as `readChangeEntityOrFail` says;
      * - `InvalidState`, no reason, when no account is chosen, when the
+     *   default account cannot be used now, when the
      *   plugin refused (its message kept, so the user sees the source's
      *   reason), and when the call timed out, which says the comment may be
-     *   written and that trying again is safe;
+     *   written and that GitHub should be checked before trying again;
      * - `InvalidState`, reason `rate-limited` or `source-unreadable`, as
      *   `createUnreadableError` says.
      */
@@ -1496,6 +1500,9 @@ const make = Effect.gen(function* () {
         }
         if ("choose" in outcome) {
           return yield* Effect.fail(createInvalidStateError(CHOOSE_AN_ACCOUNT));
+        }
+        if ("defaultUnusable" in outcome) {
+          return yield* Effect.fail(createInvalidStateError(DEFAULT_ACCOUNT_UNUSABLE));
         }
         if ("timedOut" in outcome) {
           return yield* Effect.fail(createInvalidStateError(PUBLISH_TIMED_OUT));

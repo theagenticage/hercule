@@ -5955,7 +5955,7 @@ export const CLI = {
   },
   "reviewComment.publish": {
     command: "review-comment publish",
-    help: "Posts one of your Review Comments to GitHub as your account. It returns the comment with its address there. Only the user posts: a session may not. The comment must be your own, on a pull request's diff, written with its commit, not quoting an outside thread, not posted yet, and open or included. Hercule asks one GitHub account, the default one from Settings, or the only one there is; it never tries another. A posted comment is edited on GitHub, not here. If the call times out, the outcome is unknown: run it again, it will not post the same comment twice.",
+    help: "Posts one of your Review Comments to GitHub as your account. It returns the comment with its address there. Only the user posts: a session may not. The comment must be your own, on a pull request's diff, written with its commit, not quoting an outside thread, not posted yet, and open or included. Hercule asks one GitHub account, the default one from Settings, or the only one there is; it never tries another. A posted comment is edited on GitHub, not here. If the call times out, the outcome is unknown and the comment may be on GitHub: check there first. Before posting, Hercule asks GitHub for the same comment by the same account on the same lines and does not post again when it finds it; a lost response followed by a delayed read could still post twice, which is rare.",
     examples: [{ args: ["0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0"] }],
     fields: {
       id: {
