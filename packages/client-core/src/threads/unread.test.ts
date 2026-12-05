@@ -127,6 +127,20 @@ describe("canMarkUnread", () => {
     ).toBe(false);
   });
 
+  it("is false for a Thread marked Done, which never draws the mark", () => {
+    expect(
+      canMarkUnread(
+        buildSession({
+          id: "s",
+          createdAt: CREATED,
+          seenThroughAt: LATE,
+          lastTurnEndedAt: LATE,
+          done: { at: LATE, by: "user" },
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it("is true when the turn ended one millisecond after the creation", () => {
     expect(
       canMarkUnread(

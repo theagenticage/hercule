@@ -4,15 +4,18 @@
  * "unread" to assistive technology, and the open row is not.
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { act, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
 import {
+  buildErrorBody,
   buildSidebarHandlers,
   buildThreadHandlers,
   CONTROLLER_URL,
   createFakeBridge,
   FIXTURE_THREAD_IDS,
+  type Handler,
+  holdAnswer,
   renderApp,
   SIDEBAR_FIXTURE,
   stubApi,
@@ -101,5 +104,101 @@ describe("the sidebar's unread mark", () => {
         .getByRole("link")
         .getAttribute("aria-label"),
     ).toMatch(/^Fix flaky webhook tests.*, unread$/);
+  });
+});
+
+/** The fields of a session the user has seen through its latest turn. */
+const SEEN: Partial<Session> = {
+  createdAt: "2026-09-10T08:00:00.000Z",
+  seenThroughAt: "2026-09-10T09:10:00.000Z",
+  lastTurnEndedAt: "2026-09-10T09:10:00.000Z",
+};
+const UNREAD_PATH = `/api/v1/sessions/${FIXTURE_THREAD_IDS.bunPin}/unread`;
+
+/** Starts the app with the Bun pin thread as `change` makes it from a session seen through its latest turn, and `handler` answering `session.markUnread`. */
+const startWithSeen = async (change: (session: Session) => Session, handler: Handler) => {
+  const threads = SIDEBAR_FIXTURE.threads.map((thread) =>
+    thread.id === FIXTURE_THREAD_IDS.bunPin ? change({ ...thread, ...SEEN }) : thread,
+  );
+  const calls = stubApi({
+    ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, threads }),
+    ...buildThreadHandlers({
+      ...THREAD_FIXTURES.finished,
+      session: threads.find((thread) => thread.id === THREAD_FIXTURES.finished.session.id)!,
+    }),
+    [`POST ${UNREAD_PATH}`]: handler,
+  });
+  await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }));
+  const nav = await screen.findByRole("navigation", { name: "Threads" });
+  const row = within(nav).getByRole("link", { name: /^Bump the Bun pin/ });
+  return { calls, nav, row };
+};
+
+/** Returns the row context menu's item, or `null` when no menu is mounted. */
+const findMarkUnread = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>(".session-menu [data-item='mark-unread']");
+
+describe("a row's context menu", () => {
+  it("marks the session the row opens unread at once, before the controller answers", async () => {
+    const held = holdAnswer();
+    const { calls, nav, row } = await startWithSeen((session) => session, held.handler);
+    expect(nav.querySelector(".side-unread")).toBeNull();
+
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
+    await waitFor(() => {
+      expect(findMarkUnread()).not.toBeNull();
+    });
+    expect(findMarkUnread()!.textContent).toBe("Mark as unread");
+    await userEvent.click(findMarkUnread()!);
+
+    await waitFor(() => {
+      expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
+    });
+    expect(within(nav).getByRole("link", { name: /^Bump the Bun pin.*, unread$/ })).toBeTruthy();
+    await waitFor(() => {
+      expect(calls.some((call) => call.path === UNREAD_PATH && call.method === "POST")).toBe(true);
+    });
+    held.answer({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } });
+  });
+
+  it("puts the row back and says why when the controller refuses", async () => {
+    const { nav, row } = await startWithSeen(
+      (session) => session,
+      () => ({
+        status: 409,
+        body: buildErrorBody("invalid_state", "The turn is too close to the start."),
+      }),
+    );
+
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
+    await waitFor(() => {
+      expect(findMarkUnread()).not.toBeNull();
+    });
+    await userEvent.click(findMarkUnread()!);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Couldn't mark as unread: The turn is too close");
+    expect(nav.querySelector(".side-unread")).toBeNull();
+  });
+
+  it("opens no menu on a row that is unread already", async () => {
+    const { row } = await startWithSeen(
+      (session) => ({ ...session, seenThroughAt: "2026-09-10T09:00:00.000Z" }),
+      () => ({ body: {} }),
+    );
+    expect(fireEvent.contextMenu(row)).toBe(true);
+    expect(findMarkUnread()).toBeNull();
+  });
+
+  it("opens no menu on a row whose session has no turn to mark", async () => {
+    const { row } = await startWithSeen(
+      ({ lastTurnEndedAt, ...noTurn }) => {
+        void lastTurnEndedAt;
+        return noTurn;
+      },
+      () => ({ body: {} }),
+    );
+    expect(fireEvent.contextMenu(row)).toBe(true);
+    expect(findMarkUnread()).toBeNull();
   });
 });

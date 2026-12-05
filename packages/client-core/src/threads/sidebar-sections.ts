@@ -79,6 +79,11 @@ export interface SidebarChoices {
    * to a Done Thread, which is why its group's shelf row always shows.
    */
   readonly selectedId: string | null;
+  /**
+   * The open session the user marked unread on this visit, or `null`. It is
+   * the one open session whose unread mark is drawn, until the user leaves it.
+   */
+  readonly markedUnreadId?: string | null;
   /** Where the draft being written will go, or `null`. */
   readonly draft: DraftPlace | null;
   /** The sections whose "more" row the user pressed. */
@@ -100,7 +105,7 @@ export type SidebarLine =
   | {
       readonly kind: "member";
       readonly member: GroupMember;
-      /** Whether the line is drawn unread: `GroupMember.unread`, except for the open session. */
+      /** Whether the line is drawn unread: `GroupMember.unread`, except for the open session unless the user marked it unread. */
       readonly unread: boolean;
     }
   | { readonly kind: "quiet"; readonly count: number };
@@ -119,7 +124,8 @@ export interface SidebarRow {
   /**
    * Whether the row is drawn unread: one of its sessions is unread
    * (`GroupMember.unread`) and is not the open session, so the open session
-   * alone never marks the row but a partner beside it does.
+   * alone never marks the row but a partner beside it does. The one exception
+   * is the open session the user marked unread (`markedUnreadId`).
    */
   readonly unread: boolean;
   /** Whether the row is unfolded: the user unfolded it, and it has more than one session. */
@@ -382,6 +388,17 @@ const buildDoneShelf = (
 };
 
 /**
+ * Checks whether the sidebar draws `member`'s unread mark: it is unread, and it
+ * is not the open session, unless the user marked it unread while it was open.
+ */
+const drawsUnread = (
+  member: GroupMember,
+  selectedId: string | null,
+  markedUnreadId: string | null,
+): boolean =>
+  member.unread && (member.sessionId !== selectedId || member.sessionId === markedUnreadId);
+
+/**
  * Returns the lines an unfolded row draws, one per session in the group's
  * order, with the quiet ones folded into one "n quiet" line when more than
  * two are quiet and at least one other line would still show. A session is
@@ -397,6 +414,7 @@ const buildDoneShelf = (
 const listLines = (
   row: GroupRow,
   selectedId: string | null,
+  markedUnreadId: string | null,
   quietShown: boolean,
 ): readonly SidebarLine[] => {
   const quiet = new Set(
@@ -412,7 +430,7 @@ const listLines = (
   ).map((member): SidebarLine => ({
     kind: "member",
     member,
-    unread: member.unread && member.sessionId !== selectedId,
+    unread: drawsUnread(member, selectedId, markedUnreadId),
   }));
   return folds ? [...lines, { kind: "quiet", count: quiet.size }] : lines;
 };
@@ -449,6 +467,7 @@ export const selectSidebar = (
   const { waiting, selectedId, doneShelfLimit, unfolded, quietShown, lastOpen, preferences } =
     choices;
   const { groupRows, seatedIds } = presentation;
+  const markedUnreadId = choices.markedUnreadId ?? null;
   const openRow =
     selectedId === null
       ? undefined
@@ -460,9 +479,9 @@ export const selectSidebar = (
       row,
       openId,
       seated: seatedIds.has(openId),
-      unread: row.members.some((member) => member.unread && member.sessionId !== selectedId),
+      unread: row.members.some((member) => drawsUnread(member, selectedId, markedUnreadId)),
       unfolded: isUnfolded,
-      lines: isUnfolded ? listLines(row, selectedId, quietShown.has(row.key)) : [],
+      lines: isUnfolded ? listLines(row, selectedId, markedUnreadId, quietShown.has(row.key)) : [],
     };
   };
   const keepShown = (rows: readonly GroupRow[]): readonly GroupRow[] =>

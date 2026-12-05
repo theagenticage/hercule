@@ -7,7 +7,7 @@
  * The clock is faked after the app has loaded, with the focus held away, so
  * the 250 ms the tracker waits starts exactly when the test gives the focus.
  */
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "@hercule/contract";
 import {
@@ -92,6 +92,7 @@ const openThread = async (
 ) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const written: unknown[] = [];
+  const unmarked: unknown[] = [];
   // What the controller holds now; a test replaces it before it pushes.
   const held = { session };
   stubApi({
@@ -107,6 +108,12 @@ const openThread = async (
       held.session = { ...held.session, seenThroughAt };
       return answerWrite(seenThroughAt, written.length);
     },
+    [`POST /api/v1/sessions/${SESSION_ID}/unread`]: () => {
+      unmarked.push(true);
+      const seenThroughAt = new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString();
+      held.session = { ...held.session, seenThroughAt };
+      return { body: { seenThroughAt } };
+    },
     [`GET /api/v1/sessions/${SESSION_ID}`]: () => ({ body: held.session }),
   });
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
@@ -119,7 +126,7 @@ const openThread = async (
   });
   await settle(300);
   vi.setTimerTickMode("manual");
-  return { written, router, live, held, fake };
+  return { written, unmarked, router, live, held, fake };
 };
 
 describe("the seen tracker", () => {
@@ -236,6 +243,39 @@ describe("the seen tracker", () => {
     setWindowFocus(true);
     await wait(2000);
 
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+  });
+
+  it("keeps the dot and writes nothing while the thread the user marked unread stays open, and marks it seen on the next visit", async () => {
+    const { written, unmarked, router } = await openThread({
+      ...UNSEEN,
+      seenThroughAt: TURN_ENDED_AT,
+    });
+    setWindowFocus(true);
+    const nav = screen.getByRole("navigation", { name: "Threads" });
+    expect(nav.querySelector(".side-unread")).toBeNull();
+
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+    // The query library hands the new cache on from a timer.
+    await wait(10);
+
+    expect(unmarked).toHaveLength(1);
+    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
+    await wait(2000);
+    expect(written).toEqual([]);
+    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
+
+    // Leaving ends the visit; coming back is a new one, which marks it seen as usual.
+    await act(async () => {
+      await router.navigate({ to: "/" });
+    });
+    await act(async () => {
+      await router.navigate({ to: "/threads/$sessionId", params: { sessionId: SESSION_ID } });
+    });
+    await wait(250);
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
   });
 

@@ -21,6 +21,7 @@ import { Link, useLocation, useMatch, useRouteContext } from "@tanstack/react-ro
 import { formatAccelerator, MENU_ACCELERATORS } from "../../ipc/menu-accelerators";
 import { useAssistantRows } from "../app/assistant-rows";
 import { useDoneMoves } from "../app/done-moves";
+import { useUnreadVisitId } from "../app/mark-unread";
 import { useDraftThread } from "../app/draft-thread";
 import { useUnsentKeys } from "../app/pending-submissions";
 import { projectsQuery, settingsQuery, userQuery } from "../app/queries";
@@ -37,6 +38,7 @@ import { AssistantsSection } from "./assistants-section";
 import { DoneToastHost } from "./done-toast";
 import { FaceSwitch } from "./face-switch";
 import { LazyProjectProfileMenu } from "./lazy-project-profile-menu";
+import { LazySessionRowMenu } from "./lazy-session-row-menu";
 import { decideScreenFace, type SidebarFace } from "./sidebar-face";
 import { buildSidebar, listGoMenuItems, type SectionKey } from "./sidebar-items";
 import { SidebarFoot } from "./sidebar-foot";
@@ -160,6 +162,8 @@ export const Sidebar = memo(function Sidebar({
   // The open session: the one on its own screen, or the one in the Office's
   // drawer while the Office is open.
   const selectedId = useOpenSessionId();
+  // The open session the user marked unread: its row keeps the unread mark.
+  const markedUnreadId = useUnreadVisitId();
   const officeOpen =
     useMatch({ from: "/_connected/_shell/office", shouldThrow: false }) !== undefined;
   const listId = useId();
@@ -246,6 +250,16 @@ export const Sidebar = memo(function Sidebar({
     setProjectMenu({ projectId, x, y });
   }, []);
 
+  // The session whose row menu is open, and where the user clicked.
+  const [rowMenu, setRowMenu] = useState<{
+    readonly sessionId: string;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
+  const openRowMenu = useCallback((sessionId: string, x: number, y: number) => {
+    setRowMenu({ sessionId, x, y });
+  }, []);
+
   // What the user asked to archive from the Done shelf, while the confirmation is open: a row's
   // group key, or every row of the shelf.
   const [archiving, setArchiving] = useState<{ readonly groupKey: string | null } | null>(null);
@@ -293,6 +307,7 @@ export const Sidebar = memo(function Sidebar({
     expanded,
     doneShelfLimit,
     selectedId,
+    markedUnreadId,
     unfolded,
     quietShown,
     lastOpen,
@@ -331,6 +346,7 @@ export const Sidebar = memo(function Sidebar({
       onToggleGroup: toggleGroup,
       onShowQuiet: showQuiet,
       onOpenProjectMenu: openProjectMenu,
+      onOpenRowMenu: openRowMenu,
     }),
     [
       expandSection,
@@ -344,6 +360,7 @@ export const Sidebar = memo(function Sidebar({
       toggleGroup,
       showQuiet,
       openProjectMenu,
+      openRowMenu,
     ],
   );
   return (
@@ -433,6 +450,18 @@ export const Sidebar = memo(function Sidebar({
             // opened. Closing clears only this menu, never the next one.
             onClose={() => {
               setProjectMenu((current) => (current === projectMenu ? null : current));
+            }}
+          />
+        </Suspense>
+      )}
+      {rowMenu !== null && (
+        <Suspense fallback={null}>
+          <LazySessionRowMenu
+            key={`${rowMenu.sessionId}:${String(rowMenu.x)}:${String(rowMenu.y)}`}
+            {...rowMenu}
+            // As the project menu: closing clears only this menu, never the next one.
+            onClose={() => {
+              setRowMenu((current) => (current === rowMenu ? null : current));
             }}
           />
         </Suspense>

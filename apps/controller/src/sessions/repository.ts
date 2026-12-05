@@ -1599,7 +1599,10 @@ const make = Effect.gen(function* () {
      * session was already seen through `seenThroughAt` or earlier, or does not
      * exist. It never moves the point forward.
      */
-    markUnseen: (sessionId: string, seenThroughAt: string): Effect.Effect<boolean, SqlError> =>
+    rewindSeenThrough: (
+      sessionId: string,
+      seenThroughAt: string,
+    ): Effect.Effect<boolean, SqlError> =>
       Effect.map(
         sql<{ readonly id: Uint8Array }>`
           UPDATE sessions SET seen_through_at = ${seenThroughAt}

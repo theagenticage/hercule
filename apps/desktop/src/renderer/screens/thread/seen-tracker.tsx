@@ -6,6 +6,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { decideMarkSeenThrough } from "@hercule/client-core";
+import { buildSeenScopeId, isUnreadVisitLatched, releaseUnreadVisit } from "../../app/mark-unread";
 import { sessionQuery } from "../../app/queries";
 import { isWindowVisible, useWindowVisible } from "../../app/window-visibility";
 
@@ -46,7 +47,9 @@ const isWindowFocused = (): boolean => document.hasFocus();
  * write that fails is not repeated by itself: the next turn that ends tries
  * again. A `seenThroughAt` that was written once is not written again,
  * whether it failed or a read that started earlier puts the old session back
- * in the cache. What a write changes in the cache is the controller's push of
+ * in the cache. Once the user marks the session unread while it is on
+ * screen (`useMarkUnread` latches the visit), it writes nothing until its
+ * transcript leaves the screen and a new visit starts. What a write changes in the cache is the controller's push of
  * the session, as for every other change of a session.
  */
 export function SeenTracker({ sessionId }: { readonly sessionId: string }): null {
@@ -63,10 +66,20 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
   // Writes of one session's seen mark run one at a time, so a point whose dwell
   // passed during a write goes out when that write settles.
   const { mutate } = useMutation({
-    scope: { id: `markSeen:${sessionId}` },
+    scope: { id: buildSeenScopeId(sessionId) },
     mutationFn: (seenThroughAt: string) =>
       client.session.markSeen({ params: { id: sessionId }, payload: { seenThroughAt } }),
   });
+
+  // The visit latch (`useMarkUnread`) lasts while the transcript is on screen.
+  // A latch that nobody released, because no tracker was mounted when it was
+  // set, ends here as a new visit starts.
+  useEffect(() => {
+    releaseUnreadVisit(sessionId);
+    return () => {
+      releaseUnreadVisit(sessionId);
+    };
+  }, [sessionId]);
 
   useEffect(() => {
     if (through === undefined || through === null || !attended) return;
@@ -74,6 +87,7 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
       // The window can lose the focus or be hidden just before this fires and
       // before React has run the cleanup below, so ask again.
       if (!isWindowFocused() || !isWindowVisible()) return;
+      if (isUnreadVisitLatched(sessionId)) return;
       if (lastWritten.current === through) return;
       lastWritten.current = through;
       mutate(through);
@@ -81,7 +95,7 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
     return () => {
       clearTimeout(timer);
     };
-  }, [through, attended, mutate]);
+  }, [through, attended, mutate, sessionId]);
 
   return null;
 }

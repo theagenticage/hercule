@@ -1,0 +1,10 @@
+/* A group row's context menu (SessionRowMenu), a popover opened at the
+   pointer. Not in the book. The menu is placed from `left` and `top` that the
+   component sets after it measures the menu; `.popover-menu` clears the
+   browser's centring. The icons are as the thread's More menu draws them. */
+.session-menu {
+  min-width: 180px;
+}
+.session-menu [role="menuitem"] .ic {
+  color: var(--muted);
+}

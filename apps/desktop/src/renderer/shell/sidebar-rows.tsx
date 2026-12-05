@@ -29,6 +29,7 @@ import {
   type ComponentProps,
   type JSX,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { Link } from "@tanstack/react-router";
@@ -778,6 +779,7 @@ function GroupRowFrame({
   unread,
   officeOpen,
   onToggleGroup,
+  onContextMenu,
 }: {
   readonly item: SidebarItemOf<"group-row" | "done-group-row">;
   readonly modifier: "is-receded" | "is-done" | null;
@@ -789,6 +791,8 @@ function GroupRowFrame({
   readonly unread: boolean;
   readonly officeOpen: boolean;
   readonly onToggleGroup: (groupKey: string, unfold: boolean) => void;
+  /** Called with a right-click on the row, or `undefined` for a row with no context menu. */
+  readonly onContextMenu: ((event: MouseEvent<HTMLElement>) => void) | undefined;
 }): JSX.Element {
   const { row, unsent, unfolded } = item;
   const { summary } = row;
@@ -807,6 +811,7 @@ function GroupRowFrame({
   return (
     <div
       className={classNames.join(" ")}
+      onContextMenu={onContextMenu}
       style={{
         marginTop: item.leading,
         height: buildItemHeight(item.kind),
@@ -877,6 +882,9 @@ function GroupRowFrame({
  *   heavier, and the row never recedes. The link's name ends "unread".
  * - When `item.unsent` is true, a composer of the group holds work the user
  *   has not sent: the row is tinted and a pencil sits before the title.
+ * - A right-click on the row calls `onOpenMenu` with `item.openId` and the
+ *   point clicked, while the session can be marked unread
+ *   (`item.canMarkUnread`). Otherwise the row opens no menu.
  * - While the pointer is on the row, or the keyboard's focus is in it, a
  *   Done button shows at the end of the first line. Pressing it calls
  *   `onMarkDone` with `item.row.doneIds`, the Threads of the group not yet
@@ -905,12 +913,14 @@ export const GroupRow = memo(function GroupRow({
   officeOpen,
   onMarkDone,
   onToggleGroup,
+  onOpenMenu,
 }: {
   readonly item: SidebarItemOf<"group-row">;
   readonly onScreen: boolean;
   readonly officeOpen: boolean;
   readonly onMarkDone: (sessionIds: readonly string[]) => void;
   readonly onToggleGroup: (groupKey: string, unfold: boolean) => void;
+  readonly onOpenMenu: (sessionId: string, x: number, y: number) => void;
 }): JSX.Element {
   const { row, unsent } = item;
   const { ask } = row;
@@ -972,6 +982,14 @@ export const GroupRow = memo(function GroupRow({
       unread={item.unread}
       officeOpen={officeOpen}
       onToggleGroup={onToggleGroup}
+      onContextMenu={
+        item.canMarkUnread
+          ? (event) => {
+              event.preventDefault();
+              onOpenMenu(item.openId, event.clientX, event.clientY);
+            }
+          : undefined
+      }
     />
   );
 }, areSameData);
@@ -1294,6 +1312,7 @@ export const DoneGroupRow = memo(function DoneGroupRow({
       unread={false}
       officeOpen={officeOpen}
       onToggleGroup={onToggleGroup}
+      onContextMenu={undefined}
     />
   );
 }, areSameData);

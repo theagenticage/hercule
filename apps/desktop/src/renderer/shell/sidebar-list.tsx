@@ -60,6 +60,8 @@ import { useThreadHover } from "./use-thread-hover";
  * - `onShowQuiet`: an unfolded group's "n quiet" line, with the group's key.
  * - `onOpenProjectMenu`: a right-click on a project's heading, with the
  *   project's id and the point clicked, in window coordinates.
+ * - `onOpenRowMenu`: a right-click on a group's row that can be marked
+ *   unread, with the id of the session the row opens and the point clicked.
  */
 export interface SidebarListActions {
   readonly onExpand: (section: SectionKey) => void;
@@ -73,6 +75,7 @@ export interface SidebarListActions {
   readonly onToggleGroup: (groupKey: string, unfold: boolean) => void;
   readonly onShowQuiet: (groupKey: string) => void;
   readonly onOpenProjectMenu: (projectId: string, x: number, y: number) => void;
+  readonly onOpenRowMenu: (sessionId: string, x: number, y: number) => void;
 }
 
 /**
@@ -115,6 +118,7 @@ const renderItem = (
           officeOpen={officeOpen}
           onMarkDone={actions.onMarkDone}
           onToggleGroup={actions.onToggleGroup}
+          onOpenMenu={actions.onOpenRowMenu}
         />
       );
     case "group-line":

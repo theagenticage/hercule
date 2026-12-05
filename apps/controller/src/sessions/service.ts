@@ -2471,7 +2471,7 @@ const make = Effect.gen(function* () {
             if (seenThroughAt < session.createdAt) {
               return yield* Effect.fail(createInvalidStateError(TURN_TOO_CLOSE_TO_CREATION));
             }
-            if (!(yield* sessions.markUnseen(id, seenThroughAt))) {
+            if (!(yield* sessions.rewindSeenThrough(id, seenThroughAt))) {
               // Already unread (or seen less far), so the stored point is the answer.
               return { seenThroughAt: session.seenThroughAt ?? seenThroughAt };
             }
