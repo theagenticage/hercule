@@ -628,7 +628,9 @@ describe("publishComment", () => {
         };
       }),
     );
-    expect(outcome).toEqual({ choose: true });
+    expect(outcome).toEqual({
+      refused: expect.stringContaining("Choose a default GitHub account in Settings") as unknown,
+    });
     expect(calls).toEqual([]);
   });
 
@@ -647,11 +649,13 @@ describe("publishComment", () => {
         };
       }),
     );
-    expect(disabled).toEqual({ defaultUnusable: true });
+    expect(disabled).toEqual({
+      refused: expect.stringContaining("Your default GitHub account cannot be used now") as unknown,
+    });
     expect(calls).toEqual([]);
   });
 
-  it("counts a default that is not one of this plugin's Connections as no default", async () => {
+  it("refuses a default that is no Connection of this plugin, such as a deleted one, and never posts as the only other account", async () => {
     const { outcome, calls } = await runWith(["a"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = () => Effect.succeed(POSTED);
@@ -666,8 +670,10 @@ describe("publishComment", () => {
         };
       }),
     );
-    expect(outcome).toEqual({ published: POSTED });
-    expect(calls).toEqual(["a"]);
+    expect(outcome).toEqual({
+      refused: expect.stringContaining("Your default GitHub account cannot be used now") as unknown,
+    });
+    expect(calls).toEqual([]);
   });
 
   it("keeps the refusal of the one Connection and never tries another", async () => {
@@ -689,8 +695,21 @@ describe("publishComment", () => {
         };
       }),
     );
-    expect(outcome).toEqual({ refused: new PluginError({ message: "line 4 is not in the diff" }) });
+    expect(outcome).toEqual({
+      refused: "The source did not take the comment: line 4 is not in the diff",
+    });
     expect(calls).toEqual(["a"]);
+  });
+
+  it("passes on how long a source that asked to wait wants to be left alone", async () => {
+    const outcome = await runWith(["a"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.publishComment = () =>
+          Effect.fail(new SourceRateLimited({ message: "slow down", retryAfterSeconds: 30 }));
+        return yield* lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT);
+      }),
+    );
+    expect(outcome).toEqual({ unreadable: true, retryAfterSeconds: 30 });
   });
 
   it("says the outcome is unknown when the call passes the timeout, without asking another Connection", async () => {
@@ -713,17 +732,21 @@ describe("publishComment", () => {
       }),
     );
     expect(early).toBe(false);
-    expect(outcome).toEqual({ timedOut: true });
+    expect(outcome).toEqual({
+      refused: expect.stringContaining("may or may not be posted") as unknown,
+    });
     expect(calls).toEqual(["a"]);
   });
 
-  it("is unsupported for a plugin whose lookup has no changeReview", async () => {
+  it("refuses for a plugin whose lookup has no changeReview", async () => {
     const outcome = await runWith(
       ["a"],
       (_fake, lookups) => lookups.publishComment("tracker", undefined, "tracker:change:1", COMMENT),
       false,
     );
-    expect(outcome).toEqual({ unsupported: true });
+    expect(outcome).toEqual({
+      refused: expect.stringContaining("cannot take a comment from Hercule") as unknown,
+    });
   });
 });
 

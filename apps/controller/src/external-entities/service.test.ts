@@ -31,8 +31,6 @@ import {
   type EntityKindDeclaration,
   type EntityObservation,
   type EntityRecognition,
-  PluginError,
-  SourceRateLimited,
   type ChangeComment,
   type Plugin,
 } from "@hercule/plugin-host";
@@ -185,7 +183,7 @@ const buildScript = (): Script => ({
   readBlocks: () => ({ blocks: [] }),
   readFiles: () => ({ unreadable: true }),
   readReviewThreads: () => ({ unreadable: true }),
-  publishComment: () => ({ choose: true }),
+  publishComment: () => ({ refused: "not scripted" }),
   published: [],
   resolved: [],
 });
@@ -1407,17 +1405,14 @@ describe("publishReviewComment", () => {
     expect(asked).toBe(0);
   });
 
-  it("says each way the source did not take the comment, with the plugin's own words for a refusal", async () => {
+  it("says each way the source did not take the comment, with the refusal's own words", async () => {
     const errors = await run((arranged) =>
       Effect.gen(function* () {
         const id = yield* arrangeOne(arranged);
         const outcomes: ReadonlyArray<PublishOutcome> = [
-          { choose: true },
-          { refused: new PluginError({ message: "line 4 is not part of the diff" }) },
-          { refused: new SourceRateLimited({ message: "slow down", retryAfterSeconds: 30 }) },
-          { timedOut: true },
-          { unavailable: true },
-          { unsupported: true },
+          { refused: "Choose a default GitHub account in Settings." },
+          { unreadable: true, retryAfterSeconds: 30 },
+          { unreadable: true },
           { published: { url: "not an address" } },
         ];
         const errors = [];
@@ -1432,20 +1427,13 @@ describe("publishReviewComment", () => {
     );
     expect(errors[0]).toMatchObject({
       code: "invalid_state",
-      message: expect.stringContaining("default GitHub account in Settings") as unknown,
+      message: "Choose a default GitHub account in Settings.",
     });
-    expect(errors[1]).toMatchObject({
-      code: "invalid_state",
-      message: expect.stringContaining("line 4 is not part of the diff") as unknown,
-    });
-    expect(errors[2]).toMatchObject({ details: { reason: "rate-limited" } });
-    expect(errors[2]?.message).toContain("30 seconds");
-    expect(errors[3]?.message).toContain("may or may not be posted");
-    expect(errors[3]?.message).toContain("again");
-    expect(errors[4]).toMatchObject({ details: { reason: "source-unreadable" } });
-    expect(errors[5]).toMatchObject({ code: "invalid_state" });
-    expect(errors[5]?.details).toBeUndefined();
-    expect(errors[6]?.message).toContain("address Hercule cannot keep");
+    expect(errors[0]?.details).toBeUndefined();
+    expect(errors[1]).toMatchObject({ details: { reason: "rate-limited" } });
+    expect(errors[1]?.message).toContain("30 seconds");
+    expect(errors[2]).toMatchObject({ details: { reason: "source-unreadable" } });
+    expect(errors[3]?.message).toContain("address Hercule cannot keep");
   });
 });
 

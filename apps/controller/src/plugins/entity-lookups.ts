@@ -126,30 +126,30 @@ export type BlocksOutcome = { readonly blocks: ReadonlyArray<EntityBlockDraft> }
 export type ReadOutcome<A> = { readonly read: A } | Unreadable;
 
 /**
- * How `publishComment` ended. It asks one Connection and never another, so
- * the outcome says why that one did not write the comment.
+ * How `publishComment` ended.
  *
- * - `published`: the source wrote it; the comment's address.
- * - `unsupported`: the plugin is not active or cannot write comments.
- * - `choose`: no default is set, and no Connection is eligible or several
- *   are, so the host cannot tell whose account posts.
- * - `defaultUnusable`: a default is set and is not eligible now. No other
- *   Connection is tried.
- * - `refused`: the Connection was asked and the plugin failed; its message
- *   says why.
- * - `unavailable`: the Connection stopped being eligible, or its config
- *   could not be read, so it was not asked.
- * - `timedOut`: the call ran past the timeout, so the comment may or may
- *   not be written.
+ * - `published`: the source wrote the comment; its address.
+ * - `refused`: the comment was not written, or may not have been; the
+ *   message tells the user why and what to do.
+ * - `Unreadable`: the source could not be asked now, with the wait when it
+ *   asked to wait.
  */
 export type PublishOutcome =
   | { readonly published: PublishedComment }
-  | { readonly unsupported: true }
-  | { readonly choose: true }
-  | { readonly defaultUnusable: true }
-  | { readonly refused: AuthError | PluginError | SourceRateLimited }
-  | { readonly unavailable: true }
-  | { readonly timedOut: true };
+  | { readonly refused: string }
+  | Unreadable;
+
+const NO_PUBLISHING =
+  "This thing's source cannot take a comment from Hercule. Write it on the source instead.";
+
+const CHOOSE_AN_ACCOUNT =
+  "Hercule cannot tell which account posts this comment. Choose a default GitHub account in Settings, then post again.";
+
+const DEFAULT_ACCOUNT_UNUSABLE =
+  "Your default GitHub account cannot be used now. Fix its Connection, or choose another default in Settings, then post again.";
+
+const PUBLISH_TIMED_OUT =
+  "The source did not answer in time, so the comment may or may not be posted. Check GitHub before you post it again. Posting checks for the same comment by the same account first and does not post again when it finds it, but a lost response and a delayed read could still post it twice.";
 
 /**
  * How one call to a lookup ended. A `failed` call carries
@@ -267,22 +267,15 @@ export const makeConnectionCalls = Effect.gen(function* () {
   const connections = yield* connectionRepository;
   const connectionTypes = yield* ConnectionTypes;
 
-  /** Keeps the Connections of `all` a lookup may use for `source`. */
-  const filterEligible = (
-    source: RegisteredEventSource,
-    all: ReadonlyArray<StoredConnection>,
-  ): ReadonlyArray<StoredConnection> =>
-    all.filter(
-      (connection) =>
-        connection.type === source.connectionType && canConnectionPoll(connection.status, true),
-    );
-
   /** Lists the Connections a lookup may use for `source`, oldest first. */
   const listEligibleConnections = (
     source: RegisteredEventSource,
   ): Effect.Effect<ReadonlyArray<StoredConnection>> =>
     Effect.map(Effect.orDie(connections.ofPlugin(source.pluginId)), (all) =>
-      filterEligible(source, all),
+      all.filter(
+        (connection) =>
+          connection.type === source.connectionType && canConnectionPoll(connection.status, true),
+      ),
     );
 
   /**
@@ -371,19 +364,12 @@ export const makeConnectionCalls = Effect.gen(function* () {
         : { status: "failed" };
     });
 
-  /** Lists every Connection of the plugin of `source`, eligible or not. */
-  const listPluginConnections = (
-    source: RegisteredEventSource,
-  ): Effect.Effect<ReadonlyArray<StoredConnection>> =>
-    Effect.orDie(connections.ofPlugin(source.pluginId));
-
-  return { listEligibleConnections, listPluginConnections, filterEligible, ask };
+  return { listEligibleConnections, ask };
 });
 
 const make = Effect.gen(function* () {
   const host = yield* PluginHost;
-  const { listEligibleConnections, listPluginConnections, filterEligible, ask } =
-    yield* makeConnectionCalls;
+  const { listEligibleConnections, ask } = yield* makeConnectionCalls;
 
   /**
    * Returns the active event source of the plugin that offers a lookup, with
@@ -600,11 +586,21 @@ const make = Effect.gen(function* () {
     /**
      * Writes `comment` on the change `ref` of the plugin `pluginId` through
      * exactly one Connection, and never falls through to another: whose
-     * account posts a comment is not for the host to guess. The Connection is
-     * `preferredConnectionId` when it is eligible (`defaultUnusable` when it
-     * is set and is not), else, with no default set, the only eligible
-     * one, else none (`choose`). Unlike a read, a refusal keeps the plugin's
-     * own message, so the user sees the source's reason.
+     * account posts a comment is not for the host to guess. The Connection
+     * is `preferredConnectionId` when it is eligible, else, with no default
+     * set, the only eligible one. Answers `refused`, with words the user can
+     * act on, when:
+     *
+     * - the plugin is not active or cannot write comments;
+     * - a default is set and is not eligible now, which includes a deleted
+     *   Connection and one of another plugin. No other Connection is tried;
+     * - no default is set, and no Connection is eligible or several are;
+     * - the plugin refused, with its own message, so the user sees the
+     *   source's reason;
+     * - the call ran past the timeout, so the comment may be written.
+     *
+     * Answers `Unreadable` when the source asked to wait, or the Connection
+     * stopped being eligible or its config could not be read.
      */
     publishComment: (
       pluginId: string,
@@ -616,33 +612,36 @@ const make = Effect.gen(function* () {
         const found = yield* findLookupSource(pluginId);
         const changeReview = Option.isSome(found) ? found.value.lookup.changeReview : undefined;
         const publish = changeReview?.publishComment;
-        if (Option.isNone(found) || publish === undefined) return { unsupported: true };
+        if (Option.isNone(found) || publish === undefined) return { refused: NO_PUBLISHING };
         const { source } = found.value;
-        const own = yield* listPluginConnections(source);
-        const eligible = filterEligible(source, own);
-        // A default that is another plugin's Connection is no default of this one.
-        const ownDefault = own.some(({ id }) => id === preferredConnectionId)
-          ? preferredConnectionId
-          : undefined;
-        const preferred = eligible.find(({ id }) => id === ownDefault);
+        const eligible = yield* listEligibleConnections(source);
+        const preferred = eligible.find(({ id }) => id === preferredConnectionId);
         // A default that cannot be used is never replaced by another account.
-        if (ownDefault !== undefined && preferred === undefined) {
-          return { defaultUnusable: true };
+        if (preferredConnectionId !== undefined && preferred === undefined) {
+          return { refused: DEFAULT_ACCOUNT_UNUSABLE };
         }
         const connection = preferred ?? (eligible.length === 1 ? eligible[0] : undefined);
-        if (connection === undefined) return { choose: true };
+        if (connection === undefined) return { refused: CHOOSE_AN_ACCOUNT };
         const asked = yield* ask(
           source,
           connection,
           (ingestConnection, context) =>
             Effect.match(publish(ingestConnection, context, ref, comment), {
               onSuccess: (published) => ({ published }),
-              onFailure: (refused) => ({ refused }),
+              onFailure: (refusal) => ({ refusal }),
             }),
           PUBLISH_TIMEOUT_SECONDS,
         );
-        if (asked.status === "timed-out") return { timedOut: true };
-        return asked.status === "failed" ? { unavailable: true } : asked.value;
+        if (asked.status === "timed-out") return { refused: PUBLISH_TIMED_OUT };
+        if (asked.status === "failed") return { unreadable: true };
+        if ("published" in asked.value) return asked.value;
+        const { refusal } = asked.value;
+        yield* Effect.logWarning(
+          `The source refused a Review Comment on ${ref}: ${refusal.message}`,
+        );
+        return refusal instanceof SourceRateLimited
+          ? { unreadable: true, retryAfterSeconds: refusal.retryAfterSeconds }
+          : { refused: `The source did not take the comment: ${refusal.message}` };
       }),
 
     /**

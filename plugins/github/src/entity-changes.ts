@@ -467,54 +467,26 @@ const PostedAnswer = Schema.Struct({
   ),
 });
 
-type PostedThread = typeof PostedThread.Type;
-
 /**
- * Finds the address of a thread that already holds `comment` as its first
- * comment, written by the account `login`: on the same path and side, ending
- * and starting on the same lines, with the same body. A comment by another
- * account never matches. The lines are GitHub's `originalLine` and
- * `originalStartLine`, numbered against the commit the comment was made at,
- * as `comment` is; `line` moves with the pull request's newest commit.
+ * Returns the address of a comment the token's account already wrote on the
+ * pull request `pullRequest` that is the same as `comment`, or undefined when
+ * there is none. Reads, in one GraphQL request, the login of the token's
+ * account and the newest 100 review threads. A thread matches when its first
+ * comment is by that account, on the same path and side, ending and starting
+ * on the same lines, with the same body; a comment by another account never
+ * matches. The lines are GitHub's `originalLine` and `originalStartLine`,
+ * numbered against the commit the comment was made at, as `comment` is;
+ * `line` moves with the pull request's newest commit. Fails as `fetchGraphql`
+ * fails, and with a `PluginError` when GitHub cannot find the pull request.
  */
 const findPostedComment = (
-  threads: ReadonlyArray<PostedThread>,
-  comment: ChangeComment,
-  login: string,
-): string | undefined => {
-  const startLine = comment.startLine < comment.endLine ? comment.startLine : null;
-  const side = comment.side === "old" ? "LEFT" : "RIGHT";
-  return threads.find((thread) => {
-    const first = thread.comments.nodes?.[0];
-    return (
-      first !== null &&
-      first !== undefined &&
-      first.author?.login === login &&
-      thread.path === comment.path &&
-      thread.diffSide === side &&
-      thread.originalLine === comment.endLine &&
-      thread.originalStartLine === startLine &&
-      normalizeCommentBody(first.body) === normalizeCommentBody(comment.body)
-    );
-  })?.comments.nodes?.[0]?.url;
-};
-
-/**
- * Reads, in one GraphQL request, the login of the token's account and the
- * newest 100 review threads of the pull request `item`, each with only what
- * `findPostedComment` compares.
- */
-const readPostedThreads = (
   token: string,
-  item: { readonly repo: string; readonly number: number },
+  pullRequest: { readonly repo: string; readonly number: number },
   ref: string,
-): Effect.Effect<
-  { readonly login: string; readonly threads: ReadonlyArray<PostedThread> },
-  FeedError,
-  HttpClient.HttpClient
-> =>
+  comment: ChangeComment,
+): Effect.Effect<string | undefined, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    const { owner, name } = splitRepoName(item.repo);
+    const { owner, name } = splitRepoName(pullRequest.repo);
     const query = `query ($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
@@ -527,7 +499,7 @@ const readPostedThreads = (
     const data = yield* fetchGraphql(
       token,
       query,
-      { owner, name, number: item.number },
+      { owner, name, number: pullRequest.number },
       { tolerateMissing: true },
     );
     const answer = yield* decodeGithubValue(PostedAnswer, data, "the posted comments");
@@ -537,10 +509,23 @@ const readPostedThreads = (
         message: `GitHub could not find ${ref}. It may be deleted, or this Connection's token may not see it.`,
       });
     }
-    return {
-      login: answer.viewer.login,
-      threads: (threads.nodes ?? []).flatMap((thread) => (thread === null ? [] : [thread])),
-    };
+    const login = answer.viewer.login;
+    const startLine = comment.startLine < comment.endLine ? comment.startLine : null;
+    const side = comment.side === "old" ? "LEFT" : "RIGHT";
+    return (threads.nodes ?? []).find((thread) => {
+      const first = thread?.comments.nodes?.[0];
+      return (
+        thread !== null &&
+        first !== null &&
+        first !== undefined &&
+        first.author?.login === login &&
+        thread.path === comment.path &&
+        thread.diffSide === side &&
+        thread.originalLine === comment.endLine &&
+        thread.originalStartLine === startLine &&
+        normalizeCommentBody(first.body) === normalizeCommentBody(comment.body)
+      );
+    })?.comments.nodes?.[0]?.url;
   });
 
 /**
@@ -550,8 +535,9 @@ const readPostedThreads = (
  * starts with the same comment by the token's own account (see
  * `findPostedComment`) makes this return that comment's address without
  * posting. A lost response followed by a delayed read could still post
- * twice, which is rare. Fails as `fetchFeedResponse` fails, and
- * with a `PluginError` that GitHub's message explains for a refusal.
+ * twice, which is rare. Fails as `fetchFeedResponse` fails, with a
+ * `PluginError` that GitHub's message explains for a refusal, and with a
+ * `PluginError` when the address is not under the pull request's own.
  */
 export const publishPullRequestComment = (
   token: string,
@@ -565,50 +551,47 @@ export const publishPullRequestComment = (
         message: `GitHub comments on a pull request, and ${ref} is not one.`,
       });
     }
-    const { login, threads } = yield* readPostedThreads(token, item, ref);
+    let url = yield* findPostedComment(token, item, ref, comment);
+    if (url === undefined) {
+      const sideName = (side: "old" | "new") => (side === "old" ? "LEFT" : "RIGHT");
+      const response = yield* fetchFeedResponse(
+        {
+          method: "POST",
+          path: `/repos/${item.repo}/pulls/${String(item.number)}/comments`,
+          token,
+          body: {
+            body: comment.body,
+            commit_id: comment.commit,
+            path: comment.path,
+            line: comment.endLine,
+            side: sideName(comment.side),
+            // GitHub refuses a one-line range given as start_line equal to line.
+            ...(comment.startLine < comment.endLine
+              ? { start_line: comment.startLine, start_side: sideName(comment.side) }
+              : {}),
+          },
+        },
+        [201, 403, 404, 422],
+      );
+      if (response.status !== 201) {
+        return yield* new PluginError({
+          message: explainCommentRefusal(response.status, response.body, ref),
+        });
+      }
+      const created = yield* decodeGithubValue(
+        CreatedReviewComment,
+        response.body,
+        "the posted comment",
+      );
+      url = created.html_url;
+    }
     // A comment on this pull request has an address under its own. The
     // repository's case in GitHub's address is its own, so case is ignored.
     const ownAddress = `${buildItemUrl({ ...item, kind: "pr" })}#discussion_r`;
-    const isOwnAddress = (url: string) => url.toLowerCase().startsWith(ownAddress);
-    const refuseAddress = (url: string) =>
-      new PluginError({
+    if (!url.toLowerCase().startsWith(ownAddress)) {
+      return yield* new PluginError({
         message: `GitHub answered an address that is not this pull request's: ${url}`,
       });
-    const existing = findPostedComment(threads, comment, login);
-    if (existing !== undefined) {
-      if (!isOwnAddress(existing)) return yield* refuseAddress(existing);
-      return { url: existing };
     }
-    const sideName = (side: "old" | "new") => (side === "old" ? "LEFT" : "RIGHT");
-    const response = yield* fetchFeedResponse(
-      {
-        method: "POST",
-        path: `/repos/${item.repo}/pulls/${String(item.number)}/comments`,
-        token,
-        body: {
-          body: comment.body,
-          commit_id: comment.commit,
-          path: comment.path,
-          line: comment.endLine,
-          side: sideName(comment.side),
-          // GitHub refuses a one-line range given as start_line equal to line.
-          ...(comment.startLine < comment.endLine
-            ? { start_line: comment.startLine, start_side: sideName(comment.side) }
-            : {}),
-        },
-      },
-      [201, 403, 404, 422],
-    );
-    if (response.status !== 201) {
-      return yield* new PluginError({
-        message: explainCommentRefusal(response.status, response.body, ref),
-      });
-    }
-    const created = yield* decodeGithubValue(
-      CreatedReviewComment,
-      response.body,
-      "the posted comment",
-    );
-    if (!isOwnAddress(created.html_url)) return yield* refuseAddress(created.html_url);
-    return { url: created.html_url };
+    return { url };
   });
