@@ -1,7 +1,20 @@
-import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type JSX,
+  type KeyboardEvent,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouteContext } from "@tanstack/react-router";
-import { findGroupRow } from "@hercule/client-core";
+import {
+  findGroupRow,
+  readErrorMessage,
+  type GroupRow,
+  type SessionPresentation,
+} from "@hercule/client-core";
 import { rankPaletteItems } from "@hercule/client-core/palette";
 import { useDoneMoves } from "../../app/done-moves";
 import { projectsQuery } from "../../app/queries";
@@ -13,6 +26,21 @@ import { buildPaletteCommands } from "./palette-commands";
 import { buildPaletteEntries } from "./palette-items";
 import { PaletteOption, type PaletteRow } from "./palette-rows";
 import "./palette.css";
+
+/**
+ * Returns the row of the thread `openId` in `presentation`, or `undefined`
+ * when that is not an open thread of a row: a session of another kind, an
+ * archived thread, or none.
+ */
+const findOpenThreadRow = (
+  presentation: SessionPresentation,
+  openId: string | null,
+): GroupRow | undefined => {
+  const openSession = presentation.sessions.find((session) => session.id === openId);
+  return openSession?.kind === "thread" && openSession.archived === undefined
+    ? findGroupRow(presentation.groupRows, openSession)
+    : undefined;
+};
 
 /**
  * Renders the command palette: one box that finds a thread, a project or a
@@ -71,22 +99,26 @@ export function Palette({
   const [snapshot] = useState(() => {
     const presentation = readPresentation();
     const projects = queryClient.getQueryData(projectsQuery(controller.client).queryKey) ?? [];
-    const openSession = presentation.sessions.find((session) => session.id === openId);
-    const row =
-      openSession?.kind === "thread" && openSession.archived === undefined
-        ? findGroupRow(presentation.groupRows, openSession)
-        : undefined;
+    const row = findOpenThreadRow(presentation, openId);
     const commands = buildPaletteCommands({
       navigate,
       openNewThread: onNewThread,
       toggleSidebar: onToggleSidebar,
       saveTheme: (theme) => {
         appearance.save({ followSystem: false, theme }).catch((error: unknown) => {
-          console.error("Could not save the theme:", error);
+          doneMoves.toasts.showFailure(`Couldn't save the theme: ${readErrorMessage(error)}`, null);
         });
       },
       openThread:
-        row === undefined ? null : { row, markDone: doneMoves.markDone, reopen: doneMoves.reopen },
+        row === undefined
+          ? null
+          : {
+              row,
+              // The thread may have been marked done elsewhere since the palette opened.
+              readRow: () => findOpenThreadRow(readPresentation(), openId),
+              markDone: doneMoves.markDone,
+              reopen: doneMoves.reopen,
+            },
     });
     const entries = buildPaletteEntries({
       sessions: presentation.sessions,
@@ -111,6 +143,7 @@ export function Palette({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const ranRef = useRef(false);
   const listId = useId();
@@ -125,6 +158,12 @@ export function Palette({
       if (!ranRef.current && opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, [opener]);
+
+  // A new query lists other rows, so the list starts at its top. The effect
+  // follows the query, not the rows, which are a new array on every render.
+  useLayoutEffect(() => {
+    if (listRef.current !== null) listRef.current.scrollTop = 0;
+  }, [query]);
 
   const text = query.trim();
   const commandsOnly = text.startsWith(">");
@@ -226,6 +265,8 @@ export function Palette({
         return;
       case "Enter":
         event.preventDefault();
+        // A held key would run the row again and again.
+        if (event.repeat) return;
         if (selected !== undefined) runRow(selected);
         return;
     }
@@ -263,6 +304,7 @@ export function Palette({
         </p>
       ) : null}
       <div
+        ref={listRef}
         id={listId}
         role="listbox"
         aria-label="Results"

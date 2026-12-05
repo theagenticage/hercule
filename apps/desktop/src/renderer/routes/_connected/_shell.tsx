@@ -7,7 +7,8 @@ import { DoneMovesProvider, useDoneMoves } from "../../app/done-moves";
 import { LOGIN_PATH } from "../../app/entry-guard";
 import { useLiveConnection } from "../../app/live";
 import { useSendOnChange } from "../../app/send-on-change";
-import { SessionPresentationProvider } from "../../app/session-presentation";
+import { recordThreadOpen } from "../../app/recent-threads";
+import { SessionPresentationProvider, useOpenSessionId } from "../../app/session-presentation";
 import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../../app/queries";
 import { useWaiting } from "../../app/waiting";
 import { appendToMessage } from "@hercule/client-core";
@@ -113,6 +114,15 @@ function ShellScreen(): JSX.Element {
   const openAppLink = useOpenAppLinkDestination();
   const [dialog, setDialog] = useState<ShellDialog | null>(null);
 
+  // The palette lists the threads opened last first, so every thread the user
+  // opens is recorded here, whether on its own screen or in the Office's
+  // drawer. The palette lists only threads, so another kind of session
+  // recorded here is never shown.
+  const openId = useOpenSessionId();
+  useEffect(() => {
+    if (openId !== null) recordThreadOpen(controller.url, openId, Date.now());
+  }, [controller.url, openId]);
+
   // Opens the Draft Thread in `projectId`, or in no project when it is
   // `undefined`, with the focus in its message field. A draft that mounts
   // takes the focus itself, but the draft that is already open does not mount
@@ -140,8 +150,10 @@ function ShellScreen(): JSX.Element {
   const openNewThread = useCallback(() => {
     setDialog({ kind: "picker" });
   }, []);
+  // Opens the palette unless another dialog is open: replacing it would lose
+  // what the user typed there.
   const openPalette = useCallback(() => {
-    setDialog({ kind: "palette" });
+    setDialog((current) => current ?? { kind: "palette" });
   }, []);
   const openThread = useCallback(
     (sessionId: string) => {
@@ -175,7 +187,8 @@ function ShellScreen(): JSX.Element {
   // Only a signed-in user can start a thread, search, open the Office, Inbox,
   // Workflows or Settings, so only the shell listens for File > New Thread,
   // Go > Search, Go > Office, Go > Inbox, Go > Workflows and the app menu's
-  // Settings. Go > Search closes the palette while it is open. The
+  // Settings. Go > Search closes the palette while it is open, and does nothing while
+  // another dialog is. The
   // Office, Inbox, Workflows and Settings, like a thread opened from the
   // menu, replace whatever the user was doing, the project picker included.
   useEffect(
@@ -183,7 +196,9 @@ function ShellScreen(): JSX.Element {
       bridge.menu.onCommand((command) => {
         if (command === "newThread") openNewThread();
         if (command === "openPalette") {
-          setDialog((current) => (current?.kind === "palette" ? null : { kind: "palette" }));
+          setDialog((current) =>
+            current === null ? { kind: "palette" } : current.kind === "palette" ? null : current,
+          );
         }
         if (command === "openOffice") {
           setDialog(null);

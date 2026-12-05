@@ -79,7 +79,11 @@ export function ShellDialogs({
             onDraft(projectId, dialog.prompt);
           }}
           onNewProject={() => {
-            setDialog({ kind: "new-project", ...promptOf(dialog) });
+            setDialog(
+              dialog.prompt === undefined
+                ? { kind: "new-project" }
+                : { kind: "new-project", prompt: dialog.prompt },
+            );
           }}
           onClose={() => {
             // The picker's close event fires after New project has already
@@ -101,7 +105,3 @@ export function ShellDialogs({
     </Suspense>
   );
 }
-
-/** Returns `{ prompt }` for a dialog that carries one, so it can be spread without an `undefined` prompt. */
-const promptOf = (dialog: { readonly prompt?: string }): { readonly prompt?: string } =>
-  dialog.prompt === undefined ? {} : { prompt: dialog.prompt };

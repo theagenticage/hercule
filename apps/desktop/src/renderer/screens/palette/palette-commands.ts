@@ -50,10 +50,14 @@ export interface PaletteCommandContext {
   readonly saveTheme: (theme: Theme) => void;
   /**
    * The open thread's row and the shell's Done moves, or `null` when no
-   * thread with a row is open.
+   * thread with a row is open. `row` is the row as it was when the palette
+   * opened, and decides which command is listed. `readRow` returns the row as
+   * it is when the command runs, or `undefined` when the thread has no row
+   * any more, so a command acts only while it still applies.
    */
   readonly openThread: {
     readonly row: GroupRow;
+    readonly readRow: () => GroupRow | undefined;
     readonly markDone: (sessionIds: readonly string[]) => void;
     readonly reopen: (sessionIds: readonly string[]) => void;
   } | null;
@@ -116,7 +120,9 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
                 suggested: true,
                 Icon: CheckIcon,
                 run: () => {
-                  openThread.markDone(openThread.row.doneIds);
+                  const live = openThread.readRow();
+                  if (live !== undefined && live.doneIds.length > 0)
+                    openThread.markDone(live.doneIds);
                 },
               }
             : {
@@ -125,7 +131,9 @@ export const buildPaletteCommands = (context: PaletteCommandContext): PaletteCom
                 suggested: true,
                 Icon: UndoIcon,
                 run: () => {
-                  openThread.reopen(openThread.row.threadIds);
+                  const live = openThread.readRow();
+                  if (live !== undefined && live.doneIds.length === 0)
+                    openThread.reopen(live.threadIds);
                 },
               },
         ]),

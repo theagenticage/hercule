@@ -15,14 +15,18 @@ interface Word {
  */
 export interface FoldedField {
   readonly text: string;
-  /** For each index of `text`, where the character it came from starts in the original. */
+  /** For each UTF-16 index of `text`, where the character it came from starts in the original. */
   readonly originalStart: ReadonlyArray<number>;
-  /** For each index of `text`, where the character it came from ends (exclusive) in the original. */
+  /** For each UTF-16 index of `text`, where the character it came from ends (exclusive) in the original. */
   readonly originalEnd: ReadonlyArray<number>;
   readonly words: ReadonlyArray<Word>;
 }
 
-/** The best way a token matches a field: a score from 0 to 1 and the folded characters it covers. */
+/**
+ * The best way a token matches a field: a score from 0 to 1 and the folded
+ * characters it covers. An ordered-subsequence match covers none, so it is
+ * not highlighted.
+ */
 export interface TokenMatch {
   readonly score: number;
   readonly ranges: ReadonlyArray<readonly [start: number, end: number]>;
@@ -102,8 +106,10 @@ export function foldField(original: string): FoldedField {
       closeWord();
       wordStart = text.length;
     }
-    for (const unit of folded) {
-      text += unit;
+    // One entry per UTF-16 unit, because a range indexes `text` by unit and a
+    // character outside the Basic Multilingual Plane, such as an emoji, takes two.
+    for (let unit = 0; unit < folded.length; unit++) {
+      text += folded[unit];
       originalStart.push(index);
       originalEnd.push(next);
     }
@@ -160,10 +166,12 @@ function matchSubsequence(token: string, field: FoldedField): TokenMatch | null 
     if (field.text[index] === token[ranges.length]) ranges.push([index, index + 1]);
   }
   if (ranges.length < token.length) return null;
+  // The letters are scattered over the text, so lighting them up would only
+  // look like noise: the row matches, and none of it is marked.
   // The more characters were skipped between the first and last match, the weaker the match.
   const span = ranges[ranges.length - 1]![1] - ranges[0]![0];
   const score = Math.max(SUBSEQUENCE_WORST_SCORE, (SUBSEQUENCE_BEST_SCORE * token.length) / span);
-  return { score, ranges };
+  return { score, ranges: [] };
 }
 
 /**

@@ -12,6 +12,7 @@ import { onlineManager, type QueryClient } from "@tanstack/react-query";
 import { invalidateWithoutCancelling } from "@hercule/client-core";
 import type { OpenRequest, Session, SessionRequest } from "@hercule/contract";
 import { ageClock } from "../../app/age-clock";
+import { readThreadOpens } from "../../app/recent-threads";
 import { projectsQuery, sessionQuery, threadAndAgentSessionsQuery } from "../../app/queries";
 import {
   buildErrorBody,
@@ -1075,5 +1076,25 @@ describe("the assistants", () => {
     });
     expect(within(section).getByRole("link", { name: "Ada, waiting on you" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "This screen did not load" })).toBeNull();
+  });
+});
+
+describe("the threads the user opens, for the command palette", () => {
+  const runbook = FIXTURE_THREAD_IDS.runbook;
+
+  it("remembers when a thread was opened on its own screen", async () => {
+    localStorage.clear();
+    const before = Date.now();
+    await startShell({ path: `/threads/${runbook}` });
+    const opened = readThreadOpens(CONTROLLER_URL).get(runbook);
+    expect(opened).toBeGreaterThanOrEqual(before);
+    expect(opened).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("remembers a thread opened in the Office's drawer", async () => {
+    localStorage.clear();
+    const before = Date.now();
+    await startShell({ path: `/office?session=${runbook}` });
+    expect(readThreadOpens(CONTROLLER_URL).get(runbook)).toBeGreaterThanOrEqual(before);
   });
 });

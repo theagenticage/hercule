@@ -77,7 +77,13 @@ interface FoldedItem {
 }
 
 interface RankedMatch<T extends PaletteItem> {
-  readonly match: PaletteMatch<T>;
+  readonly item: T;
+  /**
+   * Where the query matched in the folded title, or `"whole"` when the title
+   * is the query. Mapped to the original title only for the rows that are
+   * shown (`buildMatch`), because most hits are cut by the section caps.
+   */
+  readonly foldedRanges: ReadonlyArray<readonly [number, number]> | "whole";
   readonly strength: number;
   /** The quality plus a small bonus for recency: it decides between matches of one strength. */
   readonly adjustedQuality: number;
@@ -132,13 +138,13 @@ function rankItem<T extends PaletteItem>(
 ): RankedMatch<T> | null {
   const { title, titleKey, otherFields } = readFoldedItem(item);
   let quality: number;
-  let titleRanges: ReadonlyArray<readonly [number, number]>;
+  let foldedRanges: ReadonlyArray<readonly [number, number]> | "whole";
 
   if (titleKey === queryKey) {
     quality = EXACT_TITLE_QUALITY;
-    titleRanges = item.title.length === 0 ? [] : [[0, item.title.length]];
+    foldedRanges = "whole";
   } else {
-    const foldedRanges: Array<readonly [number, number]> = [];
+    const titleRanges: Array<readonly [number, number]> = [];
     let total = 0;
     for (const token of tokens) {
       const inTitle = matchToken(token, title);
@@ -150,7 +156,7 @@ function rankItem<T extends PaletteItem>(
       }
       if (best === 0) return null;
       if (inTitle !== null && titleIsBest && inTitle.score * TITLE_WEIGHT >= best) {
-        foldedRanges.push(...inTitle.ranges);
+        titleRanges.push(...inTitle.ranges);
       }
       total += best;
     }
@@ -159,11 +165,12 @@ function rankItem<T extends PaletteItem>(
     if (tokens.length > 1 && ` ${titleKey}`.includes(` ${queryKey}`)) {
       quality += CONTIGUOUS_QUERY_BONUS;
     }
-    titleRanges = mapToOriginalRanges(title, foldedRanges);
+    foldedRanges = titleRanges;
   }
 
   return {
-    match: { item, titleRanges },
+    item,
+    foldedRanges,
     strength: classifyStrength(quality),
     adjustedQuality: quality + RECENCY_WEIGHT * computeRecency(item, now),
   };
@@ -172,9 +179,18 @@ function rankItem<T extends PaletteItem>(
 function compareRankedMatches<T extends PaletteItem>(a: RankedMatch<T>, b: RankedMatch<T>): number {
   if (a.strength !== b.strength) return b.strength - a.strength;
   if (a.adjustedQuality !== b.adjustedQuality) return b.adjustedQuality - a.adjustedQuality;
-  const aWaiting = a.match.item.waiting === true;
-  if (aWaiting !== (b.match.item.waiting === true)) return aWaiting ? -1 : 1;
-  return a.match.item.key < b.match.item.key ? -1 : a.match.item.key > b.match.item.key ? 1 : 0;
+  const aWaiting = a.item.waiting === true;
+  if (aWaiting !== (b.item.waiting === true)) return aWaiting ? -1 : 1;
+  return a.item.key < b.item.key ? -1 : a.item.key > b.item.key ? 1 : 0;
+}
+
+/** Returns the match for a ranked item, with its title ranges in the original title. */
+function buildMatch<T extends PaletteItem>(ranked: RankedMatch<T>): PaletteMatch<T> {
+  const { item, foldedRanges } = ranked;
+  if (foldedRanges === "whole") {
+    return { item, titleRanges: item.title.length === 0 ? [] : [[0, item.title.length]] };
+  }
+  return { item, titleRanges: mapToOriginalRanges(readFoldedItem(item).title, foldedRanges) };
 }
 
 function toMatch<T extends PaletteItem>(item: T): PaletteMatch<T> {
@@ -253,7 +269,7 @@ export function rankPaletteItems<T extends PaletteItem>(
     const sorted = (ranked.get(kind) ?? []).toSorted(compareRankedMatches);
     if (sorted.length === 0) return [];
     const shown = commandsOnly ? sorted : sorted.slice(0, SECTION_CAPS[kind]);
-    return [{ kind, best: sorted[0]!, matches: shown.map((entry) => entry.match) }];
+    return [{ kind, best: sorted[0]!, matches: shown.map(buildMatch) }];
   });
   // A section sits where its best match would sit in one list of all matches.
   return sections

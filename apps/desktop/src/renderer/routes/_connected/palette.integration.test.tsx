@@ -4,7 +4,7 @@
  * through it, and what its rows do.
  */
 import { describe, expect, it } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { recordThreadOpen } from "../../app/recent-threads";
 import {
@@ -36,16 +36,22 @@ const openApp = async ({
   path = THREAD_PATH,
   opens = [],
   handlers = {},
+  saveAppearance,
 }: {
   readonly path?: string;
   readonly opens?: readonly string[];
   readonly handlers?: Readonly<Record<string, Handler>>;
+  readonly saveAppearance?: NonNullable<Parameters<typeof createFakeBridge>[0]>["saveAppearance"];
 } = {}) => {
   opens.forEach((sessionId, index) => {
     recordThreadOpen(CONTROLLER_URL, sessionId, 1_000 + index);
   });
   const calls = stubApi({ ...buildSidebarHandlers(SIDEBAR_FIXTURE), ...handlers });
-  const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
+  const fake = createFakeBridge({
+    controllerUrl: CONTROLLER_URL,
+    token: "bearer",
+    ...(saveAppearance === undefined ? {} : { saveAppearance }),
+  });
   const app = await renderApp(fake, { path });
   const search = await screen.findByRole("button", { name: "Search ⌘K" });
   return { calls, fake, search, ...app };
@@ -242,9 +248,76 @@ describe("the command palette", () => {
 
     await waitFor(() => {
       const request = calls.find((call) => call.method === "POST" && call.path === MARK_DONE_PATH);
-      expect((request?.body as { sessionIds: string[] }).sessionIds).toContain(
-        FIXTURE_THREAD_IDS.flaky,
+      // The header's Done sends the whole row's open threads, the open one and its sibling.
+      expect((request?.body as { sessionIds: string[] }).sessionIds.toSorted()).toEqual(
+        [FIXTURE_THREAD_IDS.flaky, FIXTURE_THREAD_IDS.runbook].toSorted(),
       );
     });
+  });
+
+  it("ignores a held ⏎, which would run the row again and again", async () => {
+    const { search, router } = await openApp();
+    const dialog = await openPalette(search);
+    await userEvent.keyboard("runbook");
+
+    fireEvent.keyDown(within(dialog).getByRole("combobox"), { key: "Enter", repeat: true });
+
+    expect(screen.getByRole("dialog", { name: "Search" })).toBeTruthy();
+    expect(router.state.location.pathname).toBe(THREAD_PATH);
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.runbook}`);
+    });
+  });
+
+  it("scrolls the list back to its top when the query changes", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+    const list = within(dialog).getByRole("listbox");
+    // jsdom does not scroll, so a stand-in remembers what the palette sets.
+    let scrollTop = 40;
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+
+    await userEvent.keyboard("r");
+
+    expect(scrollTop).toBe(0);
+  });
+
+  it("shows a theme that could not be saved, as the toast of a failed move does", async () => {
+    const { search } = await openApp({
+      saveAppearance: () => Promise.resolve({ _tag: "NotSaved", reason: "The disk is full." }),
+    });
+    await openPalette(search);
+
+    await userEvent.keyboard(">nile{Enter}");
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Couldn't save the theme: The disk is full.",
+    );
+  });
+
+  it("leaves the New project dialog and what was typed in it when ⌘K is pressed", async () => {
+    const { fake } = await openApp();
+    await userEvent.click(await screen.findByRole("button", { name: "New thread ⌘N" }));
+    const picker = await screen.findByRole("dialog", { name: "New thread in" });
+    await userEvent.click(within(picker).getByRole("button", { name: "New project" }));
+    const dialog = await screen.findByRole("dialog", { name: "New project" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Project name" }), "Atlas");
+
+    fake.sendMenuCommand("openPalette");
+
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    expect(
+      within(screen.getByRole("dialog", { name: "New project" })).getByRole<HTMLInputElement>(
+        "textbox",
+        { name: "Project name" },
+      ).value,
+    ).toBe("Atlas");
   });
 });

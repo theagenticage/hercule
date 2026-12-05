@@ -266,6 +266,17 @@ describe("title ranges", () => {
     assert.deepStrictEqual(readRanges(decomposed, "menu"), [[6, 10]]);
   });
 
+  it("counts an emoji as the two UTF-16 units it takes", () => {
+    assert.deepStrictEqual(readRanges("🚀 Ship to production", "ship"), [[3, 7]]);
+    assert.deepStrictEqual(readRanges("Deploy 🚀 fix", "fix"), [[10, 13]]);
+  });
+
+  it("marks nothing for a match of scattered letters, which still matches", () => {
+    const items = [thread("t", "Rebalance warehouse pallets")];
+    assert.deepStrictEqual(readKeys(items, "work"), ["t"]);
+    assert.deepStrictEqual(readRanges("Rebalance warehouse pallets", "work"), []);
+  });
+
   it("is empty when only another field matched", () => {
     const items = [thread("t", "Palette spec", { role: "review" })];
     const sections = rankPaletteItems(items, "review", NOW);
