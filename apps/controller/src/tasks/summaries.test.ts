@@ -463,7 +463,7 @@ const endRun = (runId: Uint8Array, taskId: string) =>
   });
 
 describe("the pacing of a Task that is working", () => {
-  it("makes at most two calls during a 20-minute run of five steps, and one after it", async () => {
+  it("makes one call during a 20-minute run of five steps, and one after it", async () => {
     const result = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
@@ -484,7 +484,7 @@ describe("the pacing of a Task that is working", () => {
         return { whileRunning, after: model.asked.length - whileRunning };
       }),
     );
-    expect(result).toEqual({ whileRunning: 2, after: 1 });
+    expect(result).toEqual({ whileRunning: 1, after: 1 });
   });
 
   it("is due again only once the working interval has passed since its last attempt, however often it changes", async () => {
@@ -493,7 +493,8 @@ describe("the pacing of a Task that is working", () => {
         const model = buildStandInModel();
         const task = yield* createTask("Add a refund button");
         yield* startRun(task.id);
-        yield* makeDue(task.id);
+        yield* markDirty(task.id);
+        yield* wait(SUMMARY_WORKING_INTERVAL_SECONDS);
         yield* writeDue(model);
         yield* markDirty(task.id);
         yield* wait(SUMMARY_MIN_INTERVAL_SECONDS);
@@ -505,53 +506,49 @@ describe("the pacing of a Task that is working", () => {
         return { dueAt, early, asked: model.asked.length, row: yield* readRow(task.id) };
       }),
     );
-    expect(result.dueAt).toEqual(
-      Option.some(at(SUMMARY_QUIET_SECONDS + SUMMARY_WORKING_INTERVAL_SECONDS)),
-    );
+    expect(result.dueAt).toEqual(Option.some(at(2 * SUMMARY_WORKING_INTERVAL_SECONDS)));
     expect(result.early).toBe(1);
     // The changes while it worked did not move its first change, so it was written.
     expect(result.asked).toBe(2);
     expect(result.row).toMatchObject({ dirty_at: null, dirty_revision: 3, input_revision: 3 });
   });
 
-  it("is due as soon as its work stops, without waiting for the working interval", async () => {
+  it("makes no call for work shorter than the working interval, and one as soon as it stops", async () => {
     const result = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const task = yield* createTask("Add a refund button");
         const runId = yield* startRun(task.id);
         yield* makeDue(task.id);
-        yield* writeDue(model);
-        yield* wait(SUMMARY_MIN_INTERVAL_SECONDS);
-        yield* markDirty(task.id);
-        yield* wait(SUMMARY_QUIET_SECONDS);
-        yield* writeDue(model);
+        const dueAt = yield* writeDue(model);
         const whileWorking = model.asked.length;
+        yield* wait(SUMMARY_MIN_INTERVAL_SECONDS);
         yield* endRun(runId, task.id);
         yield* writeDue(model);
-        return { whileWorking, asked: model.asked.length };
+        return { dueAt, whileWorking, asked: model.asked.length };
       }),
     );
-    expect(result).toEqual({ whileWorking: 1, asked: 2 });
+    expect(result).toEqual({
+      dueAt: Option.some(at(SUMMARY_WORKING_INTERVAL_SECONDS)),
+      whileWorking: 0,
+      asked: 1,
+    });
   });
 
-  it("is not called with a quiet Task that is due, while its own working interval runs", async () => {
+  it("calls for a quiet Task that is due while a Task that changed before it works", async () => {
     const result = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const working = yield* createTask("Add a refund button");
         yield* startRun(working.id);
         yield* makeDue(working.id);
-        yield* writeDue(model);
-        yield* markDirty(working.id);
-        yield* wait(SUMMARY_MIN_INTERVAL_SECONDS);
         const quiet = yield* createTask("Fix the export");
         yield* makeDue(quiet.id);
         yield* writeDue(model);
-        return { asked: model.asked, working: working.id, quiet: quiet.id };
+        return { asked: model.asked, quiet: quiet.id };
       }),
     );
-    expect(result.asked).toEqual([result.working, result.quiet]);
+    expect(result.asked).toEqual([result.quiet]);
   });
 });
 

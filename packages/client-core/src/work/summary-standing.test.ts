@@ -75,6 +75,23 @@ describe("where a Task stands", () => {
       { standing: null, note: null, linksToTextGeneration: false },
     ],
     [
+      "no summary yet, while one is due and the controller is not read yet",
+      undefined,
+      undefined,
+      { standing: null, note: null, linksToTextGeneration: false },
+      true,
+    ],
+    [
+      "a stale summary while the controller is not read yet",
+      buildSummary("x", { standing: "s", generatedAt: WRITTEN_12_MIN_AGO, stale: true }),
+      undefined,
+      {
+        standing: "s",
+        note: "Written 12 minutes ago · newer work since",
+        linksToTextGeneration: false,
+      },
+    ],
+    [
       "no summary while Text Generation is off or unavailable",
       undefined,
       OFF,

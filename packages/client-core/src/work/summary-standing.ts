@@ -33,18 +33,23 @@ export interface SummaryStanding {
  *   gains " · summaries are off", linked to the setting, because it will not
  *   catch up until the user turns Text Generation on.
  *
+ * `textGeneration` is `undefined` until the controller has been read. Then
+ * nothing is promised and nothing is said to be off: a Task with no summary
+ * has no note, and a stale summary has no " · summaries are off".
+ *
  * The note is never an error: a stale or missing summary is quiet.
  */
 export const describeSummaryStanding = (
   { summary, summaryDue }: Pick<WorkCard, "summary" | "summaryDue">,
   now: Date,
-  textGeneration: Pick<TextGenerationStatus, "unavailableReason">,
+  textGeneration: Pick<TextGenerationStatus, "unavailableReason"> | undefined,
 ): SummaryStanding => {
-  const off = textGeneration.unavailableReason !== null;
+  const off = textGeneration !== undefined && textGeneration.unavailableReason !== null;
   if (summary === undefined) {
+    const coming = textGeneration !== undefined && !off && summaryDue;
     return {
       standing: null,
-      note: off ? "Summaries are off" : summaryDue ? PENDING_SUMMARY_WORDS : null,
+      note: off ? "Summaries are off" : coming ? PENDING_SUMMARY_WORDS : null,
       linksToTextGeneration: off,
     };
   }
