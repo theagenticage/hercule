@@ -597,6 +597,16 @@ describe("full-text search", () => {
     expect(sortTitles(items)).toEqual(["Café Naïve espresso machine", "espresso grinder"]);
   });
 
+  it("matches every word as the start of a word, so a search box can search as it types", async () => {
+    const items = await run(
+      Effect.flatMap(withProse, (tasks) =>
+        Effect.map(tasks.query({ text: "nai pars" }), (page) => page.items),
+      ),
+    );
+    // Not only the last word is a prefix: `nai` is cut too.
+    expect(sortTitles(items)).toEqual(["espresso grinder"]);
+  });
+
   it("never matches a label or a ref", async () => {
     const items = await run(
       Effect.flatMap(withProse, (tasks) =>

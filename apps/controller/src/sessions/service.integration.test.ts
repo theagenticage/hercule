@@ -77,7 +77,7 @@ import { githubAccounts, WorkspaceService, WorkspaceServiceLayer } from "../work
 import { inputRepository, type StoredInput } from "./inputs";
 import { providerAccountRepository } from "../provider-accounts";
 import { AccountUsage, AccountUsageLayer } from "../usage";
-import { sessionRepository } from "./repository";
+import { MAX_RANKED_PASSAGES, sessionRepository } from "./repository";
 import { SessionEditObserver } from "./edit-observer";
 import { recordCancelledReviewInputs } from "./testing";
 import { SessionObserver } from "./observer";
@@ -3661,22 +3661,29 @@ describe("SessionService.queryPassages", () => {
     const providerAccountId = mintId();
     const spec = buildSpec(providerAccountId, "clever");
     const runnerId = mintId();
-    const thread = yield* insertQueuedSession(runnerId, { providerAccountId, spec });
+    const thread = yield* insertQueuedSession(runnerId, {
+      providerAccountId,
+      spec,
+      title: "Where is the rocket",
+    });
     const agentRun = yield* insertQueuedSession(runnerId, {
       providerAccountId,
       spec,
       agentId: agentA,
+      title: "Launch plan",
     });
     const child = yield* insertQueuedSession(runnerId, {
       providerAccountId,
       spec,
       agentId: agentA,
       createdBy: buildSessionStamp(thread),
+      title: "Fuel check",
     });
     const other = yield* insertQueuedSession(runnerId, {
       providerAccountId,
       spec,
       agentId: agentB,
+      title: "Another launch",
     });
     const base = { eventId: "e", sessionId: "native", at: t[0]! };
     const userMessage = (text: string) =>
@@ -3740,9 +3747,15 @@ describe("SessionService.queryPassages", () => {
   /** Returns where each passage is from: its session and when it was written. */
   const locate = (items: ReadonlyArray<Passage>) => items.map((item) => [item.sessionId, item.at]);
 
-  it("finds every message once, newest first, with an excerpt of the text that matched", async () => {
+  /** The only sort a search has, newest first: what a search without a sort did before relevance. */
+  const NEWEST_FIRST = [{ field: "at", direction: "desc" }] as const;
+
+  it("finds every message once, in time order with a sort, with an excerpt of the text that matched", async () => {
     const { seeded, page } = await runSeeded((seeded) =>
-      Effect.map(queryAs(USER, { text: "rocket" }), (page) => ({ seeded, page })),
+      Effect.map(queryAs(USER, { text: "rocket", sort: NEWEST_FIRST }), (page) => ({
+        seeded,
+        page,
+      })),
     );
 
     // The completed user message repeats its start, and reasoning is not a
@@ -3756,10 +3769,16 @@ describe("SessionService.queryPassages", () => {
     ]);
     expect(page.items[4]).toEqual({
       sessionId: seeded.agentRun,
+      sessionTitle: "Launch plan",
+      position: 1,
       turnId: "turn-1",
       at: t[0],
       excerpt: "launch the rocket today",
     });
+    // The reply is the third row of its session's stream, and the subagent's
+    // message is the first of the other session's.
+    expect(page.items[3]).toMatchObject({ position: 3, sessionTitle: "Launch plan" });
+    expect(page.items[2]).toMatchObject({ position: 1, sessionTitle: "Fuel check" });
     expect(page.nextCursor).toBeUndefined();
     // Only the passage the subagent wrote carries a subagent id.
     expect(page.items.map((item) => item.subagentId)).toEqual([
@@ -3772,18 +3791,20 @@ describe("SessionService.queryPassages", () => {
     expect(page.items.filter((item) => "subagentId" in item)).toHaveLength(1);
   });
 
-  it("pages through every passage once, in either direction", async () => {
+  it("pages through every passage once in time order, in either direction", async () => {
     const { first, second, third, oldestFirst } = await runSeeded(() =>
       Effect.gen(function* () {
-        const first = yield* queryAs(USER, { text: "rocket", limit: 2 });
+        const first = yield* queryAs(USER, { text: "rocket", limit: 2, sort: NEWEST_FIRST });
         const second = yield* queryAs(USER, {
           text: "rocket",
           limit: 2,
+          sort: NEWEST_FIRST,
           cursor: first.nextCursor!,
         });
         const third = yield* queryAs(USER, {
           text: "rocket",
           limit: 2,
+          sort: NEWEST_FIRST,
           cursor: second.nextCursor!,
         });
         const oldestFirst = yield* queryAs(USER, {
@@ -3805,11 +3826,19 @@ describe("SessionService.queryPassages", () => {
       Effect.gen(function* () {
         return {
           seeded,
-          bySession: yield* queryAs(USER, { text: "rocket", sessionId: seeded.agentRun }),
-          byAgent: yield* queryAs(USER, { text: "rocket", agentId: agentA }),
-          since: yield* queryAs(USER, { text: "rocket", since: t[3]! }),
-          until: yield* queryAs(USER, { text: "rocket", until: t[3]! }),
-          narrowed: yield* queryAs(USER, { text: "launched rocket", agentId: agentA }),
+          bySession: yield* queryAs(USER, {
+            text: "rocket",
+            sessionId: seeded.agentRun,
+            sort: NEWEST_FIRST,
+          }),
+          byAgent: yield* queryAs(USER, { text: "rocket", agentId: agentA, sort: NEWEST_FIRST }),
+          since: yield* queryAs(USER, { text: "rocket", since: t[3]!, sort: NEWEST_FIRST }),
+          until: yield* queryAs(USER, { text: "rocket", until: t[3]!, sort: NEWEST_FIRST }),
+          narrowed: yield* queryAs(USER, {
+            text: "launched rocket",
+            agentId: agentA,
+            sort: NEWEST_FIRST,
+          }),
         };
       }),
     );
@@ -3839,6 +3868,7 @@ describe("SessionService.queryPassages", () => {
           ownAgent: yield* queryAs(buildSessionActor(seeded.child, agentA), {
             text: "rocket",
             agentId: "me",
+            sort: NEWEST_FIRST,
           }),
           created: yield* queryAs(buildSessionActor(seeded.thread, null), {
             text: "rocket",
@@ -3861,6 +3891,344 @@ describe("SessionService.queryPassages", () => {
     const page = await runSeeded(() => queryAs(USER, { text: "?!" }));
 
     expect(page).toEqual({ items: [] });
+  });
+
+  describe("by relevance", () => {
+    /**
+     * Writes four sessions whose messages rank differently from how they
+     * sort in time, because the best match is the oldest:
+     *
+     * - `busy`, a Thread: `deploy` four times over, the newest from its
+     *   subagent, so the four rank alike and only the time tells them apart;
+     * - `shelved`, an archived Thread: `deploy now`;
+     * - `quiet`, a Thread: `please deploy it today`;
+     * - `agent`, of Agent A: a long message with `deploy` once, the newest.
+     *
+     * A shorter message with the word once ranks above a longer one.
+     */
+    const seedRanking = Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const sessions = yield* sessionRepository;
+      const providerAccountId = mintId();
+      const spec = buildSpec(providerAccountId, "clever");
+      const runnerId = mintId();
+      const open = (title: string, agentId?: string) =>
+        insertQueuedSession(runnerId, {
+          providerAccountId,
+          spec,
+          title,
+          ...(agentId === undefined ? {} : { agentId }),
+        });
+      const busy = yield* open("Deploy pipeline");
+      const shelved = yield* open("Old deploy");
+      const quiet = yield* open("Release notes");
+      const agent = yield* open("Nightly report", agentA);
+      const say = (text: string, subagentId?: string): HarnessEvent => ({
+        _tag: "content.delta",
+        eventId: "e",
+        sessionId: "native",
+        at: t[0]!,
+        turnId: "turn-1",
+        itemId: "item-1",
+        streamKind: "assistant_text",
+        delta: text,
+        ...(subagentId === undefined ? {} : { subagentId }),
+      });
+      const rows: ReadonlyArray<readonly [string, string, HarnessEvent]> = [
+        [busy, t[0]!, say("deploy")],
+        [busy, t[1]!, say("deploy")],
+        [busy, t[2]!, say("deploy")],
+        [busy, t[3]!, say("deploy", "helper")],
+        [shelved, t[1]!, say("deploy now")],
+        [quiet, t[4]!, say("please deploy it today")],
+        [
+          agent,
+          t[5]!,
+          say(
+            "the nightly report lists every failure that slipped past the deploy of the staging cluster",
+          ),
+        ],
+      ];
+      yield* withTransaction(
+        sql,
+        Effect.gen(function* () {
+          for (const [index, [sessionId, rowAt, event]] of rows.entries()) {
+            yield* sessions.append(sessionId, { seq: index + 1, at: rowAt, event });
+          }
+          yield* sql`UPDATE sessions SET archived_at = ${at}, archived_by = 'user'
+                     WHERE id = ${uuidFromString(shelved)}`;
+        }),
+      );
+      return { busy, shelved, quiet, agent };
+    });
+
+    const runRanking = <A, E>(
+      test: (
+        seeded: Effect.Success<typeof seedRanking>,
+      ) => Effect.Effect<A, E, Layer.Success<typeof layer>>,
+    ) => run(Effect.flatMap(seedRanking, test));
+
+    /** Names each passage by its session and position, so an order reads as a list. */
+    const nameOf = (seeded: Effect.Success<typeof seedRanking>) => {
+      const names = new Map(Object.entries(seeded).map(([name, id]) => [id, name]));
+      return (items: ReadonlyArray<Passage>) =>
+        items.map((item) => `${names.get(item.sessionId)}:${item.position}`);
+    };
+
+    it("lists the best match first, then the newest, and the time order only with a sort", async () => {
+      const { seeded, ranked, timed } = await runRanking((seeded) =>
+        Effect.gen(function* () {
+          return {
+            seeded,
+            ranked: yield* queryAs(USER, { text: "deploy" }),
+            timed: yield* queryAs(USER, { text: "deploy", sort: NEWEST_FIRST }),
+          };
+        }),
+      );
+
+      const name = nameOf(seeded);
+      // The four equal messages come newest first, then the shorter message
+      // before the longer, though both are newer than the best match.
+      expect(name(ranked.items)).toEqual([
+        "busy:4",
+        "busy:3",
+        "busy:2",
+        "busy:1",
+        "shelved:1",
+        "quiet:1",
+        "agent:1",
+      ]);
+      expect(name(timed.items)).toEqual([
+        "agent:1",
+        "quiet:1",
+        "busy:4",
+        "busy:3",
+        "shelved:1",
+        "busy:2",
+        "busy:1",
+      ]);
+      expect(ranked.items[0]).toMatchObject({
+        sessionId: seeded.busy,
+        sessionTitle: "Deploy pipeline",
+        subagentId: "helper",
+        position: 4,
+        excerpt: "deploy",
+      });
+    });
+
+    it("pages a relevance order by offset, so the pages add up to the whole list", async () => {
+      const { seeded, whole, pages } = await runRanking((seeded) =>
+        Effect.gen(function* () {
+          const whole = yield* queryAs(USER, { text: "deploy" });
+          const pages: Array<ReadonlyArray<Passage>> = [];
+          let cursor: string | undefined;
+          do {
+            const page = yield* queryAs(USER, {
+              text: "deploy",
+              limit: 3,
+              ...(cursor === undefined ? {} : { cursor }),
+            });
+            pages.push(page.items);
+            cursor = page.nextCursor;
+          } while (cursor !== undefined);
+          return { seeded, whole, pages };
+        }),
+      );
+
+      expect(pages.map((items) => items.length)).toEqual([3, 3, 1]);
+      expect(nameOf(seeded)(pages.flat())).toEqual(nameOf(seeded)(whole.items));
+    });
+
+    it("matches every word as the start of a word", async () => {
+      const found = await runRanking((seeded) =>
+        Effect.map(queryAs(USER, { text: "pleas depl tod" }), (page) => nameOf(seeded)(page.items)),
+      );
+
+      // `pleas` is cut as well as the last word, and only one message holds
+      // all three.
+      expect(found).toEqual(["quiet:1"]);
+    });
+
+    it("applies kind and archived before it ranks and cuts the page", async () => {
+      const result = await runRanking((seeded) =>
+        Effect.gen(function* () {
+          const name = nameOf(seeded);
+          const names = (input: Omit<PassageQueryInput, "text">) =>
+            Effect.map(queryAs(USER, { text: "deploy", ...input }), (page) => name(page.items));
+          return {
+            // One passage a page: six better-ranked ones are not in the way.
+            agentOnly: yield* names({ kind: "agent", limit: 1 }),
+            threads: yield* names({ kind: ["thread"], archived: false }),
+            archivedOnly: yield* names({ archived: true, limit: 1 }),
+            notArchived: yield* names({ archived: false }),
+            timeOrdered: yield* names({ kind: "thread", archived: false, sort: NEWEST_FIRST }),
+          };
+        }),
+      );
+
+      expect(result).toEqual({
+        agentOnly: ["agent:1"],
+        threads: ["busy:4", "busy:3", "busy:2", "busy:1", "quiet:1"],
+        archivedOnly: ["shelved:1"],
+        notArchived: ["busy:4", "busy:3", "busy:2", "busy:1", "quiet:1", "agent:1"],
+        timeOrdered: ["quiet:1", "busy:4", "busy:3", "busy:2", "busy:1"],
+      });
+    });
+
+    it("returns only the best passage of each session, picked before the page is cut", async () => {
+      const result = await runRanking((seeded) =>
+        Effect.gen(function* () {
+          const name = nameOf(seeded);
+          const every = yield* queryAs(USER, { text: "deploy", limit: 2 });
+          const best = yield* queryAs(USER, { text: "deploy", bestPerSession: true, limit: 2 });
+          const rest = yield* queryAs(USER, {
+            text: "deploy",
+            bestPerSession: true,
+            limit: 2,
+            cursor: best.nextCursor!,
+          });
+          const filtered = yield* queryAs(USER, {
+            text: "deploy",
+            bestPerSession: true,
+            archived: false,
+          });
+          return {
+            everyPage: name(every.items),
+            bestPage: name(best.items),
+            restPage: name(rest.items),
+            restNext: rest.nextCursor,
+            filtered: name(filtered.items),
+            first: best.items[0],
+          };
+        }),
+      );
+
+      // Without the flag, the busy Thread fills the page; with it, it takes
+      // one place and the page reaches the other sessions.
+      expect(result.everyPage).toEqual(["busy:4", "busy:3"]);
+      expect(result.bestPage).toEqual(["busy:4", "shelved:1"]);
+      expect(result.restPage).toEqual(["quiet:1", "agent:1"]);
+      expect(result.restNext).toBeUndefined();
+      expect(result.filtered).toEqual(["busy:4", "quiet:1", "agent:1"]);
+      // The winner is the newest of the equal matches, which is the
+      // subagent's: a subagent's message competes in its session.
+      expect(result.first).toMatchObject({ subagentId: "helper", excerpt: "deploy" });
+    });
+
+    it("refuses bestPerSession with a sort, naming both fields", async () => {
+      const error = await runRanking(() =>
+        Effect.flip(queryAs(USER, { text: "deploy", bestPerSession: true, sort: NEWEST_FIRST })),
+      );
+
+      expect(error).toMatchObject({ error: { code: "validation" } });
+      const issues = (
+        error as { error: { details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> } } }
+      ).error.details.issues;
+      expect(issues.flatMap((issue) => issue.path).sort()).toEqual(["bestPerSession", "sort"]);
+    });
+
+    it("ranks the newest matches only, after the filters, while a time order walks them all", async () => {
+      const result = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const sessions = yield* sessionRepository;
+          const providerAccountId = mintId();
+          const spec = buildSpec(providerAccountId, "clever");
+          const runnerId = mintId();
+          const best = yield* insertQueuedSession(runnerId, { providerAccountId, spec });
+          const flood = yield* insertQueuedSession(runnerId, { providerAccountId, spec });
+          const say = (text: string): HarnessEvent => ({
+            _tag: "content.delta",
+            eventId: "e",
+            sessionId: "native",
+            at: t[0]!,
+            turnId: "turn-1",
+            itemId: "item-1",
+            streamKind: "assistant_text",
+            delta: text,
+          });
+          // The best match is the oldest message; the cap and a few more
+          // messages follow it, each a worse match for being longer.
+          yield* withTransaction(
+            sql,
+            Effect.gen(function* () {
+              yield* sessions.append(best, { seq: 1, at: t[0]!, event: say("deploy") });
+              for (let seq = 1; seq <= MAX_RANKED_PASSAGES + 5; seq++) {
+                yield* sessions.append(flood, {
+                  seq,
+                  at: t[1]!,
+                  event: say(`deploy of the staging cluster, attempt ${seq}`),
+                });
+              }
+            }),
+          );
+          const walk = (extra: Partial<PassageQueryInput>) =>
+            Effect.gen(function* () {
+              const found: Array<Passage> = [];
+              let cursor: string | undefined;
+              do {
+                const page = yield* queryAs(USER, {
+                  text: "deploy",
+                  limit: 500,
+                  ...extra,
+                  ...(cursor === undefined ? {} : { cursor }),
+                });
+                found.push(...page.items);
+                cursor = page.nextCursor;
+              } while (cursor !== undefined);
+              return found;
+            });
+          const ranked = yield* walk({});
+          const oldestFirst = yield* queryAs(USER, {
+            text: "deploy",
+            limit: 1,
+            sort: [{ field: "at", direction: "asc" }],
+          });
+          yield* withTransaction(
+            sql,
+            sql`UPDATE sessions SET archived_at = ${at}, archived_by = 'user'
+                WHERE id = ${uuidFromString(flood)}`,
+          );
+          const rankedWithoutFlood = yield* walk({ archived: false });
+          return { best, ranked, oldestFirst, rankedWithoutFlood };
+        }),
+      );
+
+      // The walk ends at the cap, and the best match, being the oldest, is
+      // not among the ranked ones.
+      expect(result.ranked).toHaveLength(MAX_RANKED_PASSAGES);
+      expect(result.ranked.some((item) => item.sessionId === result.best)).toBe(false);
+      // A time order still reaches it.
+      expect(result.oldestFirst.items.map((item) => item.sessionId)).toEqual([result.best]);
+      // The messages of the archived session do not use up the cap.
+      expect(result.rankedWithoutFlood.map((item) => item.sessionId)).toEqual([result.best]);
+    });
+
+    it("refuses a cursor once the text, a filter or the order changes", async () => {
+      const refused = await runRanking(() =>
+        Effect.gen(function* () {
+          const first = yield* queryAs(USER, { text: "deploy", limit: 1 });
+          const cursor = first.nextCursor!;
+          const timed = yield* queryAs(USER, { text: "deploy", limit: 1, sort: NEWEST_FIRST });
+          const changed: ReadonlyArray<PassageQueryInput> = [
+            { text: "deplo", cursor },
+            { text: "deploy", archived: false, cursor },
+            { text: "deploy", kind: "thread", cursor },
+            { text: "deploy", bestPerSession: true, cursor },
+            { text: "deploy", sessionId: mintId(), cursor },
+            { text: "deploy", sort: NEWEST_FIRST, cursor },
+            { text: "deploy", cursor: timed.nextCursor! },
+          ];
+          return yield* Effect.forEach(changed, (input) =>
+            Effect.map(Effect.flip(queryAs(USER, input)), (error) =>
+              "error" in error ? error.error.code : error._tag,
+            ),
+          );
+        }),
+      );
+
+      expect(refused).toEqual(Array.from({ length: 7 }, () => "validation"));
+    });
   });
 });
 

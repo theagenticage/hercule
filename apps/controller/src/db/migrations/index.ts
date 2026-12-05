@@ -148,6 +148,7 @@ import reviewComments from "./0140-review-comments";
 import reviewGrants from "./0141-review-grants";
 import sessionSeen from "./0142-session-seen";
 import sessionSearch from "./0145-session-search";
+import transcriptPrefixIndex from "./0149-transcript-prefix-index";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -290,6 +291,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [141, "review-grants", Effect.succeed(reviewGrants)],
   [142, "session-seen", Effect.succeed(sessionSeen)],
   [145, "session-search", Effect.succeed(sessionSearch)],
+  [149, "transcript-prefix-index", Effect.succeed(transcriptPrefixIndex)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */

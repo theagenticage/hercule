@@ -13,6 +13,8 @@
  * `transcript.query` is the full-text search over every session's messages.
  * It returns passages: the text of one message that matched, with where it
  * came from. An assistant recalls its own conversations with `agentId: "me"`.
+ * Without a `sort` the best of the newest 2,000 matches comes first; with one,
+ * every match comes in time order.
  *
  * A row carries the normalized `HarnessEvent`, which is the same document the
  * runner reported with two exceptions:
@@ -35,6 +37,7 @@ import { Id, IdOrMe, OWN_SESSION_ALIAS, Timestamp } from "../ids";
 import { page, pageParams } from "../pagination";
 import { Authenticated } from "../security";
 import { MAX_SEARCH_TEXT_LENGTH, bounded } from "../strings";
+import { SessionFilter } from "./session";
 
 /**
  * A position in a session's stream that a read can start after: an integer of
@@ -69,13 +72,18 @@ export { StructuredResult };
 export const TRANSCRIPT_SORT_FIELDS = ["position"] as const;
 
 /**
- * One message that matched a transcript search. `excerpt` is a short window
- * of the message's text around the hit. `subagentId` is present when the
- * message is from one of the session's subagents.
+ * One message that matched a transcript search. `position` is the message's
+ * position in its session's stream, which is where to open the transcript.
+ * `sessionTitle` is the session's title now. `excerpt` is a short window of
+ * the message's text around the hit, as plain text: nothing marks the words
+ * that matched. `subagentId` is present when the message is from one of the
+ * session's subagents.
  */
 export const Passage = Schema.Struct({
   sessionId: Id,
+  sessionTitle: Schema.String,
   subagentId: Schema.optionalKey(SubagentId),
+  position: Schema.Int,
   turnId: Schema.String,
   at: Timestamp,
   excerpt: Schema.String,
@@ -83,7 +91,10 @@ export const Passage = Schema.Struct({
 
 export type Passage = Schema.Schema.Type<typeof Passage>;
 
-/** The only order of a transcript search: when the message was written. */
+/**
+ * The only field a transcript search can be sorted by: when the message was
+ * written. Without a sort, the order is relevance, which is not a field.
+ */
 export const PASSAGE_SORT_FIELDS = ["at"] as const;
 
 /** The filters of `transcript.query`, beside the search text. All of them narrow the search. */
@@ -96,6 +107,17 @@ export const PassageFilter = Schema.Struct({
   actor: Schema.optionalKey(Schema.Literal(OWN_SESSION_ALIAS)),
   since: Schema.optionalKey(Timestamp),
   until: Schema.optionalKey(Timestamp),
+  /** Only the messages of sessions of these kinds. Means what it means on `session.query`. */
+  kind: SessionFilter.fields.kind,
+  /** Only the messages of archived sessions, or only those of sessions that are not. */
+  archived: SessionFilter.fields.archived,
+  /**
+   * `true` returns only the best passage of each session, subagents' included,
+   * so a session with many matches takes one place in the page instead of
+   * crowding out the others. It picks by relevance, so it cannot come with a
+   * `sort`. Absent or `false` returns every passage.
+   */
+  bestPerSession: Schema.optionalKey(Schema.Boolean),
 });
 
 export const transcript = HttpApiGroup.make("transcript")

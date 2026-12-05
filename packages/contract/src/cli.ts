@@ -725,7 +725,7 @@ export const CLI = {
       },
       text: {
         flag: "text",
-        help: "Full-text search over title and description; a label or a ref is never found this way.",
+        help: "Full-text search over title and description: every word must be found, and every word also matches the start of a word, so `flaky log` finds `flaky login`. A label or a ref is never found this way.",
       },
     },
   },
@@ -6017,15 +6017,28 @@ export const CLI = {
 
   "transcript.query": {
     command: "transcript list",
-    help: "Searches the messages of every session's transcript and lists the passages that match, newest first. Each passage names its session and turn, so `hercule transcript read` shows what happened around it. An assistant recalls its own conversations with --agent me.",
+    help: "Searches every session's transcript and lists the matching passages, best match first. --sort at:desc lists them newest first instead. Each passage names its session, title, position and turn, so `hercule transcript read` shows what happened around it. An assistant recalls its own conversations with --agent me.",
     examples: [
       { args: ["--text", "deploy", "--agent", "me"] },
       { args: ["--text", "flaky test", "--actor", "me"] },
+      {
+        args: [
+          "--text",
+          "refund runn",
+          "--kind",
+          "thread",
+          "--archived",
+          "false",
+          "--best-per-session",
+          "true",
+        ],
+      },
+      { args: ["--text", "deploy", "--sort", "at:desc"] },
     ],
     fields: {
       text: {
         flag: "text",
-        help: "The words to find. A message matches when it holds every word.",
+        help: "The words to find: a message matches when it holds every word, and every word also matches the start of a word, so `refund runn` finds `refund the runner`. Lists the best match first unless --sort says otherwise; the best match is picked among the newest 2,000 matches, and --sort at walks them all. Pages of a best-match listing are counted by offset, so a message that arrives between two pages can shift the next page, and they end at those 2,000.",
       },
       sessionId: {
         flag: "session",
@@ -6043,6 +6056,18 @@ export const CLI = {
       },
       since: { flag: "since", help: "Only messages written at or after this instant." },
       until: { flag: "until", help: "Only messages written before this instant." },
+      kind: {
+        flag: "kind",
+        help: "Only messages of sessions of this kind; repeat the flag to search several kinds together. thread: no Agent behind it, the kind a person drives by hand. agent: spawned from an Agent, outside runs and assistants. run: started by a run's agent step. assistant: answers an assistant's conversation.",
+      },
+      archived: {
+        flag: "archived",
+        help: "true for only the messages of archived sessions, false for the ones of sessions that are not; archive Threads with `hercule session archive`.",
+      },
+      bestPerSession: {
+        flag: "best-per-session",
+        help: "true lists only the best passage of each session, subagents' included, so a session with many matches takes one place instead of crowding out the others. It picks by relevance, so it cannot be combined with --sort. Without it, every passage is listed.",
+      },
     },
   },
 

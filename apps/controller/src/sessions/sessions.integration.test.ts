@@ -49,7 +49,7 @@ import {
   SteerRefused,
 } from "@hercule/protocol";
 import type { Plugin, HarnessDefinition } from "@hercule/plugin-host";
-import type { Profile, Runner, Session } from "@hercule/contract";
+import type { Passage, Profile, Runner, Session } from "@hercule/contract";
 import {
   collectPushes,
   get,
@@ -3011,9 +3011,32 @@ describe("transcript.query", () => {
       const response = await queryPassages(arranged, arranged.token, "text=hello");
 
       expect(response.status, await response.clone().text()).toBe(200);
-      expect(await response.json()).toEqual({
-        items: [{ sessionId: session.id, turnId: "t1", at, excerpt: "Hello" }],
+      const [passage] = ((await response.json()) as { items: ReadonlyArray<Passage> }).items;
+      const { position, ...rest } = passage!;
+      expect(rest).toEqual({
+        sessionId: session.id,
+        sessionTitle: session.title,
+        turnId: "t1",
+        at,
+        excerpt: "Hello",
       });
+      expect(position).toBeGreaterThan(0);
+
+      // The filters and the flag come through the query string: `kind` as a
+      // repeated key, the booleans as words, and a word cut short still finds it.
+      const narrowed = await queryPassages(
+        arranged,
+        arranged.token,
+        "text=hel&kind=thread&kind=agent&archived=false&bestPerSession=true",
+      );
+      expect(narrowed.status, await narrowed.clone().text()).toBe(200);
+      expect(
+        ((await narrowed.json()) as { items: ReadonlyArray<Passage> }).items.map(
+          (item) => item.sessionId,
+        ),
+      ).toEqual([session.id]);
+      const archived = await queryPassages(arranged, arranged.token, "text=hel&archived=true");
+      expect(await archived.json()).toEqual({ items: [] });
     });
   });
 

@@ -618,7 +618,7 @@ export interface TranscriptPageRequest {
  * `undefined` does not narrow the search.
  */
 export interface PassageQueryRequest {
-  /** The `MATCH` expression from `buildMatchExpression`. */
+  /** The `MATCH` expression from `buildPrefixMatchExpression`. */
   readonly match: string;
   readonly sessionId: string | undefined;
   readonly agentId: string | undefined;
@@ -628,9 +628,23 @@ export interface PassageQueryRequest {
   readonly since: string | undefined;
   /** Keeps messages written before this instant. */
   readonly until: string | undefined;
+  /** Only the sessions of these kinds. */
+  readonly kinds: ReadonlyArray<SessionKind> | undefined;
+  /** `true` keeps only the archived sessions' messages; `false` only those of sessions that are not. */
+  readonly archived: boolean | undefined;
   readonly limit: number;
   readonly cursor: string | undefined;
-  readonly direction: SortDirection;
+  /**
+   * How the passages are ordered. `relevance` is the best match first, then
+   * the newest, and pages by offset; with `bestPerSession` only each
+   * session's best passage is listed, picked before the page is cut. `time`
+   * orders by when the message was written and pages by keyset. Picking the
+   * best passage of a session is a relevance question, so `time` has no
+   * `bestPerSession`.
+   */
+  readonly order:
+    | { readonly _tag: "relevance"; readonly bestPerSession: boolean }
+    | { readonly _tag: "time"; readonly direction: SortDirection };
 }
 
 /**
@@ -641,14 +655,37 @@ export interface PassageQueryRequest {
 const EXCERPT_TOKENS = 32;
 
 /**
- * Builds the cursor scope of a transcript search. Passages are sorted by when
- * the message was written, then by session and position, which together are
- * unique.
+ * How many of the newest matching passages a relevance search ranks. Ranking
+ * every match reads each one and scores it, and for a common word that is
+ * seconds of work in a database that answers one query at a time, so the
+ * search ranks the newest matches only: a word with more matches finds the
+ * best of the recent ones. A search sorted by time walks every match.
+ */
+export const MAX_RANKED_PASSAGES = 2000;
+
+/**
+ * Builds the cursor scope of a transcript search in time order. Passages are
+ * sorted by when the message was written, then by session and position, which
+ * together are unique.
  */
 const buildPassageScope = (direction: SortDirection): CursorScope => ({
   op: "transcript.query",
   sort: [{ field: "at", direction }],
 });
+
+/** What the outer query of `queryPassages` reads for each row of the page. */
+interface PassageRow {
+  readonly session_id: Uint8Array;
+  readonly session_title: string;
+  readonly subagent_id: SubagentId | null;
+  readonly position: number;
+  readonly turn_id: string;
+  readonly at: string;
+  readonly excerpt: string;
+}
+
+/** The fields of a `PassageQueryRequest` that are not part of what a relevance search finds. */
+const PASSAGE_PAGING_FIELDS: ReadonlySet<string> = new Set(["limit", "cursor", "order", "match"]);
 
 /** What the Work board reads of all the sessions of one Task. */
 export interface BoardSessionTotals {
@@ -1157,30 +1194,26 @@ const make = Effect.gen(function* () {
 
     /**
      * Returns one page of the messages that match a full-text search, as
-     * passages, sorted by when the message was written. Fails with
-     * `CursorError` when the cursor was not issued by this search's order.
+     * passages. Fails with `CursorError` when the cursor was not issued by
+     * this search's order and filters.
      *
      * A message is what the `transcript_messages` view says it is: a user
      * message, or a stored piece of an assistant message. A long assistant
      * message is stored in pieces, so it can match as more than one passage.
+     *
+     * A relevance search ranks the newest `MAX_RANKED_PASSAGES` matches, so
+     * its pages end there. In either order the page is cut from the hits, and
+     * only then is `snippet()` computed, for the rows of the page alone. The
+     * index holds terms and not text, so a snippet reads the message back out
+     * of the stream; for every hit that would cost far more than ranking
+     * them. Joining the page back to `transcript_fts` in that order
+     * (`CROSS JOIN` fixes it) gives `snippet()` the match it needs.
      */
     queryPassages: (
       request: PassageQueryRequest,
     ): Effect.Effect<Page<Passage>, CursorError | SqlError> =>
       Effect.gen(function* () {
-        const scope = buildPassageScope(request.direction);
-        const after =
-          request.cursor === undefined
-            ? undefined
-            : yield* decodeCursor(request.cursor, scope, ["string", "number"]);
-        const { keyset, order } = buildKeyset(
-          sql,
-          [{ column: "ss.at", direction: request.direction }],
-          ["ss.session_id", "ss.position"],
-          after === undefined
-            ? undefined
-            : [after.values[0], uuidFromString(after.id), after.values[1]],
-        );
+        const { order } = request;
         const filters = [
           request.sessionId === undefined
             ? undefined
@@ -1191,37 +1224,153 @@ const make = Effect.gen(function* () {
           request.createdBy === undefined ? undefined : sql`s.created_by = ${request.createdBy}`,
           request.since === undefined ? undefined : sql`ss.at >= ${request.since}`,
           request.until === undefined ? undefined : sql`ss.at < ${request.until}`,
+          request.kinds === undefined ? undefined : sql`s.kind IN ${sql.in(request.kinds)}`,
+          request.archived === undefined
+            ? undefined
+            : request.archived
+              ? sql`s.archived_at IS NOT NULL`
+              : sql`s.archived_at IS NULL`,
         ].filter((filter) => filter !== undefined);
-        const rows = yield* sql<{
-          readonly session_id: Uint8Array;
-          readonly position: number;
-          readonly at: string;
-          readonly subagent_id: SubagentId | null;
-          readonly turn_id: string;
-          readonly excerpt: string;
-        }>`
-          SELECT ss.session_id, ss.position, ss.at, ss.subagent_id,
-            json_extract(ss.event, '$.turnId') AS turn_id,
-            snippet(transcript_fts, 0, '', '', '…', ${EXCERPT_TOKENS}) AS excerpt
-          FROM transcript_fts
-          JOIN session_stream ss ON ss.rowid = transcript_fts.rowid
-          JOIN sessions s ON s.id = ss.session_id
+        const toPassage = (row: PassageRow): Passage => ({
+          sessionId: uuidToString(row.session_id),
+          sessionTitle: row.session_title,
+          ...(row.subagent_id === null ? {} : { subagentId: row.subagent_id }),
+          position: row.position,
+          turnId: row.turn_id,
+          at: row.at,
+          excerpt: row.excerpt,
+        });
+        // The outer query reads the turn and the excerpt for the rows of the
+        // page alone, whichever way they were ordered.
+        const pageColumns = sql.literal(
+          "h.session_id, h.session_title, h.position, h.at, h.subagent_id",
+        );
+        const excerptColumns = sql`
+          json_extract(stream.event, '$.turnId') AS turn_id,
+          snippet(transcript_fts, 0, '', '', '…', ${EXCERPT_TOKENS}) AS excerpt
+        `;
+
+        if (order._tag === "relevance") {
+          // The paging fields are not part of the result set; everything else is.
+          const filterValues = Object.fromEntries(
+            Object.entries(request).filter(([field]) => !PASSAGE_PAGING_FIELDS.has(field)),
+          );
+          const scope = buildRelevanceScope("transcript.query", request.match, {
+            ...filterValues,
+            bestPerSession: order.bestPerSession,
+          });
+          const offset =
+            request.cursor === undefined ? 0 : yield* decodeOffsetCursor(request.cursor, scope);
+          const matches = sql.and([sql`transcript_fts MATCH ${request.match}`, ...filters]);
+          // The newest `MAX_RANKED_PASSAGES` matches that pass the filters
+          // are the ones ranked, so what the filters keep does not compete
+          // with what they drop. A stream row's rowid grows as it is written,
+          // and the index walks its matches by rowid, newest first, without
+          // reading the rest; the oldest of those rows is the floor.
+          const rowidFloor = sql`
+            SELECT COALESCE(min(newest.rowid), 0) AS floor FROM (
+              SELECT transcript_fts.rowid AS rowid
+              FROM transcript_fts
+              JOIN session_stream ss ON ss.rowid = transcript_fts.rowid
+              JOIN sessions s ON s.id = ss.session_id
+              WHERE ${matches}
+              ORDER BY transcript_fts.rowid DESC
+              LIMIT ${MAX_RANKED_PASSAGES}
+            ) newest
+          `;
+          // bm25 can only be read next to the MATCH, and is most negative for
+          // the best match. The newest message breaks a tie, then the stream
+          // key, which is unique.
+          const hits = sql`
+            SELECT ss.rowid AS stream_rowid, ss.session_id, s.title AS session_title,
+              ss.position, ss.at, ss.subagent_id, bm25(transcript_fts) AS rank
+            FROM transcript_fts
+            JOIN session_stream ss ON ss.rowid = transcript_fts.rowid
+            JOIN sessions s ON s.id = ss.session_id
+            WHERE ${matches} AND transcript_fts.rowid >= (SELECT floor FROM newest_floor)
+          `;
+          // A window function cannot order by an alias of its own query, so
+          // the winners are picked one level above the hits. A session's
+          // hits all share its id, so the position is the stream key within
+          // the partition.
+          const candidates = order.bestPerSession
+            ? sql`
+                SELECT stream_rowid, session_id, session_title, position, at, subagent_id, rank
+                FROM (
+                  SELECT *, row_number() OVER (
+                    PARTITION BY session_id ORDER BY rank, at DESC, position
+                  ) AS winner
+                  FROM (${hits})
+                )
+                WHERE winner = 1
+              `
+            : hits;
+          // The excerpts are read by walking the index's matches from the
+          // floor once and keeping the rows of the page. Finding each row of
+          // the page by its rowid instead would expand the word's prefix once
+          // per row, which for a word with many continuations costs more
+          // than ranking did. `CROSS JOIN` keeps the index as the outer loop.
+          const rows = yield* sql<PassageRow>`
+            WITH newest_floor AS MATERIALIZED (${rowidFloor}),
+            page AS MATERIALIZED (
+              ${candidates}
+              ORDER BY rank, at DESC, session_id, position
+              LIMIT ${request.limit + 1} OFFSET ${offset}
+            )
+            SELECT ${pageColumns}, ${excerptColumns}
+            FROM transcript_fts
+            CROSS JOIN page h ON h.stream_rowid = transcript_fts.rowid
+            JOIN session_stream stream ON stream.rowid = h.stream_rowid
+            WHERE transcript_fts MATCH ${request.match}
+              AND transcript_fts.rowid >= (SELECT floor FROM newest_floor)
+            ORDER BY h.rank, h.at DESC, h.session_id, h.position
+          `;
+          // The next page resumes by counting rows, not from the last row.
+          return {
+            items: rows.slice(0, request.limit).map(toPassage),
+            nextCursor:
+              rows.length > request.limit
+                ? encodeOffsetCursor(scope, offset + request.limit)
+                : undefined,
+          };
+        }
+
+        const scope = buildPassageScope(order.direction);
+        const after =
+          request.cursor === undefined
+            ? undefined
+            : yield* decodeCursor(request.cursor, scope, ["string", "number"]);
+        const { keyset, order: keysetOrder } = buildKeyset(
+          sql,
+          [{ column: "ss.at", direction: order.direction }],
+          ["ss.session_id", "ss.position"],
+          after === undefined
+            ? undefined
+            : [after.values[0], uuidFromString(after.id), after.values[1]],
+        );
+        const direction = sql.literal(order.direction === "asc" ? "ASC" : "DESC");
+        const rows = yield* sql<PassageRow>`
+          SELECT ${pageColumns}, ${excerptColumns}
+          FROM (
+            SELECT ss.rowid AS stream_rowid, ss.session_id, s.title AS session_title,
+              ss.position, ss.at, ss.subagent_id
+            FROM transcript_fts
+            JOIN session_stream ss ON ss.rowid = transcript_fts.rowid
+            JOIN sessions s ON s.id = ss.session_id
+            WHERE ${sql.and([sql`transcript_fts MATCH ${request.match}`, ...filters, keyset])}
+            ${keysetOrder} LIMIT ${request.limit + 1}
+          ) h
+          CROSS JOIN transcript_fts ON transcript_fts.rowid = h.stream_rowid
+          JOIN session_stream stream ON stream.rowid = h.stream_rowid
           WHERE transcript_fts MATCH ${request.match}
-            AND ${sql.and([...filters, keyset])}
-          ${order} LIMIT ${request.limit + 1}
+          ORDER BY h.at ${direction}, h.session_id ${direction}, h.position ${direction}
         `;
         const page = rows.slice(0, request.limit);
         const last = page[page.length - 1];
         return {
-          items: page.map((row): Passage => ({
-            sessionId: uuidToString(row.session_id),
-            ...(row.subagent_id === null ? {} : { subagentId: row.subagent_id }),
-            turnId: row.turn_id,
-            at: row.at,
-            excerpt: row.excerpt,
-          })),
-          // The cursor needs the row's position, which a passage does not
-          // carry, so it is built from the row rather than with `buildPage`.
+          items: page.map(toPassage),
+          // The cursor holds the row's sort values and its stream key, so it
+          // is built from the row rather than with `buildPage`.
           nextCursor:
             rows.length > request.limit && last !== undefined
               ? encodeCursor(scope, [last.at, last.position], uuidToString(last.session_id))
