@@ -90,6 +90,14 @@ const HeadState = Schema.Struct({
    * an older version stored. Absent until every check has finished once.
    */
   verdict: Schema.optionalKey(Schema.String),
+  /**
+   * How many events the feed has emitted for this commit. Part of the dedup
+   * key, because the log drops an event whose key it holds: a verdict that
+   * comes back after a re-run (pass, fail, pass) would otherwise repeat the
+   * first pass's key, and the failure's signal would stay open. Absent until
+   * an event is emitted, and in state an older version wrote.
+   */
+  eventCount: Schema.optionalKey(Schema.Int),
 });
 
 type HeadState = Schema.Schema.Type<typeof HeadState>;
@@ -301,14 +309,13 @@ const fetchCommitRollups = (
   });
 
 /**
- * Fetches the repository's open pull requests updated at or after `oldest`,
- * in milliseconds since the epoch, or returns the stored ones with their
+ * Fetches the repository's open pull requests the feed `follows`, or returns the stored ones with their
  * ETag when GitHub answers 304.
  */
 const fetchOpenPullRequests = (
   poll: RepoPoll,
   stored: ChecksState,
-  oldest: number,
+  follows: (pullRequest: { readonly number: number; readonly updatedAt: string }) => boolean,
   identity: GithubIdentity,
 ): Effect.Effect<
   { readonly etag?: string; readonly pullRequests: ReadonlyArray<PullRequestSnapshot> },
@@ -348,7 +355,7 @@ const fetchOpenPullRequests = (
     return {
       ...(listing.firstPage.etag === undefined ? {} : { etag: listing.firstPage.etag }),
       pullRequests: pulls
-        .filter((pull) => Date.parse(pull.updated_at) >= oldest)
+        .filter((pull) => follows({ number: pull.number, updatedAt: pull.updated_at }))
         .map((pull) => ({
           number: pull.number,
           title: pull.title,
@@ -415,6 +422,23 @@ type Settling =
   | { readonly baseline: false; readonly failingRefs: ReadonlySet<string> };
 
 /**
+ * Whether the feed follows a pull request: it was updated at or after
+ * `oldest`, in milliseconds since the epoch, or it has an open
+ * `github/checks-failed` signal. Re-running checks does not update a pull
+ * request, so one that went quiet past the window could otherwise pass with
+ * nothing to end its signal.
+ */
+const isFollowed = (
+  oldest: number,
+  settling: Settling,
+  repo: string,
+  number: number,
+  updatedAt: string,
+): boolean =>
+  Date.parse(updatedAt) >= oldest ||
+  (!settling.baseline && settling.failingRefs.has(buildItemRef({ repo, kind: "pr", number })));
+
+/**
  * Settles one pull request's head commit against its rollup: emits
  * `github.pr.checks-completed` when every check has finished with a verdict
  * other than the one in `head`, and returns the commit's new state. While a
@@ -442,10 +466,8 @@ const settleHead = (
     // A head an older version stored that is seen running again loses its
     // old digest, so the verdict the run ends with emits as a new one.
     if (verdict === "running" && head?.verdict?.startsWith(ROLLUP_PREFIX) === false) return {};
-    if (verdict === undefined || verdict === "running") {
-      return head?.verdict === undefined ? {} : { verdict: head.verdict };
-    }
-    if (verdict.digest === head?.verdict) return { verdict: verdict.digest };
+    if (verdict === undefined || verdict === "running") return head ?? {};
+    if (verdict.digest === head?.verdict) return head;
     const emits =
       !settling.baseline &&
       (head?.verdict === undefined ||
@@ -454,7 +476,8 @@ const settleHead = (
           settling.failingRefs.has(
             buildItemRef({ repo: poll.repo, kind: "pr", number: pullRequest.number }),
           )));
-    if (!emits) return { verdict: verdict.digest };
+    if (!emits) return { ...head, verdict: verdict.digest };
+    const eventCount = (head?.eventCount ?? 0) + 1;
     const item: GithubItem = {
       repo: poll.repo,
       kind: "pr",
@@ -472,7 +495,7 @@ const settleHead = (
         kind: "github.pr.checks-completed",
         // Twelve characters of a commit SHA name it within one pull request,
         // and keep the key under the host's 200 characters.
-        dedupKey: `pr.checks-completed:${poll.repo}#${String(pullRequest.number)}:${pullRequest.headSha.slice(0, 12)}:${verdict.digest}`,
+        dedupKey: `pr.checks-completed:${poll.repo}#${String(pullRequest.number)}:${pullRequest.headSha.slice(0, 12)}:${verdict.digest}:${String(eventCount)}`,
         // The rollup says when no check finished, so the time is when the feed saw it.
         occurredAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
         title: `Checks ${describeConclusion(verdict.conclusion)} on ${buildItemPlace(item)}`,
@@ -488,7 +511,7 @@ const settleHead = (
         raw: truncateRaw(rollup ?? {}),
       }),
     );
-    return { verdict: verdict.digest };
+    return { eventCount, verdict: verdict.digest };
   });
 
 /**
@@ -506,11 +529,11 @@ const pollRepo = (
 ): Effect.Effect<ChecksState, FeedError, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const oldest = (yield* Clock.currentTimeMillis) - windowDays * DAY_MS;
-    const listing = yield* fetchOpenPullRequests(poll, stored, oldest, identity);
+    const follows = (pullRequest: { readonly number: number; readonly updatedAt: string }) =>
+      isFollowed(oldest, settling, poll.repo, pullRequest.number, pullRequest.updatedAt);
+    const listing = yield* fetchOpenPullRequests(poll, stored, follows, identity);
     // A 304 returns the stored pull requests, some of which may have left the window since.
-    const recent = listing.pullRequests.filter(
-      (pullRequest) => Date.parse(pullRequest.updatedAt) >= oldest,
-    );
+    const recent = listing.pullRequests.filter(follows);
     const rollups = yield* fetchCommitRollups(poll.token, poll.repo, [
       ...new Set(recent.map((pullRequest) => pullRequest.headSha)),
     ]);
@@ -700,7 +723,8 @@ const checkOwnPullRequests = (
     const watched = new Set(watchList);
     const own = (yield* fetchOwnOpenPullRequests(token)).filter(
       (pullRequest) =>
-        !watched.has(pullRequest.repo) && Date.parse(pullRequest.updatedAt) >= oldest,
+        !watched.has(pullRequest.repo) &&
+        isFollowed(oldest, settling, pullRequest.repo, pullRequest.number, pullRequest.updatedAt),
     );
     const pullRequests: Array<OwnPullRequestSnapshot> = [];
     const heads: Record<string, HeadState> = {};

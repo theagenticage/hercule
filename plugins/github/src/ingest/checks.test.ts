@@ -310,7 +310,7 @@ describe("the checks feed", () => {
     const event = harness.events[0]!;
     expect(event.kind).toBe("github.pr.checks-completed");
     expect(event.dedupKey).toMatch(
-      /^pr\.checks-completed:octocat\/hello-world#7:sha-a:rollup:[0-9a-f]{8}$/,
+      /^pr\.checks-completed:octocat\/hello-world#7:sha-a:rollup:[0-9a-f]{8}:1$/,
     );
     expect(Date.parse(event.occurredAt)).toBeGreaterThan(Date.now() - 60_000);
     expect(event.refs).toEqual([`github:pr:${REPO}#7`, `github:repo:${REPO}`]);
@@ -572,6 +572,29 @@ describe("the checks feed", () => {
     expect(listConclusions(harness)).toEqual(["failure"]);
   });
 
+  it("gives a verdict that comes back on the same commit a dedup key the log has not seen, or the event log drops it", async () => {
+    // The log drops an event whose dedup key it already holds, so a verdict
+    // that returns (pass, fail, pass) with the same key would leave the
+    // failure's signal open after the checks pass.
+    const repository = buildRepository();
+    const harness = await baseline(repository);
+    // A re-run passes through a running state, and a poll can see a verdict twice.
+    for (const counts of [
+      { SUCCESS: 2 },
+      { SUCCESS: 2 },
+      { FAILURE: 1, SUCCESS: 1 },
+      { IN_PROGRESS: 1, SUCCESS: 1 },
+      { SUCCESS: 2 },
+    ]) {
+      repository.rollups["sha-a"] = buildRollup(counts);
+      await poll(harness, repository);
+    }
+
+    expect(listConclusions(harness)).toEqual(["success", "failure", "success"]);
+    const keys = harness.events.map((event) => event.dedupKey);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
   /** Stores state an older version wrote for the stub repository: `heads` hold digests of check suites. */
   const storeOlderState = (
     harness: IngestHarness,
@@ -696,6 +719,21 @@ describe("the checks feed", () => {
 
     expect(paths).toEqual([`/repos/${REPO}/pulls`]);
     expect(harness.state.get(`checks/${REPO}`)).toMatchObject({ pullRequests: [] });
+  });
+
+  it("keeps following a pull request that left the window while it has an open checks-failed signal, so a re-run that passes ends it", async () => {
+    const repository = buildRepository();
+    const harness = await baseline(repository);
+    repository.rollups["sha-a"] = buildRollup({ FAILURE: 1, SUCCESS: 1 });
+    await poll(harness, repository);
+    harness.openSignals.push(checksFailedSignal());
+    // Re-running checks does not update the pull request, which is an hour old
+    // and so outside a window of a quarter of an hour: the listing answers 304.
+    repository.rollups["sha-a"] = buildRollup({ SUCCESS: 2 });
+
+    await poll(harness, repository, 0.01);
+
+    expect(listConclusions(harness)).toEqual(["failure", "success"]);
   });
 
   it("reads every page of open pull requests", async () => {
