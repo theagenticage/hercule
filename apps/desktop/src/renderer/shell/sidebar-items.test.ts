@@ -511,6 +511,24 @@ describe("buildSidebar", () => {
       expect(readRow(threads, rowOf("s-open"), "s-open").unread).toBe(false);
       expect(readRow(threads, rowOf("s-other"), "s-open").unread).toBe(true);
     });
+
+    it("is marked while it holds the open session, when another session of the group is unread", () => {
+      const crew = (unreadId: string) =>
+        CREW.map((each) => (each.id === unreadId ? { ...each, ...UNREAD } : each));
+
+      expect(readRow(crew("s-review"), PRIMARY_ROW, "s-lead").unread).toBe(true);
+      expect(readRow(crew("s-lead"), PRIMARY_ROW, "s-lead").unread).toBe(false);
+    });
+
+    it("never folds an unread session into the quiet line, and marks its line", () => {
+      const threads = CREW.map((each) => (each.id === "s-docs" ? { ...each, ...UNREAD } : each));
+
+      const items = buildItems({ threads, unfolded: new Set([PRIMARY_GROUP]) });
+
+      expect(listKeys(items)).not.toContain("quiet:workspace:ws-primary");
+      expect(findItem(items, "line:s-docs")).toMatchObject({ kind: "group-line", unread: true });
+      expect(findItem(items, "line:s-lint")).toMatchObject({ kind: "group-line", unread: false });
+    });
   });
 });
 

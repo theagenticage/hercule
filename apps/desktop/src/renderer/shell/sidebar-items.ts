@@ -521,6 +521,17 @@ const buildProjectPlace = (
 });
 
 /**
+ * Checks whether `member` is drawn with the unread mark: its session is unread
+ * and counts toward its row's unread mark, and it is not a Done Thread or the
+ * open session, which the user is looking at.
+ */
+const isMemberMarkedUnread = (
+  row: GroupRow,
+  member: GroupMember,
+  selectedId: string | null,
+): boolean => row.unread && member.unread && !member.done && member.sessionId !== selectedId;
+
+/**
  * Returns the lines of the unfolded group of `shown`: a line for each session
  * it shows, then the "n quiet" line when quiet sessions are folded away.
  */
@@ -537,11 +548,7 @@ const buildLineContents = (
           groupKey: row.key,
           groupTitle: row.title,
           member: line.member,
-          unread:
-            row.unread &&
-            line.member.unread &&
-            !line.member.done &&
-            line.member.sessionId !== selectedId,
+          unread: isMemberMarkedUnread(row, line.member, selectedId),
           last,
         }
       : {
@@ -565,7 +572,7 @@ const buildGroupContents = (
   place: { readonly projectName: string; readonly tint: ProjectTint | null },
 ): SidebarItemContent[] => {
   const { row, openId, seated, unfolded } = shown;
-  const { unsentKeys } = sources;
+  const { unsentKeys, selectedId } = sources;
   const isOpen = row.key === openGroupKey;
   return [
     {
@@ -575,7 +582,10 @@ const buildGroupContents = (
       openId,
       seated,
       receded: row.status === "working" && !isOpen && !row.unread,
-      unread: row.unread && !isOpen,
+      // The open session is never marked, but a member beside it can be.
+      unread: isOpen
+        ? row.members.some((member) => isMemberMarkedUnread(row, member, selectedId))
+        : row.unread,
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
       unfolded,
       details: buildHoverDetails(row, place),

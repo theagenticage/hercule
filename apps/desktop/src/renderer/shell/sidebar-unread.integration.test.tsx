@@ -4,7 +4,7 @@
  * "unread" to assistive technology, and the open row is not.
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
 import {
@@ -31,7 +31,7 @@ const UNREAD: Partial<Session> = {
   lastTurnEndedAt: "2026-09-10T09:10:00.000Z",
 };
 
-/** Starts the app at `path` with the threads of `unreadIds` unread, and returns the thread list. */
+/** Starts the app at `path` with the threads of `unreadIds` unread, and returns the thread list and the router. */
 const startWithUnread = async (unreadIds: readonly string[], path = "/") => {
   const threads = SIDEBAR_FIXTURE.threads.map((thread) =>
     unreadIds.includes(thread.id) ? { ...thread, ...UNREAD } : thread,
@@ -43,13 +43,16 @@ const startWithUnread = async (unreadIds: readonly string[], path = "/") => {
       session: threads.find((thread) => thread.id === THREAD_FIXTURES.finished.session.id)!,
     }),
   });
-  await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }), { path });
-  return screen.findByRole("navigation", { name: "Threads" });
+  const { router } = await renderApp(
+    createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
+    { path },
+  );
+  return { nav: await screen.findByRole("navigation", { name: "Threads" }), router };
 };
 
 describe("the sidebar's unread mark", () => {
   it("marks a row whose session ended a turn the user has not seen, and says so", async () => {
-    const nav = await startWithUnread([FIXTURE_THREAD_IDS.bunPin]);
+    const { nav } = await startWithUnread([FIXTURE_THREAD_IDS.bunPin]);
 
     const row = within(nav).getByRole("link", { name: "Bump the Bun pin, idle, unread" });
     expect(row.parentElement!.querySelector(".side-unread")).not.toBeNull();
@@ -61,7 +64,7 @@ describe("the sidebar's unread mark", () => {
   });
 
   it("leaves the open row unmarked, because the user is looking at it", async () => {
-    const nav = await startWithUnread(
+    const { nav } = await startWithUnread(
       [FIXTURE_THREAD_IDS.bunPin],
       `/threads/${FIXTURE_THREAD_IDS.bunPin}`,
     );
@@ -71,8 +74,21 @@ describe("the sidebar's unread mark", () => {
     expect(nav.querySelector(".is-unread")).toBeNull();
   });
 
+  it("ends the name of a row that is unread and holds unsent text with ', unread'", async () => {
+    const { nav, router } = await startWithUnread([FIXTURE_THREAD_IDS.bunPin]);
+    const { pendingSubmissions } = router.options.context.controller!;
+
+    act(() => {
+      pendingSubmissions.writeText(FIXTURE_THREAD_IDS.bunPin, "Also bump Node");
+    });
+
+    const row = within(nav).getByRole("link", { name: /^Bump the Bun pin/ });
+    expect(row.getAttribute("aria-label")).toBe("Bump the Bun pin, idle, unsent message, unread");
+    expect(row.parentElement!.querySelector(".side-unread")).not.toBeNull();
+  });
+
   it("marks the unread line of an unfolded group, and only that line", async () => {
-    const nav = await startWithUnread([FIXTURE_THREAD_IDS.flaky]);
+    const { nav } = await startWithUnread([FIXTURE_THREAD_IDS.flaky]);
 
     await userEvent.click(within(nav).getByRole("button", { name: /Unfold$/ }));
 

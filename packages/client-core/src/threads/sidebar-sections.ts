@@ -304,7 +304,7 @@ const buildDoneShelf = (
  * because a lone "n quiet" line would only make the user press again.
  *
  * The open session always has a line of its own and is not counted among the
- * quiet ones. `quietShown` is true when the user pressed the "n quiet" line,
+ * quiet ones, and neither is a session whose line carries the unread mark. `quietShown` is true when the user pressed the "n quiet" line,
  * which shows every session.
  */
 const listLines = (
@@ -314,7 +314,12 @@ const listLines = (
 ): readonly SidebarLine[] => {
   const quiet = new Set(
     row.members
-      .filter((member) => member.dot === "quiet" && member.sessionId !== selectedId)
+      .filter(
+        (member) =>
+          member.dot === "quiet" &&
+          member.sessionId !== selectedId &&
+          !(row.unread && member.unread && !member.done),
+      )
       .map((member) => member.sessionId),
   );
   const folds = quiet.size > 2 && !quietShown && quiet.size < row.members.length;

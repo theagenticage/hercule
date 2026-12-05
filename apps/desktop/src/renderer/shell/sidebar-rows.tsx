@@ -844,7 +844,7 @@ function GroupRowFrame({
  *   session. The row's words say what it is doing; the quieter title only
  *   lets the eye skip it.
  * - While `item.unread` is true, the group holds a result the user has not
- *   seen: a small accent dot sits before the title, which is a weight
+ *   seen: a small dot in `--ink` sits before the title, which is a weight
  *   heavier, and the row never recedes. The link's name ends "unread".
  * - When `item.unsent` is true, a composer of the group holds work the user
  *   has not sent: the row is tinted and a pencil sits before the title.
@@ -899,7 +899,7 @@ export const GroupRow = memo(function GroupRow({
     <GroupRowFrame
       item={item}
       modifier={item.receded ? "is-receded" : null}
-      label={`${row.title}, ${describePose(row.pose)}${item.unread ? ", unread" : ""}${unsent ? ", unsent message" : ""}`}
+      label={`${row.title}, ${describePose(row.pose)}${unsent ? ", unsent message" : ""}${item.unread ? ", unread" : ""}`}
       describedBy={describedBy}
       secondLine={
         <>
