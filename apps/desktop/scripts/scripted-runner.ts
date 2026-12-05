@@ -69,6 +69,7 @@ import { pollUntil } from "./poll.ts";
 import type {
   ATTACHMENTS_CAPABILITY,
   AttachmentReference,
+  BRANCH_LIST_CAPABILITY,
   ControllerToRunner,
   DISK_USAGE_CAPABILITY,
   ExitReason,
@@ -105,6 +106,9 @@ import type {
 
 /** The most sessions a runner may list in one report, as the protocol allows. */
 const MAX_REPORTED_SESSIONS = 256;
+
+/** The branches every main workspace of this runner lists, newest first. */
+const SCRIPTED_BRANCHES: ReadonlyArray<string> = ["main", "fix/login-redirect", "release/1.4"];
 
 /**
  * A Mac with Claude Code installed. The fleet places threads on the Claude
@@ -555,10 +559,10 @@ export interface ScriptedRunner {
   readonly reportDiskUsage: (report: RunnerDiskUsageReport) => void;
   /**
    * Reports each checkout of the workspace `workspaceId` on a branch that is
-   * pushed, its branch among its remote branches, as after `git push`: the
-   * controller then looks the branch up at its source, such as for a pull
-   * request. A scripted runner reports no branch pushed on its own. Fails if
-   * the runner never provisioned the workspace or is not connected.
+   * pushed, as after `git push`: the controller then looks the branch up at
+   * its source, such as for a pull request. A scripted runner reports no
+   * branch pushed on its own. Fails if the runner never provisioned the
+   * workspace or is not connected.
    */
   readonly pushBranches: (workspaceId: string) => void;
 }
@@ -1340,7 +1344,8 @@ export async function enlistScriptedRunner(
           checkouts: frame.checkouts.map((checkout) => ({
             checkoutId: checkout.checkoutId,
             branch: checkout.branch ?? "main",
-            branches: checkout.branch === null ? ["main"] : ["main", checkout.branch],
+            branches: [],
+            branchOnRemote: false,
             defaultBranch: "main",
             form: "worktree",
           })),
@@ -1384,6 +1389,24 @@ export async function enlistScriptedRunner(
           requestId: frame.requestId,
           outcome: { status: "listed", skills: skills.repository, skipped: [], truncated: false },
         });
+      case "branchListRequest": {
+        // Filtered and cut the way a real runner does, so a search in the
+        // branch menu behaves the same against this runner.
+        const matching = SCRIPTED_BRANCHES.filter((name) =>
+          name.toLowerCase().includes(frame.text.toLowerCase()),
+        );
+        return send({
+          _tag: "branchListReport",
+          requestId: frame.requestId,
+          workspaceId: frame.workspaceId,
+          outcome: {
+            status: "listed",
+            local: matching.slice(0, frame.maxBranches),
+            remote: matching.slice(0, frame.maxBranches),
+            truncated: matching.length > frame.maxBranches,
+          },
+        });
+      }
       case "workspaceDispose":
       case "workspaceDetach": {
         const report: WorkspaceReport = {
@@ -1516,6 +1539,7 @@ export async function enlistScriptedRunner(
               "attachments" satisfies typeof ATTACHMENTS_CAPABILITY,
               "skills" satisfies typeof SKILLS_CAPABILITY,
               "repositorySkills" satisfies typeof REPOSITORY_SKILLS_CAPABILITY,
+              "branchList" satisfies typeof BRANCH_LIST_CAPABILITY,
               ...(measuresDiskUsage ? ["diskUsage" satisfies typeof DISK_USAGE_CAPABILITY] : []),
               ...(answersTextGeneration
                 ? ["textGeneration" satisfies typeof TEXT_GENERATION_CAPABILITY]
@@ -1609,7 +1633,7 @@ export async function enlistScriptedRunner(
         observedAt: new Date().toISOString(),
         checkouts: (held.checkouts ?? []).map((checkout) => ({
           ...checkout,
-          remoteBranches: [checkout.branch ?? "main"],
+          branchOnRemote: true,
         })),
       };
       workspaces.set(workspaceId, pushed);

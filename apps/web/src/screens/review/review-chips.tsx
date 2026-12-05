@@ -7,13 +7,16 @@ import type { JSX } from "react";
 import { openSidePaneTab, readErrorMessage, type SidePaneTab } from "@hercule/client-core";
 import {
   countCommentsOverLimit,
-  decideChipRemoval,
+  decideRemovalFromMessage,
   describeCommentLines,
   describeCommentPlace,
   isOwnComment,
   listIncludedComments,
+  planIncludeKept,
+  showsReviewRow,
 } from "@hercule/client-core/changes";
 import { MAX_REVIEW_COMMENTS_PER_INPUT, type ReviewComment } from "@hercule/contract";
+import { Button } from "@hercule/ui";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
 import { countComments } from "./count-comments";
 import { revealReviewComment } from "./reveal-comment";
@@ -52,8 +55,16 @@ function CommentGlyph(): JSX.Element {
  *   tab and the comment there, which needs no workspace. A comment on a
  *   checkout's diff of a thread with no workspace (`workspaceId` undefined)
  *   opens nothing;
- * - its × takes the comment off the message: the user's own is deleted, and
- *   a session's goes back to the margin, `open` (`decideChipRemoval`).
+ * - its × takes the comment off the message (`decideRemovalFromMessage`): the
+ *   user's own words and a finding go back to `open`, kept on the diff; a
+ *   quote of an outside review thread is deleted, and adding the thread
+ *   again makes it anew.
+ *
+ * With two or more of the user's own words kept (`open`, no quote), the row
+ * ends in a quiet "Add 3 kept comments" that includes them, the oldest that
+ * fit in the message when not all do ("Add 2 of 3 kept comments"); it stands
+ * alone when nothing is included yet. A failed write says how many failed,
+ * and the rest stay included.
  *
  * Past `MAX_REVIEW_COMMENTS_PER_INPUT` comments it says how many to take off,
  * and the composer's Send waits until they are.
@@ -67,20 +78,24 @@ export function ReviewChips({
   readonly workKey: string;
   readonly workspaceId: string | undefined;
 }): JSX.Element | null {
-  const included = listIncludedComments(useReviewComments(sessionId));
+  const comments = useReviewComments(sessionId);
+  const included = listIncludedComments(comments);
   const actions = useReviewCommentActions(sessionId);
   const over = countCommentsOverLimit(included);
-  if (included.length === 0) return null;
+  const { kept, add } = planIncludeKept(comments);
+  if (!showsReviewRow(comments)) return null;
   return (
     <div
       role="group"
       aria-label="Review comments in the next message"
       className="flex flex-wrap items-center gap-1.5"
     >
-      <span className="flex items-center gap-1.5 pr-0.5 text-meta text-muted">
-        <CommentGlyph />
-        Review · {countComments(included.length)}
-      </span>
+      {included.length === 0 ? null : (
+        <span className="flex items-center gap-1.5 pr-0.5 text-meta text-muted">
+          <CommentGlyph />
+          Review · {countComments(included.length)}
+        </span>
+      )}
       {included.map((comment) => {
         const { anchor } = comment;
         // A comment on an entity's diff opens that entity's tab, which needs no workspace.
@@ -119,7 +134,7 @@ export function ReviewChips({
               onClick={() => {
                 if (actions.pending) return;
                 actions.change(
-                  decideChipRemoval(comment) === "delete"
+                  decideRemovalFromMessage(comment) === "delete"
                     ? { comment, delete: true }
                     : { comment, update: { state: "open" } },
                 );
@@ -141,6 +156,20 @@ export function ReviewChips({
           </span>
         );
       })}
+      {add.length > 0 ? (
+        <Button
+          aria-disabled={actions.pending || undefined}
+          onClick={() => {
+            if (actions.pending) return;
+            actions.includeKept();
+          }}
+          className="h-6 px-2 text-meta"
+        >
+          {add.length === kept
+            ? `Add ${String(kept)} kept comments`
+            : `Add ${String(add.length)} of ${String(kept)} kept comments`}
+        </Button>
+      ) : null}
       {over === 0 ? null : (
         <span role="status" className="basis-full text-fine text-fail">
           A message carries at most {MAX_REVIEW_COMMENTS_PER_INPUT} review comments. Take{" "}

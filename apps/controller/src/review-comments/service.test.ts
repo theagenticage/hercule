@@ -9,19 +9,22 @@
  * - what a cancelled input gives back (`SessionInputObserverLayer`);
  * - that a session's comments are listed through an index.
  */
-import { describe, expect, it } from "vitest";
-import { Effect, Layer } from "effect";
+import { beforeEach, describe, expect, it } from "vitest";
+import { Deferred, Effect, Fiber, Layer } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
+  createInvalidStateError,
   splitPromptContext,
   type ReviewComment,
   type ReviewCommentAnchor,
   type ReviewCommentCreateInput,
 } from "@hercule/contract";
+import type { ChangeComment } from "@hercule/plugin-host";
 import { CurrentActor, type Actor } from "../actor";
 import { AfterCommit, mintUuid, uuidFromString, uuidToString, withTransaction } from "../db";
 import { TestDatabase } from "../db/testing";
 import { AuditLogLayer } from "../events";
+import { ExternalEntityService } from "../external-entities";
 import { SessionInputObserver, sessionRepository } from "../sessions";
 import {
   ReviewCommentService,
@@ -31,10 +34,37 @@ import {
 
 type Deps = ReviewCommentService | SessionInputObserver | SqlClient.SqlClient;
 
+/**
+ * What the fake External Entity service does when asked to post a comment at
+ * the source: the calls it got, and its answer. A test replaces `publish`.
+ */
+const source = {
+  calls: [] as Array<{ userId: string; entityId: string; comment: ChangeComment }>,
+  publish: (): Effect.Effect<{ readonly url: string }, unknown> =>
+    Effect.succeed({ url: POSTED_URL }),
+};
+
+beforeEach(() => {
+  source.calls = [];
+  source.publish = () => Effect.succeed({ url: POSTED_URL });
+});
+
+const fakeEntities = Layer.succeed(ExternalEntityService)({
+  publishReviewComment: (userId: string, entityId: string, comment: ChangeComment) =>
+    Effect.suspend(() => {
+      source.calls.push({ userId, entityId, comment });
+      return source.publish();
+    }),
+} as unknown as ExternalEntityService["Service"]);
+
 const layer = Layer.mergeAll(ReviewCommentServiceLayer, SessionInputObserverLayer).pipe(
+  Layer.provideMerge(fakeEntities),
   Layer.provideMerge(AuditLogLayer),
   Layer.provideMerge(TestDatabase),
 );
+
+const POSTED_URL = "https://github.com/northwind/web/pull/6244#discussion_r77";
+const COMMIT = "c".repeat(40);
 
 const USER: Actor = {
   _tag: "user",
@@ -104,8 +134,8 @@ const arrange = Effect.gen(function* () {
       ] as const) {
         yield* sql`INSERT INTO workspaces (id, runner_id, kind, status, created_at, provisioned_at)
           VALUES (${workspace}, ${ids.runner}, 'ephemeral', 'ready', ${NOW}, ${NOW})`;
-        yield* sql`INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, branches, position, created_at)
-          VALUES (${checkout}, ${workspace}, ${ids.resource}, 'worktree', 'main', '["main"]', 0, ${NOW})`;
+        yield* sql`INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, position, created_at)
+          VALUES (${checkout}, ${workspace}, ${ids.resource}, 'worktree', 'main', 0, ${NOW})`;
       }
       const sessions = yield* sessionRepository;
       for (const [session, workspace] of [
@@ -259,12 +289,12 @@ const readState = (id: string) =>
   );
 
 describe("reviewComment.create", () => {
-  it("starts the user's comment included and a session's open, stamped with the author", async () => {
+  it("starts the user's comment open, as a session's, stamped with the author", async () => {
     const { result, announced } = await runTest((arranged) =>
       Effect.all([createOnCheckout(USER, arranged), createOnCheckout(REVIEWER, arranged)]),
     );
     const [mine, finding] = result;
-    expect(mine).toMatchObject({ state: "included", createdBy: "user" });
+    expect(mine).toMatchObject({ state: "open", createdBy: "user" });
     expect(finding).toMatchObject({
       state: "open",
       createdBy: `session:${(REVIEWER as { sessionId: string }).sessionId}`,
@@ -414,6 +444,7 @@ describe("reviewComment.update and delete", () => {
         );
         const reopened = yield* as(USER, comments.update(finding.id, { state: "open" }));
         const mine = yield* createOnCheckout(USER, arranged);
+        yield* as(USER, comments.update(mine.id, { state: "included" }));
         const skipped = yield* failureAs(USER, comments.update(mine.id, { state: "dismissed" }));
         return { dismissed, byOther, reopened, skipped };
       }),
@@ -462,6 +493,211 @@ describe("reviewComment.update and delete", () => {
     });
     expect(result.byOther.code).toBe("forbidden");
     expect(result.gone.code).toBe("not_found");
+  });
+});
+
+describe("reviewComment.publish", () => {
+  /** Builds the comment on lines 10 to 12 of the pull request's diff, with a commit unless told otherwise. */
+  const onEntity = (entityId: string, commit: string | null = COMMIT) => ({
+    anchor: {
+      kind: "entityDiff" as const,
+      entityId,
+      ...(commit === null ? {} : { commit }),
+      path: "src/cart.ts",
+      side: "new" as const,
+      startLine: 10,
+      endLine: 12,
+      excerpt: "const total = sum(items);",
+    },
+    body: "Round this.",
+  });
+
+  /** Creates a comment on the pull request's diff as `actor`. */
+  const createOnEntity = (actor: Actor, arranged: Arranged, commit: string | null = COMMIT) =>
+    as(
+      actor,
+      Effect.flatMap(service, (comments) =>
+        comments.create(arranged.sessionId, onEntity(arranged.entityId, commit)),
+      ),
+    );
+
+  it("posts the user's comment, keeps it, writes its receipt and stamps the user", async () => {
+    const { result, announced } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const sql = yield* SqlClient.SqlClient;
+        const comment = yield* createOnEntity(USER, arranged);
+        const published = yield* as(USER, comments.publish(comment.id));
+        const read = yield* as(USER, comments.read(comment.id));
+        const audit = yield* sql<{ readonly actor: string; readonly payload: string }>`
+          SELECT actor, payload FROM events WHERE kind = 'reviewComment.updated'`;
+        return { arranged, comment, published, read, audit };
+      }),
+    );
+    expect(result.published).toMatchObject({
+      id: result.comment.id,
+      state: "open",
+      anchor: { commit: COMMIT },
+      publication: { url: POSTED_URL },
+    });
+    expect(result.read).toEqual(result.published);
+    expect(source.calls).toEqual([
+      {
+        userId: USER.userId,
+        entityId: result.arranged.entityId,
+        comment: {
+          commit: COMMIT,
+          path: "src/cart.ts",
+          side: "new",
+          startLine: 10,
+          endLine: 12,
+          body: "Round this.",
+        },
+      },
+    ]);
+    expect(result.audit.map(({ actor }) => actor)).toEqual(["user"]);
+    expect(announced).toContain(result.arranged.sessionId);
+  });
+
+  it("is forbidden for a session, and posts nothing", async () => {
+    const { result } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const comment = yield* createOnEntity(USER, arranged);
+        return yield* failureAs(REVIEWER, comments.publish(comment.id));
+      }),
+    );
+    expect(result.code).toBe("forbidden");
+    expect(source.calls).toEqual([]);
+  });
+
+  it("refuses, saying what to do, a comment that cannot be posted, and posts nothing", async () => {
+    const { result } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const refusals: Record<string, string> = {};
+        const refuse = (name: string, id: string) =>
+          Effect.map(failureAs(USER, comments.publish(id)), ({ code, message }) => {
+            refusals[name] = `${code}: ${message}`;
+          });
+        yield* refuse("session's finding", (yield* createOnEntity(REVIEWER, arranged)).id);
+        const quoting_ = yield* as(
+          USER,
+          comments.create(arranged.sessionId, { ...quoting(arranged.entityId) }),
+        );
+        yield* refuse("quotes a thread", quoting_.id);
+        const dismissed = yield* createOnEntity(USER, arranged);
+        yield* as(USER, comments.update(dismissed.id, { state: "open" }));
+        yield* as(USER, comments.update(dismissed.id, { state: "dismissed" }));
+        yield* refuse("dismissed", dismissed.id);
+        const onCheckout_ = yield* createOnCheckout(USER, arranged);
+        yield* refuse("on a checkout", onCheckout_.id);
+        yield* refuse("without a commit", (yield* createOnEntity(USER, arranged, null)).id);
+        const posted = yield* createOnEntity(USER, arranged);
+        yield* as(USER, comments.publish(posted.id));
+        yield* refuse("posted already", posted.id);
+        return refusals;
+      }),
+    );
+    expect(Object.keys(result)).toHaveLength(6);
+    for (const refusal of Object.values(result)) expect(refusal).toMatch(/^invalid_state: /);
+    expect(result["session's finding"]).toContain("Write it again as your own comment");
+    expect(result["without a commit"]).toContain("Write it again on the pull request's diff");
+    expect(result["on a checkout"]).toContain("Write it again on the pull request's diff");
+    expect(result.dismissed).toContain("Open it again first");
+    // Only the one comment that could be posted reached the source.
+    expect(source.calls).toHaveLength(1);
+  });
+
+  it("answers conflict, for publish, update and delete, while a post is in flight, and lets them through after", async () => {
+    const { result } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const comment = yield* createOnEntity(USER, arranged);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        source.publish = () =>
+          Effect.andThen(
+            Deferred.succeed(started, undefined),
+            Effect.as(Deferred.await(release), { url: POSTED_URL }),
+          );
+        const posting = yield* Effect.forkChild(as(USER, comments.publish(comment.id)));
+        yield* Deferred.await(started);
+        const during = {
+          publish: yield* failureAs(USER, comments.publish(comment.id)),
+          update: yield* failureAs(USER, comments.update(comment.id, { body: "Changed." })),
+          delete: yield* failureAs(USER, comments.delete(comment.id)),
+          sent: yield* failureAs(
+            USER,
+            Effect.flatMap(SqlClient.SqlClient, (sql) =>
+              withTransaction(
+                sql,
+                comments.renderForInput(
+                  arranged.sessionId,
+                  [{ kind: "reviewComment", commentId: comment.id }],
+                  "Words.",
+                ),
+              ),
+            ),
+          ),
+        };
+        yield* Deferred.succeed(release, undefined);
+        const published = yield* Fiber.join(posting);
+        const after = yield* as(USER, comments.update(published.id, { state: "open" }));
+        return { during, after };
+      }),
+    );
+    expect(result.during.publish.code).toBe("conflict");
+    expect(result.during.update.code).toBe("conflict");
+    expect(result.during.delete.code).toBe("conflict");
+    expect(result.during.sent.message).toContain("being posted");
+    expect(result.after.state).toBe("open");
+    expect(source.calls).toHaveLength(1);
+  });
+
+  it("frees the comment when the source refuses, so it can be posted again", async () => {
+    const { result } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const comment = yield* createOnEntity(USER, arranged);
+        source.publish = () =>
+          Effect.fail(createInvalidStateError("Could not post as @a-reviewer: no such line."));
+        const refused = yield* failureAs(USER, comments.publish(comment.id));
+        source.publish = () => Effect.succeed({ url: POSTED_URL });
+        const published = yield* as(USER, comments.publish(comment.id));
+        return { refused, published };
+      }),
+    );
+    expect(result.refused.message).toContain("no such line");
+    expect(result.published.publication?.url).toBe(POSTED_URL);
+  });
+
+  it("posts the body an update committed before the post", async () => {
+    await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const comment = yield* createOnEntity(USER, arranged);
+        yield* as(USER, comments.update(comment.id, { body: "Round it up." }));
+        yield* as(USER, comments.publish(comment.id));
+      }),
+    );
+    expect(source.calls[0]?.comment.body).toBe("Round it up.");
+  });
+
+  it("refuses a new body once the comment is on GitHub, and still moves its state", async () => {
+    const { result } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const comment = yield* createOnEntity(USER, arranged);
+        yield* as(USER, comments.publish(comment.id));
+        const edit = yield* failureAs(USER, comments.update(comment.id, { body: "Changed." }));
+        const moved = yield* as(USER, comments.update(comment.id, { state: "open" }));
+        return { edit, moved };
+      }),
+    );
+    expect(result.edit).toMatchObject({ code: "invalid_state" });
+    expect(result.edit.message).toContain("Edit it there");
+    expect(result.moved).toMatchObject({ state: "open", body: "Round this." });
   });
 });
 
@@ -552,6 +788,28 @@ describe("the comments a message carries", () => {
     expect(result[2]?.message).toContain("dismissed");
   });
 
+  it("lets a session send an included comment and its own open one, never the user's kept one", async () => {
+    const { result } = await runTest((arranged) =>
+      Effect.gen(function* () {
+        const comments = yield* service;
+        const kept = yield* createOnCheckout(USER, arranged, "Kept, not chosen.");
+        const included = yield* createOnCheckout(USER, arranged, "Chosen.");
+        yield* as(USER, comments.update(included.id, { state: "included" }));
+        const own = yield* createOnCheckout(REVIEWER, arranged, "My finding.");
+        const refusal = yield* readRefusal(send(REVIEWER, arranged.sessionId, [kept.id]));
+        const sentBySession = yield* send(REVIEWER, arranged.sessionId, [included.id, own.id]);
+        const sentByUser = yield* send(USER, arranged.sessionId, [kept.id]);
+        return { refusal, sentBySession, sentByUser, keptId: kept.id };
+      }),
+    );
+    expect(result.refusal.code).toBe("invalid_state");
+    expect(result.refusal.message).toContain(result.keptId);
+    expect(result.refusal.message).toContain("not yours");
+    expect(result.sentBySession.block).toContain("Chosen.");
+    expect(result.sentBySession.block).toContain("My finding.");
+    expect(result.sentByUser.block).toContain("Kept, not chosen.");
+  });
+
   it("refuses words and comments together longer than a prompt, at context", async () => {
     const { result } = await runTest((arranged) =>
       Effect.gen(function* () {
@@ -626,7 +884,7 @@ describe("a cancelled input's comments", () => {
       ),
     );
     expect(result.first).toEqual({ state: "dismissed", sent_by: null });
-    expect(result.twin).toEqual({ state: "included", sent_by: null });
+    expect(result.twin).toEqual({ state: "open", sent_by: null });
   });
 
   it("dismisses the later of two given back in one call for the same thread", async () => {
@@ -705,6 +963,7 @@ describe("reviewComment.query", () => {
         for (const actor of [USER, REVIEWER, USER, REVIEWER]) {
           created.push(yield* createOnCheckout(actor, arranged));
         }
+        yield* as(USER, comments.update(created[0]!.id, { state: "included" }));
         const first = yield* as(
           USER,
           comments.query(arranged.sessionId, { state: ["open", "included"], limit: 3 }),
@@ -723,7 +982,7 @@ describe("reviewComment.query", () => {
     const ids = result.created.map((comment) => comment.id);
     expect([...result.first.items, ...result.rest.items].map((comment) => comment.id)).toEqual(ids);
     expect(result.rest.nextCursor).toBeUndefined();
-    expect(result.open.items.map((comment) => comment.id)).toEqual([ids[1], ids[3]]);
+    expect(result.open.items.map((comment) => comment.id)).toEqual([ids[1], ids[2], ids[3]]);
   });
 
   it("reads one session's comments through its index", async () => {

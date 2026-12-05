@@ -35,6 +35,10 @@
  * trigger with the over-limit bound reads with the clamped bound while its
  * workflow is marked invalid.
  *
+ * Migration 145 builds the full-text index over session titles and roles from
+ * the sessions the edge binary wrote, so `session list --text` finds the
+ * fixture session by a word of its title and by the start of one.
+ *
  * Migration 94 qualified the harness ids and renamed `providers` and
  * `providerRefs` in the edge binary already, so the fixture holds a runner row
  * with `harnesses` and qualified `adapters`, and a `session.started` event
@@ -368,6 +372,27 @@ const SEEDED_LEASE_KEPT_UNTIL = "2099-01-01T00:00:00.000Z";
 
 /** The migration that gives `mcp_servers` a source that may be an address, and `secrets` the `mcp-server` owner kind. */
 const MCP_SERVER_URL_SOURCE_MIGRATION = 130;
+
+/**
+ * The migration that replaces each checkout's stored branch lists with
+ * `branch_on_remote`, which says whether the checkout's branch was among the
+ * remote branches it listed.
+ */
+const CHECKOUT_BRANCH_LISTS_MIGRATION = 143;
+
+/**
+ * The repo, primary workspace and checkouts the fixture writes on the seeded
+ * runner in the edge shape, with the lists migration 143 drops. `pushed` is on
+ * the remote and `local` is not.
+ */
+const BRANCH_LISTS_FIXTURE = {
+  resourceId: "0199e0e7-0000-7000-8000-0000000009d1",
+  workspaceId: "0199e0e7-0000-7000-8000-0000000009d2",
+  checkouts: {
+    pushed: { id: "0199e0e7-0000-7000-8000-0000000009d3", onRemote: 1 },
+    local: { id: "0199e0e7-0000-7000-8000-0000000009d4", onRemote: 0 },
+  },
+} as const;
 
 /** The migration that creates `project_mcp_servers` and `session_mcp_servers`, after `mcp_servers` itself. */
 const MCP_SERVER_LISTS_MIGRATION = 127;
@@ -1997,6 +2022,55 @@ function persistOpenPullRequestRows(home: string): boolean {
 }
 
 /**
+ * Writes `BRANCH_LISTS_FIXTURE` into the database the edge binary created,
+ * when that database has not run migration 143. Returns whether it wrote.
+ *
+ * Each checkout holds a branch list and a remote branch list, as an edge
+ * runner's report left them. The rows go straight into the database because
+ * the edge binary needs a runner that clones the repo to write them. The
+ * workspace is a primary one, which no retention sweep removes.
+ */
+function persistCheckoutBranchLists(home: string): boolean {
+  if (readMigrationVersion(home) >= CHECKOUT_BRANCH_LISTS_MIGRATION) return false;
+  const database = new Database(join(home, "data", "hercule.db"));
+  try {
+    const at = new Date().toISOString();
+    database
+      .query(
+        `INSERT INTO resources (id, kind, remote, canonical_remote, workspace_include, created_at, updated_at)
+         VALUES (?, 'repo', 'https://github.com/northwind/ledger', 'github.com/northwind/ledger', 0, ?, ?)`,
+      )
+      .run(uuidBlob(BRANCH_LISTS_FIXTURE.resourceId), at, at);
+    database
+      .query(
+        `INSERT INTO workspaces (id, runner_id, kind, status, created_at, provisioned_at, last_used_at)
+         VALUES (?, ?, 'primary', 'ready', ?, ?, ?)`,
+      )
+      .run(uuidBlob(BRANCH_LISTS_FIXTURE.workspaceId), uuidBlob(SEEDED_RUNNER_ID), at, at, at);
+    const insertCheckout = database.query(
+      `INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, branches,
+                              default_branch, remote_branches, position, created_at)
+       VALUES (?, ?, ?, 'clone', ?, '["main","pushed","local"]', 'main', '["main","pushed"]', ?, ?)`,
+    );
+    for (const [position, [branch, checkout]] of Object.entries(
+      BRANCH_LISTS_FIXTURE.checkouts,
+    ).entries()) {
+      insertCheckout.run(
+        uuidBlob(checkout.id),
+        uuidBlob(BRANCH_LISTS_FIXTURE.workspaceId),
+        uuidBlob(BRANCH_LISTS_FIXTURE.resourceId),
+        branch,
+        position,
+        at,
+      );
+    }
+    return true;
+  } finally {
+    database.close();
+  }
+}
+
+/**
  * Writes `SEEDED_USAGE_WINDOWS` for the account into the database the edge
  * binary created, when that database has `account_usage_readings` but not the
  * scope migration. Returns whether it wrote them. The rows go straight into
@@ -3236,6 +3310,7 @@ describe("upgrading from the previous edge release", () => {
       const taskBoardRowsSeeded = persistTaskBoardRows(home);
       const linkedTaskRowsSeeded = persistLinkedTaskRows(home);
       const openPullRequestSeeded = persistOpenPullRequestRows(home);
+      const checkoutBranchListsSeeded = persistCheckoutBranchLists(home);
       const edgeVersion = readMigrationVersion(home);
 
       controller = await startOnPort({ home, binary: edgeBinary, port });
@@ -3952,6 +4027,18 @@ describe("upgrading from the previous edge release", () => {
       );
       expect(rewrittenPassages).toMatchObject([{ sessionId, excerpt: SEEDED_USER_MESSAGE }]);
 
+      // Migration 145 indexed the titles of the sessions the edge binary wrote:
+      // the session's title is found by a whole word and by the start of one.
+      for (const text of ["repository", "reposit"]) {
+        const titleHits = readListedItems<{ id: string }>(
+          await runCli(["session", "list", "--text", text, "--json"], upgraded),
+        );
+        expect(
+          titleHits.map((hit) => hit.id),
+          `session list --text ${text}`,
+        ).toEqual([sessionId]);
+      }
+
       // A trigger paused before migration 74 reads as paused manually, and
       // each trigger's spawn bound comes from its source or the default.
       // The controller validates every stored workflow again when it starts,
@@ -4174,6 +4261,50 @@ describe("upgrading from the previous edge release", () => {
         expect(shipped.map((row) => row.enabled)).toEqual([1, 1]);
       } finally {
         shippedReader.close();
+      }
+
+      if (checkoutBranchListsSeeded) {
+        // Migration 143 kept of each list only whether the checkout's branch
+        // is on the remote, and the workspace still reads.
+        const workspace = expectJson<{
+          checkouts: ReadonlyArray<{ checkoutId: string; branch: string | null }>;
+        }>(
+          await runCli(["workspace", "read", BRANCH_LISTS_FIXTURE.workspaceId, "--json"], upgraded),
+        );
+        // The lists an older client requires come back empty.
+        expect(workspace.checkouts).toMatchObject([
+          {
+            checkoutId: BRANCH_LISTS_FIXTURE.checkouts.pushed.id,
+            branch: "pushed",
+            branches: [],
+            remoteBranches: [],
+          },
+          {
+            checkoutId: BRANCH_LISTS_FIXTURE.checkouts.local.id,
+            branch: "local",
+            branches: [],
+            remoteBranches: [],
+          },
+        ]);
+        const checkoutReader = new Database(join(home, "data", "hercule.db"), { readonly: true });
+        try {
+          expect(
+            checkoutReader
+              .query(
+                "SELECT branch, branch_on_remote FROM checkouts WHERE workspace_id = ? ORDER BY position",
+              )
+              .all(uuidBlob(BRANCH_LISTS_FIXTURE.workspaceId)),
+          ).toEqual([
+            { branch: "pushed", branch_on_remote: BRANCH_LISTS_FIXTURE.checkouts.pushed.onRemote },
+            { branch: "local", branch_on_remote: BRANCH_LISTS_FIXTURE.checkouts.local.onRemote },
+          ]);
+        } finally {
+          checkoutReader.close();
+        }
+      } else {
+        console.log(
+          `Skipping the checkout branch lists fixture: the edge database already ran migration ${String(CHECKOUT_BRANCH_LISTS_MIGRATION)}.`,
+        );
       }
 
       if (openPullRequestSeeded) {

@@ -1,6 +1,6 @@
 /**
  * The Review Comment operations of the API (`reviewComment.create`, `query`,
- * `read`, `update` and `delete`), and the two steps `session.input` takes
+ * `read`, `update`, `publish` and `delete`), and the two steps `session.input` takes
  * with the comments a message carries (spec 11, `reviewComment` and
  * "Review Comments in a message"; spec 02, Review Comment).
  *
@@ -13,7 +13,10 @@
  * - only a comment's author edits its body, and only the user or the author
  *   dismisses, opens again or deletes it;
  * - a `sent` comment belongs to the message that carried it, and is never
- *   changed or deleted.
+ *   changed or deleted;
+ * - only the user posts a comment at its entity's source (`publish`), and a
+ *   posted comment's body is edited there, not here. While a comment is being
+ *   posted, nothing else changes it.
  *
  * Every committed change announces the comment's session on the
  * `reviewComment` topic. A create, an update and a delete each write an
@@ -36,6 +39,7 @@ import {
   createNotFoundError,
   createValidationError,
   DEFAULT_PAGE_LIMIT,
+  checkPublishable,
   formatReviewContext,
   MAX_PROMPT_LENGTH,
   ReviewCommentCreateInput,
@@ -46,6 +50,7 @@ import {
   type Id,
   type InvalidState,
   type NotFound,
+  type PostableAnchor,
   type ReviewComment,
   type ReviewCommentContextReference,
   type ReviewCommentState,
@@ -61,6 +66,7 @@ import {
 } from "../actor";
 import { announce, mintUuid, nowIso, refuseCursor, uuidToString, withTransaction } from "../db";
 import { AuditLog } from "../events";
+import { ExternalEntityService } from "../external-entities";
 import { SessionInputObserver } from "../sessions";
 import { reviewCommentRepository } from "./repository";
 
@@ -97,6 +103,13 @@ const WRONG_ENTITY_REF =
   "origin.entityRef is not the External Ref of the entity origin.entityId names.";
 const TOO_LONG =
   "The words and the Review Comments together pass the characters a prompt may hold. Send fewer or shorter comments, or shorter words.";
+const ONLY_THE_USER_POSTS =
+  "Only the user posts a Review Comment to GitHub, as their own account. A session never posts as the user.";
+const BEING_POSTED =
+  "This Review Comment is being posted to GitHub right now. Wait for that to end, then try again.";
+const EDIT_ON_GITHUB = "This Review Comment is on GitHub now. Edit it there.";
+const GONE_AFTER_POSTING =
+  "The comment was posted on GitHub, but it was deleted here meanwhile. It is on GitHub at";
 const ACTIVE_TWIN =
   "Another open or included Review Comment of this session quotes the same outside review thread. Dismiss that one first.";
 
@@ -133,6 +146,37 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const audit = yield* AuditLog;
   const comments = yield* reviewCommentRepository;
+  const entities = yield* ExternalEntityService;
+  /** The ids of the comments being posted now, so nothing else changes one meanwhile. */
+  const inFlight = new Set<string>();
+
+  /** Fails with `Conflict` when the comment `id` is being posted. */
+  const refuseWhilePosting = (id: string): Effect.Effect<void, Conflict> =>
+    inFlight.has(id) ? Effect.fail(createConflictError(BEING_POSTED)) : Effect.void;
+
+  /**
+   * Marks the comment `id` as being posted, in the same synchronous step that
+   * checks it is not, so two fibers can never both pass. Fails with `Conflict`
+   * when it is. A mutation that passed `refuseWhilePosting` before the claim
+   * commits before the poster's read, because every transaction waits for
+   * the one writer before it; one that begins after sees the claim.
+   */
+  const claimForPosting = (id: string): Effect.Effect<void, Conflict> =>
+    Effect.suspend(() => {
+      if (inFlight.has(id)) {
+        return Effect.fail(createConflictError(BEING_POSTED));
+      }
+      inFlight.add(id);
+      return Effect.void;
+    });
+
+  /** Returns the anchor of a postable comment, or fails with `InvalidState`, saying what to do. */
+  const requirePostable = (comment: ReviewComment): Effect.Effect<PostableAnchor, InvalidState> => {
+    const check = checkPublishable(comment);
+    return "refusal" in check
+      ? Effect.fail(createInvalidStateError(check.refusal))
+      : Effect.succeed(check.anchor);
+  };
 
   const readOrFail = (id: string): Effect.Effect<ReviewComment, NotFound | SqlError> =>
     Effect.flatMap(
@@ -199,9 +243,9 @@ const make = Effect.gen(function* () {
 
   return {
     /**
-     * Creates a Review Comment for the session `sessionId` and returns it. The
-     * user's comment starts `included`, so it goes with the next message; a
-     * session's starts `open`. A create that quotes an outside review thread
+     * Creates a Review Comment for the session `sessionId` and returns it. It
+     * starts `open`, the user's too: it is kept, and only the user includes it
+     * in a message. A create that quotes an outside review thread
      * the session already has an active comment for returns that comment
      * unchanged. Fails with:
      *
@@ -244,7 +288,7 @@ const make = Effect.gen(function* () {
               anchor: create.anchor,
               body: create.body,
               ...(create.origin === undefined ? {} : { origin: create.origin }),
-              state: actor._tag === "user" ? "included" : "open",
+              state: "open",
               createdAt: at,
               createdBy: buildActorStamp(actor),
               updatedAt: at,
@@ -304,13 +348,15 @@ const make = Effect.gen(function* () {
      * Changes a comment's body, its state, or both, and returns it. A change
      * that leaves both as they are writes nothing. Fails with:
      *
-     * - `InvalidState` for a `sent` comment, and for a move between states
-     *   that `ALLOWED_MOVES` does not list;
+     * - `InvalidState` for a `sent` comment, for a move between states
+     *   that `ALLOWED_MOVES` does not list, and for a new body on a comment
+     *   that was posted to GitHub;
      * - `Forbidden` for a body edit by anyone but the author, an inclusion by
      *   anyone but the user, and any other move by a session that is not the
      *   author;
      * - `Conflict` for a dismissed comment opened again while another active
-     *   comment of its session quotes the same outside review thread.
+     *   comment of its session quotes the same outside review thread, and
+     *   while the comment is being posted.
      */
     update: (
       id: Id,
@@ -323,6 +369,7 @@ const make = Effect.gen(function* () {
         return yield* withTransaction(
           sql,
           Effect.gen(function* () {
+            yield* refuseWhilePosting(id);
             const comment = yield* readOrFail(id);
             if (comment.state === "sent") {
               return yield* Effect.fail(createInvalidStateError(SENT_IS_FINAL));
@@ -331,6 +378,9 @@ const make = Effect.gen(function* () {
             const isAuthor = stamp === comment.createdBy;
             const body = update.body ?? comment.body;
             const state = update.state ?? comment.state;
+            if (body !== comment.body && comment.publication !== undefined) {
+              return yield* Effect.fail(createInvalidStateError(EDIT_ON_GITHUB));
+            }
             if (body !== comment.body && !isAuthor) {
               return yield* Effect.fail(
                 createForbiddenError("review.write", ONLY_THE_AUTHOR_EDITS),
@@ -384,16 +434,85 @@ const make = Effect.gen(function* () {
       }),
 
     /**
-     * Deletes a comment. Fails with `InvalidState` for a `sent` comment, and
-     * with `Forbidden` for a session that is not its author.
+     * Posts a comment to its entity's source, as the user's account, and
+     * returns it with its `publication`. Only the user posts. One
+     * transaction claims the comment and reads it, so a mutation that began
+     * first is seen; the source call runs outside any transaction; one
+     * transaction then writes the receipt and the audit entry. While it runs, `update`, `delete` and a
+     * message carrying the comment are refused, so an edit cannot race the
+     * post. Fails with:
+     *
+     * - `Forbidden` for a session;
+     * - `NotFound` for an unknown comment;
+     * - `Conflict` when the same comment is being posted;
+     * - `InvalidState` when the comment is not the user's own, quotes an
+     *   outside thread, was posted already, is not `open` or `included`,
+     *   does not point at an entity's diff, or has no commit; and as
+     *   `ExternalEntityService.publishReviewComment` says.
      */
-    delete: (id: Id): Effect.Effect<void, OperationError | InvalidState> =>
+    publish: (id: Id): Effect.Effect<ReviewComment, OperationError | InvalidState | Conflict> =>
+      Effect.gen(function* () {
+        const actor = yield* requireActor("reviewComment.publish");
+        yield* requireSessionReach;
+        if (actor._tag !== "user") {
+          return yield* Effect.fail(createForbiddenError("review.write", ONLY_THE_USER_POSTS));
+        }
+        return yield* Effect.acquireUseRelease(
+          claimForPosting(id),
+          () =>
+            Effect.gen(function* () {
+              const comment = yield* withTransaction(sql, readOrFail(id));
+              const anchor = yield* requirePostable(comment);
+              const { url } = yield* entities.publishReviewComment(actor.userId, anchor.entityId, {
+                commit: anchor.commit,
+                path: anchor.path,
+                side: anchor.side,
+                startLine: anchor.startLine,
+                endLine: anchor.endLine,
+                body: comment.body,
+              });
+              return yield* withTransaction(
+                sql,
+                Effect.gen(function* () {
+                  const publishedAt = yield* nowIso;
+                  const written = yield* comments.markPublished(id, { url, publishedAt });
+                  if (written === 0) {
+                    return yield* Effect.fail(
+                      createInvalidStateError(`${GONE_AFTER_POSTING} ${url}`),
+                    );
+                  }
+                  yield* audit.append({
+                    kind: "reviewComment.updated",
+                    actor: buildActorStamp(actor),
+                    record: { topic: "reviewComment", id: comment.sessionId },
+                    payload: {
+                      commentId: comment.id,
+                      sessionId: comment.sessionId,
+                      published: true,
+                    },
+                    at: publishedAt,
+                  });
+                  return { ...comment, publication: { url, publishedAt }, updatedAt: publishedAt };
+                }),
+              );
+            }),
+          () => Effect.sync(() => inFlight.delete(id)),
+        );
+      }),
+
+    /**
+     * Deletes a comment. Fails with `InvalidState` for a `sent` comment,
+     * with `Forbidden` for a session that is not its author, and with
+     * `Conflict` while the comment is being posted.
+     */
+    delete: (id: Id): Effect.Effect<void, OperationError | InvalidState | Conflict> =>
       Effect.gen(function* () {
         const actor = yield* requireActor("reviewComment.delete");
         yield* requireSessionReach;
         yield* withTransaction(
           sql,
           Effect.gen(function* () {
+            yield* refuseWhilePosting(id);
             const comment = yield* readOrFail(id);
             if (comment.state === "sent") {
               return yield* Effect.fail(createInvalidStateError(SENT_IS_FINAL));
@@ -423,7 +542,9 @@ const make = Effect.gen(function* () {
      *
      * - `NotFound` for an id that names no comment, naming the id;
      * - `InvalidState` for a comment of another session, or one that is not
-     *   `open` or `included`, naming the comment and its state;
+     *   `open` or `included`, naming the comment and its state, and, for a
+     *   session caller, for an `open` comment another author wrote: the
+     *   user's kept comments go only by the user's own act;
      * - `Validation` at `["context"]` when the words, a blank line and the
      *   block together pass `MAX_PROMPT_LENGTH`.
      *
@@ -437,6 +558,8 @@ const make = Effect.gen(function* () {
     ): Effect.Effect<string, NotFound | InvalidState | Validation | SqlError> =>
       Effect.gen(function* () {
         const found = yield* comments.readMany(context.map((reference) => reference.commentId));
+        const actor = yield* CurrentActor;
+        const callerStamp = actor._tag === "session" ? buildActorStamp(actor) : undefined;
         const carried: ReviewComment[] = [];
         for (const { commentId } of context) {
           const comment = found.get(commentId);
@@ -450,10 +573,28 @@ const make = Effect.gen(function* () {
               ),
             );
           }
+          if (inFlight.has(commentId)) {
+            return yield* Effect.fail(
+              createInvalidStateError(
+                `Review Comment ${commentId} is being posted to GitHub right now: send it once that ends.`,
+              ),
+            );
+          }
           if (comment.state !== "open" && comment.state !== "included") {
             return yield* Effect.fail(
               createInvalidStateError(
                 `Review Comment ${commentId} is ${comment.state}: a message carries only open or included comments.`,
+              ),
+            );
+          }
+          if (
+            callerStamp !== undefined &&
+            comment.state === "open" &&
+            comment.createdBy !== callerStamp
+          ) {
+            return yield* Effect.fail(
+              createInvalidStateError(
+                `Review Comment ${commentId} is open and not yours: a session sends an open comment only when it wrote it, and the user's kept comments go when the user includes them.`,
               ),
             );
           }
@@ -504,7 +645,7 @@ const make = Effect.gen(function* () {
 });
 
 /**
- * The Review Comment service. Its five operations each check their own
+ * The Review Comment service. Its six operations each check their own
  * grant, and a route handler calls them directly. `renderForInput` and
  * `markSent` check none: only the controller daemon's `session.input`
  * calls them, after checking that operation's grants.
@@ -517,7 +658,7 @@ export class ReviewCommentService extends Context.Service<
 export const ReviewCommentServiceLayer: Layer.Layer<
   ReviewCommentService,
   never,
-  SqlClient.SqlClient | AuditLog
+  SqlClient.SqlClient | AuditLog | ExternalEntityService
 > = Layer.effect(ReviewCommentService)(make);
 
 /**

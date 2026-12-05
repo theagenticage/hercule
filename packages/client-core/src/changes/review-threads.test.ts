@@ -12,18 +12,26 @@ import {
   type ReviewThread,
 } from "@hercule/contract";
 import { describe, expect, it } from "vitest";
+import { ApiError, ConnectionError, RequestError } from "../errors";
 import {
   buildThreadCommentInput,
+  canRetryPost,
+  decideReviewThreadsRefetch,
+  REVIEW_THREADS_REFETCH_MS,
+  REVIEW_THREADS_RETRY_MS,
   countOpenThreadsByPath,
   describeThreadPlace,
   explainUnquotable,
   findThreadComment,
   formatReviewThreadBody,
   groupThreadsByPath,
+  isPublishable,
   listEntityComments,
+  extractPlainFirstLine,
   placeReviewThreads,
   planQuoteAll,
   readThreadExcerpt,
+  standsForThread,
 } from "./review-threads";
 
 /** The hunk GitHub gives a comment on line 12 of the new side: from its header to that line. */
@@ -176,14 +184,109 @@ const quoting = (
   updatedAt: "2026-12-03T10:00:00.000Z",
 });
 
+describe("standsForThread", () => {
+  const posted = (state: ReviewComment["state"]): ReviewComment => ({
+    ...quoting("p1", "pr-87", undefined, state),
+    publication: {
+      url: "https://github.com/acme/shop/pull/87#discussion_r1",
+      publishedAt: "2026-12-04T10:00:00.000Z",
+    },
+  });
+
+  it("matches a quote by its thread's id and a posted comment by its thread's first comment, on the entity's diff", () => {
+    expect(standsForThread(quoting("c1", "pr-87", "t1", "dismissed"), "pr-87", thread("t1"))).toBe(
+      true,
+    );
+    expect(standsForThread(posted("open"), "pr-87", thread("t1"))).toBe(true);
+    expect(standsForThread(quoting("c1", "pr-87", "t2", "open"), "pr-87", thread("t1"))).toBe(
+      false,
+    );
+    expect(standsForThread(quoting("c1", "pr-87", undefined, "open"), "pr-87", thread("t1"))).toBe(
+      false,
+    );
+    expect(standsForThread(posted("open"), "pr-88", thread("t1"))).toBe(false);
+  });
+
+  it("matches a sent, posted comment whose thread has replies, which the thread's card does not offer", () => {
+    expect(standsForThread(posted("sent"), "pr-87", thread("t1"))).toBe(true);
+    expect(findThreadComment([posted("sent")], "pr-87", thread("t1"))).toBeUndefined();
+  });
+});
+
 describe("findThreadComment", () => {
   it("matches by entity and thread, the active comment before a sent one", () => {
     const sent = quoting("c1", "pr-87", "t1", "sent");
     const included = quoting("c2", "pr-87", "t1", "included");
     const otherEntity = quoting("c3", "pr-88", "t1", "included");
-    expect(findThreadComment([sent, included, otherEntity], "pr-87", "t1")).toBe(included);
-    expect(findThreadComment([sent, otherEntity], "pr-87", "t1")).toBe(sent);
-    expect(findThreadComment([otherEntity], "pr-87", "t1")).toBeUndefined();
+    expect(findThreadComment([sent, included, otherEntity], "pr-87", thread("t1"))).toBe(included);
+    expect(findThreadComment([sent, otherEntity], "pr-87", thread("t1"))).toBe(sent);
+    expect(findThreadComment([otherEntity], "pr-87", thread("t1"))).toBeUndefined();
+  });
+
+  describe("a comment posted as the thread", () => {
+    const posted = (state: ReviewComment["state"]): ReviewComment => ({
+      ...quoting("p1", "pr-87", undefined, state),
+      publication: {
+        url: "https://github.com/acme/shop/pull/87#discussion_r1",
+        publishedAt: "2026-12-04T10:00:00.000Z",
+      },
+    });
+    const alone = thread("t1", { comments: [thread("t1").comments[0]!] });
+
+    it("stands for the thread, its replies or not, until it is sent", () => {
+      expect(findThreadComment([posted("included")], "pr-87", alone)).toEqual(posted("included"));
+      expect(findThreadComment([posted("open")], "pr-87", thread("t1"))).toEqual(posted("open"));
+      expect(findThreadComment([posted("sent")], "pr-87", alone)).toEqual(posted("sent"));
+    });
+
+    it("stands for nothing once sent and the thread has replies, so the whole conversation can be quoted", () => {
+      expect(findThreadComment([posted("sent")], "pr-87", thread("t1"))).toBeUndefined();
+    });
+
+    it("gives way to a comment that quotes the thread", () => {
+      const quote = quoting("c2", "pr-87", "t1", "open");
+      expect(findThreadComment([posted("included"), quote], "pr-87", thread("t1"))).toBe(quote);
+    });
+
+    it("is not matched on another entity or when dismissed", () => {
+      expect(findThreadComment([posted("included")], "pr-88", alone)).toBeUndefined();
+      expect(findThreadComment([posted("dismissed")], "pr-87", alone)).toBeUndefined();
+    });
+  });
+});
+
+describe("extractPlainFirstLine", () => {
+  it("turns the first line's Markdown into plain words", () => {
+    expect(
+      extractPlainFirstLine("**its own error**: see `fee` in [the docs](https://x.test/a)"),
+    ).toBe("its own error: see fee in the docs");
+    expect(extractPlainFirstLine("## _Round_ it\nsecond line")).toBe("Round it");
+  });
+
+  it("skips HTML comments and blank lines, and leaves snake_case alone", () => {
+    expect(extractPlainFirstLine("<!-- bot\nnote -->\n\nuse total_cost_net")).toBe(
+      "use total_cost_net",
+    );
+    expect(extractPlainFirstLine("<!-- only -->")).toBe("");
+  });
+
+  it("drops a list's or quote's marker, HTML tags, and emphasis left open on the first line", () => {
+    expect(extractPlainFirstLine("- **its own error\nkeeps going**")).toBe("its own error");
+    expect(extractPlainFirstLine("> ~~old~~ *new* name")).toBe("old new name");
+    expect(
+      extractPlainFirstLine(
+        "**<sub><sub>![P1 Badge](https://img.shields.io/badge/P1-orange)</sub></sub>  Keep it**",
+      ),
+    ).toBe("P1 Badge Keep it");
+    expect(extractPlainFirstLine("See [![logo](a.png)](https://x.test) or <https://y.test>")).toBe(
+      "See logo or https://y.test",
+    );
+  });
+
+  it("keeps inline code's own characters and a lone asterisk", () => {
+    expect(extractPlainFirstLine("use `a**b` and `_x_`, not 2 * 3")).toBe(
+      "use a**b and _x_, not 2 * 3",
+    );
   });
 });
 
@@ -199,6 +302,82 @@ describe("listEntityComments", () => {
         thread("t1"),
       ]),
     ).toEqual([own, ofThreadNotShown]);
+  });
+
+  it("leaves out every comment quoting a shown thread, a sent one beside a later open one", () => {
+    const sent = quoting("c1", "pr-87", "t1", "sent");
+    const open = quoting("c2", "pr-87", "t1", "open");
+    expect(listEntityComments([sent, open], "pr-87", [thread("t1")])).toEqual([]);
+    expect(listEntityComments([sent, open], "pr-87", [])).toEqual([sent, open]);
+  });
+
+  it("leaves out a comment posted on GitHub once its thread is shown, and keeps it until then", () => {
+    const posted = {
+      ...quoting("c1", "pr-87", undefined, "included"),
+      publication: {
+        url: "https://github.com/acme/shop/pull/87#discussion_r1",
+        publishedAt: "2026-12-04T10:00:00.000Z",
+      },
+    } as ReviewComment;
+    expect(listEntityComments([posted], "pr-87", [thread("t1")])).toEqual([]);
+    expect(listEntityComments([posted], "pr-87", [])).toEqual([posted]);
+  });
+
+  it("leaves out a sent comment posted as a thread that has replies, which the card does not stand on", () => {
+    const posted = {
+      ...quoting("c1", "pr-87", undefined, "sent"),
+      publication: {
+        url: "https://github.com/acme/shop/pull/87#discussion_r1",
+        publishedAt: "2026-12-04T10:00:00.000Z",
+      },
+    } as ReviewComment;
+    const replied = thread("t1");
+    expect(replied.comments.length).toBeGreaterThan(1);
+    expect(findThreadComment([posted], "pr-87", replied)).toBeUndefined();
+    expect(listEntityComments([posted], "pr-87", [replied])).toEqual([]);
+  });
+});
+
+describe("isPublishable", () => {
+  const withCommit = (over: Partial<ReviewComment>): ReviewComment =>
+    ({
+      ...quoting("c1", "pr-87", undefined, "open"),
+      anchor: { ...quoting("c1", "pr-87", undefined, "open").anchor, commit: "a".repeat(40) },
+      createdBy: "user",
+      ...over,
+    }) as ReviewComment;
+
+  it("allows the user's own open or included comment on an entity's diff with its commit", () => {
+    expect(isPublishable(withCommit({}))).toBe(true);
+    expect(isPublishable(withCommit({ state: "included" }))).toBe(true);
+  });
+
+  it.each([
+    ["an agent's comment", { createdBy: "session:s-1" }],
+    ["a quote of an outside thread", { origin: quoting("c1", "pr-87", "t1", "open").origin }],
+    [
+      "a posted comment",
+      { publication: { url: "https://x.test/1", publishedAt: "2026-12-04T10:00:00.000Z" } },
+    ],
+    ["a sent comment", { state: "sent" }],
+    ["a dismissed comment", { state: "dismissed" }],
+    ["a comment with no commit", { anchor: quoting("c1", "pr-87", undefined, "open").anchor }],
+    [
+      "a comment on a checkout's diff",
+      {
+        anchor: {
+          kind: "workspaceDiff",
+          checkoutId: "k-1",
+          path: "a.ts",
+          side: "new",
+          startLine: 1,
+          endLine: 1,
+          excerpt: "x",
+        },
+      },
+    ],
+  ] as const)("refuses %s", (_name, over) => {
+    expect(isPublishable(withCommit(over as Partial<ReviewComment>))).toBe(false);
   });
 });
 
@@ -268,19 +447,24 @@ describe("describeThreadPlace", () => {
 describe("planQuoteAll", () => {
   const entity = { id: "pr-87", ref: "github:pr:acme/shop#87" };
 
-  it("quotes each open thread that can be quoted and is not in the message, an open twin included", () => {
+  it("writes for each open thread not in the message: a create, or the include of its open comment by id", () => {
     const plan = planQuoteAll(
       entity,
       [
         thread("new"),
-        thread("twin"),
+        thread("kept", { line: null, originalLine: null }),
         thread("in"),
         thread("gone", { resolved: true }),
         thread("whole", { line: null, originalLine: null }),
       ],
-      [quoting("c1", "pr-87", "twin", "open"), quoting("c2", "pr-87", "in", "included")],
+      [quoting("c1", "pr-87", "kept", "open"), quoting("c2", "pr-87", "in", "included")],
     );
-    expect(plan.inputs.map((input) => input.origin?.externalThreadId)).toEqual(["new", "twin"]);
+    expect(
+      plan.steps.map((step) =>
+        "include" in step ? step.include : step.create.origin?.externalThreadId,
+      ),
+    ).toEqual(["new", "c1"]);
+    expect(plan.steps.map((step) => Object.keys(step)[0])).toEqual(["create", "include"]);
     expect(plan.over).toBe(0);
   });
 
@@ -289,7 +473,7 @@ describe("planQuoteAll", () => {
       quoting(`c${String(index)}`, "pr-87", `old${String(index)}`, "included"),
     );
     const plan = planQuoteAll(entity, [thread("a"), thread("b"), thread("c")], included);
-    expect(plan.inputs.map((input) => input.origin?.externalThreadId)).toEqual(["a"]);
+    expect(plan.steps).toHaveLength(1);
     expect(plan.over).toBe(2);
   });
 });
@@ -318,5 +502,45 @@ describe("formatReviewThreadBody", () => {
     expect(body.startsWith("marta-vos: x")).toBe(true);
     expect(body).toContain("\n…\n");
     expect(body.endsWith("octocat: The last word.")).toBe(true);
+  });
+});
+
+describe("decideReviewThreadsRefetch", () => {
+  it("reads every minute while reads succeed", () => {
+    expect(decideReviewThreadsRefetch(undefined)).toBe(REVIEW_THREADS_REFETCH_MS);
+    expect(decideReviewThreadsRefetch(null)).toBe(REVIEW_THREADS_REFETCH_MS);
+  });
+
+  it("stops after the rate limit and slows after any other failure", () => {
+    const limited = new ApiError("invalid_state", "Wait.", { reason: "rate-limited" });
+    expect(decideReviewThreadsRefetch(limited)).toBe(false);
+    expect(decideReviewThreadsRefetch(new Error("gone"))).toBe(REVIEW_THREADS_RETRY_MS);
+    expect(REVIEW_THREADS_RETRY_MS).toBeGreaterThan(REVIEW_THREADS_REFETCH_MS);
+  });
+});
+
+describe("canRetryPost", () => {
+  const refused = (reason?: string): ApiError =>
+    new ApiError("invalid_state", "No.", reason === undefined ? undefined : { reason });
+
+  it("offers a retry when the controller did not answer, or GitHub could not or did not yet", () => {
+    const lost = new ConnectionError({
+      operation: "reviewComment.publish",
+      url: "http://127.0.0.1:4937",
+      reason: "the controller did not answer within 5 s",
+      cause: undefined,
+    });
+    expect(canRetryPost(lost)).toBe(true);
+    expect(canRetryPost(refused("source-unreadable"))).toBe(true);
+    expect(canRetryPost(refused("rate-limited"))).toBe(true);
+    expect(canRetryPost(refused("publish-timed-out"))).toBe(true);
+  });
+
+  it("offers none when posting again would fail the same way", () => {
+    expect(canRetryPost(refused())).toBe(false);
+    expect(canRetryPost(refused("no-change-review"))).toBe(false);
+    expect(canRetryPost(new ApiError("validation", "Not postable."))).toBe(false);
+    expect(canRetryPost(new RequestError([], undefined))).toBe(false);
+    expect(canRetryPost(new Error("boom"))).toBe(false);
   });
 });

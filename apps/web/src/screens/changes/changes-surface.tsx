@@ -23,6 +23,7 @@ import {
   listUnlistedComments,
   orderChangedFiles,
   orderSteppedComments,
+  planInclusionToggle,
   type DiffScopeChoice,
 } from "@hercule/client-core/changes";
 import { findCheckoutChangeReviews } from "@hercule/client-core/thread-card";
@@ -201,7 +202,7 @@ export function ChangesSurface({
   const unlisted = read === undefined ? NO_COMMENTS : listUnlistedComments(comments, paths);
   const commentActions = useReviewCommentActions(sessionId);
 
-  // The change reviews on this checkout's branch, and their open review threads, overlaid.
+  // The change reviews on this checkout's branch, and their review threads, overlaid.
   const resources = useQuery({
     ...resourcesQuery(client),
     select: (page) => page.items,
@@ -221,19 +222,15 @@ export function ChangesSurface({
           (entity) => entity.access === "ok",
         );
   const threadReads = useQueries({
-    queries: reviews.map((entity) => ({
-      ...entityReviewThreadsQuery(client, entity.id),
-      subscribed: visible,
-    })),
+    queries: reviews.map((entity) => entityReviewThreadsQuery(client, entity.id)),
+    subscribed: visible,
   });
   const overlay: FileThread[] = reviews.flatMap((entity, index) =>
-    (threadReads[index]?.data?.threads ?? [])
-      .filter((thread) => !thread.resolved)
-      .map((thread) => ({
-        entity,
-        thread,
-        comment: findThreadComment(sessionComments, entity.id, thread.id),
-      })),
+    (threadReads[index]?.data?.threads ?? []).map((thread) => ({
+      entity,
+      thread,
+      comment: findThreadComment(sessionComments, entity.id, thread),
+    })),
   );
   const openThreads = countOpenThreadsByPath(overlay.map((each) => each.thread));
   const threadsByPath = groupThreadsByPath(overlay);
@@ -382,10 +379,7 @@ export function ChangesSurface({
   const toggleFocusedComment = (): void => {
     const comment = comments.find((each) => each.id === readFocusedCommentId());
     if (comment === undefined || comment.state === "sent" || commentActions.pending) return;
-    commentActions.change({
-      comment,
-      update: { state: comment.state === "included" ? "open" : "included" },
-    });
+    commentActions.change({ comment, ...planInclusionToggle(comment) });
   };
 
   const actOnKey = (action: DiffKeyAction): void => {

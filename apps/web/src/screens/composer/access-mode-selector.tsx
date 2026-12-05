@@ -8,10 +8,9 @@ import { SelectorShell } from "./selector-shell";
  * The selector for the four access modes. The menu has no header, because the
  * mode names are clear on their own.
  *
- * A mode the harness does not support natively keeps its row and can still be
- * picked. The controller runs it at the nearest mode the harness does
- * support, and the row explains this in the attention hue below the mode's
- * description. The menu neither blocks the choice nor hides the mode.
+ * A mode the harness does not support keeps its row, greyed out, and cannot
+ * be picked. Its reason is drawn in the attention hue below the mode's
+ * description, so the mode is never hidden.
  */
 export function AccessModeSelector({
   mode,
@@ -43,9 +42,16 @@ export function AccessModeSelector({
           sub={
             <>
               <span className="block">{item.meaning}</span>
-              {item.dimmed === null ? null : <span className="block text-attn">{item.dimmed}</span>}
+              {item.unsupportedReason === null ? null : (
+                // The reason wraps rather than being cut, because its end,
+                // the mode it runs as, matters most.
+                <span className="block whitespace-normal text-balance text-attn">
+                  {item.unsupportedReason}
+                </span>
+              )}
             </>
           }
+          inert={item.unsupportedReason !== null}
           onPick={() => {
             onPick(item.mode);
             onOpenChange(false);

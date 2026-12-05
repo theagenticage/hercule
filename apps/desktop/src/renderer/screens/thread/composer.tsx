@@ -37,6 +37,7 @@ import {
   buildReviewContext,
   countCommentsOverLimit,
   listIncludedComments,
+  showsReviewRow,
 } from "@hercule/client-core/changes";
 import type {
   ReviewComment,
@@ -77,9 +78,15 @@ import { ModelPick, OptionsPick } from "./composer-picks";
 import { PlusMenu } from "./plus-menu";
 import { QueuedInputs } from "./queued-inputs";
 import { ReviewChips } from "../review/review-chips";
-import { reviewCommentMutationKey } from "../review/use-review-comments";
+import { reviewCommentMutationKey, threadSendMutationKey } from "../review/use-review-comments";
 import { useHasSidePane } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
+
+/**
+ * The id of a thread's message field. The shell focuses the field by this id
+ * when a thread opens from the command palette.
+ */
+export const THREAD_MESSAGE_ID = "thread-message";
 
 /**
  * Whether the `+` menu's MCP servers row works while the composer answers an
@@ -221,7 +228,7 @@ export function ThreadComposer({
   // The send is keyed by the thread, so a composer mounted again while its
   // send is still on the way, after the user left and came back, finds it
   // running and does not send the message twice.
-  const sendKey = ["thread-input", sessionId];
+  const sendKey = threadSendMutationKey(sessionId);
   const sending = useIsMutating({ mutationKey: sendKey }) > 0;
 
   // No runner is local to the desktop app. A started thread names its own
@@ -336,6 +343,8 @@ export function ThreadComposer({
   const commentsRead = comments.isSuccess && !comments.isStale;
   const commentsFailure = commentsRead ? null : comments.error;
   const included = listIncludedComments(comments.data ?? NO_COMMENTS);
+  // The row also shows to add kept comments, when nothing is included yet.
+  const rowShows = showsReviewRow(comments.data ?? NO_COMMENTS);
   const writingComments = useIsMutating({ mutationKey: reviewCommentMutationKey(sessionId) }) > 0;
   const hasSidePane = useHasSidePane();
   const canSend =
@@ -354,7 +363,14 @@ export function ThreadComposer({
   const submit = (): void => {
     // The user is done typing, whether or not the send goes through.
     guard.release();
-    if (!canSend || isMutationRunning(queryClient, sendKey)) return;
+    // `canSend` is as of the last render: a chip's write pressed since is read here.
+    if (
+      !canSend ||
+      isMutationRunning(queryClient, sendKey) ||
+      isMutationRunning(queryClient, reviewCommentMutationKey(sessionId))
+    ) {
+      return;
+    }
     const submission = buildSubmission(resolved, pending.message);
     pendingSubmissions.clearFailure(sessionId);
     if (stopAgent.error !== null) stopAgent.reset();
@@ -380,6 +396,7 @@ export function ThreadComposer({
 
   return (
     <ComposerFrame
+      fieldId={THREAD_MESSAGE_ID}
       text={answer?.text ?? pending.message.text}
       onTextChange={
         answer?.onTextChange ??
@@ -422,7 +439,7 @@ export function ThreadComposer({
       aboveField={
         // While the composer answers a question, the answer carries no comments. With no chip
         // and no failure, nothing is passed, so the card keeps no room for a row it does not draw.
-        answer === null && (commentsFailure !== null || included.length > 0) ? (
+        answer === null && (commentsFailure !== null || rowShows) ? (
           <>
             {commentsFailure === null ? null : (
               <p className="composer-review-failure" role="alert">
@@ -441,7 +458,7 @@ export function ThreadComposer({
                 </button>
               </p>
             )}
-            {included.length > 0 ? (
+            {rowShows ? (
               <ReviewChips
                 sessionId={sessionId}
                 workKey={hasSidePane ? resolveWorkKey(session) : undefined}

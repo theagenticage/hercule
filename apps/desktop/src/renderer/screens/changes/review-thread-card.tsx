@@ -12,8 +12,10 @@ import { readErrorMessage } from "@hercule/client-core";
 import {
   buildThreadCommentInput,
   explainUnquotable,
+  extractPlainFirstLine,
   readThreadExcerpt,
   readThreadLines,
+  planInclusionToggle,
 } from "@hercule/client-core/changes";
 import type { ReviewComment, ReviewThread, TaskLinkedEntity } from "@hercule/contract";
 import { reviewCommentsQuery } from "../../app/queries";
@@ -26,6 +28,7 @@ import { PlusIcon } from "../../icons/plus";
 import { Excerpt } from "../review/excerpt";
 import { useReviewCommentActions } from "../review/use-review-comments";
 import { focusCard } from "./focus-card";
+import { CommentBody, CommentTime } from "./thread-comment";
 
 /** The entity whose thread a card shows: what the card names and what a quote of it points at. */
 export type ThreadEntity = Pick<TaskLinkedEntity, "id" | "ref" | "identifier">;
@@ -94,9 +97,8 @@ export function useThreadQuote(
     toggle: () => {
       if (busy || state === "sent" || state === "none") return;
       // A failure shows in `error`; nothing else waits on the write.
-      if (comment === undefined) actions.create(sessionId, input!).catch(() => undefined);
-      else
-        actions.change({ comment, update: { state: state === "included" ? "open" : "included" } });
+      if (comment === undefined) actions.quote(sessionId, input!).catch(() => undefined);
+      else actions.change({ comment, ...planInclusionToggle(comment) });
     },
     error: actions.error,
   };
@@ -111,9 +113,15 @@ export function useThreadQuote(
  *   "In next message", pressed, which takes it out again, or "Sent"; a
  *   thread that cannot be quoted says why in its place, such as "About the
  *   whole file";
- * - its comments, oldest first, each with its author. A resolved thread
- *   starts folded to its head, and unfolds on its chevron; one the source
- *   opens again shows its comments whatever its fold was.
+ * - its comments, oldest first, each with its author (the first one's is in
+ *   the head) and when it was written, linking to it on the source, and its
+ *   body as Markdown, with a suggestion drawn as a suggested change. A
+ *   resolved or outdated thread starts folded to its head, which then counts
+ *   its comments, over the first line of its text, plain
+ *   (`extractPlainFirstLine`), so two folded threads can be told apart; it
+ *   unfolds on its chevron; one the source changes to or
+ *   from resolved or outdated goes back to its default, whatever its fold
+ *   was.
  *
  * `comment` is the session's Review Comment that already quotes the thread
  * (`findThreadComment`), matched by entity and thread, so a thread added
@@ -141,7 +149,17 @@ export function ReviewThreadCard({
 }): JSX.Element {
   const quote = useThreadQuote(sessionId, entity, thread, comment);
   const cardRef = useRef<HTMLDivElement>(null);
-  const [unfolded, setUnfolded] = useState(!thread.resolved);
+  // A resolved or outdated thread starts folded. The user's choice holds only
+  // while the thread is as resolved and as outdated as when they made it; when
+  // the source changes either, the thread goes back to its default.
+  const foldable = thread.resolved || thread.outdated;
+  const [choice, setChoice] = useState<
+    { resolved: boolean; outdated: boolean; unfolded: boolean } | undefined
+  >();
+  const unfolded =
+    choice?.resolved === thread.resolved && choice.outdated === thread.outdated
+      ? choice.unfolded
+      : !foldable;
   useEffect(() => {
     if (!takeFocus) return;
     if (cardRef.current !== null) focusCard(cardRef.current);
@@ -150,7 +168,9 @@ export function ReviewThreadCard({
   const first = thread.comments[0]!;
   const busy = quote.busy || undefined;
   const lines = readThreadLines(thread);
-  const excerpt = quoted ? readThreadExcerpt(thread) : undefined;
+  const replaced = readThreadExcerpt(thread);
+  const excerpt = quoted ? replaced : undefined;
+  const preview = unfolded ? "" : extractPlainFirstLine(first.body);
 
   let action: JSX.Element;
   if (quote.state === "sent") {
@@ -191,12 +211,18 @@ export function ReviewThreadCard({
           <ExternalIcon size={12} />
           {first.author.name}
         </span>
+        <CommentTime comment={first} />
         <span className="changes-comment-kind">{entity.identifier}</span>
         {thread.resolved ? <span className="changes-comment-tag">Resolved</span> : null}
         {thread.outdated ? <span className="changes-comment-tag">Outdated</span> : null}
+        {unfolded ? null : (
+          <span className="changes-thread-folded">
+            {thread.comments.length} {thread.comments.length === 1 ? "comment" : "comments"}
+          </span>
+        )}
         <span className="changes-comment-gap" />
         {action}
-        {thread.resolved ? (
+        {foldable ? (
           <button
             type="button"
             className="icon-btn icon-btn--sm"
@@ -204,7 +230,11 @@ export function ReviewThreadCard({
             aria-label={unfolded ? "Fold the thread" : "Unfold the thread"}
             title={unfolded ? "Fold the thread" : "Unfold the thread"}
             onClick={() => {
-              setUnfolded(!unfolded);
+              setChoice({
+                resolved: thread.resolved,
+                outdated: thread.outdated,
+                unfolded: !unfolded,
+              });
             }}
           >
             {unfolded ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
@@ -214,15 +244,20 @@ export function ReviewThreadCard({
       {excerpt === undefined || lines === undefined ? null : (
         <Excerpt excerpt={excerpt} firstLine={lines.startLine} />
       )}
-      {!thread.resolved || unfolded
+      {unfolded
         ? thread.comments.map((each, index) => (
-            // A thread's comments never change order, so the position is a comment's identity.
-            <p key={index} className="review-body changes-thread-comment">
-              {index === 0 ? null : <b>{each.author.name} </b>}
-              {each.body}
-            </p>
+            <div key={each.url} className="changes-thread-comment">
+              {index === 0 ? null : (
+                <div className="changes-thread-reply-head">
+                  <span className="changes-thread-reply-author">{each.author.name}</span>
+                  <CommentTime comment={each} />
+                </div>
+              )}
+              <CommentBody body={each.body} replaced={replaced} />
+            </div>
           ))
         : null}
+      {preview === "" ? null : <p className="changes-thread-preview">{preview}</p>}
       {quote.error === null ? null : (
         <p className="changes-comment-error" role="alert">
           {readErrorMessage(quote.error)}

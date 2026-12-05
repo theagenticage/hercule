@@ -19,7 +19,7 @@ describe("decideCardState", () => {
     ["a card with nothing to say", buildCard("x"), "open"],
     ["a card that waits on a Task", waiting(), "blocked"],
     ["a card at Landed", buildCard("x", { stage: "landed" }), "landed"],
-    ["a card at Landed that waits on a Task", waiting({ stage: "landed" }), "landed"],
+    ["a card at Landed that waits on a Task", waiting({ stage: "landed" }), "blocked"],
     ["a blocked card with a question", waiting({ openQuestion: QUESTION }), "question"],
     [
       "a failed card with a question",
@@ -37,10 +37,9 @@ describe("isCardWaiting", () => {
   it.each([
     ["a card with nothing to wait on", buildCard("x"), false],
     ["a card that waits on a Task", waiting(), true],
-    // The look of these cards is failed, question and landed, but they still wait.
+    // The look of these cards is failed and question, but they still wait.
     ["a failed card that waits", waiting({ failure: FAILURE }), true],
     ["a card with a question that waits", waiting({ openQuestion: QUESTION }), true],
-    ["a card at Landed that waits", waiting({ stage: "landed" }), true],
   ])("reads %s", (_, card, isWaiting) => {
     expect(isCardWaiting(card)).toBe(isWaiting);
   });
@@ -60,6 +59,11 @@ describe("describeCardBlockers", () => {
       "Waits on Add a refund button and 11 more",
     ],
     ["a long title", waiting({}, ["x".repeat(50)]), `Waits on ${"x".repeat(31)}…`],
+    [
+      "a card at Landed, like any other",
+      waiting({ stage: "landed" }),
+      "Waits on Add a refund button",
+    ],
   ])("words %s", (_, card, words) => {
     expect(describeCardBlockers(card)).toEqual({ words, firstBlockerId: "b0" });
   });
@@ -68,7 +72,6 @@ describe("describeCardBlockers", () => {
     ["a card that waits on nothing", buildCard("x")],
     ["a failed card, because a failure outranks", waiting({ failure: FAILURE })],
     ["a card with a question", waiting({ openQuestion: QUESTION })],
-    ["a card at Landed", waiting({ stage: "landed" })],
   ])("says nothing for %s", (_, card) => {
     expect(describeCardBlockers(card)).toBeNull();
   });

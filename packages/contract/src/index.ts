@@ -154,6 +154,7 @@ export { findSnapshotModel, isModelMissingFromHarness } from "./harness-models";
 export { decideAccountKindHarnessSupport } from "./harness-account-kinds";
 
 export {
+  MAX_SEARCH_TEXT_LENGTH,
   MAX_PASSWORD_LENGTH,
   MAX_TIMEZONE_LENGTH,
   MAX_USERNAME_LENGTH,
@@ -433,11 +434,15 @@ export {
 } from "./groups/session";
 export {
   EntityDiffAnchor,
+  type PostableAnchor,
   MAX_EXTERNAL_THREAD_ID_LENGTH,
   MAX_REVIEW_COMMENT_BODY_LENGTH,
   MAX_REVIEW_COMMENT_EXCERPT_LENGTH,
   MAX_REVIEW_THREAD_URL_LENGTH,
   ONLY_AN_INPUT_SENDS_A_COMMENT,
+  CHOOSE_A_POSTING_ACCOUNT,
+  DEFAULT_POSTING_ACCOUNT_UNUSABLE,
+  REPOSITORY_POSTING_ACCOUNT_UNUSABLE,
   REVIEW_COMMENT_CREATE_FIELDS,
   REVIEW_COMMENT_STATES,
   REVIEW_COMMENT_UPDATE_FIELDS,
@@ -445,13 +450,17 @@ export {
   ReviewCommentAnchor,
   ReviewCommentCreateInput,
   ReviewCommentOrigin,
+  ReviewCommentPublication,
   ReviewCommentQuery,
   ReviewCommentSide,
   ReviewCommentState,
   ReviewCommentStateFilter,
   ReviewCommentUpdateInput,
   WorkspaceDiffAnchor,
+  checkPublishable,
+  choosePostingConnection,
   isReviewThreadUrl,
+  type PostingChoice,
 } from "./groups/review-comment";
 export {
   Attachment,
@@ -652,7 +661,6 @@ export {
   MAX_SUMMARY_LEFT,
   MAX_SUMMARY_LINE,
   MAX_SUMMARY_STANDING,
-  MAX_SEARCH_TEXT_LENGTH,
   MAX_TASK_LABELS,
   MAX_TASK_DESCRIPTION_LENGTH,
   MAX_TASK_TITLE_LENGTH,
@@ -1002,6 +1010,8 @@ export {
   ProjectUpdateInput,
 } from "./groups/project";
 export {
+  BRANCH_LIST_WAIT,
+  DEFAULT_MAX_BRANCHES,
   MAX_REMOTE_LENGTH,
   MAX_RESOURCE_LABEL_LENGTH,
   MAX_RESOURCE_PROJECTS,
@@ -1010,6 +1020,8 @@ export {
   RESOURCE_SORT_FIELDS,
   RESOURCE_UPDATE_FIELDS,
   Resource,
+  ResourceBranches,
+  ResourceBranchFilter,
   ResourceCreateInput,
   ResourceFilter,
   ResourceKind,

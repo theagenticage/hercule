@@ -25,6 +25,7 @@ import {
   type Answered,
   startBusySession,
   cleanupHomes,
+  GATEWAY_ENTRY,
   CWD,
   createDriving,
   SESSION,
@@ -53,13 +54,16 @@ const STARTED_AT = 1789373122124;
 
 type Run = Awaited<ReturnType<typeof startBusySession>>;
 
-/** Starts a session with a running turn, and sends it one server request. */
+/**
+ * Starts a session that was given the MCP Gateway, as every session with MCP
+ * Servers is, with a running turn, and sends it one server request.
+ */
 const pushServerRequest = async (
   method: string,
   params: unknown,
   id: string | number = ID,
 ): Promise<Run> => {
-  const run = await startBusySession();
+  const run = await startBusySession({}, [GATEWAY_ENTRY]);
   run.server.push({ id, method, params });
   return run;
 };

@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type JSX } from "react";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import {
+  buildAssistantAccessModeSetting,
   buildAssistantDraft,
   buildAssistantUpdate,
   buildIdOptions,
@@ -26,6 +27,7 @@ import {
 import {
   assistantQuery,
   assistantsQuery,
+  harnessesQuery,
   profilesQuery,
   providerAccountsQuery,
   providersQuery,
@@ -80,6 +82,7 @@ export function AssistantForm({
   const queryClient = useQueryClient();
   const accounts = useSuspenseQuery(providerAccountsQuery(client)).data;
   const providers = useSuspenseQuery(providersQuery(client)).data;
+  const harnesses = useSuspenseQuery(harnessesQuery(client)).data;
   const profiles = useSuspenseQuery(profilesQuery(client)).data.items;
 
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -202,6 +205,7 @@ export function AssistantForm({
         <Row label="Access mode">
           <AccessModeControl
             value={draft.accessMode}
+            setting={buildAssistantAccessModeSetting(harnesses, accounts, draft, draft.accessMode)}
             onChange={(accessMode) => {
               recordEdits({ accessMode });
             }}

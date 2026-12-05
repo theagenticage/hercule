@@ -87,6 +87,7 @@ describe("deciding the MCP config of a Codex thread", () => {
           "mcp_servers.tools.default_tools_approval_mode": "prompt",
           "features.mcp_tool_list_changed": true,
         },
+        hasMcpGateway: true,
         warnings: [],
       });
       expect(asked).toEqual([{ method: "config/read", params: { cwd: CWD, includeLayers: true } }]);
@@ -109,7 +110,7 @@ describe("deciding the MCP config of a Codex thread", () => {
   it("makes no request, and gives no config, for a session with no MCP server", async () => {
     const { decision, asked } = await decide(NONE, { servers: [] });
 
-    expect(decision).toEqual({ config: undefined, warnings: [] });
+    expect(decision).toEqual({ config: undefined, hasMcpGateway: false, warnings: [] });
     expect(asked).toEqual([]);
   });
 
@@ -122,6 +123,8 @@ describe("deciding the MCP config of a Codex thread", () => {
       const { decision } = await decide({ reply: buildReplyWithLayer(PROJECT, servers) });
 
       expect(decision.config).toBeUndefined();
+      // The thread's server named `tools` is then that layer's, not the gateway.
+      expect(decision.hasMcpGateway).toBe(false);
       expect(decision.warnings).toHaveLength(1);
       expect(decision.warnings[0]).toContain("/work/repo/.codex");
       expect(decision.warnings[0]).toContain("config.toml");
@@ -171,6 +174,7 @@ describe("deciding the MCP config of a Codex thread", () => {
 
       expect(decision.config).toMatchObject({ "mcp_servers.tools.url": GATEWAY.url });
       expect(decision.config).not.toHaveProperty(["mcp_servers.docs.url"]);
+      expect(decision.hasMcpGateway).toBe(true);
       expect(decision.warnings).toHaveLength(1);
       expect(decision.warnings[0]).toContain('"docs"');
     });
@@ -183,6 +187,7 @@ describe("deciding the MCP config of a Codex thread", () => {
       });
 
       expect(decision.config).toBeUndefined();
+      expect(decision.hasMcpGateway).toBe(false);
       expect(decision.warnings).toHaveLength(1);
       expect(decision.warnings[0]).toContain("invalid transport in `mcp_servers.tools`");
     });

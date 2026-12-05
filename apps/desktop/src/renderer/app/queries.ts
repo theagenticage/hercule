@@ -25,12 +25,15 @@ import {
   detectLocalRunner,
   findTranscriptAfterPosition,
   isNotFound,
+  isBranchReadOf,
+  MENU_BRANCHES_PER_KIND,
   mergeNewestMessagePage,
   mergeSentMessage,
   mergeTranscript,
   queryKeys,
   readEveryPage,
   readSenderSession,
+  type BranchSearch,
   type HerculeClient,
   type MessagePage,
   type MessagePages,
@@ -506,6 +509,32 @@ export const previewSkillsQuery = (client: HerculeClient, filter: SkillsPreviewF
     queryKey: queryKeys.previewSkills(filter),
     queryFn: () => client.session.previewSkills({ query: filter }),
     ...OPEN_LIST_READ_OPTIONS,
+  });
+
+/**
+ * Reads the branches of `search`'s repo on its runner whose name contains
+ * `text`, for the starting revision menu while it is open. The runner reads
+ * them from its disk and no live topic covers them, so they are read again
+ * each time the menu opens, never on window focus or reconnect. While a new
+ * text is read, the menu keeps the previous answer of the same repo and
+ * runner, never another runner's. A failed read is not
+ * retried: the menu says so at once, and opening it again reads again.
+ */
+export const resourceBranchesQuery = (client: HerculeClient, search: BranchSearch, text: string) =>
+  queryOptions({
+    queryKey: queryKeys.resourceBranches({ ...search, text }),
+    queryFn: () =>
+      client.resource.listBranches({
+        params: { id: search.resourceId },
+        query: { runnerId: search.runnerId, text, maxBranches: MENU_BRANCHES_PER_KIND },
+      }),
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery !== undefined && isBranchReadOf(previousQuery.queryKey, search)
+        ? previous
+        : undefined,
   });
 
 /**
@@ -1042,6 +1071,55 @@ export const entitySearchQuery = (client: HerculeClient, search: EntitySearchQue
     retry: false,
     staleTime: 0,
     gcTime: 0,
+  });
+
+/** How many older threads the palette asks for; it shows at most 8 of them. */
+const PALETTE_OLDER_THREADS_LIMIT = 20;
+
+/**
+ * Searches the Threads the sidebar's read does not hold by `text`
+ * (`session.query`), for the command palette's "Older threads": the Threads
+ * marked Done before the sidebar's cutoff (`readDoneSince`, the same one, so
+ * the two reads split the Done Threads between them), not archived. Asking for
+ * exactly the complement means the sidebar's own matches, however many, can
+ * never crowd an older thread out of the answer. The answer carries the text
+ * it was asked for, so the palette can tell which words it answers. With no
+ * `text` it reads nothing.
+ *
+ * The key sits outside every live prefix (not `sessions`), so a push never
+ * reads it again, and a newer search aborts the older request through the
+ * signal. The answer is not kept (`gcTime: 0`): the palette asks again each
+ * time it opens, and a thread's state changes meanwhile. It is not read again
+ * on a window focus or a reconnect either: with `staleTime: 0` that would
+ * run the search anew and reorder the rows with no keystroke.
+ */
+export const paletteOlderThreadsQuery = (client: HerculeClient, text: string | undefined) =>
+  queryOptions({
+    queryKey: ["palette-older-threads", text ?? null],
+    queryFn:
+      text === undefined
+        ? skipToken
+        : async ({ signal }) => {
+            const page = await client.session.query(
+              {
+                query: {
+                  kind: ["thread"],
+                  text,
+                  done: true,
+                  doneBefore: readDoneSince(client),
+                  archived: false,
+                  limit: PALETTE_OLDER_THREADS_LIMIT,
+                },
+              },
+              { signal },
+            );
+            return { text, sessions: page.items };
+          },
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 
 /**

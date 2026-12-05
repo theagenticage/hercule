@@ -143,10 +143,21 @@ export const Checkout = Schema.Struct({
    * useless.
    */
   branch: Schema.NullOr(Schema.String),
-  /** Every local branch the machine found, in its order. */
-  branches: Schema.Array(Schema.String),
+  /**
+   * The remote's default branch. The other branches are not stored: a
+   * repository can have tens of thousands, so `resource.listBranches` reads
+   * them from the machine when they are needed.
+   */
   defaultBranch: Schema.NullOr(Schema.String),
-  remoteBranches: Schema.Array(Schema.String),
+  /**
+   * Always empty, and read by no client of this version. The controller still
+   * sends it, with `remoteBranches`, because a client built before
+   * `resource.listBranches` requires both and could not read a workspace
+   * without them.
+   */
+  branches: Schema.optionalKey(Schema.Tuple([])),
+  /** Always empty; see `branches`. */
+  remoteBranches: Schema.optionalKey(Schema.Tuple([])),
   headCommit: Schema.NullOr(Schema.String),
   baseCommit: Schema.NullOr(Schema.String),
   startingRevision: Schema.NullOr(StartingRevision),

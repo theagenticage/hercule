@@ -12,8 +12,10 @@ import { readErrorMessage } from "@hercule/client-core";
 import {
   buildThreadCommentInput,
   explainUnquotable,
+  extractPlainFirstLine,
   readThreadExcerpt,
   readThreadLines,
+  planInclusionToggle,
 } from "@hercule/client-core/changes";
 import type { ReviewComment, ReviewThread, TaskLinkedEntity } from "@hercule/contract";
 import { Button, cn } from "@hercule/ui";
@@ -92,9 +94,8 @@ export function useThreadQuote(
     toggle: () => {
       if (busy || state === "sent" || state === "none") return;
       // A failure shows in `error`; nothing else waits on the write.
-      if (comment === undefined) actions.create(sessionId, input!).catch(() => undefined);
-      else
-        actions.change({ comment, update: { state: state === "included" ? "open" : "included" } });
+      if (comment === undefined) actions.quote(sessionId, input!).catch(() => undefined);
+      else actions.change({ comment, ...planInclusionToggle(comment) });
     },
     error: actions.error,
   };
@@ -110,8 +111,10 @@ export function useThreadQuote(
  *   thread that cannot be quoted says why in its place, such as "About the
  *   whole file";
  * - its comments, oldest first, each with its author. A resolved thread
- *   starts folded to its head, and unfolds on its chevron; one the source
- *   opens again shows its comments whatever its fold was.
+ *   starts folded to its head, over the first line of its text, plain
+ *   (`extractPlainFirstLine`), so two folded threads can be told apart, and
+ *   unfolds on its chevron; one the source opens again shows its comments
+ *   whatever its fold was.
  *
  * `comment` is the session's Review Comment that already quotes the thread
  * (`findThreadComment`), matched by entity and thread, so a thread added
@@ -149,6 +152,7 @@ export function ReviewThreadCard({
   const lines = readThreadLines(thread);
   const excerpt = quoted ? readThreadExcerpt(thread) : undefined;
   const sent = quote.state === "sent";
+  const preview = thread.resolved && !unfolded ? extractPlainFirstLine(first.body) : "";
 
   let action: JSX.Element;
   if (sent) {
@@ -240,6 +244,7 @@ export function ReviewThreadCard({
             </p>
           ))
         : null}
+      {preview === "" ? null : <p className="mt-0.5 truncate text-meta text-muted">{preview}</p>}
       {quote.error === null ? null : (
         <p role="alert" className="mt-1.5 text-fine text-fail">
           {readErrorMessage(quote.error)}

@@ -45,7 +45,7 @@ const isShownOnBoard = (rect: DOMRect, scroller: HTMLElement): boolean => {
  *
  * 1. The Task's card, when it shows on the board. The origin carries a copy
  *    of the card's words.
- * 2. The line that holds the card behind it ("13 more", "3 landed").
+ * 2. The line that holds the card behind it ("13 more").
  * 3. The count of the card's stage on its lane's folded line.
  * 4. Nothing, when the Task is not on the board or none of these shows. The
  *    sheet then grows from a smaller sheet inside its own place.

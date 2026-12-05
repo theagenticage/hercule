@@ -194,6 +194,7 @@ const COMMANDS: Record<string, string> = {
 
   "resource.query": "resource list",
   "resource.read": "resource read",
+  "resource.listBranches": "resource list-branches",
   "resource.create": "resource create",
   "resource.update": "resource update",
   "resource.delete": "resource delete",
@@ -366,6 +367,7 @@ const COMMANDS: Record<string, string> = {
   "reviewComment.query": "review-comment list",
   "reviewComment.read": "review-comment read",
   "reviewComment.update": "review-comment update",
+  "reviewComment.publish": "review-comment publish",
   "reviewComment.delete": "review-comment delete",
 
   "transcript.read": "transcript read",
@@ -492,6 +494,8 @@ const RESOLVES: Record<string, string> = {
 
   "resource.query projectId": "project.query",
   "resource.read id": "resource.query",
+  "resource.listBranches id": "resource.query",
+  "resource.listBranches runnerId": "runner.query",
   "resource.update id": "resource.query",
   "resource.delete id": "resource.query",
 
@@ -760,6 +764,7 @@ describe("the resolvers", () => {
       "input.update inputId",
       "reviewComment.read id",
       "reviewComment.update id",
+      "reviewComment.publish id",
       "reviewComment.delete id",
       "discussion.query resourceId",
       "discussion.query sessionId",

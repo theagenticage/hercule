@@ -9,7 +9,13 @@ import { useState, type JSX } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
-import { describeThreadPlace, findThreadComment, planQuoteAll } from "@hercule/client-core/changes";
+import {
+  describeThreadPlace,
+  findThreadComment,
+  planQuoteAll,
+  extractPlainFirstLine,
+  writeQuoteStep,
+} from "@hercule/client-core/changes";
 import {
   MAX_REVIEW_COMMENTS_PER_INPUT,
   type ReviewComment,
@@ -24,7 +30,6 @@ import { ExternalIcon } from "../../icons/external";
 import { PlusIcon } from "../../icons/plus";
 import { useThreadQuote, type ThreadEntity } from "../changes/review-thread-card";
 import {
-  createIncludedComment,
   putIntoComments,
   reviewCommentMutationKey,
   settleComments,
@@ -50,7 +55,8 @@ const countThreads = (count: number): string =>
  *   `sessionId`, so a write begun for one thread stays that thread's when
  *   the pane moves to a sibling;
  * - one row per open thread: its file and lines, the source's mark and its
- *   first author, and the start of its text, which shows the thread's card
+ *   first author, and the first line of its text, plain
+ *   (`extractPlainFirstLine`), which shows the thread's card
  *   in the diff (`onShow`), and a quiet `+` that adds it to the next message,
  *   a check while it is in it, "Sent" once sent, or why it cannot be quoted,
  *   such as "About the whole file";
@@ -84,8 +90,8 @@ export function EntityThreads({
     mutationKey: reviewCommentMutationKey(sessionId),
     mutationFn: async ({ owner }: { readonly owner: string }) => {
       const held = await queryClient.ensureQueryData(reviewCommentsQuery(client, owner));
-      for (const payload of planQuoteAll(entity, threads, held).inputs) {
-        putIntoComments(queryClient, client, await createIncludedComment(client, owner, payload));
+      for (const step of planQuoteAll(entity, threads, held).steps) {
+        putIntoComments(queryClient, client, await writeQuoteStep(client, owner, step));
       }
     },
     onSettled: (_done, _error, { owner }) => settleComments(queryClient, client, owner),
@@ -100,7 +106,7 @@ export function EntityThreads({
       sessionId={sessionId}
       entity={entity}
       thread={thread}
-      comment={findThreadComment(comments, entity.id, thread.id)}
+      comment={findThreadComment(comments, entity.id, thread)}
       onShow={onShow}
     />
   );
@@ -110,7 +116,7 @@ export function EntityThreads({
         <b>Review threads</b>
         <span>{open.length === 0 ? "none open" : `${String(open.length)} open`}</span>
         <span className="entity-threads-gap" />
-        {plan.inputs.length === 0 ? null : (
+        {plan.steps.length === 0 ? null : (
           <button
             type="button"
             className="btn btn--sm"
@@ -194,7 +200,7 @@ function ThreadRow({
             <ExternalIcon size={12} />
             {first.author.name}
           </span>
-          <span className="entity-thread-text">{first.body}</span>
+          <span className="entity-thread-text">{extractPlainFirstLine(first.body)}</span>
         </button>
         {quote.state === "sent" ? (
           <span className="changes-comment-tag">Sent</span>

@@ -58,9 +58,7 @@ const createCli = (patch: string | null = PATCH, stdin = "This skips the deliver
             form: "worktree",
             subdirectory: null,
             branch: "delivery",
-            branches: ["delivery"],
             defaultBranch: "main",
-            remoteBranches: [],
             headCommit: null,
             baseCommit: null,
             startingRevision: null,
@@ -351,6 +349,7 @@ describe("hercule review-comment add --entity", () => {
       anchor: {
         kind: "entityDiff",
         entityId: ENTITY_ID,
+        commit: HEAD,
         path: "src/cart.ts",
         side: "new",
         startLine: 11,

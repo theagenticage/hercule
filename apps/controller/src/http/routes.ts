@@ -94,6 +94,8 @@ import {
   ProvisioningLayer,
   WorkspaceDiffs,
   WorkspaceDiffsLayer,
+  RepositoryBranches,
+  RepositoryBranchesLayer,
   TextGenerationLayer,
   Retirement,
   RetirementLayer,
@@ -602,9 +604,14 @@ const projectRoutes = HttpApiBuilder.group(api, "project", (handlers) =>
 const resourceRoutes = HttpApiBuilder.group(api, "resource", (handlers) =>
   Effect.gen(function* () {
     const resources = yield* ResourceService;
+    // Listing branches asks a runner, so it is a controller daemon use case.
+    const branches = yield* RepositoryBranches;
     return handlers
       .handle("query", ({ query }) => withApiErrors(resources.query(query)))
       .handle("read", ({ params }) => withApiErrors(resources.read(params.id)))
+      .handle("listBranches", ({ params, query }) =>
+        withApiErrors(branches.listBranches(params.id, query)),
+      )
       .handle("create", ({ payload }) => withApiErrors(resources.create(payload)))
       .handle("update", ({ params, payload }) =>
         withApiErrors(resources.update({ id: params.id, ...payload })),
@@ -941,6 +948,7 @@ const reviewCommentRoutes = HttpApiBuilder.group(api, "reviewComment", (handlers
       .handle("query", ({ params, query }) => withApiErrors(comments.query(params.id, query)))
       .handle("read", ({ params }) => withApiErrors(comments.read(params.id)))
       .handle("update", ({ params, payload }) => withApiErrors(comments.update(params.id, payload)))
+      .handle("publish", ({ params }) => withApiErrors(comments.publish(params.id)))
       .handle("delete", ({ params }) => withApiErrors(Effect.as(comments.delete(params.id), {})));
   }),
 );
@@ -1039,6 +1047,14 @@ const ExternalEntityDomainLayer = ExternalEntityServiceLayer.pipe(
 );
 
 /**
+ * The Review Comment service, provided the External Entity service it posts
+ * comments through. Every group that needs the service shares this layer.
+ */
+const ReviewCommentDomainLayer = ReviewCommentServiceLayer.pipe(
+  Layer.provide(ExternalEntityDomainLayer),
+);
+
+/**
  * Placement, provided the External Entity service it needs. It is one layer
  * so every group that uses placement shares one instance of it.
  */
@@ -1073,7 +1089,7 @@ const RunDomainLayer = RunServiceLayer.pipe(
       Layer.provide(
         Layer.mergeAll(PlacementDomainLayer, LiveLayer).pipe(
           Layer.provide(DispatchWithTasksLayer),
-          Layer.provide(ReviewCommentServiceLayer),
+          Layer.provide(ReviewCommentDomainLayer),
         ),
       ),
     ),
@@ -1334,11 +1350,12 @@ const operationServices = Layer.mergeAll(
     Layer.provideMerge(DispatchWithTasksLayer),
     // `Live` checks and marks the Review Comments a message carries, and the
     // routes serve the comments' own operations.
-    Layer.provideMerge(ReviewCommentServiceLayer),
+    Layer.provideMerge(ReviewCommentDomainLayer),
   ),
   ProvisioningLayer,
   WorkspaceDiffsLayer,
   SessionSkillsLayer,
+  RepositoryBranchesLayer,
   // The subscription service checks a run target through its Run Targets
   // port: the controller daemon answers it with RunService.read, which checks
   // that the run exists and that the caller may read it, and then tells

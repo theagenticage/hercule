@@ -7,9 +7,17 @@
 import { describe, expect, it } from "vitest";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Connection, ModelProfile, Profile, ProviderAccount, Runner } from "@hercule/contract";
+import type {
+  Connection,
+  Harness,
+  ModelProfile,
+  Profile,
+  ProviderAccount,
+  Runner,
+} from "@hercule/contract";
 import {
   ANTHROPIC_IDENTITY,
+  HARNESSES,
   ZAI_IDENTITY,
   buildModelProfile,
   buildProfileEntry,
@@ -182,7 +190,11 @@ const STORED_BASE = {
 /** Builds a stub controller that responds to `settings.update` with the settings after the patch. */
 const buildController = (
   user: Record<string, unknown>,
-  options: { readonly update?: Handler; readonly modelProfiles?: readonly ModelProfile[] } = {},
+  options: {
+    readonly update?: Handler;
+    readonly modelProfiles?: readonly ModelProfile[];
+    readonly harnesses?: readonly Harness[];
+  } = {},
 ): Readonly<Record<string, Handler>> => {
   const stored = { controller: {}, user: { ...STORED_BASE, ...user } };
   const applyPatch = (call: Call) => ({
@@ -199,6 +211,9 @@ const buildController = (
     "GET /api/v1/model-profiles": { body: options.modelProfiles ?? [MAIN] },
     "GET /api/v1/runners": { body: { items: [RUNNER_LOCAL, RUNNER_OTHER] } },
     "GET /api/v1/profiles": { body: { items: PROFILES } },
+    ...(options.harnesses === undefined
+      ? {}
+      : { "GET /api/v1/harnesses": { body: options.harnesses } }),
   };
 };
 
@@ -408,6 +423,35 @@ describe("Settings > Threads defaults", () => {
 
     expect(await screen.findByRole("status")).toBeDefined();
     expect(listWrites(api)).toHaveLength(1);
+    expect(listWrites(api)[0]?.body).toEqual({ user: { "thread.accessMode": "auto" } });
+  });
+
+  it("keeps a mode the default model's harness does not support pickable, says which, and saves it", async () => {
+    const user = userEvent.setup();
+    const { api } = await openApp(
+      { "thread.accessMode": "approval-required" },
+      {
+        harnesses: HARNESSES.map((harness) =>
+          harness.id === "claude-code/claude-code"
+            ? {
+                ...harness,
+                declared: {
+                  ...harness.declared,
+                  accessModes: { ...harness.declared.accessModes, auto: "unsupported" },
+                },
+              }
+            : harness,
+        ),
+      },
+    );
+
+    const group = await screen.findByRole("radiogroup", { name: /access mode/i });
+    const auto = within(group).getByRole("radio", { name: "Auto" });
+    expect(auto).toHaveProperty("disabled", false);
+    expect(screen.getByText("Claude Code does not support Auto.")).toBeDefined();
+
+    await user.click(auto);
+
     expect(listWrites(api)[0]?.body).toEqual({ user: { "thread.accessMode": "auto" } });
   });
 

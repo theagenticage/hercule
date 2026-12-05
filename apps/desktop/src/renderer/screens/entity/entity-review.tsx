@@ -20,6 +20,7 @@ import {
   mergeChangesPages,
   orderChangedFiles,
   splitReviewBlocks,
+  standsForThread,
   startsFolded,
 } from "@hercule/client-core/changes";
 import type { FileDiff, ReviewComment, ReviewThread, TaskLinkedEntity } from "@hercule/contract";
@@ -46,6 +47,7 @@ import { EntityHead, EntityNotice } from "./entity-head";
 import { ChecksFold, DetailsFold } from "./entity-folds";
 import { EntityThreads } from "./entity-threads";
 import { useDisplayTimezone } from "./use-display-timezone";
+import { LayoutSwitch } from "../changes/layout-switch";
 import "../changes/changes.css";
 
 export { preloadDiffHighlighter } from "../changes/diff-view";
@@ -197,20 +199,27 @@ export function EntityReview({
       setAskingMore(false);
     });
   };
+  // "Refreshing" shows from a Refresh (or a push) until its reads settle, never for the
+  // threads' own poll or "Show more files", which also set `isRefetching`.
+  const [refreshing, setRefreshing] = useState(false);
   const refresh = (): void => {
-    void readSourceAgain(queryClient, blocksQuery.queryKey);
-    void readSourceAgain(queryClient, threadsQuery.queryKey);
-    void queueChangesWork(() => readSourceAgain(queryClient, changesQuery.queryKey));
+    setRefreshing(true);
+    void Promise.all([
+      readSourceAgain(queryClient, blocksQuery.queryKey),
+      readSourceAgain(queryClient, threadsQuery.queryKey),
+      queueChangesWork(() => readSourceAgain(queryClient, changesQuery.queryKey)),
+    ]).then(() => {
+      setRefreshing(false);
+    });
   };
   useEntityPush(readable ? [entity.id] : [], refresh);
-  const refreshing = blocks.isRefetching || threadRead.isRefetching || changes.isRefetching;
 
   const sessionComments = useReviewComments(sessionId);
   const threads = threadRead.data?.threads ?? [];
   const fileThreads: FileThread[] = threads.map((thread) => ({
     entity,
     thread,
-    comment: findThreadComment(sessionComments, entity.id, thread.id),
+    comment: findThreadComment(sessionComments, entity.id, thread),
   }));
   const comments = listEntityComments(sessionComments, entity.id, threads);
   const commentsByPath = groupCommentsByPath(comments);
@@ -279,7 +288,8 @@ export function EntityReview({
 
   // A chip asked to show one of the thread's comments on this change: once the first page
   // and the threads have answered, its card is shown, once per press, and the press is
-  // taken. A comment that quotes a thread shown here is shown by its thread's card.
+  // taken. A comment that stands for a thread shown here (`standsForThread`) is shown by
+  // its thread's card, whichever comment that card offers to send.
   const wanted = useWantedReviewComment();
   const wantedComment = sessionComments.find((each) => each.id === wanted?.commentId);
   const [revealedPress, setRevealedPress] = useState<number | undefined>(undefined);
@@ -294,8 +304,7 @@ export function EntityReview({
     setRevealedPress(wanted.press);
     // The source may have moved the thread to another file since it was quoted: its card is
     // where the thread is now.
-    const threadId = wantedComment.origin?.externalThreadId;
-    const live = threads.find((thread) => thread.id === threadId);
+    const live = threads.find((thread) => standsForThread(wantedComment, entity.id, thread));
     if (live === undefined) reveal(`comment:${wantedComment.id}`, wantedComment.anchor.path);
     else reveal(`thread:${live.id}`, live.path);
   }
@@ -364,7 +373,12 @@ export function EntityReview({
                     sessionId={sessionId}
                     comments={commentsByPath.get(line.item.key) ?? NO_COMMENTS}
                     canComment
-                    anchorFor={(anchor) => ({ kind: "entityDiff", entityId: entity.id, ...anchor })}
+                    anchorFor={(anchor) => ({
+                      kind: "entityDiff",
+                      entityId: entity.id,
+                      commit: line.item.file.head,
+                      ...anchor,
+                    })}
                     focusCommentId={focusCommentId}
                     onCommentFocused={clearFocus}
                     threads={threadsByPath.get(line.item.key) ?? NO_THREADS}
@@ -448,26 +462,7 @@ export function EntityReview({
               </button>
             )}
             <span className="changes-toolbar-gap" />
-            <div className="seg changes-layout" role="group" aria-label="Layout">
-              <button
-                type="button"
-                aria-pressed={layout === "stacked"}
-                onClick={() => {
-                  pickLayout("stacked");
-                }}
-              >
-                Stacked
-              </button>
-              <button
-                type="button"
-                aria-pressed={layout === "split"}
-                onClick={() => {
-                  pickLayout("split");
-                }}
-              >
-                Split
-              </button>
-            </div>
+            <LayoutSwitch layout={layout} onPick={pickLayout} />
             <button
               type="button"
               className={wrap ? "icon-btn is-on" : "icon-btn"}

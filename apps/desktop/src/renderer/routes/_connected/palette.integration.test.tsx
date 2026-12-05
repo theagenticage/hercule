@@ -1,0 +1,916 @@
+/**
+ * Tests the command palette as the signed-in app opens it: what opens and
+ * closes it, what it lists with no query and for a query, how the keys move
+ * through it, and what its rows do.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
+import type { Session } from "@hercule/contract";
+import { recordThreadOpen } from "../../app/recent-threads";
+import {
+  buildErrorBody,
+  buildSidebarHandlers,
+  buildThreadHandlers,
+  CONTROLLER_URL,
+  createFakeBridge,
+  FIXTURE_THREAD_IDS,
+  readFieldText,
+  renderApp,
+  SIDEBAR_FIXTURE,
+  stubApi,
+  THREAD_FIXTURES,
+  type Call,
+  type Handler,
+} from "../../app/testing";
+import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
+
+const [WEBSHOP] = SIDEBAR_FIXTURE.projects;
+
+/** Where the tests start: a thread, so what the palette opens is its doing. */
+const THREAD_PATH = `/threads/${FIXTURE_THREAD_IDS.flaky}`;
+
+const MARK_DONE_PATH = "/api/v1/sessions/mark-done";
+
+/**
+ * Opens the app signed in at `path`, with the controller holding the sidebar's
+ * fixture, and returns it with the calls it made and the fake bridge.
+ * `opens` are the threads the user opened before, oldest first.
+ */
+const openApp = async ({
+  path = THREAD_PATH,
+  opens = [],
+  handlers = {},
+  saveAppearance,
+  platform,
+}: {
+  readonly path?: string;
+  readonly opens?: readonly string[];
+  readonly handlers?: Readonly<Record<string, Handler>>;
+  readonly saveAppearance?: NonNullable<Parameters<typeof createFakeBridge>[0]>["saveAppearance"];
+  readonly platform?: NonNullable<Parameters<typeof createFakeBridge>[0]>["platform"];
+} = {}) => {
+  opens.forEach((sessionId, index) => {
+    recordThreadOpen(CONTROLLER_URL, sessionId, 1_000 + index);
+  });
+  const calls = stubApi({ ...buildSidebarHandlers(SIDEBAR_FIXTURE), ...handlers });
+  const fake = createFakeBridge({
+    controllerUrl: CONTROLLER_URL,
+    token: "bearer",
+    ...(saveAppearance === undefined ? {} : { saveAppearance }),
+    ...(platform === undefined ? {} : { platform }),
+  });
+  const app = await renderApp(fake, { path });
+  const search = await screen.findByRole("button", {
+    name: platform === "linux" ? "Search Ctrl+K" : "Search ⌘K",
+  });
+  return { calls, fake, search, ...app };
+};
+
+/** Opens the palette from the sidebar's Search button and returns its dialog. */
+const openPalette = async (search: HTMLElement): Promise<HTMLElement> => {
+  await userEvent.click(search);
+  return screen.findByRole("dialog", { name: "Search" });
+};
+
+/** Returns the text of each option of `dialog`, which is its title and what it says at the right. */
+const readOptions = (dialog: HTMLElement): string[] =>
+  within(dialog)
+    .queryAllByRole("option")
+    .map((option) => option.textContent);
+
+/** Returns the option `dialog`'s input points at, the one ⏎ runs. */
+const readSelected = (dialog: HTMLElement): HTMLElement => {
+  const id = within(dialog).getByRole("combobox").getAttribute("aria-activedescendant")!;
+  return document.getElementById(id)!;
+};
+
+const SESSIONS_PATH = "/api/v1/sessions";
+
+/** Returns a Done thread from before the sidebar's 14 days, which the sidebar does not load. */
+const buildOlderThread = (suffix: string, title: string): Session => ({
+  ...THREAD_FIXTURES.finished.session,
+  id: `01a06d02-7400-7000-8000-0000000000${suffix}`,
+  title,
+  createdAt: "2026-06-01T09:00:00.000Z",
+  lastActivityAt: "2026-06-01T09:00:00.000Z",
+  done: { at: "2026-06-01T10:00:00.000Z", by: "user" },
+});
+
+/** The Done thread most tests look for. */
+const BILLING_THREAD = buildOlderThread("a1", "Migrate the billing webhooks");
+
+/**
+ * Returns the controller's handler for the sessions list: the sidebar's own
+ * reads as ever, and a search (`text`) answered by `answerSearch`, so a test
+ * decides what the controller says to it.
+ */
+const buildSearchHandlers = (answerSearch: Handler): Readonly<Record<string, Handler>> => {
+  const sidebar = buildSidebarHandlers(SIDEBAR_FIXTURE)[`GET ${SESSIONS_PATH}`] as (
+    call: Call,
+  ) => ReturnType<Extract<Handler, (call: Call) => unknown>>;
+  return {
+    [`GET ${SESSIONS_PATH}`]: (call) =>
+      new URLSearchParams(call.search).has("text")
+        ? typeof answerSearch === "function"
+          ? answerSearch(call)
+          : answerSearch
+        : sidebar(call),
+    ...buildThreadHandlers({
+      ...THREAD_FIXTURES.finished,
+      session: BILLING_THREAD,
+      transcript: [],
+    }),
+  };
+};
+
+/** Returns the searches (`session.query` with `text`) the app sent. */
+const readSearches = (calls: readonly Call[]): Call[] =>
+  calls.filter((call) => call.path === SESSIONS_PATH && call.search.includes("text="));
+
+describe("the command palette", () => {
+  // A browser's `close()` gives the focus back to the element that had it
+  // before `showModal()`, which the test setup's stub does not.
+  // oxlint-disable-next-line typescript/unbound-method
+  const showModal = HTMLDialogElement.prototype.showModal;
+  // oxlint-disable-next-line typescript/unbound-method
+  const close = HTMLDialogElement.prototype.close;
+  beforeEach(() => {
+    const restores = new WeakMap<HTMLDialogElement, Element | null>();
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+      restores.set(this, document.activeElement);
+      Reflect.apply(showModal, this, []);
+    };
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      const wasOpen = this.open;
+      Reflect.apply(close, this, []);
+      const before = restores.get(this);
+      if (wasOpen && before instanceof HTMLElement) before.focus();
+    };
+  });
+  afterEach(() => {
+    HTMLDialogElement.prototype.showModal = showModal;
+    HTMLDialogElement.prototype.close = close;
+  });
+
+  it("opens from the sidebar's Search with the focus in its input", async () => {
+    const { search } = await openApp();
+
+    const dialog = await openPalette(search);
+
+    expect(document.activeElement).toBe(within(dialog).getByRole("combobox"));
+    expect(within(dialog).getByRole("combobox").getAttribute("placeholder")).toBe(
+      "Search threads, projects and commands",
+    );
+  });
+
+  it("opens from the menu's Search…, and the same command closes it", async () => {
+    const { fake } = await openApp();
+
+    fake.sendMenuCommand("openPalette");
+    expect(await screen.findByRole("dialog", { name: "Search" })).toBeTruthy();
+
+    fake.sendMenuCommand("openPalette");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    });
+  });
+
+  describe("opened again before the dialog's close event arrives", () => {
+    // A browser fires a dialog's `close` event in a later task than the
+    // `close()` that caused it, and a menu command from main can arrive in
+    // between. The test setup fires it at once, so these tests hold it back
+    // until the command has been handled.
+    const holdCloseEvents = (): (() => void) => {
+      const held: Array<() => void> = [];
+      HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+        if (!this.open) return;
+        this.open = false;
+        held.push(() => this.dispatchEvent(new Event("close")));
+      };
+      return () => {
+        held.splice(0).forEach((fire) => {
+          fire();
+        });
+      };
+    };
+
+    it("opens it from the menu's Search… right after a row ran", async () => {
+      const { search, fake } = await openApp();
+      const fireHeldCloseEvents = holdCloseEvents();
+      await openPalette(search);
+
+      await userEvent.keyboard(">inbox{Enter}");
+      fake.sendMenuCommand("openPalette");
+      fireHeldCloseEvents();
+
+      expect(await screen.findByRole("dialog", { name: "Search" })).toBeTruthy();
+    });
+
+    it("opens it from the Search button right after Esc", async () => {
+      const { search } = await openApp();
+      const fireHeldCloseEvents = holdCloseEvents();
+      await openPalette(search);
+
+      await userEvent.keyboard("{Escape}");
+      await userEvent.click(search);
+      fireHeldCloseEvents();
+
+      expect(await screen.findByRole("dialog", { name: "Search" })).toBeTruthy();
+    });
+  });
+
+  it("lists the threads opened last with no query, leaving out the open one, then the suggested commands", async () => {
+    const { search } = await openApp({
+      opens: [FIXTURE_THREAD_IDS.runbook, FIXTURE_THREAD_IDS.bunPin],
+    });
+    const dialog = await openPalette(search);
+
+    const recent = within(dialog).getByRole("group", { name: "Recent" });
+    const titles = within(recent)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    expect(titles[0]).toContain("Bump the Bun pin");
+    expect(titles[1]).toContain("Write the retry runbook");
+    expect(titles.join()).not.toContain("Fix flaky webhook tests");
+    const commands = within(within(dialog).getByRole("group", { name: "Commands" }));
+    expect(commands.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Mark done",
+      "New thread⌘N",
+      "Go to Inbox⇧⌘I",
+      "Go to Work",
+    ]);
+    expect(readSelected(dialog).textContent).toContain("Bump the Bun pin");
+  });
+
+  it("selects the best match first as the user types, and ⏎ opens it", async () => {
+    const { search, router } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard("runbook");
+
+    expect(readSelected(dialog).textContent).toContain("Write the retry runbook");
+    expect(readSelected(dialog).getAttribute("aria-selected")).toBe("true");
+    expect(within(dialog).getByRole("option", { name: /Write the retry runbook/ })).toBeTruthy();
+    expect(within(dialog).getByText("runbook").tagName).toBe("MARK");
+    await userEvent.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.runbook}`);
+    });
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+  });
+
+  it("goes round from the first row to the last with ↑", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+    const options = within(dialog).getAllByRole("option");
+
+    await userEvent.keyboard("{ArrowUp}");
+    expect(readSelected(dialog)).toBe(options.at(-1));
+
+    await userEvent.keyboard("{ArrowDown}");
+    expect(readSelected(dialog)).toBe(options[0]);
+  });
+
+  it("names the Search button's shortcut for the platform", async () => {
+    const { search } = await openApp({ platform: "linux" });
+
+    expect(search.getAttribute("title")).toBe("Search Ctrl+K");
+  });
+
+  it("gives the group of the New thread row its name", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard("zzzz no match");
+
+    const group = within(dialog).getByRole("group", { name: "New thread" });
+    expect(within(group).getAllByRole("option")).toHaveLength(1);
+  });
+
+  it("opens a project's draft from its row", async () => {
+    const { search, router } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard(WEBSHOP!.name);
+    // The row's name is "New thread in webshop"; jsdom joins its two spans without the space.
+    await userEvent.click(
+      within(dialog).getByRole("option", {
+        name: new RegExp(`^New thread in\\s?${WEBSHOP!.name}$`),
+      }),
+    );
+
+    await waitFor(() => {
+      expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
+    });
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+  });
+
+  it("finds the Fleet screen by Fleet or by machines, and Settings pages in the Settings list's order", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard(">machines");
+    expect(readOptions(dialog)).toEqual(["Go to Fleet"]);
+
+    await userEvent.clear(within(dialog).getByRole("combobox"));
+    await userEvent.keyboard(">");
+    const titles = readOptions(dialog).filter((title) => title.startsWith("Settings: "));
+    expect(titles.slice(0, 3)).toEqual([
+      "Settings: Profile",
+      "Settings: Appearance",
+      "Settings: Signals",
+    ]);
+    expect(titles).not.toContain("Settings: Machines");
+  });
+
+  it("runs a row on a click", async () => {
+    const { search, router } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.click(within(dialog).getByRole("option", { name: /Go to Inbox/ }));
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/inbox");
+    });
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+  });
+
+  it("keeps the keyboard's selection when the list redraws under a pointer that lies still", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+    const options = within(dialog).getAllByRole("option");
+    const at = { clientX: 20, clientY: 30 };
+
+    fireEvent.pointerMove(options[0]!, at);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(readSelected(dialog)).toBe(options[1]);
+    // The browser sends the pointer's place again when the rows move under it.
+    fireEvent.pointerMove(options[0]!, at);
+
+    expect(readSelected(dialog)).toBe(options[1]);
+    fireEvent.pointerMove(options[0]!, { clientX: 21, clientY: 30 });
+    expect(readSelected(dialog)).toBe(options[0]);
+  });
+
+  it("scrolls the list to its top when ↑ goes round to the first row, so its heading shows", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+    const list = dialog.querySelector<HTMLElement>(".palette-list")!;
+    let scrollTop = 40;
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+
+    await userEvent.keyboard("{ArrowUp}");
+    scrollTop = 40;
+    await userEvent.keyboard("{ArrowDown}");
+
+    expect(scrollTop).toBe(0);
+  });
+
+  it("closes on Esc and gives the focus back to Search", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard("{Escape}");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    });
+    expect(dialog.isConnected).toBe(false);
+    expect(document.activeElement).toBe(search);
+  });
+
+  it("puts the focus in the message field of the thread a row opens", async () => {
+    const { search, router } = await openApp({
+      handlers: buildThreadHandlers(THREAD_FIXTURES.finished),
+    });
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard("bun pin{Enter}");
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.bunPin}`);
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(document.getElementById("thread-message"));
+    });
+    expect(dialog.isConnected).toBe(false);
+  });
+
+  it("leaves no stale element focused after a row that opens another screen", async () => {
+    const { search, router } = await openApp();
+    await openPalette(search);
+
+    await userEvent.keyboard(">inbox{Enter}");
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/inbox");
+    });
+    await waitFor(() => {
+      expect(document.activeElement).not.toBe(search);
+    });
+  });
+
+  it("gives the focus back to Search after a row that leaves the screen as it is", async () => {
+    const { search } = await openApp();
+    await openPalette(search);
+
+    await userEvent.keyboard(">sidebar{Enter}");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    });
+    expect(document.activeElement).toBe(search);
+  });
+
+  it("starts with an empty query each time it opens", async () => {
+    const { search } = await openApp();
+    const first = await openPalette(search);
+    await userEvent.keyboard("runbook");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(first.isConnected).toBe(false);
+    });
+
+    const dialog = await openPalette(search);
+
+    expect(within(dialog).getByRole<HTMLInputElement>("combobox").value).toBe("");
+  });
+
+  it("starts a thread in the open thread's project from New thread, pinned under the list, and ⌘↵ runs it from any row", async () => {
+    const { search, router } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard("runbook");
+    const pinned = within(dialog).getByRole("group", { name: "New thread" });
+    expect(pinned.closest(".palette-list")).toBeNull();
+    expect(within(pinned).getByRole("option").textContent).toBe(
+      `New thread in ${WEBSHOP!.name}: “runbook”⌘↵`,
+    );
+    expect(readSelected(dialog).textContent).not.toContain("New thread in");
+    await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+
+    await waitFor(() => {
+      expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
+    });
+    const field = await waitFor(() => document.getElementById(DRAFT_MESSAGE_ID)!);
+    await waitFor(() => {
+      expect(readFieldText(field)).toBe("runbook");
+    });
+    expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
+  });
+
+  it("asks for the project with no current one, and the project picked gets the text in its draft", async () => {
+    const { search, router } = await openApp({ path: "/" });
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard("zzzz no match");
+    expect(within(dialog).getByText("No threads, projects or commands match.")).toBeTruthy();
+    expect(readOptions(dialog)).toEqual(["New thread: “zzzz no match”⌘↵"]);
+    await userEvent.keyboard("{Enter}");
+
+    const picker = await screen.findByRole("dialog", { name: "New thread in" });
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    await userEvent.click(within(picker).getByRole("button", { name: /webshop/ }));
+
+    await waitFor(() => {
+      expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
+    });
+    await waitFor(() => {
+      expect(document.getElementById(DRAFT_MESSAGE_ID)).not.toBeNull();
+    });
+    const field = document.getElementById(DRAFT_MESSAGE_ID)!;
+    await waitFor(() => {
+      expect(readFieldText(field)).toBe("zzzz no match");
+    });
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("keeps what a draft already holds and adds the text after a blank line", async () => {
+    const { search, context } = await openApp({ path: "/" });
+    const { pendingSubmissions } = context.controller!;
+    pendingSubmissions.writeText(`draft:${WEBSHOP!.id}:-`, "First idea");
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard("second idea");
+    await userEvent.keyboard("{ArrowUp}{Enter}");
+    await userEvent.click(
+      within(await screen.findByRole("dialog", { name: "New thread in" })).getByRole("button", {
+        name: /webshop/,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(pendingSubmissions.read(`draft:${WEBSHOP!.id}:-`).message.text).toBe(
+        "First idea\n\nsecond idea",
+      );
+    });
+    expect(dialog.isConnected).toBe(false);
+  });
+
+  it("saves a theme from its command, and stops following the system", async () => {
+    const { search, fake } = await openApp();
+    await openPalette(search);
+
+    await userEvent.keyboard(">nile{Enter}");
+
+    await waitFor(() => {
+      expect(fake.appearanceWrites.at(-1)).toMatchObject({ theme: "nile", followSystem: false });
+    });
+  });
+
+  it("marks the open thread done from its command", async () => {
+    const { search, calls } = await openApp({
+      handlers: { [`POST ${MARK_DONE_PATH}`]: () => ({ body: [] }) },
+    });
+    await openPalette(search);
+
+    await userEvent.keyboard(">mark done{Enter}");
+
+    await waitFor(() => {
+      const request = calls.find((call) => call.method === "POST" && call.path === MARK_DONE_PATH);
+      // The header's Done sends the whole row's open threads, the open one and its sibling.
+      expect((request?.body as { sessionIds: string[] }).sessionIds.toSorted()).toEqual(
+        [FIXTURE_THREAD_IDS.flaky, FIXTURE_THREAD_IDS.runbook].toSorted(),
+      );
+    });
+  });
+
+  it("swallows the auto-repeats of a held ⏎ that ran a row, so they never reach what takes the focus", async () => {
+    const { search, router } = await openApp({ path: "/" });
+    const dialog = await openPalette(search);
+    await userEvent.keyboard("zzzz no match");
+
+    // ⏎ runs "New thread: …" and the project picker opens while the key is still down.
+    fireEvent.keyDown(within(dialog).getByRole("combobox"), { key: "Enter" });
+    const picker = await screen.findByRole("dialog", { name: "New thread in" });
+
+    // What a repeat would press is whatever has the focus, so see if one gets there.
+    const reached: KeyboardEvent[] = [];
+    const record = (event: KeyboardEvent): void => {
+      reached.push(event);
+    };
+    document.addEventListener("keydown", record);
+    try {
+      fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat: true });
+      fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat: true });
+      expect(reached).toEqual([]);
+      expect(screen.getByRole("dialog", { name: "New thread in" })).toBe(picker);
+      expect(router.state.location.pathname).toBe("/");
+
+      // Once the key is released, ⏎ works again.
+      fireEvent.keyUp(document.activeElement!, { key: "Enter" });
+      fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+      expect(reached).toHaveLength(1);
+    } finally {
+      document.removeEventListener("keydown", record);
+    }
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
+    });
+  });
+
+  it("scrolls the list back to its top when the query changes", async () => {
+    const { search } = await openApp();
+    const dialog = await openPalette(search);
+    const list = dialog.querySelector<HTMLElement>(".palette-list")!;
+    // jsdom does not scroll, so a stand-in remembers what the palette sets.
+    let scrollTop = 40;
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+
+    await userEvent.keyboard("r");
+
+    expect(scrollTop).toBe(0);
+  });
+
+  it("shows a theme that could not be saved, as the toast of a failed move does", async () => {
+    const { search } = await openApp({
+      saveAppearance: () => Promise.resolve({ _tag: "NotSaved", reason: "The disk is full." }),
+    });
+    await openPalette(search);
+
+    await userEvent.keyboard(">nile{Enter}");
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Couldn't save the theme: The disk is full.",
+    );
+  });
+
+  it("leaves the New project dialog and what was typed in it when ⌘K is pressed", async () => {
+    const { fake } = await openApp();
+    await userEvent.click(await screen.findByRole("button", { name: "New thread ⌘N" }));
+    const picker = await screen.findByRole("dialog", { name: "New thread in" });
+    await userEvent.click(within(picker).getByRole("button", { name: "New project" }));
+    const dialog = await screen.findByRole("dialog", { name: "New project" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Project name" }), "Atlas");
+
+    fake.sendMenuCommand("openPalette");
+
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    expect(
+      within(screen.getByRole("dialog", { name: "New project" })).getByRole<HTMLInputElement>(
+        "textbox",
+        { name: "Project name" },
+      ).value,
+    ).toBe("Atlas");
+  });
+
+  describe("for threads the sidebar does not hold", () => {
+    it("finds a Done older thread by a word of its title after typing pauses, and ⏎ opens it", async () => {
+      const { search, router, calls } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [BILLING_THREAD] } }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing");
+      // Nothing is sent while the user may still be typing.
+      expect(readSearches(calls)).toHaveLength(0);
+
+      const older = await within(dialog).findByRole("group", { name: "Older threads" });
+      expect(within(older).getByText("billing").tagName).toBe("MARK");
+      expect(older.querySelector(".side-check")).not.toBeNull();
+      // The answer does not take the selection: New thread was selected when it came.
+      expect(readSelected(dialog).textContent).toContain("New thread");
+      const params = new URLSearchParams(readSearches(calls)[0]!.search);
+      expect(params.getAll("kind")).toEqual(["thread"]);
+      expect(params.get("text")).toBe("billing");
+      expect(params.get("done")).toBe("true");
+      // The sidebar holds the Threads Done since its cutoff; the palette asks for the ones before it.
+      const sidebarCutoff = calls
+        .map((call) => new URLSearchParams(call.search).get("doneSince"))
+        .find((cutoff) => cutoff !== null);
+      expect(params.get("doneBefore")).toBe(sidebarCutoff);
+      expect(params.get("archived")).toBe("false");
+      expect(params.get("limit")).toBe("20");
+
+      await userEvent.keyboard("{ArrowUp}");
+      expect(readSelected(dialog).textContent).toContain("Migrate the billing webhooks");
+      await userEvent.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/threads/${BILLING_THREAD.id}`);
+      });
+    });
+
+    it("sends one request for a burst of keystrokes, and none for a > query", async () => {
+      const { search, live, calls } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [BILLING_THREAD] } }),
+      });
+      await live.waitForFirstPushes();
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing webh");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+      expect(readSearches(calls)).toHaveLength(1);
+
+      await userEvent.clear(within(dialog).getByRole("combobox"));
+      await userEvent.keyboard(">mark");
+      // Fake timers hang the app's own waits here, so this is a real wait: longer than the typing pause.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(readSearches(calls)).toHaveLength(1);
+    });
+
+    it("adds the section below the local rows without moving them or the selection, and never shows a thread twice", async () => {
+      const localRunbook = SIDEBAR_FIXTURE.threads.find(
+        (thread) => thread.id === FIXTURE_THREAD_IDS.runbook,
+      )!;
+      const older = buildOlderThread("a2", "Runbook for the billing migration");
+      const { search } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [localRunbook, older] } }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("runbook");
+      const before = readOptions(dialog);
+      expect(before).toHaveLength(2);
+      expect(before[0]).toContain("Write the retry runbook");
+      expect(readSelected(dialog).textContent).toContain("Write the retry runbook");
+
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      const after = readOptions(dialog);
+      expect(after).toHaveLength(3);
+      expect(after[0]).toBe(before[0]);
+      expect(after[1]).toContain("Runbook for the billing migration");
+      expect(after[2]).toBe(before[1]);
+      expect(after.filter((option) => option.includes("Write the retry runbook"))).toHaveLength(1);
+      expect(readSelected(dialog).textContent).toContain("Write the retry runbook");
+    });
+
+    it("keeps the selection where it was when the answer arrives, and ↑ reaches the last older row", async () => {
+      const first = buildOlderThread("a2", "Billing migration, the first");
+      const last = buildOlderThread("a3", "Billing migration, the last");
+      const { search, router } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [first, last] } }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing");
+      expect(readSelected(dialog).textContent).toContain("New thread");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+      expect(readSelected(dialog).textContent).toContain("New thread");
+
+      await userEvent.keyboard("{ArrowUp}");
+      expect(readSelected(dialog).textContent).toContain("the last");
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/threads/${last.id}`);
+      });
+    });
+
+    it("does not search again when the window gets the focus back", async () => {
+      const { search, calls } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [BILLING_THREAD] } }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await act(async () => {});
+
+      expect(readSearches(calls)).toHaveLength(1);
+    });
+
+    it("shows nothing wrong when the controller ignores the text and answers every thread", async () => {
+      const unrelated = buildOlderThread("a3", "Rotate the TLS certificates");
+      const { search, calls } = await openApp({
+        handlers: buildSearchHandlers({ body: { items: [unrelated, BILLING_THREAD] } }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      expect(readSearches(calls)).toHaveLength(1);
+      expect(readOptions(dialog).join()).not.toContain("TLS");
+    });
+
+    it("keeps the older rows while the text narrows, and drops them at once for other text", async () => {
+      const held = new Map<string, (answer: { body: unknown }) => void>();
+      const { search } = await openApp({
+        handlers: buildSearchHandlers((call) => {
+          const text = new URLSearchParams(call.search).get("text")!;
+          if (text === "billing") return { body: { items: [BILLING_THREAD] } };
+          return new Promise((resolve) => {
+            held.set(text, resolve);
+          });
+        }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      await userEvent.keyboard(" web");
+      await waitFor(() => {
+        expect(held.has("billing web")).toBe(true);
+      });
+      expect(within(dialog).getByRole("group", { name: "Older threads" })).toBeTruthy();
+
+      await userEvent.clear(within(dialog).getByRole("combobox"));
+      await userEvent.keyboard("webhooks");
+      expect(within(dialog).queryByRole("group", { name: "Older threads" })).toBeNull();
+    });
+
+    it("keeps a row the palette's looser ranker still matches, and its selection, when the answer for longer words leaves it out", async () => {
+      const manual = buildOlderThread("a4", "Billing manual");
+      const held = new Map<string, (answer: { body: unknown }) => void>();
+      const { search, router } = await openApp({
+        handlers: buildSearchHandlers((call) => {
+          const text = new URLSearchParams(call.search).get("text")!;
+          if (text === "billing") return { body: { items: [manual] } };
+          return new Promise((resolve) => {
+            held.set(text, resolve);
+          });
+        }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+
+      // "mnl" is a subsequence of "Billing manual", which the server's search does not match.
+      await userEvent.keyboard(" mnl");
+      expect(readSelected(dialog).textContent).toContain("Billing manual");
+      await waitFor(() => {
+        expect(held.has("billing mnl")).toBe(true);
+      });
+      held.get("billing mnl")!({ body: { items: [] } });
+      await act(async () => {});
+
+      expect(readSelected(dialog).textContent).toContain("Billing manual");
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/threads/${manual.id}`);
+      });
+    });
+
+    it("adds the rows of an answer that arrives after an edit and removes none", async () => {
+      const manual = buildOlderThread("a4", "Billing manual");
+      const notes = buildOlderThread("a5", "Billing manual notes");
+      const held = new Map<string, (answer: { body: unknown }) => void>();
+      const { search } = await openApp({
+        handlers: buildSearchHandlers((call) => {
+          const text = new URLSearchParams(call.search).get("text")!;
+          if (text === "billing") return { body: { items: [manual] } };
+          return new Promise((resolve) => {
+            held.set(text, resolve);
+          });
+        }),
+      });
+      const dialog = await openPalette(search);
+      await userEvent.keyboard("billing");
+      await within(dialog).findByRole("group", { name: "Older threads" });
+      await userEvent.keyboard(" mnl");
+      await waitFor(() => {
+        expect(held.has("billing mnl")).toBe(true);
+      });
+
+      held.get("billing mnl")!({ body: { items: [notes] } });
+
+      await waitFor(() => {
+        expect(readOptions(dialog).join()).toContain("Billing manual notes");
+      });
+      expect(readOptions(dialog).filter((text) => text.includes("Billing manual"))).toHaveLength(2);
+    });
+
+    it("says it is searching when nothing matches and the search is slow, and goes back once the answer is in", async () => {
+      let answer: (() => void) | undefined;
+      const { search } = await openApp({
+        handlers: buildSearchHandlers(
+          () =>
+            new Promise((resolve) => {
+              answer = () => {
+                resolve({ body: { items: [] } });
+              };
+            }),
+        ),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("zzzz");
+      expect(within(dialog).getByText("No threads, projects or commands match.")).toBeTruthy();
+      expect(await within(dialog).findByText("Searching older threads…")).toBeTruthy();
+
+      answer!();
+      expect(
+        await within(dialog).findByText("No threads, projects or commands match."),
+      ).toBeTruthy();
+    });
+
+    it("keeps the local results and logs when the search fails", async () => {
+      const failure = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { search } = await openApp({
+        handlers: buildSearchHandlers({
+          status: 500,
+          body: buildErrorBody("internal", "search is down"),
+        }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("runbook");
+
+      await waitFor(() => {
+        expect(failure).toHaveBeenCalledWith("Could not search older threads:", expect.anything());
+      });
+      expect(readOptions(dialog)[0]).toContain("Write the retry runbook");
+      expect(within(dialog).queryByRole("group", { name: "Older threads" })).toBeNull();
+      failure.mockRestore();
+    });
+
+    it("says the search failed when nothing else matches, and keeps the New thread row", async () => {
+      const failure = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { search } = await openApp({
+        handlers: buildSearchHandlers({
+          status: 500,
+          body: buildErrorBody("internal", "search is down"),
+        }),
+      });
+      const dialog = await openPalette(search);
+
+      await userEvent.keyboard("zzzz");
+
+      expect(await within(dialog).findByText("Could not search older threads.")).toBeTruthy();
+      expect(within(dialog).queryByText("No threads, projects or commands match.")).toBeNull();
+      expect(readOptions(dialog).some((text) => text.includes("New thread"))).toBe(true);
+      failure.mockRestore();
+    });
+  });
+});

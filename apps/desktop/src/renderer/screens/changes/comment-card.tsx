@@ -5,17 +5,24 @@
  */
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readErrorMessage, readActorSessionId } from "@hercule/client-core";
-import { describeCommentPlace, isOwnComment } from "@hercule/client-core/changes";
+import {
+  canRetryPost,
+  describeCommentRange,
+  isOwnComment,
+  isPublishable,
+  planInclusionToggle,
+} from "@hercule/client-core/changes";
 import type { ReviewComment } from "@hercule/contract";
 import { buildHueStyle } from "../../faces";
 import { CheckIcon } from "../../icons/check";
+import { ExternalIcon } from "../../icons/external";
 import { PlusIcon } from "../../icons/plus";
 import { Excerpt } from "../review/excerpt";
-import { useReviewCommentActions } from "../review/use-review-comments";
+import { usePostingAccount, useReviewCommentActions } from "../review/use-review-comments";
 import { buildSenderLook, SenderChip, SenderChipPlaceholder } from "../session/sender-chip";
 import { useSenderReading } from "../thread/use-sender-reading";
 import { useStableCallback } from "../../app/use-stable-callback";
-import { holdFormOpen } from "./draft-escape";
+import { takeEscapeFirst } from "./draft-escape";
 import { focusCard } from "./focus-card";
 
 /** Keeps a press on a form's button from moving the focus, so the field never blurs before the press acts. */
@@ -56,7 +63,7 @@ function FindingAuthor({ sessionId }: { readonly sessionId: string }): JSX.Eleme
 
 /**
  * Renders the form a comment is written in, under the lines `place` names:
- * the field, then Cancel and Add to message. ⌘↵ saves too, and Esc cancels.
+ * the field, then Cancel and the save button `saveLabel`. ⌘↵ saves too, and Esc cancels.
  * `onSave` is given the text, trimmed; while it runs, the form waits, and
  * when it fails, the form keeps the text and says why. `initial` fills the
  * field, for editing a comment the user wrote. While `waiting`, such as
@@ -84,7 +91,7 @@ export function CommentForm({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   // Esc anywhere in the thread closes the form first, the focus in it or not (draft-escape.ts).
   const cancel = useStableCallback(onCancel);
-  useEffect(() => holdFormOpen(cancel), [cancel]);
+  useEffect(() => takeEscapeFirst(cancel), [cancel]);
   useEffect(() => {
     const field = fieldRef.current!;
     field.focus({ preventScroll: true });
@@ -115,9 +122,7 @@ export function CommentForm({
         cancelOnEscape(event, onCancel);
       }}
     >
-      <p className="changes-comment-head changes-form-place">
-        Comment on <span className="review-place">{place}</span>
-      </p>
+      <p className="changes-comment-head changes-form-place">Comment on {place}</p>
       <textarea
         ref={fieldRef}
         className="changes-form-field"
@@ -140,7 +145,7 @@ export function CommentForm({
         </p>
       )}
       <div className="changes-form-foot">
-        <span className="changes-form-hint">⌘↵ adds it to your next message</span>
+        <span className="changes-form-hint">⌘↵ saves it</span>
         <button
           type="button"
           className="btn btn--quiet btn--sm"
@@ -167,13 +172,17 @@ export function CommentForm({
  * Renders one comment of the thread `sessionId` in the margin, as its state
  * asks:
  *
- * - `open`: a session's finding, or a comment the user took off the next
- *   message. It offers Add to message, and Dismiss on a finding;
+ * - `open`: a session's finding, or a comment the user wrote and keeps on
+ *   the diff, or took off the next message. It offers Add to message, and Dismiss on a finding;
  * - `included`: it goes with the next message, and says "In next message",
  *   a press of which takes it out again;
  * - `sent`: muted, read only, "Sent".
  *
- * The user's own comment, not sent yet, can be edited and deleted. With
+ * The user's own comment, not sent yet, can be edited and deleted; once
+ * posted on GitHub it can be neither, since that would change only
+ * Hercule's copy. One that can be posted offers "Post to GitHub as @login",
+ * or says why no account can post it; a failed post says why, with "Retry
+ * post" only when posting again can work (`canRetryPost`). With
  * `quoted`, as in the file's outdated strip, the card shows the lines the
  * comment quotes, which the diff no longer has. The card takes the focus
  * once drawn when `takeFocus` is true, and calls `onFocusTaken`; a and the
@@ -193,6 +202,12 @@ export function CommentCard({
   readonly onFocusTaken: () => void;
 }): JSX.Element {
   const actions = useReviewCommentActions(sessionId);
+  const postingAccount = usePostingAccount(
+    sessionId,
+    comment.anchor.kind === "entityDiff" && isPublishable(comment)
+      ? comment.anchor.entityId
+      : undefined,
+  );
   const cardRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(false);
   useEffect(() => {
@@ -207,7 +222,7 @@ export function CommentCard({
   if (editing) {
     return (
       <CommentForm
-        place={describeCommentPlace(comment.anchor)}
+        place={describeCommentRange(comment.anchor)}
         initial={comment.body}
         saveLabel="Save"
         onSave={async (body) => {
@@ -221,6 +236,53 @@ export function CommentCard({
     );
   }
   const busy = actions.pending || undefined;
+  const { publication } = comment;
+  const account = postingAccount;
+  const failure = actions.publishError;
+  // The act, in a row of its own under the body: posting, a retry that can
+  // work, nothing after a failure only the user can fix, why no account can
+  // post in its place (`refusal`, a note), else the act, waiting until the
+  // account is known.
+  let post: JSX.Element | null = null;
+  let refusal: string | undefined;
+  if (!isPublishable(comment)) {
+    // Nothing to post.
+  } else if (actions.publishing) {
+    post = (
+      <button type="button" className="btn btn--quiet btn--sm" aria-disabled>
+        Posting…
+      </button>
+    );
+  } else if (failure !== null) {
+    post = canRetryPost(failure) ? (
+      <button
+        type="button"
+        className="btn btn--quiet btn--sm"
+        aria-disabled={busy}
+        onClick={() => {
+          if (!busy) actions.publish(comment);
+        }}
+      >
+        Retry post
+      </button>
+    ) : null;
+  } else if (account !== undefined && "refusal" in account) {
+    refusal = account.refusal;
+  } else {
+    const waiting = actions.pending || account === undefined || undefined;
+    post = (
+      <button
+        type="button"
+        className="btn btn--quiet btn--sm"
+        aria-disabled={waiting}
+        onClick={() => {
+          if (!waiting) actions.publish(comment);
+        }}
+      >
+        {account === undefined ? "Post to GitHub" : `Post to GitHub as @${account.login}`}
+      </button>
+    );
+  }
   return (
     <div
       ref={cardRef}
@@ -239,6 +301,17 @@ export function CommentCard({
         )}
         {own ? null : <span className="changes-comment-kind">Finding</span>}
         <span className="changes-comment-gap" />
+        {publication === undefined ? null : (
+          <a
+            className="btn btn--quiet btn--sm"
+            href={publication.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            On GitHub
+            <ExternalIcon size={12} />
+          </a>
+        )}
         {state === "sent" ? (
           <span className="changes-comment-tag">Sent</span>
         ) : (
@@ -254,10 +327,7 @@ export function CommentCard({
             title={state === "included" ? "Take it out of the next message" : undefined}
             onClick={() => {
               if (busy) return;
-              actions.change({
-                comment,
-                update: { state: state === "included" ? "open" : "included" },
-              });
+              actions.change({ comment, ...planInclusionToggle(comment) });
             }}
           >
             {state === "included" ? <CheckIcon size={12} /> : <PlusIcon size={12} />}
@@ -276,18 +346,20 @@ export function CommentCard({
             Dismiss
           </button>
         ) : null}
-        {own && state !== "sent" ? (
+        {own && state !== "sent" && publication === undefined ? (
           <>
-            <button
-              type="button"
-              className="btn btn--quiet btn--sm"
-              aria-disabled={busy}
-              onClick={() => {
-                if (!busy) setEditing(true);
-              }}
-            >
-              Edit
-            </button>
+            {comment.origin === undefined ? (
+              <button
+                type="button"
+                className="btn btn--quiet btn--sm"
+                aria-disabled={busy}
+                onClick={() => {
+                  if (!busy) setEditing(true);
+                }}
+              >
+                Edit
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn--quiet btn--sm"
@@ -305,11 +377,13 @@ export function CommentCard({
         <Excerpt excerpt={comment.anchor.excerpt} firstLine={comment.anchor.startLine} />
       ) : null}
       <p className="review-body">{comment.body}</p>
-      {actions.error === null ? null : (
+      {refusal === undefined ? null : <p className="changes-comment-note">{refusal}</p>}
+      {(actions.publishError ?? actions.error) === null ? null : (
         <p className="changes-comment-error" role="alert">
-          {readErrorMessage(actions.error)}
+          {readErrorMessage(actions.publishError ?? actions.error)}
         </p>
       )}
+      {post === null ? null : <div className="changes-comment-foot">{post}</div>}
     </div>
   );
 }

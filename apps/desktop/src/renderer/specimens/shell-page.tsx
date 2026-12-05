@@ -17,7 +17,8 @@
  * - work.tsx, which opens the Work board;
  * - run.tsx, which opens a run's page;
  * - discussions.tsx and wiki.tsx, which open Discussions and the Wiki, a
- *   list with an open Discussion or page.
+ *   list with an open Discussion or page;
+ * - palette.tsx, which opens the command palette over the Draft Thread.
  *
  * The page builds a router whose routes have the app's route ids, so the
  * sidebar and the screens find the controller in their route context, and
@@ -36,7 +37,7 @@
  * because the app's age clock reads the time as soon as its module loads.
  */
 import "../styles/base-layer.css";
-import type { JSX } from "react";
+import { lazy, Suspense, useState, type JSX } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { hashKey, QueryClientProvider, type QueryClient } from "@tanstack/react-query";
@@ -80,6 +81,7 @@ import type {
   ReviewComment,
   Runner,
   Session,
+  SettingsState,
   SignedInUser,
   Skill,
   SkillDetail,
@@ -265,6 +267,8 @@ export interface SidebarRecords {
    * Hercule face. None when left out. A screen that reads them too sets its own.
    */
   readonly connections?: ReadonlyArray<Connection>;
+  /** The user's settings, such as the default GitHub account. None when left out. */
+  readonly userSettings?: SettingsState["user"];
   /** The installed plugins, which name each source. None when left out. */
   readonly plugins?: ReadonlyArray<PluginDetail>;
   /**
@@ -281,6 +285,12 @@ export interface SidebarRecords {
    * 0 when left out.
    */
   readonly inboxWaiting?: number;
+  /**
+   * The Threads the stand-in controller answers the palette's text search
+   * with, the Done ones from before the sidebar's 14 days. None when left out,
+   * and the search is refused like every other request.
+   */
+  readonly olderThreads?: ReadonlyArray<Session>;
 }
 
 /** What the thread screen reads of the one thread it shows, as the thread route's loader reads it. */
@@ -680,7 +690,10 @@ const seedQueryCache = (
       queryClient.setQueryData(runningTurnQuery(client, currentSession.id).queryKey, runningTurn);
     }
   }
-  queryClient.setQueryData(settingsQuery(client).queryKey, { controller: {}, user: {} });
+  queryClient.setQueryData(settingsQuery(client).queryKey, {
+    controller: {},
+    user: records.userSettings ?? {},
+  });
   queryClient.setQueryData(profilesQuery(client).queryKey, []);
   // The Inbox's start-thread dialog starts from the user's thread settings.
   if (inbox?.threadStart !== undefined) {
@@ -1007,25 +1020,72 @@ const seedQueryCache = (
     if (layout !== undefined) {
       queryClient.setQueryData(settingsQuery(client).queryKey, {
         controller: {},
-        user: { "ui.diff.layout": layout },
+        user: { ...records.userSettings, "ui.diff.layout": layout },
       });
     }
   }
 };
 
+// Loaded the first time a dialog opens, as the app's shell loads them, so a specimen that opens
+// one shows what the first open costs.
+const Palette = lazy(() =>
+  import("../screens/palette/palette").then((module) => ({ default: module.Palette })),
+);
+const ProjectPicker = lazy(() =>
+  import("../screens/new-thread/project-picker").then((module) => ({
+    default: module.ProjectPicker,
+  })),
+);
+
+/** Does nothing, for the actions of a dialog that the page cannot carry out. */
+const doNothing = (): void => undefined;
+
 /**
  * Renders the shell around the matched screen, as the app's `_shell` layout
- * route does. New thread does nothing: the page has no project picker.
+ * route does. The Search button opens the command palette and New thread the
+ * project picker, which close again. What a row of either does is left out:
+ * the page has no draft to open and no thread to start.
  */
 function ShellLayout(): JSX.Element {
   const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const [dialog, setDialog] = useState<"palette" | "picker" | null>(null);
   return (
     <SessionPresentationProvider>
       <DoneMovesProvider client={client}>
         <CleanupProvider client={client}>
-          <Shell onNewThread={() => undefined}>
+          <Shell
+            onNewThread={() => {
+              setDialog("picker");
+            }}
+            onSearch={() => {
+              setDialog("palette");
+            }}
+          >
             <Outlet />
           </Shell>
+          <Suspense fallback={null}>
+            {dialog === "palette" ? (
+              <Palette
+                onNewThread={doNothing}
+                onStartThread={doNothing}
+                onOpenDraft={doNothing}
+                onOpenThread={doNothing}
+                onToggleSidebar={doNothing}
+                onClose={() => {
+                  setDialog((current) => (current === "palette" ? null : current));
+                }}
+              />
+            ) : null}
+            {dialog === "picker" ? (
+              <ProjectPicker
+                onPick={doNothing}
+                onNewProject={doNothing}
+                onClose={() => {
+                  setDialog((current) => (current === "picker" ? null : current));
+                }}
+              />
+            ) : null}
+          </Suspense>
         </CleanupProvider>
       </DoneMovesProvider>
     </SessionPresentationProvider>
@@ -1544,7 +1604,8 @@ async function mountShellSpecimen(
     Promise.resolve(
       new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
     );
-  const fetchRecords: FetchLike =
+  const olderThreads = records.olderThreads;
+  const fetchRecordsOnly: FetchLike =
     created !== undefined
       ? // The add-account sheet creates an account, and the page then reads the list again.
         // A model picker reads the account's catalog.
@@ -1557,6 +1618,18 @@ async function mountShellSpecimen(
               ? answerJson(catalog)
               : refuseRequest(url, init)
       : refuseRequest;
+  // The palette's "Older threads" search is the one `session.query` with `text`.
+  const fetchRecords: FetchLike =
+    olderThreads === undefined
+      ? fetchRecordsOnly
+      : (url, init) => {
+          const address = new URL(url);
+          return (init?.method ?? "GET") === "GET" &&
+            address.pathname === "/api/v1/sessions" &&
+            address.searchParams.has("text")
+            ? answerJson({ items: olderThreads })
+            : fetchRecordsOnly(url, init);
+        };
   const inbox = screens.inbox;
   const fetchWithInbox: FetchLike =
     inbox === undefined

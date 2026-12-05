@@ -402,14 +402,16 @@ it("opens a pull request and an issue from the Thread Card, adds a review thread
   const { taskId, workspaceId } = await client.session.read({ params: { id: thread.id } });
   const workspace = await client.workspace.read({ params: { id: workspaceId! } });
   world.branch = workspace.checkouts[0]!.branch!;
+  const observedBefore = workspace.observedAt;
   runner.pushBranches(workspaceId!);
+  // The push reaches the controller as a new observation of the workspace.
   await expect
     .poll(
       async () =>
-        (await client.workspace.read({ params: { id: workspaceId! } })).checkouts[0]!
-          .remoteBranches,
+        (await client.workspace.read({ params: { id: workspaceId! } })).observedAt !==
+        observedBefore,
     )
-    .toEqual([world.branch]);
+    .toBe(true);
   await client.task.linkEntity({ params: { id: taskId! }, payload: { ref: ISSUE_REF } });
   await expect
     .poll(
@@ -443,10 +445,11 @@ it("opens a pull request and an issue from the Thread Card, adds a review thread
   await review.locator(".entity-fold", { hasText: "1 failed" }).getByText("unit tests").waitFor();
   const reviewThread = locateOpenThread(review);
   await reviewThread.getByText("Why only once?").waitFor();
-  // The resolved thread is folded to its head.
+  // The resolved thread is folded to its head and its first line, shown once.
   const resolved = review.locator('[data-thread-id="PRRT_resolved"]');
   await resolved.getByText("Resolved").waitFor();
-  expect(await resolved.getByText("Use the ink token.").count()).toBe(0);
+  await resolved.locator(".changes-thread-preview", { hasText: "Use the ink token." }).waitFor();
+  expect(await resolved.getByText("Use the ink token.").count()).toBe(1);
 
   // The toolbar's "2 files" shows the list of the change's files.
   await review.getByRole("button", { name: "2 files, show the list" }).click();
@@ -484,7 +487,13 @@ it("opens a pull request and an issue from the Thread Card, adds a review thread
   const overlaid = locateOpenThread(changes);
   await overlaid.getByText("Why only once?").waitFor();
   await overlaid.getByText("Sent").waitFor();
-  expect(await changes.locator('[data-thread-id="PRRT_resolved"]').count()).toBe(0);
+  // The resolved thread shows here too, folded to its head and its first line.
+  const resolvedOverlaid = changes.locator('[data-thread-id="PRRT_resolved"]');
+  await resolvedOverlaid.getByText("Resolved").waitFor();
+  await resolvedOverlaid
+    .locator(".changes-thread-preview", { hasText: "Use the ink token." })
+    .waitFor();
+  expect(await resolvedOverlaid.getByText("Use the ink token.").count()).toBe(1);
   expect(
     await changes
       .locator('.changes-file[data-file-path="src/greeting.ts"]')

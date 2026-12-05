@@ -2183,6 +2183,34 @@ export const CLI = {
       },
     },
   },
+  "resource.listBranches": {
+    command: "resource list-branches",
+    help: "Lists the branches of a repo on one runner, read live from its main workspace there. The local branches come first, then those of its remote. Each list is sorted by the newest commit, newest first, and holds at most --max names; a line after the lists says when more branches match. Use --text to find a branch in a repository with many.",
+    examples: [
+      { args: ["a1b2c3d4", "--runner", "3c9e12f8"] },
+      { args: ["a1b2c3d4", "--runner", "3c9e12f8", "--text", "release", "--max", "10"] },
+    ],
+    fields: {
+      id: {
+        positional: true,
+        help: "The repo's id, or a tail of eight or more characters.",
+        resolves: "resource.query",
+      },
+      runnerId: {
+        flag: "runner",
+        help: "The runner whose main workspace of the repo is read, by its id or a tail of eight or more characters.",
+        resolves: "runner.query",
+      },
+      text: {
+        flag: "text",
+        help: "Only branches whose name contains this text, ignoring letter case.",
+      },
+      maxBranches: {
+        flag: "max",
+        help: "The most branches of each kind to list, from 1 to 100. 50 when left out.",
+      },
+    },
+  },
   "resource.create": {
     command: "resource create",
     help: "Records a Resource: a git repo Hercule checks out, or a folder or mailbox it works with. A repo is identified by its remote however you spell it, so the same repository is added only once.",
@@ -5106,6 +5134,8 @@ export const CLI = {
       { args: ["--task", "3d9f6e21"] },
       { args: ["--kind", "agent", "--kind", "run", "--active-since", "2026-10-09T12:00:00.000Z"] },
       { args: ["--kind", "thread", "--done-since", "2026-10-09T12:00:00.000Z"] },
+      { args: ["--kind", "thread", "--done-before", "2026-10-09T12:00:00.000Z"] },
+      { args: ["--kind", "thread", "--text", "refund runn", "--archived", "false"] },
     ],
     fields: {
       status: {
@@ -5169,6 +5199,14 @@ export const CLI = {
       doneSince: {
         flag: "done-since",
         help: "Only sessions not marked Done, and the ones marked Done at or after this UTC instant, with milliseconds. Sessions that are not Threads are kept, because none is ever Done.",
+      },
+      doneBefore: {
+        flag: "done-before",
+        help: "Only the Threads marked Done before this UTC instant, with milliseconds: the mirror of --done-since, so the two with the same instant split the Done Threads between them. Sessions not marked Done are left out.",
+      },
+      text: {
+        flag: "text",
+        help: "Full-text search over the title and the role: every word must be found, and every word also matches the start of a word, so `refund runn` finds `refund the runner`. Lists the best match first instead of newest first, so it cannot be combined with --sort. Pages are counted by offset, so a session that changes between two pages can be skipped or repeated.",
       },
     },
   },
@@ -5510,13 +5548,13 @@ export const CLI = {
         flag: "review-comment",
         itemKey: "commentId",
         standsInForStdin: true,
-        help: "A Review Comment of this session to send with the text, by its id or a tail of eight or more characters, as `hercule review-comment list` prints it; repeat it for up to 50, in the order the agent should read them. Each must be `open` or `included`, and becomes `sent`. The text may then be empty. A session also needs review.read and session.read.",
+        help: "A Review Comment of this session to send with the text, by its id or a tail of eight or more characters, as `hercule review-comment list` prints it; repeat it for up to 50, in the order the agent should read them. Each becomes `sent`. A session sends an `included` comment, or an `open` one it wrote itself; the user's kept comments go only once the user adds them. The text may then be empty. A session also needs review.read and session.read.",
         resolves: "reviewComment.query",
       },
     },
     errors: {
       invalid_state:
-        "the session cannot take it: it left no harness-native session to resume, or its runner is retired, draining or no longer connected, or an earlier input with this --dedup-key was cancelled, or a --review-comment is another session's, or already sent or dismissed",
+        "the session cannot take it: it left no harness-native session to resume, or its runner is retired, draining or no longer connected, or an earlier input with this --dedup-key was cancelled, or a --review-comment is another session's, or an open comment another author wrote, or already sent or dismissed",
     },
   },
   "session.interrupt": {
@@ -5829,7 +5867,7 @@ export const CLI = {
   // help and its `<session-id>` positional.
   "reviewComment.create": {
     command: "review-comment add",
-    help: "Writes a Review Comment on lines of a diff, for a session. The diff is a checkout's with --checkout, or a change's such as a pull request's with --entity. A session's comment is a finding: the user reads it in the thread's margin and can add it to their next message. The body is read from stdin. The CLI quotes the lines from the diff (`hercule workspace diff`, the checkout's default scope, or the pages of `hercule entity changes`) and creates nothing when the path is not in the diff, its patch is left out, or the lines are not in a hunk on that side. A comment a session writes starts `open`; the user's starts `included`. Returns the comment; `hercule review-comment list` shows a session's comments.",
+    help: "Writes a Review Comment on lines of a diff, for a session. The diff is a checkout's with --checkout, or a change's such as a pull request's with --entity. A session's comment is a finding: the user reads it in the thread's margin and can add it to their next message. The body is read from stdin. The CLI quotes the lines from the diff (`hercule workspace diff`, the checkout's default scope, or the pages of `hercule entity changes`) and creates nothing when the path is not in the diff, its patch is left out, or the lines are not in a hunk on that side. A comment starts `open`, the user's too. Returns the comment; `hercule review-comment list` shows a session's comments.",
     examples: [
       {
         args: ["1f3a9c2e", "--checkout", "7d4c1b9e", "--path", "src/cart.ts", "--lines", "42-45"],
@@ -5960,6 +5998,23 @@ export const CLI = {
       invalid_state: "the comment was sent, or cannot move to that state from the one it is in",
     },
   },
+  "reviewComment.publish": {
+    command: "review-comment publish",
+    help: "Posts one of your Review Comments to GitHub as your account. It returns the comment with its address there. Only the user posts: a session may not. The comment must be your own, on a pull request's diff, written with its commit, not quoting an outside thread, not posted yet, and open or included. Hercule asks one GitHub account, the default one from Settings, or the only one there is; it never tries another. A posted comment is edited on GitHub, not here. If the call times out, the outcome is unknown and the comment may be on GitHub: check there first. Before posting, Hercule asks GitHub for the same comment by the same account on the same lines and does not post again when it finds it; a lost response followed by a delayed read could still post twice, which is rare.",
+    examples: [{ args: ["0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0"] }],
+    fields: {
+      id: {
+        positional: true,
+        help: "The comment's full id, as `hercule review-comment list` prints it; no tail is resolved here.",
+      },
+    },
+    errors: {
+      forbidden: "you lack review.write or session.read, or you are a session: only the user posts",
+      conflict: "the same comment is being posted right now; wait for that call to end",
+      invalid_state:
+        "the comment cannot be posted (not yours, quotes an outside thread, already posted, sent or dismissed, not on a pull request's diff, or written without its commit), no GitHub account is chosen (set a default in Settings), the source asked to wait (rate-limited), the source could not be read (source-unreadable), or GitHub refused it; the message says which and what to do",
+    },
+  },
   "reviewComment.delete": {
     command: "review-comment delete",
     help: "Deletes a Review Comment that was not sent. A session deletes only the comments it wrote.",
@@ -5972,6 +6027,7 @@ export const CLI = {
     },
     errors: {
       forbidden: "you lack review.write or session.read, or the comment is not yours",
+      conflict: "the comment is being posted to GitHub right now; wait for that call to end",
       invalid_state: "the comment was sent: it belongs to the message that carried it",
     },
   },

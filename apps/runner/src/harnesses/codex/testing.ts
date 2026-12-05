@@ -11,7 +11,7 @@
 import { unrecordedFolders } from "../../recorded-folders.testing";
 import { join } from "node:path";
 import { Effect, Stream } from "effect";
-import type { HarnessEvent, SessionSpec } from "@hercule/protocol";
+import { MCP_GATEWAY_ENTRY_NAME, type HarnessEvent, type SessionSpec } from "@hercule/protocol";
 import type { SessionStartContext } from "../index";
 import {
   CWD,
@@ -45,6 +45,9 @@ export const buildContext = (home: string, cwd: string | null = null): SessionSt
 });
 
 export const SESSION = "0199e0e7-0000-7000-8000-0000000000ff";
+
+/** The MCP Gateway as a session's context lists it. */
+export const GATEWAY_ENTRY = { name: MCP_GATEWAY_ENTRY_NAME, url: "http://127.0.0.1:7777/mcp" };
 export const THREAD = "0199e0e7-0000-7000-8000-0000000000fe";
 
 export const SPEC: SessionSpec = {
@@ -346,17 +349,19 @@ export const listSentParams = (
 /** Starts a session and returns it with the app-server hosting it. */
 export const startTestSession = async (
   answers: Answers = {},
+  mcpServers: SessionStartContext["mcpServers"] = [],
 ): Promise<ReturnType<typeof createDriving> & { readonly server: Spawn }> => {
   const run = createDriving(answers);
-  await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, run.ctx));
+  await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, { ...run.ctx, mcpServers }));
   return { ...run, server: run.spawns[0]! };
 };
 
 /** Starts a session with a running turn, so that the next input steers it. */
 export const startBusySession = async (
   answers: Answers = {},
+  mcpServers: SessionStartContext["mcpServers"] = [],
 ): Promise<ReturnType<typeof createDriving> & { readonly server: Spawn }> => {
-  const run = await startTestSession(answers);
+  const run = await startTestSession(answers, mcpServers);
   await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "look around" }));
   run.server.push({
     method: "turn/started",
