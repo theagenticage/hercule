@@ -35,7 +35,7 @@
  * trigger with the over-limit bound reads with the clamped bound while its
  * workflow is marked invalid.
  *
- * Migration 142 builds the full-text index over session titles and roles from
+ * Migration 145 builds the full-text index over session titles and roles from
  * the sessions the edge binary wrote, so `session list --text` finds the
  * fixture session by a word of its title and by the start of one.
  *
@@ -3956,7 +3956,7 @@ describe("upgrading from the previous edge release", () => {
       );
       expect(rewrittenPassages).toMatchObject([{ sessionId, excerpt: SEEDED_USER_MESSAGE }]);
 
-      // Migration 142 indexed the titles of the sessions the edge binary wrote:
+      // Migration 145 indexed the titles of the sessions the edge binary wrote:
       // the session's title is found by a whole word and by the start of one.
       for (const text of ["repository", "reposit"]) {
         const titleHits = readListedItems<{ id: string }>(

@@ -15,7 +15,7 @@
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect } from "vitest";
+import { onTestFailed, onTestFinished } from "vitest";
 import * as Effect from "effect/Effect";
 import type { HarnessEvent } from "@hercule/protocol";
 import type { AttachmentUploader } from "../attachments";
@@ -105,30 +105,67 @@ export const createLines = (): {
   };
 };
 
-export const WAIT_MS = 2_000;
-
 /**
- * Waits until `ready` returns true. Fails the test with a message built from
- * `what` when `budgetMs` runs out. A test that drives a real harness over a
- * network passes a longer budget. `what` may be a function, so the message can
- * describe the state at the timeout rather than at the start of the wait.
+ * Waits until `ready` returns true. It has no deadline of its own: how long an
+ * adapter takes depends on how busy the machine is, so a budget would fail a
+ * correct adapter on a slow one. A hang is caught by the test's own limit
+ * (`HANG_LIMIT_MS` in `vitest.config.ts`), and then `what` is logged, so the
+ * failure still says what the adapter never did. `what` may be a function, so
+ * the message can describe the state at the failure rather than at the start of
+ * the wait.
+ *
+ * `ready` reads state that nobody tells the wait about, so the wait checks it
+ * again after each short yield to the event loop. That cadence only decides how
+ * soon the wait notices; it never decides whether the wait passes.
  */
 export const waitUntil = async (
   what: string | (() => string),
   ready: () => boolean,
-  budgetMs: number = WAIT_MS,
 ): Promise<void> => {
-  const deadline = Date.now() + budgetMs;
-  while (!ready() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 1));
   if (ready()) return;
-  expect(ready(), `the adapter never ${typeof what === "string" ? what : what()}`).toBe(true);
+  const buildHangMessage = (): string =>
+    `the adapter never ${typeof what === "string" ? what : what()}`;
+  let waiting = true;
+  let testFinished = false;
+  onTestFailed(() => {
+    if (waiting) console.error(buildHangMessage());
+  });
+  onTestFinished(() => {
+    testFinished = true;
+  });
+  try {
+    for (;;) {
+      if (testFinished) throw new Error(buildHangMessage());
+      if (ready()) return;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+  } finally {
+    waiting = false;
+  }
 };
 
+/** The least event-loop turns `settle` lets pass. */
+const SETTLE_TURNS = 50;
+
+/** The least time `settle` lets pass, for what turns cannot count. */
+const SETTLE_MS = 20;
+
 /**
- * Waits long enough for anything already in flight to arrive, so a test that then sees nothing can
- * trust it.
+ * Waits long enough for anything already in flight to arrive, so a test that
+ * then sees nothing can trust it. It waits for at least `SETTLE_TURNS` turns of
+ * the event loop and at least `SETTLE_MS`, whichever takes longer. The turns are
+ * what a busy machine cannot shorten: what a scripted adapter does in answer to a
+ * pushed line is a chain of promises, and that chain takes turns, not
+ * milliseconds. The time is for work the turns cannot count, such as a file read,
+ * which is still no proof. Prefer waiting for an event that must come after the
+ * thing that should not have happened.
  */
-export const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
+export const settle = async (): Promise<void> => {
+  const time = new Promise<void>((resolve) => setTimeout(resolve, SETTLE_MS));
+  for (let turn = 0; turn < SETTLE_TURNS; turn++)
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  await time;
+};
 
 export const filterByTag = <Tag extends HarnessEvent["_tag"]>(
   seen: ReadonlyArray<HarnessEvent>,

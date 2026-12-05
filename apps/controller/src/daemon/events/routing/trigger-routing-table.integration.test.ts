@@ -204,7 +204,7 @@ describe("a start trigger that matches an event", () => {
     });
   });
 
-  it("starts a run that no runner can run, which fails at its workspace step with workspace-failed", async () => {
+  it("starts a run that no runner can run, which fails at its workspace step with no-runner", async () => {
     await withTriggerController(async (controller) => {
       const { base, token } = controller;
       const repo = await post(
@@ -245,14 +245,14 @@ describe("a start trigger that matches an event", () => {
 
       // Which runners exist says nothing about the workflow, so the run is
       // not refused like one whose inputs do not validate.
-      if (run.status !== "failed" || run.failureReason !== "workspace-failed") {
-        expect.fail(`the run did not fail with workspace-failed: ${JSON.stringify(run)}`);
+      if (run.status !== "failed" || run.failureReason !== "no-runner") {
+        expect.fail(`the run did not fail with no-runner: ${JSON.stringify(run)}`);
       }
       expect(run.failedStepId).toBe("commit");
       const [step] = run.steps;
       if (step?.status !== "failed") expect.fail(`the step did not fail: ${JSON.stringify(run)}`);
       expect(step.error).toEqual({
-        code: "workspace_failed",
+        code: "no_runner",
         message: "No runner can run git.commit; update a runner to this version.",
       });
     });

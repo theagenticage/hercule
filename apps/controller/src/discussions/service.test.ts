@@ -115,6 +115,7 @@ const insertSession = (workspaceId: string | null = null, permissionProfileId = 
         modelSelection: { model: "clever", options: {} },
         parentSessionId: undefined,
         createdBy: "user",
+        seenThroughAt: undefined,
         at: AT,
       }),
     );

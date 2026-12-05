@@ -65,6 +65,7 @@ import { makeCredentialRelay, makeGithubTokenCopies } from "./credentials";
 import type { HarnessAdapter } from "./harnesses";
 import { makeLogins, type Logins } from "./harnesses/login";
 import { makeSupervising, type Supervising } from "./sessions/supervisor";
+import { makeSessionLanes, type SessionLanes } from "./sessions/lanes";
 import { makeWorkspaceSteps, type WorkspaceSteps } from "./workspace-steps";
 import * as workspaceFixtures from "./workspaces/testing";
 import { makeTestWorkspaces } from "./workspaces/testing";
@@ -349,49 +350,54 @@ const collectLogLines = Logger.layer([
 const runConnection = (pin: ControllerPin, overrides: Partial<Omit<ConnectOptions, "pin">> = {}) =>
   Effect.runPromise(
     Effect.result(
-      connect({
-        pin,
-        facts: FACTS,
-        probe: Effect.succeed(FACTS),
-        readDiskAndMemory: Effect.succeed({
-          diskFreeBytes: 200 * 1024 ** 3,
-          availableMemoryBytes: 1,
-        }),
-        storageDir: STORAGE_DIR,
-        scratchDir: SCRATCH_DIR,
-        attachmentsDir: "/nonexistent/hercule-runner-attachments",
-        editMarksDir: "/nonexistent/hercule-runner-edit-marks",
-        fileClock: openFileClock(
-          joinPath(workspaceFixtures.createTemporaryDir("hercule-clock-"), "clock"),
+      Effect.scoped(
+        Effect.flatMap(makeSessionLanes, (sessionLanes) =>
+          connect({
+            pin,
+            facts: FACTS,
+            probe: Effect.succeed(FACTS),
+            readDiskAndMemory: Effect.succeed({
+              diskFreeBytes: 200 * 1024 ** 3,
+              availableMemoryBytes: 1,
+            }),
+            storageDir: STORAGE_DIR,
+            scratchDir: SCRATCH_DIR,
+            attachmentsDir: "/nonexistent/hercule-runner-attachments",
+            editMarksDir: "/nonexistent/hercule-runner-edit-marks",
+            fileClock: openFileClock(
+              joinPath(workspaceFixtures.createTemporaryDir("hercule-clock-"), "clock"),
+            ),
+            attachmentUploader: NO_CONTROLLER_UPLOADER,
+            attachments: makeAttachmentCache({
+              controllerUrl: "https://controller.example:4938",
+              credential: "test",
+            }),
+            sessionSkillsFolders: makeSessionSkillsFolders({
+              sessionSkillsDir: "/nonexistent/hercule-runner-session-skills",
+              credential: "test",
+              readControllerUrl: () => "https://controller.example:4938",
+            }),
+            workspaces,
+            diskMeasurements: SILENT_DISK_MEASUREMENTS,
+            workspaceSteps: IDLE_STEPS,
+            socketPath: `${STORAGE_DIR}/daemon.sock`,
+            credentials: makeCredentialRelay(),
+            githubTokenCopies: makeGithubTokenCopies({
+              ask: () => Promise.reject(new Error("no test in this file asks for a token")),
+            }),
+            harnessLogins: IDLE_LOGINS,
+            sessions: makeSupervising([]),
+            sessionLanes,
+            binDir: BIN_DIR,
+            herculeTool: HERCULE_TOOL,
+            recordedFolders: unrecordedFolders,
+            folderProblems: unobservedFolderProblems,
+            proofDeadline: PATIENT,
+            followForwardingPointer: () => Effect.succeed("ignored" as const),
+            ...overrides,
+          }),
         ),
-        attachmentUploader: NO_CONTROLLER_UPLOADER,
-        attachments: makeAttachmentCache({
-          controllerUrl: "https://controller.example:4938",
-          credential: "test",
-        }),
-        sessionSkillsFolders: makeSessionSkillsFolders({
-          sessionSkillsDir: "/nonexistent/hercule-runner-session-skills",
-          credential: "test",
-          readControllerUrl: () => "https://controller.example:4938",
-        }),
-        workspaces,
-        diskMeasurements: SILENT_DISK_MEASUREMENTS,
-        workspaceSteps: IDLE_STEPS,
-        socketPath: `${STORAGE_DIR}/daemon.sock`,
-        credentials: makeCredentialRelay(),
-        githubTokenCopies: makeGithubTokenCopies({
-          ask: () => Promise.reject(new Error("no test in this file asks for a token")),
-        }),
-        harnessLogins: IDLE_LOGINS,
-        sessions: makeSupervising([]),
-        binDir: BIN_DIR,
-        herculeTool: HERCULE_TOOL,
-        recordedFolders: unrecordedFolders,
-        folderProblems: unobservedFolderProblems,
-        proofDeadline: PATIENT,
-        followForwardingPointer: () => Effect.succeed("ignored" as const),
-        ...overrides,
-      }),
+      ),
     ).pipe(Effect.provide(collectLogLines)),
   );
 
@@ -1376,15 +1382,21 @@ describe("session frames on one connection", () => {
     return sessions;
   };
 
+  /** The parts of a runner that outlive each of its connections. */
+  interface RunnerParts {
+    readonly sessions: Supervising;
+    readonly sessionLanes: SessionLanes;
+  }
+
   /**
-   * Connects a runner whose sessions run on `fake`, with directories and
-   * workspace steps of its own, and waits for the proof. `sessions` are the
-   * runner's sessions when they outlive an earlier connection, and new ones
-   * otherwise.
+   * Opens a connection of a runner whose sessions run on `fake`, with
+   * directories and workspace steps of its own, and returns once the socket
+   * is open. `runner` holds the runner's parts when they outlive an earlier
+   * connection; without it, the connection gets new ones.
    */
-  const connectWithSessions = async (
+  const openConnection = async (
     fake: Fake,
-    sessions: Supervising = superviseSessions(fake),
+    runner?: RunnerParts,
   ): Promise<{ readonly stub: Stub; readonly pending: Promise<unknown> }> => {
     const root = mkdtempSync(joinPath(tmpdir(), "hercule-socket-sessions-"));
     roots.push(root);
@@ -1394,7 +1406,7 @@ describe("session frames on one connection", () => {
       storageDir,
       scratchDir: joinPath(root, "scratch"),
       attachmentsDir: joinPath(root, "attachments"),
-      sessions,
+      ...(runner ?? { sessions: superviseSessions(fake) }),
       workspaceSteps: makeWorkspaceSteps({
         storageDir,
         workspaces,
@@ -1403,8 +1415,17 @@ describe("session frames on one connection", () => {
       }),
     });
     await stub.connected();
-    await waitUntilProven(stub);
     return { stub, pending };
+  };
+
+  /** Opens a connection as `openConnection` does, and waits for the proof. */
+  const connectWithSessions = async (
+    fake: Fake,
+    runner?: RunnerParts,
+  ): Promise<{ readonly stub: Stub; readonly pending: Promise<unknown> }> => {
+    const opened = await openConnection(fake, runner);
+    await waitUntilProven(opened.stub);
+    return opened;
   };
 
   const roots: Array<string> = [];
@@ -1415,45 +1436,82 @@ describe("session frames on one connection", () => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
-  it("sends the next connection's session events when one arrived while the last socket was closing", async () => {
+  it("reconnects at once while a start waits on its harness, and the session's frames keep their order", async () => {
     const fake = createFake();
     const gate = createGate();
     fake.startGates.set(SESSION_A, gate);
-    const sessions = superviseSessions(fake);
-    const warn = (message: string): void =>
-      fake.emit({
-        _tag: "runtime.warning",
-        eventId: crypto.randomUUID(),
-        sessionId: SESSION_A,
-        at: new Date().toISOString(),
-        message,
+    const lanesScope = Effect.runSync(Scope.make());
+    const runner: RunnerParts = {
+      sessions: superviseSessions(fake),
+      sessionLanes: Effect.runSync(Scope.provide(makeSessionLanes, lanesScope)),
+    };
+    const buildInput = (requestId: string, text: string): SessionInput => ({
+      _tag: "sessionInput",
+      requestId,
+      sessionId: SESSION_A,
+      input: { text },
+    });
+
+    try {
+      // An input queued behind the start, and the socket drops while the
+      // start's harness call is in flight.
+      const first = await connectWithSessions(fake, runner);
+      first.stub.say(buildStart(SESSION_A));
+      await waitUntil(gate.reached);
+      first.stub.say(
+        buildInput("0199e0e7-0000-7000-8000-0000000000c3", "queued on the dropped connection"),
+      );
+      await pingAndWaitForPong(first.stub);
+      first.stub.hangUp();
+      let firstEnded = false;
+      void first.pending.then(() => {
+        firstEnded = true;
       });
+      expect(
+        await waitFor(() => firstEnded),
+        "the connection waited for the harness call before it ended",
+      ).toBe(true);
 
-    const first = await connectWithSessions(fake, sessions);
-    first.stub.say(buildStart(SESSION_A));
-    await waitUntil(gate.reached);
-    // The socket closes while the start holds its harness, so the
-    // connection's teardown waits for the start, and the connection is still
-    // attached when the next event is sent on it.
-    first.stub.hangUp();
-    await first.stub.ended();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    warn("while the socket is closed");
-    gate.open();
-    await first.pending;
+      // The next connection answers pings while the harness call is still in
+      // flight. Its input for the session waits behind the start, and its
+      // sessions report waits for the harness, so it does not leave the
+      // session out.
+      const second = await openConnection(fake, runner);
+      await waitUntil(() => {
+        if (countPongs(second.stub) > 0) return true;
+        second.stub.say(PING);
+        return false;
+      });
+      const input = buildInput("0199e0e7-0000-7000-8000-0000000000c4", "after reconnecting");
+      second.stub.say(input);
+      await pingAndWaitForPong(second.stub);
+      expect(fake.inputs).toEqual([]);
+      expect(second.stub.received.filter((frame) => frame._tag === "sessionsReport")).toEqual([]);
 
-    const second = await connectWithSessions(fake, sessions);
-    warn("after reconnecting");
-    await waitUntil(() =>
-      second.stub.received.some(
-        (frame) =>
-          frame._tag === "sessionEvent" &&
-          frame.event._tag === "runtime.warning" &&
-          frame.event.message === "after reconnecting",
-      ),
-    );
-    second.stub.hangUp();
-    await second.pending;
+      gate.open();
+      await waitUntil(
+        () =>
+          listInputResults(second.stub).length === 1 &&
+          second.stub.received.some((frame) => frame._tag === "sessionsReport"),
+      );
+      // The input queued on the dropped connection was never handed over.
+      expect(fake.inputs).toEqual([
+        [SESSION_A, `start ${SESSION_A}`],
+        [SESSION_A, "after reconnecting"],
+      ]);
+      expect(listInputResults(second.stub)).toMatchObject([
+        { requestId: input.requestId, ok: true },
+      ]);
+      expect(second.stub.received.filter((frame) => frame._tag === "sessionsReport")).toMatchObject(
+        [{ sessions: [{ sessionId: SESSION_A }] }],
+      );
+      second.stub.hangUp();
+      await second.pending;
+    } finally {
+      // Released however the test ends, so a failure leaves no fiber behind.
+      gate.open();
+      await Effect.runPromise(Scope.close(lanesScope, Exit.void));
+    }
   });
 
   it("answers a ping while a start waits on its harness", async () => {

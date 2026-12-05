@@ -629,6 +629,34 @@ describe("A run's page > the header", () => {
     expect(times).toEqual(expect.arrayContaining([FAILED_RUN.startedAt, FAILED_RUN.finishedAt]));
   });
 
+  it("says no machine could take a run, with what is missing and how to fix it", async () => {
+    const message =
+      "No machine that can take this run can run pr-reviewer-codex. Codex is not installed on beelink. Fix that, then start the run again.";
+    await openRunPage({
+      ...FAILED_RUN,
+      failureReason: "no-runner",
+      failedStepId: "start",
+      steps: [
+        CREATE_DONE,
+        NOTE_DONE,
+        {
+          stepId: "start",
+          iteration: 1,
+          status: "failed",
+          startedAt: addSeconds(T0, 12),
+          finishedAt: addSeconds(T0, 12),
+          error: { code: "no_runner", message },
+        },
+      ],
+    });
+
+    const text = readPageText(await findPageHeader());
+    expect(text).toContain("no machine could take the run");
+    expect(text).not.toContain("at start");
+    expect(text).not.toMatch(/workspace/i);
+    expect(text).toContain(message);
+  });
+
   it("shows the inputs the run started with", async () => {
     await openRunPage(COMPLETED_RUN);
 

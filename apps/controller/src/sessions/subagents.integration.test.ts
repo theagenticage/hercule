@@ -230,6 +230,8 @@ const omitIdentity = (session: Session) => ({
   createdAt: undefined,
   startedAt: undefined,
   lastActivityAt: undefined,
+  lastTurnEndedAt: undefined,
+  seenThroughAt: undefined,
 });
 
 describe("the one rule: the session reads only its own agent", () => {

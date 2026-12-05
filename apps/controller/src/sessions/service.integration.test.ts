@@ -284,6 +284,7 @@ const insertQueuedSession = (
           modelSelection: options.spec.modelSelection,
           parentSessionId: undefined,
           createdBy: options.createdBy ?? "user",
+          seenThroughAt: undefined,
           at,
         });
         if (options.withoutInput !== true) {
@@ -3164,16 +3165,28 @@ describe("SessionService.setGeneratedTitleAndRole", () => {
   );
 
   it("cleans the generated title like any other title", async () => {
-    const result = await generate("a", { title: `  Fix\nthe   build ${"x".repeat(200)}` });
+    const result = await generate("a", { title: `  Fix\nthe   build ${"word ".repeat(40)}` });
 
-    expect(result.title).toHaveLength(80);
-    expect(result.title.startsWith("Fix the build xxx")).toBe(true);
+    expect(result.title).toBe(`Fix the build ${"word ".repeat(12)}word…`);
   });
 
-  it("cuts the title by characters, so an emoji at the cut stays whole", async () => {
-    const result = await generate("a", { title: `${"x".repeat(79)}\u{1F680}\u{1F680} tail` });
+  it("cuts a long title at the end of a word and ends it with an ellipsis", async () => {
+    const result = await generate("a", { title: `${"word ".repeat(40)}` });
 
-    expect(result.title).toBe(`${"x".repeat(79)}\u{1F680}`);
+    expect(result.title).toBe(`${"word ".repeat(15)}word…`);
+  });
+
+  it("cuts a title with one long word inside the word, so an emoji at the cut stays whole", async () => {
+    const result = await generate("a", { title: `${"x".repeat(78)}\u{1F680}\u{1F680} tail` });
+
+    expect(result.title).toBe(`${"x".repeat(78)}…`);
+  });
+
+  it("keeps a title of exactly 80 characters whole when emoji make it longer in UTF-16 units", async () => {
+    const title = `${"x".repeat(78)}\u{1F1F3}\u{1F1F1}`;
+    const result = await generate("a", { title });
+
+    expect(result.title).toBe(title);
   });
 
   it("removes control and format characters", async () => {

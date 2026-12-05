@@ -17,8 +17,8 @@ import { TestDatabaseWriter } from "../testing";
 import { runMigrations } from "../migrate";
 import { migrations } from "./index";
 
-const BEFORE = migrations.filter(([id]) => id < 142);
-const UP_TO_SESSION_SEARCH = migrations.filter(([id]) => id <= 142);
+const BEFORE = migrations.filter(([id]) => id < 145);
+const UP_TO_SESSION_SEARCH = migrations.filter(([id]) => id <= 145);
 
 /** Writes one session with that title and role, as the previous head stores it. */
 const insertSession = (id: string, title: string, role: string | null) =>

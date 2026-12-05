@@ -109,9 +109,16 @@ export type SidebarItemContent =
       /**
        * Whether the row steps back, drawn dimmer: a working group's row does,
        * so the groups that need the user stand out, except the group that
-       * holds the open session, which the user is looking at.
+       * holds the open session, which the user is looking at, and a group
+       * with a result the user has not seen.
        */
       readonly receded: boolean;
+      /**
+       * Whether the row is marked unread: its group holds a result the user
+       * has not seen (`GroupRow.unread`). Never the group that holds the open
+       * session, because the user is looking at it.
+       */
+      readonly unread: boolean;
       /** Whether the composer of any session of the group holds text or images the user has not sent. */
       readonly unsent: boolean;
       /** Whether the group's lines are drawn under the row. */
@@ -127,6 +134,13 @@ export type SidebarItemContent =
       /** The group's name, which describes the line to assistive technology. */
       readonly groupTitle: string;
       readonly member: GroupMember;
+      /**
+       * Whether the line is marked unread: the session ended a turn the user
+       * has not seen (`GroupMember.unread`) in a group that is unread
+       * (`GroupRow.unread`, so never on the Done shelf). Never the open
+       * session, and never a Done Thread, which the user put away.
+       */
+      readonly unread: boolean;
       /** Whether the line is the last of its unfolded group. */
       readonly last: boolean;
     }
@@ -520,6 +534,7 @@ const buildLineContents = ({ row, lines }: SidebarRow): SidebarItemContent[] =>
           groupKey: row.key,
           groupTitle: row.title,
           member: line.member,
+          unread: line.unread,
           last,
         }
       : {
@@ -539,10 +554,12 @@ const buildLineContents = ({ row, lines }: SidebarRow): SidebarItemContent[] =>
 const buildGroupContents = (
   shown: SidebarRow,
   { openGroupKey }: SidebarView,
-  { unsentKeys }: SidebarSources,
+  sources: SidebarSources,
   place: { readonly projectName: string; readonly tint: ProjectTint | null },
 ): SidebarItemContent[] => {
   const { row, openId, seated, unfolded } = shown;
+  const { unsentKeys } = sources;
+  const isOpen = row.key === openGroupKey;
   return [
     {
       kind: "group-row",
@@ -550,7 +567,8 @@ const buildGroupContents = (
       row,
       openId,
       seated,
-      receded: row.status === "working" && row.key !== openGroupKey,
+      receded: row.status === "working" && !isOpen && !row.unread,
+      unread: shown.unread,
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
       unfolded,
       details: buildHoverDetails(row, place),
@@ -624,8 +642,9 @@ const buildProjectContents = (
  */
 const buildDoneGroupContents = (
   shown: DoneShelfRow,
-  { unsentKeys, projects }: SidebarSources,
+  sources: SidebarSources,
 ): SidebarItemContent[] => {
+  const { unsentKeys, projects } = sources;
   const { row, openId, seated, unfolded, doneAt } = shown;
   return [
     {

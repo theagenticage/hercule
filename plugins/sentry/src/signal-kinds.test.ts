@@ -365,6 +365,7 @@ describe("the declarations of the signal kinds", () => {
       "No longer matches this Connection's filters",
       "No events in ",
       "Deleted or merged in Sentry",
+      "No longer available in Sentry",
     ]) {
       expect(outcome).toContain(text);
     }

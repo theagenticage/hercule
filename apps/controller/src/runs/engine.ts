@@ -549,9 +549,9 @@ export const makeRunEngine = Effect.gen(function* () {
    * Start transactions run one at a time, so of two first steps that start
    * together exactly one pins the run. The other fates:
    *
-   * - `ended`: no runner that is neither retired nor reserved can run the
-   *   plan, or the workspace cannot be opened, and the step and the run have
-   *   failed;
+   * - `ended`: the step and the run have failed, with `no-runner` when no
+   *   runner that is neither retired nor reserved can run the plan, or with
+   *   `workspace-failed` when the workspace cannot be opened;
    * - `waitsForRunner`: no runner can take the run now.
    */
   const placeWorkspaceStep = (
@@ -576,8 +576,8 @@ export const makeRunEngine = Effect.gen(function* () {
         yield* writeStepFailure(
           run.id,
           record,
-          { code: "workspace_failed", message: chosen.message },
-          "workspace-failed",
+          { code: "no_runner", message: chosen.message },
+          "no-runner",
           at,
         );
         return ENDED;

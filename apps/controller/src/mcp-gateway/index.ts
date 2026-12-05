@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import { McpGateway } from "./service";
 
 export { buildUnauthorizedResponse, McpGateway, McpGatewayLayer } from "./service";
+export { findOriginalToolName, isChangedToolName } from "./tool-names";
 export {
   MAX_LISTEN_STREAMS_PER_TOKEN,
   MAX_RUNNING_CALLS_PER_TOKEN,
