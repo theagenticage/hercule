@@ -1267,9 +1267,10 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
       // Input the harness refused opens no turn, so a session that was idle
       // before it is still idle and gets its wait back. This holds for a
       // `HarnessProtocolError` too: the harness keeps running, and the session
-      // is not stopped. By the time that error arrives, the controller has
-      // usually stopped waiting for the input and queued it again, and ending
-      // the session as a crash would make a resume run the input a second time.
+      // is not stopped. The controller fails the input on that error, however
+      // late it comes (#904), but an answer lost with a dropped connection
+      // still puts the input back to waiting, and a resume after a crash exit
+      // could then run it a second time.
       const refuseHeldInput = (error: AdapterError): Effect.Effect<void> =>
         Effect.andThen(
           refuseInput(frame, error),

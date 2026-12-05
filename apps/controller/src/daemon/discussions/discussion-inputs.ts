@@ -89,9 +89,9 @@ const make = Effect.gen(function* () {
    *
    * A send that fails cancels the row (`SessionService.recordInputAnswer`)
    * and marks nothing, so the session's next turn end drafts it again. The
-   * failure is logged, not returned. A runner that took the input but
-   * answered too late makes the session hear the same news twice, which does
-   * no harm.
+   * failure is logged, not returned. A runner that answers after the
+   * deadline has its answer recorded on the row, but nothing is marked told,
+   * so the session may hear the same news twice, which does no harm.
    */
   const sendAndMarkTold = (
     claimed: Option.Option<StoredInput>,
@@ -101,8 +101,12 @@ const make = Effect.gen(function* () {
       onNone: () => Effect.void,
       onSome: (row) =>
         deliverClaimed(row).pipe(
-          Effect.flatMap(() =>
-            withTransaction(sql, discussions.markTold(row.sessionId, draft.told)),
+          // `queued` means the runner has not answered yet, and may still
+          // refuse the input, so nothing is told until it has taken it.
+          Effect.flatMap((outcome) =>
+            outcome.result === "queued"
+              ? Effect.void
+              : withTransaction(sql, discussions.markTold(row.sessionId, draft.told)),
           ),
           Effect.catchIf(
             (error): error is InvalidState | NotFound =>

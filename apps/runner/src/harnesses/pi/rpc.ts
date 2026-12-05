@@ -84,12 +84,9 @@ export interface PiRpc {
  * than this deadline, the input fails with `HarnessProtocolError` and the
  * session keeps running.
  *
- * The deadline must stay inside the controller's `SESSION_INPUT_DEADLINE`
- * (10 seconds). The controller stops waiting for an input after that, puts it
- * back in the queue, and ignores a later answer. A runner that waited longer
- * would report a failure the controller has dropped, and the requeued input
- * would run again. A longer wait for a slow preflight needs a way to settle
- * an input whose delivery is unknown, which a follow-up has to add.
+ * The controller records the runner's answer to an input however late it
+ * comes (#904), so this deadline no longer has to stay inside the
+ * controller's `SESSION_INPUT_DEADLINE`. Whether to raise it is #961.
  */
 export const RPC_DEADLINE: Duration.Duration = Duration.seconds(5);
 
@@ -101,12 +98,8 @@ export const RPC_DEADLINE: Duration.Duration = Duration.seconds(5);
  * first prompt can take longer than `RPC_DEADLINE`, which is meant for a pi
  * that is already running.
  *
- * A session's own input is not one of these, because the adapter cannot tell
- * which frame carried it. The input that starts a session waits on the
- * controller without a limit, but a separate input frame is dropped by the
- * controller after `SESSION_INPUT_DEADLINE` (10 seconds), so a longer wait
- * could report a failure the controller has already dropped. Both keep
- * `RPC_DEADLINE`. Telling the two apart needs the supervisor to pass the frame kind to the adapter.
+ * A session's own input is not one of these: it keeps `RPC_DEADLINE`,
+ * whether it came with the session's start or in an input frame of its own.
  */
 export const STARTUP_DEADLINE: Duration.Duration = Duration.seconds(30);
 
