@@ -35,7 +35,7 @@ import {
   readMenuLabels,
   readOpenThreadTitle,
 } from "./harness";
-import { locateComposer } from "./composer-helpers";
+import { locateComposer, waitForSendEnabled } from "./composer-helpers";
 
 /** Opens the one thread of a scripted runner in a signed-in app, and returns the app, its page and its composer's message field. */
 async function openThreadComposer() {
@@ -131,9 +131,7 @@ describe("the menu bar", () => {
     const field = page.getByRole("textbox", { name: "Message" });
 
     await field.fill("Add a retry");
-    // Send opens only once the thread's review comments are read, and the
-    // menu's Send does nothing while it is shut, as the button does.
-    await expect.poll(() => locateComposer(page).send.isEnabled()).toBe(true);
+    await waitForSendEnabled(locateComposer(page));
     await chooseMenuItem(app, "Thread", "Send");
 
     await page.locator(".msg--me .bubble", { hasText: "Add a retry" }).waitFor();
