@@ -567,6 +567,8 @@ describe("the kind of a session", () => {
         activeSince: undefined,
         workspaceId: undefined,
         doneSince: undefined,
+        doneBefore: undefined,
+        match: undefined,
       });
       return page.items.map((one) => one.id);
     });
@@ -679,6 +681,8 @@ describe("listing the sessions on one profile", () => {
           activeSince: undefined,
           workspaceId: undefined,
           doneSince: undefined,
+          doneBefore: undefined,
+          match: undefined,
         });
         return { listed: page.items, profileId, live };
       }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
@@ -711,6 +715,8 @@ describe("listing the sessions of runs", () => {
         activeSince: undefined,
         workspaceId: undefined,
         doneSince: undefined,
+        doneBefore: undefined,
+        match: undefined,
       });
       return page.items.map((one) => one.id);
     });
@@ -760,6 +766,8 @@ describe("listing the sessions of a Task", () => {
         activeSince: undefined,
         workspaceId: undefined,
         doneSince: undefined,
+        doneBefore: undefined,
+        match: undefined,
       });
       return page.items.map((one) => one.id);
     });
@@ -816,6 +824,8 @@ describe("listing the sessions of workspaces", () => {
         conversationId: undefined,
         activeSince: undefined,
         doneSince: undefined,
+        doneBefore: undefined,
+        match: undefined,
       });
       return page.items.map((one) => one.id);
     });
@@ -900,6 +910,8 @@ describe("listing the sessions active since an instant", () => {
           activeSince: instant,
           workspaceId: undefined,
           doneSince: undefined,
+          doneBefore: undefined,
+          match: undefined,
         });
         ids.push(...page.items.map((one) => one.id));
         cursor = page.nextCursor;
@@ -957,6 +969,8 @@ describe("listing the sessions active since an instant", () => {
             activeSince: instant,
             workspaceId: undefined,
             doneSince: undefined,
+            doneBefore: undefined,
+            match: undefined,
           })
           .pipe(
             Effect.provideService(Statement.CurrentTransformer, (statement) => {
@@ -1306,6 +1320,8 @@ describe("the archived mark of a session", () => {
         activeSince: undefined,
         workspaceId: undefined,
         doneSince: undefined,
+        doneBefore: undefined,
+        match: undefined,
       });
       return page.items.map((one) => one.id);
     });
@@ -1482,6 +1498,8 @@ describe("the subagent counts of a session", () => {
           activeSince: undefined,
           workspaceId: undefined,
           doneSince: undefined,
+          doneBefore: undefined,
+          match: undefined,
         })
         .pipe(
           Effect.provideService(Statement.CurrentTransformer, (statement) => {

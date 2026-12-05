@@ -38,6 +38,7 @@
  * an id. The operation and sort keys alone would not always tell the two
  * apart.
  */
+import { createHash } from "node:crypto";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -362,6 +363,37 @@ export const decodeOffsetCursor = (
   );
 
 /**
+ * Builds the cursor scope of a relevance listing. It resumes by counting rows,
+ * so a count from one result set means nothing in another: the scope must
+ * name everything the result set depends on, which is the terms and every
+ * filter. They go in as a SHA-256 of their JSON, not as themselves, so the
+ * cursor stays a fixed size however many ids a filter lists (the server
+ * refuses a request over 16 KiB). A cursor from another result set still
+ * fails the check, because the hashes differ.
+ *
+ * `filters` is every filter the listing took, whole: the caller passes its
+ * request without the paging fields instead of naming the filters, so a
+ * filter added later is in the scope without anyone listing it. The terms are
+ * the `MATCH` expression, not the text the caller typed, so trimming spaces
+ * in the search box between pages keeps the cursor valid.
+ */
+export const buildRelevanceScope = (
+  op: OperationId,
+  match: string,
+  filters: object,
+): CursorScope => ({
+  op,
+  sort: [
+    {
+      field: `relevance:${createHash("sha256")
+        .update(JSON.stringify([match, filters]))
+        .digest("hex")}`,
+      direction: "asc",
+    },
+  ],
+});
+
+/**
  * One column a keyset query sorts by, with its direction. `column` is the
  * column's name, qualified with its table where the query joins another.
  */
@@ -568,6 +600,27 @@ export const hasSortKeys = <Key>(
   sort: ReadonlyArray<Key> | undefined,
 ): sort is Arr.NonEmptyReadonlyArray<Key> =>
   sort !== undefined && Arr.isReadonlyArrayNonEmpty(sort);
+
+/**
+ * Fails with `Validation` when a request has both a full-text search and a
+ * sort key. Relevance is not a column, so a search cannot also be sorted:
+ * supporting both would need two paging strategies chosen per request, and
+ * ignoring the sort would silently return an order nobody asked for. An empty
+ * sort list is no sort at all (see `hasSortKeys`), so a search may come with
+ * one.
+ */
+export const refuseSortedSearch = (
+  text: string | undefined,
+  sort: ReadonlyArray<unknown> | undefined,
+): Effect.Effect<void, Validation> =>
+  text !== undefined && hasSortKeys(sort)
+    ? Effect.fail(
+        createValidationError([
+          { path: ["sort"], message: "a full-text search is ordered by relevance" },
+          { path: ["text"], message: "a search cannot also be sorted; drop one of the two" },
+        ]),
+      )
+    : Effect.void;
 
 /**
  * Returns the sort keys a listing sorts by: `defaultKeys` when the caller sent

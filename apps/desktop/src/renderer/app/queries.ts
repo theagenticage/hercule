@@ -1044,6 +1044,55 @@ export const entitySearchQuery = (client: HerculeClient, search: EntitySearchQue
     gcTime: 0,
   });
 
+/** How many older threads the palette asks for; it shows at most 8 of them. */
+const PALETTE_OLDER_THREADS_LIMIT = 20;
+
+/**
+ * Searches the Threads the sidebar's read does not hold by `text`
+ * (`session.query`), for the command palette's "Older threads": the Threads
+ * marked Done before the sidebar's cutoff (`readDoneSince`, the same one, so
+ * the two reads split the Done Threads between them), not archived. Asking for
+ * exactly the complement means the sidebar's own matches, however many, can
+ * never crowd an older thread out of the answer. The answer carries the text
+ * it was asked for, so the palette can tell which words it answers. With no
+ * `text` it reads nothing.
+ *
+ * The key sits outside every live prefix (not `sessions`), so a push never
+ * reads it again, and a newer search aborts the older request through the
+ * signal. The answer is not kept (`gcTime: 0`): the palette asks again each
+ * time it opens, and a thread's state changes meanwhile. It is not read again
+ * on a window focus or a reconnect either: with `staleTime: 0` that would
+ * run the search anew and reorder the rows with no keystroke.
+ */
+export const paletteOlderThreadsQuery = (client: HerculeClient, text: string | undefined) =>
+  queryOptions({
+    queryKey: ["palette-older-threads", text ?? null],
+    queryFn:
+      text === undefined
+        ? skipToken
+        : async ({ signal }) => {
+            const page = await client.session.query(
+              {
+                query: {
+                  kind: ["thread"],
+                  text,
+                  done: true,
+                  doneBefore: readDoneSince(client),
+                  archived: false,
+                  limit: PALETTE_OLDER_THREADS_LIMIT,
+                },
+              },
+              { signal },
+            );
+            return { text, sessions: page.items };
+          },
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+
 /**
  * Reads every workflow: the workflow list's rows. The shell holds no
  * `workflow` topic, because the controller pushes on it at every cron fire.

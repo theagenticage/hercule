@@ -86,6 +86,7 @@ import {
   SessionServiceLayer,
   type CreateRequest,
   type PassageQueryInput,
+  type QueryInput,
   type StartNeeds,
   type StartRequest,
 } from "./service";
@@ -240,6 +241,10 @@ const insertQueuedSession = (
     readonly taskId?: string | undefined;
     /** The actor stamp of whoever created the session. Without it, the user. */
     readonly createdBy?: string;
+    /** The title the session starts with. Without it, `a session`. */
+    readonly title?: string;
+    /** The role the spawn gave. Without it, none. */
+    readonly role?: string;
     /**
      * Stores no input with the session, like a row queued before a start
      * carried its first input. `create` always stores the prompt.
@@ -257,8 +262,8 @@ const insertQueuedSession = (
       Effect.gen(function* () {
         yield* sessions.insert({
           id,
-          title: "a session",
-          role: undefined,
+          title: options.title ?? "a session",
+          role: options.role,
           permissionProfileId: options.permissionProfileId ?? mintId(),
           agentId: options.agentId,
           conversationId: undefined,
@@ -3243,6 +3248,363 @@ describe("SessionService.setGeneratedTitleAndRole", () => {
     expect(result.published).toContainEqual(
       expect.objectContaining({ _tag: "record", topic: "session", id: result.sessionId }),
     );
+  });
+});
+
+describe("SessionService.query with text", () => {
+  const USER: Actor = {
+    _tag: "user",
+    userId: "user",
+    credential: { kind: "login", id: "credential", tokenHash: "hash" },
+  };
+
+  /** Titles that share the word `runner`, so one search has several hits. */
+  const TITLES = {
+    reconnect: "Fix the runner reconnect loop",
+    checkout: "Review checkout copy",
+    migrate: "Migrate runner database",
+    cafe: "Caf\u00e9 menu planning",
+  } as const;
+
+  type Name = keyof typeof TITLES;
+
+  /**
+   * Writes one Thread per title. `checkout` has the role `billing` and is
+   * Done, and `migrate` is archived (and so Done too).
+   */
+  const seed = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const providerAccountId = mintId();
+    const spec = buildSpec(providerAccountId, "clever");
+    const runnerId = mintId();
+    const ids = {} as Record<Name, string>;
+    for (const name of Object.keys(TITLES) as Array<Name>) {
+      ids[name] = yield* insertQueuedSession(runnerId, {
+        providerAccountId,
+        spec,
+        title: TITLES[name],
+        ...(name === "checkout" ? { role: "billing" } : {}),
+      });
+    }
+    yield* withTransaction(
+      sql,
+      Effect.gen(function* () {
+        yield* sql`UPDATE sessions SET done_at = ${at}, done_by = 'user'
+                   WHERE id IN (${uuidFromString(ids.checkout)}, ${uuidFromString(ids.migrate)})`;
+        yield* sql`UPDATE sessions SET archived_at = ${at}, archived_by = 'user'
+                   WHERE id = ${uuidFromString(ids.migrate)}`;
+      }),
+    );
+    return ids;
+  });
+
+  /** Runs `session.query` as the user and returns the ids of the page, in order. */
+  const search = (input: QueryInput) =>
+    Effect.flatMap(SessionService, (service) =>
+      Effect.provideService(
+        Effect.map(service.query(input), (page) => page.items.map((item) => item.id)),
+        CurrentActor,
+        USER,
+      ),
+    );
+
+  const runSeeded = <A, E>(
+    test: (ids: Record<Name, string>) => Effect.Effect<A, E, Layer.Success<typeof layer>>,
+  ) => run(Effect.flatMap(seed, test));
+
+  const byId = (ids: ReadonlyArray<string>) => [...ids].sort();
+
+  it("finds a Thread by a word of its title, Done and archived ones included", async () => {
+    const { ids, found } = await runSeeded((ids) =>
+      Effect.map(search({ text: "runner" }), (found) => ({ ids, found })),
+    );
+
+    expect(byId(found)).toEqual(byId([ids.reconnect, ids.migrate]));
+  });
+
+  it("leaves out the archived Threads when archived is false", async () => {
+    const { ids, found } = await runSeeded((ids) =>
+      Effect.map(search({ text: "runner", archived: false }), (found) => ({ ids, found })),
+    );
+
+    expect(found).toEqual([ids.reconnect]);
+  });
+
+  it("finds a Thread that is Done", async () => {
+    const { ids, found } = await runSeeded((ids) =>
+      Effect.map(search({ text: "checkout", done: true }), (found) => ({ ids, found })),
+    );
+
+    expect(found).toEqual([ids.checkout]);
+  });
+
+  it("finds a Thread by its role", async () => {
+    const { ids, found } = await runSeeded((ids) =>
+      Effect.map(search({ text: "billing" }), (found) => ({ ids, found })),
+    );
+
+    expect(found).toEqual([ids.checkout]);
+  });
+
+  it("only narrows the other filters", async () => {
+    const results = await runSeeded((ids) =>
+      Effect.gen(function* () {
+        const providerAccountId = mintId();
+        const agentSession = yield* insertQueuedSession(mintId(), {
+          providerAccountId,
+          spec: buildSpec(providerAccountId, "clever"),
+          title: "Runner watchdog",
+          agentId: "0190b000-0000-7000-8000-00000000000c",
+        });
+        return {
+          agentSession,
+          agentOnly: yield* search({ text: "runner", kind: "agent" }),
+          threadOnly: yield* search({ text: "runner", kind: "thread", archived: false }),
+          ids,
+        };
+      }),
+    );
+
+    expect(results.agentOnly).toEqual([results.agentSession]);
+    expect(results.threadOnly).toEqual([results.ids.reconnect]);
+  });
+
+  it("matches the start of every word, as a user types", async () => {
+    const results = await runSeeded((ids) =>
+      Effect.gen(function* () {
+        return {
+          ids,
+          lastWord: yield* search({ text: "runn", archived: false }),
+          lastWordAfterAnother: yield* search({ text: "fix the runn" }),
+          earlierWordCut: yield* search({ text: "runn reconnect", archived: false }),
+          everyWordCut: yield* search({ text: "run recon", archived: false }),
+          noWordMatches: yield* search({ text: "run unrelated" }),
+        };
+      }),
+    );
+
+    expect(results.lastWord).toEqual([results.ids.reconnect]);
+    expect(results.lastWordAfterAnother).toEqual([results.ids.reconnect]);
+    // Typing a space after `run` must not drop what `run` showed.
+    expect(results.earlierWordCut).toEqual([results.ids.reconnect]);
+    expect(results.everyWordCut).toEqual([results.ids.reconnect]);
+    expect(results.noWordMatches).toEqual([]);
+  });
+
+  it("splits the Done Threads at an instant between doneSince and doneBefore", async () => {
+    const results = await runSeeded((ids) =>
+      Effect.gen(function* () {
+        const justAfter = "2026-09-07T10:00:00.001Z";
+        return {
+          ids,
+          before: yield* search({ kind: "thread", done: true, doneBefore: at }),
+          since: yield* search({ kind: "thread", done: true, doneSince: at }),
+          beforeLater: yield* search({ kind: "thread", done: true, doneBefore: justAfter }),
+          sinceLater: yield* search({ kind: "thread", done: true, doneSince: justAfter }),
+          notDone: yield* search({ kind: "thread", doneBefore: justAfter }),
+          withText: yield* search({ text: "runner", doneBefore: justAfter }),
+        };
+      }),
+    );
+
+    const done = byId([results.ids.checkout, results.ids.migrate]);
+    // Strictly before: a Thread marked Done at the instant is on the other side.
+    expect(results.before).toEqual([]);
+    expect(byId(results.since)).toEqual(done);
+    expect(byId(results.beforeLater)).toEqual(done);
+    expect(results.sinceLater).toEqual([]);
+    // Only Threads marked Done can be before an instant.
+    expect(byId(results.notDone)).toEqual(done);
+    expect(results.withText).toEqual([results.ids.migrate]);
+  });
+
+  it("ignores case and diacritics", async () => {
+    const results = await runSeeded((ids) =>
+      Effect.gen(function* () {
+        return {
+          ids,
+          plain: yield* search({ text: "cafe" }),
+          accented: yield* search({ text: "CAF\u00c9 men" }),
+        };
+      }),
+    );
+
+    expect(results.plain).toEqual([results.ids.cafe]);
+    expect(results.accented).toEqual([results.ids.cafe]);
+  });
+
+  it("follows a retitled Thread: the old word stops matching and the new one starts", async () => {
+    const results = await runSeeded((ids) =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionService;
+        yield* sessions.setGeneratedTitleAndRole(
+          ids.reconnect,
+          { title: "Fix the gateway timeout", needsRefinement: false, role: "" },
+          undefined,
+        );
+        return {
+          ids,
+          oldWord: yield* search({ text: "reconnect" }),
+          newWord: yield* search({ text: "gateway" }),
+        };
+      }),
+    );
+
+    expect(results.oldWord).toEqual([]);
+    expect(results.newWord).toEqual([results.ids.reconnect]);
+  });
+
+  it("follows a Thread that gets a role", async () => {
+    const results = await runSeeded((ids) =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionService;
+        yield* sessions.setGeneratedTitleAndRole(
+          ids.cafe,
+          { title: "", needsRefinement: false, role: "menus" },
+          undefined,
+        );
+        return { ids, found: yield* search({ text: "menus" }) };
+      }),
+    );
+
+    expect(results.found).toEqual([results.ids.cafe]);
+  });
+
+  it("lists the best match first, and pages by offset without repeating a hit", async () => {
+    const results = await run(
+      Effect.gen(function* () {
+        const providerAccountId = mintId();
+        const spec = buildSpec(providerAccountId, "clever");
+        const runnerId = mintId();
+        // The long title is written first, so an equal rank would list it
+        // first. The short one wins on relevance alone.
+        const long = yield* insertQueuedSession(runnerId, {
+          providerAccountId,
+          spec,
+          title: "Restart the runner after the long and boring crash of the night",
+        });
+        const short = yield* insertQueuedSession(runnerId, {
+          providerAccountId,
+          spec,
+          title: "Runner runner",
+        });
+        const middle = yield* insertQueuedSession(runnerId, {
+          providerAccountId,
+          spec,
+          title: "Runner crash",
+        });
+        const sessions = yield* SessionService;
+        const walk = Effect.gen(function* () {
+          const visited: Array<string> = [];
+          let cursor: string | undefined;
+          do {
+            const page = yield* Effect.provideService(
+              sessions.query({
+                text: "runner",
+                limit: 1,
+                ...(cursor === undefined ? {} : { cursor }),
+              }),
+              CurrentActor,
+              USER,
+            );
+            visited.push(...page.items.map((item) => item.id));
+            cursor = page.nextCursor;
+          } while (cursor !== undefined);
+          return visited;
+        });
+        return {
+          short,
+          middle,
+          long,
+          ranked: yield* search({ text: "runner" }),
+          paged: yield* walk,
+        };
+      }),
+    );
+
+    const expected = [results.short, results.middle, results.long];
+    expect(results.ranked).toEqual(expected);
+    expect(results.paged).toEqual(expected);
+  });
+
+  it("refuses a cursor from a search with another text", async () => {
+    const error = await runSeeded(() =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionService;
+        const first = yield* Effect.provideService(
+          sessions.query({ text: "runner", limit: 1 }),
+          CurrentActor,
+          USER,
+        );
+        return yield* Effect.flip(
+          Effect.provideService(
+            sessions.query({ text: "checkout", limit: 1, cursor: first.nextCursor! }),
+            CurrentActor,
+            USER,
+          ),
+        );
+      }),
+    );
+
+    expect(error).toMatchObject({ error: { code: "validation" } });
+  });
+
+  it("refuses a cursor from a search under another filter", async () => {
+    const error = await runSeeded(() =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionService;
+        const first = yield* Effect.provideService(
+          sessions.query({ text: "runner", limit: 1 }),
+          CurrentActor,
+          USER,
+        );
+        return yield* Effect.flip(
+          Effect.provideService(
+            sessions.query({
+              text: "runner",
+              archived: false,
+              limit: 1,
+              cursor: first.nextCursor!,
+            }),
+            CurrentActor,
+            USER,
+          ),
+        );
+      }),
+    );
+
+    expect(error).toMatchObject({ error: { code: "validation" } });
+  });
+
+  it("fails with validation naming both fields when the search also has a sort", async () => {
+    const error = await runSeeded(() =>
+      Effect.flip(search({ text: "runner", sort: [{ field: "createdAt" }] })),
+    );
+
+    expect(error).toMatchObject({ error: { code: "validation" } });
+    const issues = (
+      error as { error: { details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> } } }
+    ).error.details.issues;
+    expect(issues.flatMap((issue) => issue.path).sort()).toEqual(["sort", "text"]);
+  });
+
+  it("accepts a search with an empty sort list, which is no sort at all", async () => {
+    const found = await runSeeded(() => search({ text: "runner", sort: [] }));
+
+    expect(found).toHaveLength(2);
+  });
+
+  it("treats FTS5 operators and punctuation as plain text, and matches nothing for no word", async () => {
+    const results = await runSeeded(() =>
+      Effect.gen(function* () {
+        return {
+          operators: yield* search({ text: 'AND OR "(' }),
+          punctuation: yield* search({ text: '"()*' }),
+        };
+      }),
+    );
+
+    expect(results).toEqual({ operators: [], punctuation: [] });
   });
 });
 

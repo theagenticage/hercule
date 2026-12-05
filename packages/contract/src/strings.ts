@@ -83,6 +83,9 @@ export const cutKeepingEnd = (text: string, maximum: number): string => {
 export const lowerFirst = (text: string): string =>
   /^\p{Lu}{2}/u.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);
 
+/** The longest search text. Longer than a sentence is not a search. */
+export const MAX_SEARCH_TEXT_LENGTH = 512;
+
 /** A list of at most `maximum` items. */
 export const atMost = <S extends Schema.Top>(item: S, maximum: number) =>
   Schema.Array(item).check(Schema.isMaxLength(maximum));
