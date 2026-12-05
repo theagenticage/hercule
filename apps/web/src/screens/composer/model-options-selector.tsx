@@ -13,8 +13,9 @@ const HEADER = "Model options";
  * because the harness defines the choices.
  *
  * The trigger shows the current value (`high ⚡`) rather than a name, at a
- * fixed minimum width, so the model pill beside it does not move when the
- * value changes.
+ * fixed minimum width (spec 14 §Measurements). A short value and its caret sit
+ * together at the right end, beside the model pill, instead of the caret
+ * floating at the far end of the minimum width.
  */
 export function ModelOptionsSelector({
   descriptors,
@@ -43,7 +44,7 @@ export function ModelOptionsSelector({
       open={open}
       onOpenChange={onOpenChange}
       align="end"
-      className="ml-auto min-w-[84px] justify-between text-ink"
+      className="ml-auto min-w-[84px] justify-end text-ink"
     >
       <MenuHeader label={HEADER} note={modelName ?? undefined} />
       <div className="mt-0.5 grid grid-cols-[68px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-[5px] px-2 pt-1.5 pb-1">

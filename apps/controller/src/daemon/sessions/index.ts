@@ -12,6 +12,7 @@
 export { makeForkAfterCommit } from "./after-commit";
 export { AssistantSessionsLayer } from "./assistant-sessions";
 export { Dispatch, DispatchLayer } from "./dispatch";
+export { makeGatewayToolNaming } from "./gateway-tool-names";
 export { makeGithubTokenAnswers } from "./github-token-answers";
 export { Live, LiveLayer, SessionInputDeadline } from "./live";
 export { LostRunnerSweepInterval, sweepSessionsOnLostRunners } from "./lost-runners";

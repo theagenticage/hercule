@@ -4,6 +4,8 @@ import {
   describeRunOrigin,
   describeRunStatus,
   findFailedEdge,
+  findFailureMessage,
+  findNamedFailedStep,
   formatPreciseStamp,
   listAwaitedSignals,
   readTimestamps,
@@ -36,7 +38,8 @@ const QUIET_LINK =
  * to the workspace, such as "Workspace deleted 3 Oct". A run that failed at an
  * edge has a last line: what went wrong there. So does a run whose trigger's
  * event did not make valid inputs: the line shows why, and the run has no
- * start time, so the time shown is when it was created.
+ * start time, so the time shown is when it was created. So does a run no
+ * machine could take: the line says what is missing and how to fix it.
  *
  * Below the header's lines, each on a row of its own, come why the controller
  * refused one of the page's actions, and the question shown before an action
@@ -143,7 +146,7 @@ export function RunHeader({
             <>
               <FailureText
                 reason={run.failureReason}
-                stepId={run.failureReason === "validation-error" ? undefined : run.failedStepId}
+                stepId={findNamedFailedStep(run)}
                 edge={findFailedEdge(run)}
               />
               <Dot inline />
@@ -265,8 +268,9 @@ export function RunHeader({
       {"failedEdge" in run && run.failedEdge !== undefined ? (
         <p className="mt-1 text-fine text-fail">{run.failedEdge.message}</p>
       ) : null}
-      {run.status === "failed" && run.failureReason === "validation-error" ? (
-        <p className="mt-1 text-fine text-pretty text-fail">{run.failureMessage}</p>
+      {run.status === "failed" &&
+      (run.failureReason === "validation-error" || run.failureReason === "no-runner") ? (
+        <p className="mt-1 text-fine text-pretty text-fail">{findFailureMessage(run)}</p>
       ) : null}
       {refusals.map((refusal) => (
         <p key={refusal} role="alert" className="mt-3 text-fine text-pretty text-fail">

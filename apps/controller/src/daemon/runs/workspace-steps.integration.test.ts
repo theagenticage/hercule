@@ -554,10 +554,10 @@ describe("workspace steps over the runner socket", () => {
           "failed",
           (run) => run.status === "failed",
         );
-        expect(ended).toMatchObject({ failureReason: "workspace-failed", failedStepId: "commit" });
+        expect(ended).toMatchObject({ failureReason: "no-runner", failedStepId: "commit" });
         expect(findStepRecords(ended, "commit")[0]).toMatchObject({
           status: "failed",
-          error: { code: "workspace_failed", message: NO_COMMITTING_RUNNER },
+          error: { code: "no_runner", message: NO_COMMITTING_RUNNER },
         });
 
         const refused = await requestStart(arranged.harness.base, arranged.token, {

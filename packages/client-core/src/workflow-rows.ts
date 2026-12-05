@@ -25,7 +25,7 @@ import {
   type TriggerFiresOn,
   type WorkflowSummary,
 } from "@hercule/contract";
-import { isRunLive } from "./run-display";
+import { findNamedFailedStep, isRunLive } from "./run-display";
 import {
   decideRunMarkState,
   describeLiveRuns,
@@ -186,9 +186,8 @@ const pickNewerRun = (a: RunSummary | undefined, b: RunSummary): RunSummary =>
  */
 const describeEndedRun = (run: RunSummary): string => {
   if (run.status === "failed") {
-    return "failedStepId" in run && run.failedStepId !== undefined
-      ? `Failed at ${run.failedStepId}`
-      : "Failed";
+    const stepId = findNamedFailedStep(run);
+    return stepId === undefined ? "Failed" : `Failed at ${stepId}`;
   }
   return run.status === "cancelled" ? "Cancelled" : "Done";
 };

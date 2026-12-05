@@ -9,8 +9,10 @@ import { useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { Navigate, notFound, useLocation } from "@tanstack/react-router";
 import type { Session, Subagent } from "@hercule/contract";
 import { isOpenedAtLaunch } from "../../app/last-screen";
+import { useIsMainPaneCovered } from "../side-pane/use-side-pane";
 import { ArchivedNotice } from "./archived-notice";
 import { ThreadComposer } from "./composer";
+import { SeenTracker } from "./seen-tracker";
 import { ThreadServersProvider } from "./thread-servers";
 import { useHasMcpLine } from "./use-has-mcp-line";
 import { ThreadHeader } from "./thread-header";
@@ -86,6 +88,7 @@ export function AgentPage({
   subagentId,
   drawSubagentParts,
   inThreadRoute,
+  marksSeen,
 }: {
   /** Whether the page is drawn by the thread's route, as opposed to the Office's drawer. */
   readonly inThreadRoute: boolean;
@@ -94,14 +97,19 @@ export function AgentPage({
       readonly sessionId: string;
       readonly subagentId: undefined;
       readonly drawSubagentParts?: undefined;
+      /** False while the Office's drawer keeps the page mounted for its exit animation: nothing on it counts as seen then. */
+      readonly marksSeen: boolean;
     }
   | {
       readonly sessionId: string;
       /** The subagent whose page this is. */
       readonly subagentId: string;
       readonly drawSubagentParts: DrawSubagentParts;
+      /** A subagent's page shows another agent's transcript, which never counts as seen. */
+      readonly marksSeen?: undefined;
     }
 )): JSX.Element {
+  const isCovered = useIsMainPaneCovered();
   // Only the flag is read, so a navigation does not draw the page again.
   const isAtLaunch = useLocation({ select: isOpenedAtLaunch });
   const {
@@ -157,6 +165,10 @@ export function AgentPage({
 
   const page = (
     <>
+      {/* The session's own transcript is on screen here, so it counts as seen, unless a maximized side pane covers it. */}
+      {marksSeen === true && !isCovered ? (
+        <SeenTracker key={sessionId} sessionId={sessionId} />
+      ) : null}
       {subagentParts === undefined ? <ThreadHeader session={session} /> : subagentParts.header}
       <Transcript
         sessionId={sessionId}

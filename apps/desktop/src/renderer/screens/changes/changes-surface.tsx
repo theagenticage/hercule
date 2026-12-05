@@ -24,6 +24,7 @@ import {
   orderChangedFiles,
   orderSteppedComments,
   planInclusionToggle,
+  pickReadAheadPaths,
   startsFolded,
   type DiffScopeChoice,
 } from "@hercule/client-core/changes";
@@ -45,6 +46,7 @@ import {
   entityReviewThreadsQuery,
   readSourceAgain,
   workspaceChangesQuery,
+  workspaceFileDiffQuery,
 } from "./changes-queries";
 import { DiffFile, estimateDiffRows } from "./diff-file";
 import type { FileThread } from "./diff-file-card";
@@ -52,7 +54,6 @@ import { ReviewThreadCard } from "./review-thread-card";
 import { useEntityPush } from "./use-entity-push";
 import { readDiffKey, type DiffKeyAction } from "./diff-keys";
 import { FileRows } from "./file-rows";
-import { CHANGES_SCROLLER_ATTRIBUTE } from "./use-file-diffs";
 import { useVirtualLines } from "../use-virtual-lines";
 import { useChangesRefresh } from "./use-changes-refresh";
 import { useDiffLayout } from "./use-diff-layout";
@@ -67,6 +68,14 @@ interface FileLine {
   readonly file: ChangedFile;
   readonly open: boolean;
 }
+
+/**
+ * How many files past each edge of the view stay drawn. A file is as tall as
+ * a screen or more, so 2 of them hold the scroll of a flick; the default,
+ * tuned for lines of 30px, drew about 18 whole diffs and the browser spent
+ * its frames on laying them out.
+ */
+const FILE_OVERSCAN = 2;
 
 /**
  * Returns about how tall a file of the list is before it is measured: its
@@ -130,7 +139,9 @@ const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement
  *   generated file start folded, and so does a file marked Viewed.
  *
  * It reads the file list when it opens and again 2 seconds after the thread
- * edits a file, and each file's diff as the file comes near the screen. A
+ * edits a file, and the diff of each unfolded file the list draws, and of the
+ * next few files just outside what it draws, so a scroll rarely meets a file
+ * whose diff is not read yet (`pickReadAheadPaths`). A
  * read in the background that fails never replaces what is shown: the last
  * list and diffs stay, marked as not current, and the next edit tries again.
  * Only a Refresh the user pressed shows why it failed. A workspace that is
@@ -315,6 +326,20 @@ export function ChangesSurface({
     scrollRef: scrollerRef,
     estimateSize: estimateFileHeight,
     focusedKey: focusTarget ?? commentFocus?.path ?? focusedPath ?? null,
+    overscan: FILE_OVERSCAN,
+  });
+  // Reads the diffs just outside the drawn files, as queries observed like a drawn file's. An
+  // observer that leaves cancels its read while it is still queued. The drawn files' reads queue
+  // first, because child effects run before this component's.
+  useQueries({
+    queries: (virtual.firstDrawnIndex === undefined || virtual.lastDrawnIndex === undefined
+      ? []
+      : pickReadAheadPaths(lines, virtual.firstDrawnIndex, virtual.lastDrawnIndex)
+    ).map((path) => ({
+      ...workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, path),
+      notifyOnChangeProps: [],
+    })),
+    subscribed: visible,
   });
 
   /** Unfolds the file of `comment`, scrolls to it, and focuses the comment's card once drawn. */
@@ -459,6 +484,7 @@ export function ChangesSurface({
                 scope={scope}
                 file={line.item.file}
                 listReadAt={changes.dataUpdatedAt}
+                onScreen={line.onScreen}
                 foldOverride={folds.get(line.item.key)}
                 look={look}
                 takeFocus={focusTarget === line.item.key}
@@ -617,7 +643,6 @@ export function ChangesSurface({
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setFocusedPath(undefined);
         }}
-        {...{ [CHANGES_SCROLLER_ATTRIBUTE]: "" }}
       >
         {body}
       </div>

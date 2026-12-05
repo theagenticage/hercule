@@ -16,6 +16,8 @@
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -28,6 +30,7 @@ import {
   type SubagentId,
   type ControllerToRunner,
   type ModelSelection,
+  type SessionInputResult,
 } from "@hercule/protocol";
 import {
   createDecodeValidationError,
@@ -73,7 +76,8 @@ import {
   providerAccountRepository,
 } from "../../provider-accounts";
 import { ReviewCommentService } from "../../review-comments";
-import { RunnerConnections } from "../../runners";
+import { RunnerConnections, type SendOutcome } from "../../runners";
+import { absorbFailures } from "../../absorbing";
 import {
   buildContinuingSpec,
   findAttachmentRefusal,
@@ -247,6 +251,11 @@ const make = Effect.gen(function* () {
   const agents = yield* agentRepository;
   const forkAfterCommit = yield* makeForkAfterCommit;
   const promotion = yield* PromotionState;
+  // Each input sent to a runner waits for the runner's answer on a fiber of
+  // its own, owned by this layer and not by the caller, so the answer is
+  // recorded however long it takes and whether or not the caller still
+  // waits. The fibers end with the controller.
+  const runInBackground = yield* FiberSet.makeRuntime();
   // The answers to a question that are waiting for the runner's result, as
   // `<session id>/<request id>`. It describes a wait in progress on this
   // controller, not domain state, so it is not stored: a restart ends the
@@ -304,21 +313,36 @@ const make = Effect.gen(function* () {
    * runner's result outside any transaction, and records it with
    * `SessionService.recordInputAnswer`.
    *
+   * The send and the wait run on a fiber of this layer's own, and the wait
+   * has no deadline: it ends at the runner's answer, or when the runner's
+   * connection ends. The caller waits only up to `SessionInputDeadline`, and
+   * records an answer that came by then. An answer that comes later is
+   * recorded by another fiber of this layer's own. A harness can take longer
+   * than the deadline to take an input (Codex waits 30 seconds for each
+   * request), and an input put back to waiting instead would be sent again
+   * and run twice (#904). Nothing but the wait can be interrupted, so
+   * however the caller ends, the claimed row is sent and its answer is
+   * recorded.
+   *
    * - If the runner reports a delivery, it is recorded and returned.
    * - If the runner could not fold the input into the running turn
    *   (`SteerRefused`), the input is waiting again for the turn's end, and
    *   the result is `queued`: the refusal is not a failure.
-   * - If the runner refused the input, its runner was not connected, or an
-   *   ordinary input got no answer, this fails with an invalid state error
-   *   with the reason. The input goes back to waiting, unless the runner's
-   *   failure is one that sending the input again would not mend: then the
-   *   input is cancelled with the reason
+   * - If the runner refused the input, its runner was not connected, or the
+   *   connection ended before an ordinary input was answered, this fails
+   *   with an invalid state error with the reason. The input goes back to
+   *   waiting, unless the runner's failure is one that sending the input
+   *   again would not mend: then the input is cancelled with the reason
    *   (`SessionService.recordInputAnswer`).
-   * - If an agent step's prompt got no answer, the prompt is marked `sent`
-   *   and never sent again, the runner is asked for the step's result, and
-   *   this fails with an invalid state error. The runner's answer to that
-   *   request settles the step. When the runner is not connected, the
-   *   request is not sent, and the runner is asked again when it connects.
+   * - If the connection ended before an agent step's prompt was answered,
+   *   the prompt is marked `sent` and never sent again, the runner is asked
+   *   for the step's result, and this fails with an invalid state error. The
+   *   runner's answer to that request settles the step. When the runner is
+   *   not connected, the request is not sent, and the runner is asked again
+   *   when it connects.
+   * - If nothing was recorded by the deadline, the result is `queued`. The
+   *   input stays on the wire, and the answer is recorded when it comes, as
+   *   above.
    *
    * The idle path, a steer and the flush all send inputs through this
    * function. The only other input that reaches a runner is the one a start
@@ -331,47 +355,91 @@ const make = Effect.gen(function* () {
   const deliverClaimed = (
     row: StoredInput,
   ): Effect.Effect<SessionInputOutcome, InvalidState | NotFound | SqlError> =>
-    Effect.gen(function* () {
-      const session = yield* readSession(row.sessionId);
-      // Checked again here, because the runner or its models may have
-      // changed since the input was stored.
-      const refusal = yield* findAttachmentRefusal({
-        runnerId: session.runnerId,
-        providerAccountId: session.providerAccountId,
-        harnessId: session.harnessId,
-        model: session.modelSelection.model,
-        attachments: row.attachments,
-      }).pipe(
-        Effect.provideService(SqlClient.SqlClient, sql),
-        Effect.provideService(PluginHost, host),
-      );
-      if (refusal !== undefined) {
-        yield* sessions.refuseClaimedInput(row, refusal);
-        return yield* Effect.fail(createInvalidStateError(refusal));
-      }
-      // The runner answers only after it has downloaded the input's images,
-      // so an input with images is given that download time on top.
-      const deadline = yield* SessionInputDeadline;
-      const sent = yield* connections.sendFrameCarryingInput(
-        session.runnerId,
-        sessions.inputFrame(session, row),
-        row.attachments.length === 0
-          ? deadline
-          : Duration.sum(deadline, ATTACHMENT_DOWNLOAD_TIMEOUT),
-      );
-      const recorded = yield* sessions.recordInputAnswer(row, sent, session.runnerId);
-      switch (recorded._tag) {
-        case "delivered":
-          return { inputId: row.id, result: recorded.delivery };
-        case "notDelivered":
-          return yield* Effect.fail(createInvalidStateError(recorded.reason));
-        case "steerDeferred":
-          return { inputId: row.id, result: "queued" };
-        case "unconfirmed":
-          yield* connections.tell(session.runnerId, recorded.resultRequest);
-          return yield* Effect.fail(createInvalidStateError(STEP_PROMPT_NOT_CONFIRMED));
-      }
-    });
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const session = yield* readSession(row.sessionId);
+        // Checked again here, because the runner or its models may have
+        // changed since the input was stored.
+        const refusal = yield* findAttachmentRefusal({
+          runnerId: session.runnerId,
+          providerAccountId: session.providerAccountId,
+          harnessId: session.harnessId,
+          model: session.modelSelection.model,
+          attachments: row.attachments,
+        }).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.provideService(PluginHost, host),
+        );
+        if (refusal !== undefined) {
+          yield* sessions.refuseClaimedInput(row, refusal);
+          return yield* Effect.fail(createInvalidStateError(refusal));
+        }
+        const runnerId = session.runnerId;
+        // The wait runs on a fiber of this layer's own, so it outlives the
+        // caller's wait and the caller's fiber.
+        const answerFiber = runInBackground(
+          connections.sendFrameCarryingInput(
+            runnerId,
+            sessions.inputFrame(session, row),
+            Duration.infinity,
+          ),
+        );
+        const recordAnswer = (sent: SendOutcome<SessionInputResult>) =>
+          Effect.tap(sessions.recordInputAnswer(row, sent, runnerId), (recorded) =>
+            recorded._tag === "unconfirmed"
+              ? connections.tell(runnerId, recorded.resultRequest)
+              : Effect.void,
+          );
+        // Records the answer once it comes, for a caller that stopped waiting.
+        // It passes the promotion gate on its own, as a start's answer does:
+        // it waits while a promotion freezes the controller, and writes
+        // nothing once it is sealed, where the new machine's boot ends the
+        // input as stranded.
+        const recordLater = Effect.sync(() =>
+          runInBackground(
+            absorbFailures(
+              "Recording a runner's late answer to an input failed",
+              Effect.flatMap(Fiber.join(answerFiber), (sent) =>
+                promotion.whenServingOr(Effect.asVoid(recordAnswer(sent)), () => Effect.void),
+              ),
+            ),
+          ),
+        );
+        // The runner answers only after it has downloaded the input's images,
+        // so an input with images is given that download time on top.
+        const deadline = yield* SessionInputDeadline;
+        const callerDeadline =
+          row.attachments.length === 0
+            ? deadline
+            : Duration.sum(deadline, ATTACHMENT_DOWNLOAD_TIMEOUT);
+        // An answer in time is recorded here, under the caller's own admission
+        // at the promotion gate.
+        const recordedInTime = yield* restore(
+          Effect.timeoutOption(Fiber.join(answerFiber), callerDeadline),
+        ).pipe(
+          Effect.onInterrupt(() => recordLater),
+          Effect.flatMap((sent) =>
+            Option.isNone(sent)
+              ? Effect.as(recordLater, Option.none())
+              : Effect.map(recordAnswer(sent.value), Option.some),
+          ),
+        );
+        // Still on its way: answered as `queued`, as a repeat with a dedup
+        // key answers it, so no caller sends the input a second time.
+        if (Option.isNone(recordedInTime)) return { inputId: row.id, result: "queued" };
+        const recorded = recordedInTime.value;
+        switch (recorded._tag) {
+          case "delivered":
+            return { inputId: row.id, result: recorded.delivery };
+          case "notDelivered":
+            return yield* Effect.fail(createInvalidStateError(recorded.reason));
+          case "steerDeferred":
+            return { inputId: row.id, result: "queued" };
+          case "unconfirmed":
+            return yield* Effect.fail(createInvalidStateError(STEP_PROMPT_NOT_CONFIRMED));
+        }
+      }),
+    );
 
   /**
    * Builds the `continue` part of a resume spec: the native session to
@@ -475,19 +543,20 @@ const make = Effect.gen(function* () {
    * result, for a caller with nobody to tell about a failure. Fails only
    * with a database error.
    *
-   * If the runner rejects the input or does not reply, `deliverClaimed` puts
-   * the row back to waiting, and the next change to idle or delivery pass
-   * sends it. Two kinds of input are the exception: an agent step's prompt
-   * the runner did not reply to is never sent again, and an input the runner
-   * failed for a reason that sending it again would not mend is cancelled
-   * (see `deliverClaimed`).
+   * If the runner rejects the input, or its connection ends before it
+   * replies, `deliverClaimed` puts the row back to waiting, and the next
+   * change to idle or delivery pass sends it. Two kinds of input are the
+   * exception: an agent step's prompt the runner did not reply to is never
+   * sent again, and an input the runner failed for a reason that sending it
+   * again would not mend is cancelled (see `deliverClaimed`). A reply that
+   * comes after the deadline is still recorded.
    *
    * Waits while a promotion freezes the controller, and never sends once it
    * is sealed. The new machine's copy of the data holds the row as claimed
    * and unanswered, and sends it again to the session's next process. Sent
    * from here after the copy as well, the input would run twice. The send is
-   * counted, so a freeze waits for the runner's answer, as it does for a
-   * request that sends an input.
+   * counted, so a freeze waits for the runner's answer up to the deadline,
+   * as it does for a request that sends an input.
    */
   const sendClaimed = (row: StoredInput): Effect.Effect<void, SqlError> =>
     promotion.whenServing(
@@ -1258,13 +1327,12 @@ const make = Effect.gen(function* () {
      * refused the steer is refused the input as well. Today that is
      * `session.steer`, the same grant `session.input` itself needs.
      *
-     * A steer that fails for any reason (the runner refused it, is not
-     * connected, or did not answer in time) is logged, and the result is
-     * `queued` as long as the input still waits: the flush at the turn's end
-     * sends it. Failing the call would make the sender send it again, and
-     * the agent would get the message twice. When the input no longer waits
-     * (it was cancelled because the session exited, or it was sent with
-     * no confirmed answer), the steer's error is returned.
+     * A steer that fails for any reason (the runner refused it, or is not
+     * connected) is logged, and the result is `queued` as long as the input
+     * still waits: the flush at the turn's end sends it. Failing the call
+     * would make the sender send it again, and the agent would get the
+     * message twice. When the input no longer waits (it was cancelled
+     * because the session exited), the steer's error is returned.
      *
      * A delivered result always comes from the runner, never from the status
      * the controller read: only the adapter knows whether the input started a

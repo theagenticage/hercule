@@ -3,6 +3,7 @@
  * `composer-field.test.ts`): arranging a thread with a composer and reading it.
  */
 import type { Locator, Page } from "playwright";
+import { expect } from "vitest";
 
 /** The parts of the open thread's composer that a test reads or clicks. */
 export interface Composer {
@@ -38,6 +39,18 @@ export function locateComposer(page: Page): Composer {
     modelMenu: page.getByRole("dialog", { name: "Model", exact: true }),
     note: page.locator(".composer-note"),
   };
+}
+
+/**
+ * Waits until the composer's Send button is enabled. The composer sends
+ * nothing while it is disabled, whether the user presses ⏎ in the field or
+ * chooses Thread > Send: the button is disabled until the thread's comments
+ * are read, which a loaded machine can do after the field has taken its text.
+ * A click on the button needs no such wait, because Playwright waits for the
+ * button to be enabled before it clicks.
+ */
+export async function waitForSendEnabled(composer: Composer): Promise<void> {
+  await expect.poll(() => composer.send.isEnabled(), { timeout: 30_000 }).toBe(true);
 }
 
 /** Where an element is drawn, in CSS pixels from the window's top left corner. */

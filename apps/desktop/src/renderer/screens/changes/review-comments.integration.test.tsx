@@ -62,12 +62,6 @@ vi.mock("./diff-view", () => ({
   ),
 }));
 
-// Every file is near the screen: jsdom has no IntersectionObserver.
-vi.mock("./use-file-diffs", () => ({
-  CHANGES_SCROLLER_ATTRIBUTE: "data-changes-scroller",
-  useNearViewport: () => true,
-}));
-
 afterEach(() => {
   vi.restoreAllMocks();
 });

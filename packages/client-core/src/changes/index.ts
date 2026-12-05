@@ -15,6 +15,7 @@ export * from "./line-pick";
 export * from "./patch-lines";
 export * from "./posting-account";
 export * from "./quote-comments";
+export * from "./read-ahead";
 export * from "./readable";
 export * from "./review-comments";
 export * from "./review-placement";
