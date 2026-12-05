@@ -115,9 +115,10 @@ export function useThreadQuote(
  * - its comments, oldest first, each with its author (the first one's is in
  *   the head) and when it was written, linking to it on the source, and its
  *   body as Markdown, with a suggestion drawn as a suggested change. A
- *   resolved thread starts folded to its head, which then counts its
- *   comments, and unfolds on its chevron; one the source opens again shows
- *   its comments whatever its fold was, and one it resolves folds.
+ *   resolved or outdated thread starts folded to its head, which then counts
+ *   its comments, and unfolds on its chevron; one the source changes to or
+ *   from resolved or outdated goes back to its default, whatever its fold
+ *   was.
  *
  * `comment` is the session's Review Comment that already quotes the thread
  * (`findThreadComment`), matched by entity and thread, so a thread added
@@ -145,10 +146,17 @@ export function ReviewThreadCard({
 }): JSX.Element {
   const quote = useThreadQuote(sessionId, entity, thread, comment);
   const cardRef = useRef<HTMLDivElement>(null);
-  // The user's choice holds only while the thread stays as resolved as it was
-  // when they made it; when the source resolves or reopens it, it folds or opens.
-  const [choice, setChoice] = useState<{ resolved: boolean; unfolded: boolean } | undefined>();
-  const unfolded = choice?.resolved === thread.resolved ? choice.unfolded : !thread.resolved;
+  // A resolved or outdated thread starts folded. The user's choice holds only
+  // while the thread is as resolved and as outdated as when they made it; when
+  // the source changes either, the thread goes back to its default.
+  const foldable = thread.resolved || thread.outdated;
+  const [choice, setChoice] = useState<
+    { resolved: boolean; outdated: boolean; unfolded: boolean } | undefined
+  >();
+  const unfolded =
+    choice?.resolved === thread.resolved && choice.outdated === thread.outdated
+      ? choice.unfolded
+      : !foldable;
   useEffect(() => {
     if (!takeFocus) return;
     if (cardRef.current !== null) focusCard(cardRef.current);
@@ -210,7 +218,7 @@ export function ReviewThreadCard({
         )}
         <span className="changes-comment-gap" />
         {action}
-        {thread.resolved ? (
+        {foldable ? (
           <button
             type="button"
             className="icon-btn icon-btn--sm"
@@ -218,7 +226,11 @@ export function ReviewThreadCard({
             aria-label={unfolded ? "Fold the thread" : "Unfold the thread"}
             title={unfolded ? "Fold the thread" : "Unfold the thread"}
             onClick={() => {
-              setChoice({ resolved: thread.resolved, unfolded: !unfolded });
+              setChoice({
+                resolved: thread.resolved,
+                outdated: thread.outdated,
+                unfolded: !unfolded,
+              });
             }}
           >
             {unfolded ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}

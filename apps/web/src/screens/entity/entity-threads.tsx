@@ -119,7 +119,7 @@ export function EntityThreads({
       sessionId={sessionId}
       entity={entity}
       thread={thread}
-      comment={findThreadComment(comments, entity.id, thread.id)}
+      comment={findThreadComment(comments, entity.id, thread)}
       onShow={onShow}
     />
   );

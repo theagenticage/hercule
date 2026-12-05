@@ -208,7 +208,7 @@ export function EntityReview({
   const fileThreads: FileThread[] = threads.map((thread) => ({
     entity,
     thread,
-    comment: findThreadComment(sessionComments, entity.id, thread.id),
+    comment: findThreadComment(sessionComments, entity.id, thread),
   }));
   const comments = listEntityComments(sessionComments, entity.id, threads);
   const commentsByPath = groupCommentsByPath(comments);

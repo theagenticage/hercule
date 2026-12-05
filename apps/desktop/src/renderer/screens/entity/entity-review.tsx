@@ -212,7 +212,7 @@ export function EntityReview({
   const fileThreads: FileThread[] = threads.map((thread) => ({
     entity,
     thread,
-    comment: findThreadComment(sessionComments, entity.id, thread.id),
+    comment: findThreadComment(sessionComments, entity.id, thread),
   }));
   const comments = listEntityComments(sessionComments, entity.id, threads);
   const commentsByPath = groupCommentsByPath(comments);
@@ -297,7 +297,11 @@ export function EntityReview({
     // The source may have moved the thread to another file since it was quoted: its card is
     // where the thread is now.
     const threadId = wantedComment.origin?.externalThreadId;
-    const live = threads.find((thread) => thread.id === threadId);
+    const live =
+      threads.find((thread) => thread.id === threadId) ??
+      threads.find(
+        (thread) => findThreadComment(sessionComments, entity.id, thread) === wantedComment,
+      );
     if (live === undefined) reveal(`comment:${wantedComment.id}`, wantedComment.anchor.path);
     else reveal(`thread:${live.id}`, live.path);
   }

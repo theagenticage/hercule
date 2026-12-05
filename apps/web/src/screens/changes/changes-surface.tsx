@@ -221,16 +221,14 @@ export function ChangesSurface({
           (entity) => entity.access === "ok",
         );
   const threadReads = useQueries({
-    queries: reviews.map((entity) => ({
-      ...entityReviewThreadsQuery(client, entity.id),
-      subscribed: visible,
-    })),
+    queries: reviews.map((entity) => entityReviewThreadsQuery(client, entity.id)),
+    subscribed: visible,
   });
   const overlay: FileThread[] = reviews.flatMap((entity, index) =>
     (threadReads[index]?.data?.threads ?? []).map((thread) => ({
       entity,
       thread,
-      comment: findThreadComment(sessionComments, entity.id, thread.id),
+      comment: findThreadComment(sessionComments, entity.id, thread),
     })),
   );
   const openThreads = countOpenThreadsByPath(overlay.map((each) => each.thread));

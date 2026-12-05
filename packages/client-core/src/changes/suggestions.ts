@@ -24,14 +24,14 @@ export const splitSuggestions = (body: string): readonly BodyPart[] => {
     if (text.trim() !== "") parts.push({ type: "markdown", text });
     prose = [];
   };
-  const findClose = (from: number, fence: string): number =>
-    lines.findIndex(
-      (line, index) =>
-        index >= from &&
-        new RegExp(`^ {0,3}${fence[0]}{${String(fence.length)},}[ \\t]*$`).test(
-          line.replace(/\r$/, ""),
-        ),
-    );
+  /** Returns the index of the line that closes a fence of `fence` opened before `from`, or -1. */
+  const findClose = (from: number, fence: string): number => {
+    const closing = new RegExp(`^ {0,3}${fence[0]}{${String(fence.length)},}[ \\t]*$`);
+    for (let at = from; at < lines.length; at += 1) {
+      if (closing.test(lines[at]!.replace(/\r$/, ""))) return at;
+    }
+    return -1;
+  };
 
   let index = 0;
   while (index < lines.length) {

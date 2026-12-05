@@ -22,6 +22,7 @@ import {
   groupThreadsByPath,
   isPublishable,
   listEntityComments,
+  readPlainFirstLine,
   placeReviewThreads,
   planQuoteAll,
   readThreadExcerpt,
@@ -182,9 +183,57 @@ describe("findThreadComment", () => {
     const sent = quoting("c1", "pr-87", "t1", "sent");
     const included = quoting("c2", "pr-87", "t1", "included");
     const otherEntity = quoting("c3", "pr-88", "t1", "included");
-    expect(findThreadComment([sent, included, otherEntity], "pr-87", "t1")).toBe(included);
-    expect(findThreadComment([sent, otherEntity], "pr-87", "t1")).toBe(sent);
-    expect(findThreadComment([otherEntity], "pr-87", "t1")).toBeUndefined();
+    expect(findThreadComment([sent, included, otherEntity], "pr-87", thread("t1"))).toBe(included);
+    expect(findThreadComment([sent, otherEntity], "pr-87", thread("t1"))).toBe(sent);
+    expect(findThreadComment([otherEntity], "pr-87", thread("t1"))).toBeUndefined();
+  });
+
+  describe("a comment posted as the thread", () => {
+    const posted = (state: ReviewComment["state"]): ReviewComment =>
+      ({
+        ...quoting("p1", "pr-87", undefined, state),
+        publication: {
+          url: "https://github.com/acme/shop/pull/87#discussion_r1",
+          publishedAt: "2026-12-04T10:00:00.000Z",
+        },
+      }) as ReviewComment;
+    const alone = thread("t1", { comments: [thread("t1").comments[0]!] });
+
+    it("stands for the thread, its replies or not, until it is sent", () => {
+      expect(findThreadComment([posted("included")], "pr-87", alone)).toEqual(posted("included"));
+      expect(findThreadComment([posted("open")], "pr-87", thread("t1"))).toEqual(posted("open"));
+      expect(findThreadComment([posted("sent")], "pr-87", alone)).toEqual(posted("sent"));
+    });
+
+    it("stands for nothing once sent and the thread has replies, so the whole conversation can be quoted", () => {
+      expect(findThreadComment([posted("sent")], "pr-87", thread("t1"))).toBeUndefined();
+    });
+
+    it("gives way to a comment that quotes the thread", () => {
+      const quote = quoting("c2", "pr-87", "t1", "open");
+      expect(findThreadComment([posted("included"), quote], "pr-87", thread("t1"))).toBe(quote);
+    });
+
+    it("is not matched on another entity or when dismissed", () => {
+      expect(findThreadComment([posted("included")], "pr-88", alone)).toBeUndefined();
+      expect(findThreadComment([posted("dismissed")], "pr-87", alone)).toBeUndefined();
+    });
+  });
+});
+
+describe("readPlainFirstLine", () => {
+  it("turns the first line's Markdown into plain words", () => {
+    expect(readPlainFirstLine("**its own error**: see `fee` in [the docs](https://x.test/a)")).toBe(
+      "its own error: see fee in the docs",
+    );
+    expect(readPlainFirstLine("## _Round_ it\nsecond line")).toBe("Round it");
+  });
+
+  it("skips HTML comments and blank lines, and leaves snake_case alone", () => {
+    expect(readPlainFirstLine("<!-- bot\nnote -->\n\nuse total_cost_net")).toBe(
+      "use total_cost_net",
+    );
+    expect(readPlainFirstLine("<!-- only -->")).toBe("");
   });
 });
 
@@ -212,6 +261,20 @@ describe("listEntityComments", () => {
     } as ReviewComment;
     expect(listEntityComments([posted], "pr-87", [thread("t1")])).toEqual([]);
     expect(listEntityComments([posted], "pr-87", [])).toEqual([posted]);
+  });
+
+  it("leaves out a sent comment posted as a thread that has replies, which the card does not stand on", () => {
+    const posted = {
+      ...quoting("c1", "pr-87", undefined, "sent"),
+      publication: {
+        url: "https://github.com/acme/shop/pull/87#discussion_r1",
+        publishedAt: "2026-12-04T10:00:00.000Z",
+      },
+    } as ReviewComment;
+    const replied = thread("t1");
+    expect(replied.comments.length).toBeGreaterThan(1);
+    expect(findThreadComment([posted], "pr-87", replied)).toBeUndefined();
+    expect(listEntityComments([posted], "pr-87", [replied])).toEqual([]);
   });
 });
 

@@ -259,6 +259,9 @@ describe("Review mode", () => {
     expect(within(placed).getByText("About tax.")).not.toBeNull();
     const strip = screen.getByRole("group", { name: "Outdated review threads" });
     expect(strip.textContent).toContain("1 review thread quotes lines this diff does not hold.");
+    // An outdated thread starts folded to its head, and unfolds on its chevron.
+    expect(within(strip).queryByText("About gone.")).toBeNull();
+    await userEvent.click(within(strip).getByRole("button", { name: "Unfold the thread" }));
     expect(within(strip).getByText("About gone.")).not.toBeNull();
     // The resolved thread is placed, folded to its head.
     const resolved = document.querySelector<HTMLElement>('[data-thread-id="done"]')!;
@@ -267,6 +270,29 @@ describe("Review mode", () => {
     // The head draws what Hercule stores, and the toolbar offers no Viewed.
     expect(screen.getByRole("heading", { name: "#87 Charge the fee" })).not.toBeNull();
     expect(screen.queryByRole("checkbox", { name: "Viewed" })).toBeNull();
+  });
+
+  it("folds a thread the source resolves, whatever the user's fold was", async () => {
+    const user = userEvent.setup();
+    let resolved = false;
+    await renderEntity(PULL_REQUEST, [], {
+      [`GET ${SOURCE}/review-threads`]: () => ({
+        body: { threads: [{ ...TAX, resolved }], truncated: false },
+      }),
+    });
+
+    const card = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-thread-id="tax"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(within(card).getByText("About tax.")).not.toBeNull();
+    resolved = true;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(within(card).queryByText("About tax.")).toBeNull();
+    });
+    expect(within(card).getByRole("button", { name: "Unfold the thread" })).not.toBeNull();
   });
 
   it("draws a thread's comments as Markdown with a time that links to them, and a suggestion as a suggested change", async () => {
@@ -453,6 +479,26 @@ describe("Posting a Review Comment to GitHub", () => {
     expect(readCalls(calls, "POST", PUBLISH_PATH)).toHaveLength(1);
   });
 
+  it("shows a posted, included comment as its GitHub thread's own state, and takes that same comment out on a press", async () => {
+    const user = userEvent.setup();
+    const included: ReviewComment = { ...PUBLISHED, state: "included" };
+    const { calls } = await renderEntity(PULL_REQUEST, [included], {
+      [`GET ${SOURCE}/review-threads`]: { body: { threads: [TAX, POSTED], truncated: false } },
+    });
+
+    const card = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-thread-id="posted"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const pressed = await within(card).findByRole("button", { name: "In next message" });
+    expect(pressed.getAttribute("aria-pressed")).toBe("true");
+    await user.click(pressed);
+    await within(card).findByRole("button", { name: "Add to message" });
+    expect(readCalls(calls, "PATCH", `/api/v1/review-comments/${included.id}`)).toHaveLength(1);
+    expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(0);
+  });
+
   it("says why a post failed, offers Retry, and posts again on it", async () => {
     const user = userEvent.setup();
     let attempts = 0;
@@ -487,7 +533,7 @@ describe("Posting a Review Comment to GitHub", () => {
   it("offers no Post button on a comment written without a commit", async () => {
     const { anchor } = KEPT;
     if (anchor.kind !== "entityDiff") throw new Error("the fixture is an entityDiff anchor");
-    const bare = { ...anchor, commit: undefined };
+    const { commit: _commit, ...bare } = anchor;
     await renderEntity(PULL_REQUEST, [{ ...KEPT, anchor: bare }]);
 
     const card = await screen.findByRole("group", { name: "Your comment" });

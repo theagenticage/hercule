@@ -45,13 +45,17 @@ export const explainUnreadableEntity = (
   }
 };
 
+/** Returns true when `error` is a read the source refused to answer yet, asking Hercule to wait (`rate-limited`). */
+export const isSourceRateLimited = (error: unknown): boolean =>
+  hasInvalidStateReason(error, "rate-limited");
+
 /**
  * Returns what to say when a read of a thing's source failed with `error`:
  * that the source asked to wait, with how long (`rate-limited`), that it
  * cannot be read now (`source-unreadable`), or the error's own message.
  */
 export const explainEntityReadFailure = (error: unknown): EntityReadNotice => {
-  if (hasInvalidStateReason(error, "rate-limited")) {
+  if (isSourceRateLimited(error)) {
     return { title: "The source asked Hercule to wait", detail: readErrorMessage(error) };
   }
   if (hasInvalidStateReason(error, "source-unreadable")) {

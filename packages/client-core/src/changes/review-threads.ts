@@ -39,6 +39,27 @@ export const formatReviewThreadBody = (thread: Pick<ReviewThread, "comments">): 
   );
 
 /**
+ * Returns the first line of `body`, a comment's Markdown, as plain words for
+ * a row that shows the start of a thread: HTML comments dropped, a heading's
+ * hashes, emphasis marks and inline code's backticks taken off, and a link
+ * or image reduced to its text. Empty when the body has no text.
+ */
+export const readPlainFirstLine = (body: string): string => {
+  const line =
+    body
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .split("\n")
+      .find((each) => each.trim() !== "") ?? "";
+  return line
+    .replace(/^\s*#{1,6}\s+/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/`+([^`]*)`+/g, "$1")
+    .replace(/(\*{1,3}|~~)([^*~]+)\1/g, "$2")
+    .replace(/\b(_{1,3})([^_]+)\1\b/g, "$2")
+    .trim();
+};
+
+/**
  * Returns the lines `thread` is about, numbered on its side as its source
  * numbered them when it was written or last placed: its first and last line.
  * Undefined for a thread about the whole file, which has no line.
@@ -135,52 +156,66 @@ export const groupThreadsByPath = <Item extends { readonly thread: Pick<ReviewTh
 };
 
 /**
- * Returns the Review Comment of `comments` that quotes the outside thread
- * `threadId` of the entity `entityId`, matched by `(entityId,
- * externalThreadId)`: the active one (`open` or `included`) when there is
- * one, else the last one sent. Undefined when none quotes it, so the thread
- * offers "Add to message".
+ * Returns the Review Comment of `comments` that stands for the outside
+ * thread `thread` of the entity `entityId`, so the thread offers its state
+ * and never a second copy. In this order:
+ *
+ * 1. One that quotes the thread (`origin`, matched by `(entityId,
+ *    externalThreadId)`): the active one (`open` or `included`) when there
+ *    is one, else the last one sent.
+ * 2. Else the user's comment posted on GitHub as the thread (its
+ *    `publication.url` is the thread's first comment's `url`). Not when it
+ *    is `sent` and the thread has replies: they came after it was sent, so
+ *    the thread offers "Add to message" and quotes the whole conversation.
+ * 3. Else none.
  */
 export const findThreadComment = (
   comments: readonly ReviewComment[],
   entityId: string,
-  threadId: string,
+  thread: Pick<ReviewThread, "id" | "comments">,
 ): ReviewComment | undefined => {
   const quoting = comments.filter(
     (comment) =>
-      comment.origin?.entityId === entityId && comment.origin.externalThreadId === threadId,
+      comment.origin?.entityId === entityId && comment.origin.externalThreadId === thread.id,
   );
-  return (
+  const quote =
     quoting.find((comment) => comment.state === "open" || comment.state === "included") ??
-    quoting.findLast((comment) => comment.state === "sent")
+    quoting.findLast((comment) => comment.state === "sent");
+  if (quote !== undefined) return quote;
+  const url = thread.comments[0]?.url;
+  const posted = comments.find(
+    (comment) =>
+      url !== undefined &&
+      comment.publication?.url === url &&
+      comment.anchor.kind === "entityDiff" &&
+      comment.anchor.entityId === entityId &&
+      comment.state !== "dismissed",
   );
+  return posted?.state === "sent" && thread.comments.length > 1 ? undefined : posted;
 };
 
 /**
  * Returns the comments of `comments` the Review mode of the entity
  * `entityId` draws in its margin: those on its diff, never a dismissed one,
  * and never one a thread of `threads` already stands for, so no thread shows
- * twice: one that quotes the thread (its `origin`), and one posted on GitHub
- * as the thread (its `publication.url` is the thread's first comment's
- * `url`). A posted comment whose thread is not in `threads` yet still shows.
+ * twice: one `findThreadComment` matches to a thread, and one posted on
+ * GitHub as a thread (its `publication.url` is the thread's first comment's
+ * `url`), whatever its state. A posted comment whose thread is not in
+ * `threads` yet still shows.
  */
 export const listEntityComments = (
   comments: readonly ReviewComment[],
   entityId: string,
   threads: readonly Pick<ReviewThread, "id" | "comments">[],
 ): readonly ReviewComment[] => {
-  const shown = new Set(threads.map((thread) => thread.id));
+  const standing = new Set(threads.map((thread) => findThreadComment(comments, entityId, thread)));
   const shownUrls = new Set(threads.map((thread) => thread.comments[0]?.url));
   return comments.filter(
     (comment) =>
       comment.anchor.kind === "entityDiff" &&
       comment.anchor.entityId === entityId &&
       comment.state !== "dismissed" &&
-      !(
-        comment.origin?.entityId === entityId &&
-        comment.origin.externalThreadId !== undefined &&
-        shown.has(comment.origin.externalThreadId)
-      ) &&
+      !standing.has(comment) &&
       !(comment.publication !== undefined && shownUrls.has(comment.publication.url)),
   );
 };
@@ -301,7 +336,7 @@ export const planQuoteAll = (
 ): QuoteAllPlan => {
   const wanted = threads.flatMap((thread): QuoteAllStep[] => {
     if (thread.resolved) return [];
-    const quoting = findThreadComment(comments, entity.id, thread.id);
+    const quoting = findThreadComment(comments, entity.id, thread);
     if (quoting?.state === "included" || quoting?.state === "sent") return [];
     if (quoting?.state === "open") return [{ include: quoting.id }];
     const input = buildThreadCommentInput(entity, thread);

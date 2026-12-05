@@ -7,6 +7,7 @@ import { ApiError } from "../errors";
 import {
   decideNextChangesCursor,
   explainEntityReadFailure,
+  isSourceRateLimited,
   explainUnreadableEntity,
   isRepeatedCursor,
   mergeChangesPages,
@@ -44,6 +45,16 @@ describe("explainEntityReadFailure", () => {
       title: "Could not read it",
       detail: "No such thing.",
     });
+  });
+});
+
+describe("isSourceRateLimited", () => {
+  it("is true for the source's rate limit only", () => {
+    const limited = new ApiError("invalid_state", "Wait.", { reason: "rate-limited" });
+    const unreadable = new ApiError("invalid_state", "No.", { reason: "source-unreadable" });
+    expect(isSourceRateLimited(limited)).toBe(true);
+    expect(isSourceRateLimited(unreadable)).toBe(false);
+    expect(isSourceRateLimited(null)).toBe(false);
   });
 });
 

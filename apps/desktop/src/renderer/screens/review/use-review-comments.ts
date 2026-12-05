@@ -105,12 +105,12 @@ export interface ReviewCommentActions {
   /** Gives the user's `comment` the text `body`. Resolves once it is saved; rejects with why not. */
   readonly edit: (comment: ReviewComment, body: string) => Promise<void>;
   /**
-   * Posts the user's `comment` to its pull request on GitHub. When it is
-   * posted, the pull request's review threads are read again, so the GitHub
-   * thread replaces the card.
+   * Posts the user's `comment` to its pull request on GitHub. Once it is
+   * posted, the pull request's review threads are read again, without the
+   * post waiting for it, so the GitHub thread replaces the card.
    */
   readonly publish: (comment: ReviewComment) => void;
-  /** Whether this caller's post runs, up to the threads' re-read. */
+  /** Whether this caller's post runs. */
   readonly publishing: boolean;
   /** Why this caller's last post failed, or null. Posting again is safe. */
   readonly publishError: Error | null;
@@ -193,14 +193,12 @@ export function useReviewCommentActions(sessionId: string): ReviewCommentActions
     mutationKey: reviewCommentMutationKey(sessionId),
     mutationFn: (comment: ReviewComment) =>
       client.reviewComment.publish({ params: { id: comment.id } }),
-    onSuccess: async (published) => {
+    onSuccess: (published) => {
       put(published);
       const { anchor } = published;
       if (anchor.kind !== "entityDiff") return;
-      await readSourceAgain(
-        queryClient,
-        entityReviewThreadsQuery(client, anchor.entityId).queryKey,
-      );
+      // Not waited for: a slow read of GitHub never holds Send, and the card's "On GitHub" link covers the gap.
+      void readSourceAgain(queryClient, entityReviewThreadsQuery(client, anchor.entityId).queryKey);
     },
     onSettled: (_published, _error, comment) => settle(comment.sessionId),
   });
