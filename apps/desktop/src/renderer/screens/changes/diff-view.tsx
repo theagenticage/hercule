@@ -68,9 +68,11 @@ const PLUS_MASK =
  *   all but vanish. A changed word keeps the library's own fill, its hue
  *   at 15% or 20% over the line's band.
  * - A selected line takes the ink, not the accent, which is green in most
- *   themes and would read as added. Its target is the ink at half
- *   strength, on purpose: the full ink, at the library's selection mix,
- *   draws a grey heavier than an added line's band.
+ *   themes and would read as added. Its number takes the library's mix
+ *   toward the ink at half strength. Its code row keeps its own band and
+ *   takes a veil of the ink at 16% over it (`--diff-pick-veil`): the
+ *   library's mix, 18% or 25% of a grey into the band, all but vanishes on
+ *   an added or removed line, and a veil reads the same on every band.
  * - `--diffs-bg-deletion` is the gaps in a deleted line's dashed bar, which
  *   would otherwise be the deletion hue, full, and draw a solid bar like an
  *   added line's: transparent, they show the number's band.
@@ -146,12 +148,18 @@ const DIFF_CSS = `
   text-indent: calc(0ch - var(--diff-indent, 0ch) - 2ch);
 }
 [data-gutter-utility-slot] { z-index: 4; }
+[data-line][data-selected-line] {
+  --diffs-computed-selected-line-bg: var(--diffs-computed-diff-line-bg);
+  background-image: linear-gradient(var(--diff-pick-veil), var(--diff-pick-veil));
+}
+:host { --diff-pick-veil: color-mix(in oklab, var(--ink) 16%, transparent); }
 :host(.diff-pick-new) [data-deletions] [data-selected-line],
 :host(.diff-pick-old) [data-additions] [data-selected-line],
 :host(.diff-pick-new) [data-unified] [data-selected-line][data-line-type="change-deletion"],
 :host(.diff-pick-old) [data-unified] [data-selected-line][data-line-type="change-addition"] {
   --diffs-computed-selected-line-bg: var(--diffs-computed-diff-line-bg);
   --diffs-selection-number-fg: var(--diffs-fg-number);
+  background-image: none;
 }
 [data-utility-button] {
   width: 16px;
