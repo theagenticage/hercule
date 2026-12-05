@@ -344,8 +344,10 @@
 .agent-line-pip[data-tone="live"] {
   background: var(--live);
 }
+/* The ink of the "Question" or "Approval" beside it: marigold itself is too
+   light to read as a 6px dot on a light card. */
 .agent-line-pip[data-tone="need"] {
-  background: var(--you);
+  background: var(--attention-ink);
 }
 .agent-line-pip[data-tone="fail"] {
   background: var(--fail);
