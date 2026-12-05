@@ -67,8 +67,9 @@ const MATCH_FIELDS = [
 /**
  * The CEL line a `left` event ends a signal with. An issue that no longer
  * matches because somebody else got it is named by the assignee, one that
- * had no event for the whole window by the window, and one Sentry no longer
- * has says so.
+ * had no event for the whole window by the window, one Sentry says it is
+ * deleting or merging says so, and one Sentry does not return, which may
+ * only be hidden from the token, says only that.
  */
 const LEFT_OUTCOME = [
   'event.payload.reason == "unmatched" ?',
@@ -77,7 +78,9 @@ const LEFT_OUTCOME = [
   `"No longer matches this Connection's filters") :`,
   'event.payload.reason == "aged-out" ?',
   '"No events in " + string(event.payload.lastSeenDays) + " days" :',
-  '"Deleted or merged in Sentry"',
+  'event.payload.reason == "deleted" ?',
+  '"Deleted or merged in Sentry" :',
+  '"No longer available in Sentry"',
 ].join(" ");
 
 /**

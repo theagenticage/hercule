@@ -184,10 +184,13 @@ const openShip = async ({
   search = "",
   runs = [LIVE, DONE],
   overrides = {},
+  retryFailedReads = true,
 }: {
   readonly search?: string;
   readonly runs?: readonly RunSummary[];
   readonly overrides?: Readonly<Record<string, Handler>>;
+  /** False shows a failed read at once, where the app reads it again a few times first. */
+  readonly retryFailedReads?: boolean;
 } = {}) => {
   const calls = stubApi({
     ...buildSidebarHandlers(SIDEBAR_FIXTURE),
@@ -202,7 +205,7 @@ const openShip = async ({
   });
   const app = await renderApp(
     createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
-    { path: `/workflows/${SHIP_ID}${search}` },
+    { path: `/workflows/${SHIP_ID}${search}`, retryFailedReads },
   );
   await screen.findByRole("heading", { level: 1, name: "Ship release" });
   return { calls, ...app };
@@ -508,6 +511,83 @@ describe("the Runs list", () => {
 
     expect(runCount).toBeGreaterThan(0);
     expect(Number.parseFloat(list.style.height) - before).toBe(runCount * 2);
+  });
+});
+
+describe("the Runs list's next page", () => {
+  /**
+   * Opens Ship release with a first page of runs, and a second page that
+   * fails until `heal` is called. Each read of the first page after the
+   * first answers 20 ms late, as a real controller's answer comes after the
+   * list has drawn: the list then reaches its end while a push reads it
+   * again, which is the order in which a failing next page is read without end.
+   */
+  const openWithFailingNextPage = async () => {
+    let failing = true;
+    let firstPageReads = 0;
+    const app = await openShip({
+      retryFailedReads: false,
+      overrides: {
+        "GET /api/v1/runs": async (call) => {
+          const params = new URLSearchParams(call.search);
+          // The list's own reads name the workflow and a cursor, nothing else. The strips, the
+          // live runs and a day of the timeline are read apart from it, each in one answer.
+          if ([...params.keys()].some((key) => key !== "workflowId" && key !== "cursor")) {
+            return answerRunQuery([LIVE, DONE])(call);
+          }
+          const cursor = params.get("cursor");
+          if (cursor === null) {
+            if (firstPageReads++ > 0) await new Promise((resolve) => setTimeout(resolve, 20));
+            return { body: { items: [LIVE], nextCursor: "1" } };
+          }
+          if (failing) {
+            return { status: 500, body: buildErrorBody("internal", "The database is locked.") };
+          }
+          return { body: { items: [DONE] } };
+        },
+      },
+    });
+    const countNextPageReads = () =>
+      app.calls.filter(
+        (call) =>
+          call.method === "GET" &&
+          call.path === "/api/v1/runs" &&
+          call.search === "?workflowId=" + SHIP_ID + "&cursor=1",
+      ).length;
+    return {
+      ...app,
+      countNextPageReads,
+      heal: () => {
+        failing = false;
+      },
+    };
+  };
+
+  it("does not read a failed next page again by itself, even as a push reads the list again, only from Retry", async () => {
+    vi.useRealTimers();
+    const app = await openWithFailingNextPage();
+
+    await waitFor(() => expect(app.live.readTopics()).toContain("run"));
+    act(() => app.live.pushInvalidation("run", []));
+    await waitFor(() => {
+      expect(app.context.queryClient.isFetching()).toBe(0);
+      expect(within(getPanel()).getByRole("button", { name: "Retry" })).toBeTruthy();
+    });
+    expect(within(getPanel()).getByRole("alert").textContent).toContain(
+      "Could not read the next page: The database is locked.",
+    );
+    const readsBefore = app.countNextPageReads();
+    expect(readsBefore).toBeLessThanOrEqual(3);
+
+    // The list is still at its end, and does not read the page again.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(app.countNextPageReads()).toBe(readsBefore);
+
+    app.heal();
+    await userEvent.click(within(getPanel()).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(within(getPanel()).getAllByRole("listitem")).toHaveLength(2));
+    expect(within(getPanel()).queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });
 
