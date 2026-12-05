@@ -115,6 +115,8 @@ const SEEN: Partial<Session> = {
   seenThroughAt: "2026-09-10T09:10:00.000Z",
   lastTurnEndedAt: "2026-09-10T09:10:00.000Z",
 };
+/** The watermark the controller writes for a mark as unread of the fixture's session. */
+const REWIND = "2026-09-10T09:09:59.999Z";
 const UNREAD_PATH = `/api/v1/sessions/${FIXTURE_THREAD_IDS.bunPin}/unread`;
 
 /**
@@ -125,20 +127,14 @@ const UNREAD_PATH = `/api/v1/sessions/${FIXTURE_THREAD_IDS.bunPin}/unread`;
 const startWithSeen = async (
   change: (session: Session) => Session,
   handler: Handler,
-  {
-    retryFailedReads = true,
-    record,
-  }: { readonly retryFailedReads?: boolean; readonly record?: Handler } = {},
+  { record }: { readonly record?: Handler } = {},
 ) => {
   const held = {
     threads: SIDEBAR_FIXTURE.threads.map((thread) =>
       thread.id === FIXTURE_THREAD_IDS.bunPin ? change({ ...thread, ...SEEN }) : thread,
     ),
-    // While set, the list's reads fail.
-    failing: false,
   };
   const listed = async (call: Parameters<Extract<Handler, (...args: never[]) => unknown>>[0]) => {
-    if (held.failing) return { status: 500, body: buildErrorBody("internal", "boom") };
     const answer = buildSidebarHandlers({ ...SIDEBAR_FIXTURE, threads: held.threads })[
       "GET /api/v1/sessions"
     ]!;
@@ -158,7 +154,6 @@ const startWithSeen = async (
   });
   const { live, context, router } = await renderApp(
     createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
-    { retryFailedReads },
   );
   const nav = await screen.findByRole("navigation", { name: "Threads" });
   const row = within(nav).getByRole("link", { name: /^Bump the Bun pin/ });
@@ -214,55 +209,65 @@ describe("a row's context menu", () => {
     expect(nav.querySelector(".side-unread")).toBeNull();
   });
 
-  it("keeps the dot through a manual update of the list, and drops it when the list answers a fetch", async () => {
-    const { nav, row, held, live, context } = await startWithSeen(
-      (session) => session,
-      () => ({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } }),
-      { retryFailedReads: false },
-    );
-    // The list cannot be read, so the answer's refresh fails and the patch has to stay.
-    held.failing = true;
-    fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
+  /** The pending changes of the signed-in controller, which a mark adds to and retires from. */
+  const pendingOf = (context: Awaited<ReturnType<typeof startWithSeen>>["context"]) =>
+    context.controller!.pendingSessionChanges;
+
+  /** Chooses the row's menu entry for the Bun pin thread. */
+  const markFromMenu = async (link: HTMLElement) => {
+    fireEvent.contextMenu(link, { clientX: 40, clientY: 90 });
     await waitFor(() => {
       expect(findMarkUnread()).not.toBeNull();
     });
     await userEvent.click(findMarkUnread()!);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
+  };
+  const sleep = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
     });
-    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
+  const rewound = (threads: readonly Session[]) =>
+    threads.map((thread) =>
+      thread.id === FIXTURE_THREAD_IDS.bunPin ? { ...thread, seenThroughAt: REWIND } : thread,
+    );
 
-    // A manual update of the list, as marking another thread Done makes, is not an answer.
+  it("keeps the dot through a read that still holds the old watermark and a manual write of the list, and retires it when the rewind arrives", async () => {
+    const { row, held, live, context } = await startWithSeen(
+      (session) => session,
+      () => ({ body: { seenThroughAt: REWIND } }),
+    );
+    await markFromMenu(row);
+    // The controller answered, and the reads it started still show the watermark it replaced.
+    await sleep(300);
+    expect(pendingOf(context).getSnapshot()).toHaveLength(1);
+
+    // A manual write of the list, as marking another thread Done makes, is not the rewind.
     act(() => {
       context.queryClient.setQueryData(
         threadAndAgentSessionsQuery(context.controller!.client).queryKey,
         (sessions) => sessions?.map((each) => ({ ...each })),
       );
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    });
-    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
+    await sleep(100);
+    expect(pendingOf(context).getSnapshot()).toHaveLength(1);
 
-    // The list answers a fetch, which holds a watermark a later visit advanced: the patch is gone.
-    held.failing = false;
-    held.threads = held.threads.map((thread) =>
-      thread.id === FIXTURE_THREAD_IDS.bunPin
-        ? { ...thread, seenThroughAt: SEEN.lastTurnEndedAt! }
-        : thread,
-    );
+    held.threads = rewound(held.threads);
     act(() => {
       live.pushInvalidation("session", [FIXTURE_THREAD_IDS.bunPin]);
     });
     await waitFor(() => {
-      expect(nav.querySelector(".side-unread")).toBeNull();
+      expect(pendingOf(context).getSnapshot()).toHaveLength(0);
     });
   });
 
   it("retires the pending change of a thread that is not open, whose record is cached", async () => {
     const { nav, row, held, context, router } = await startWithSeen(
       (session) => session,
-      () => ({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } }),
+      () => ({ body: { seenThroughAt: REWIND } }),
+      {
+        record: () => ({
+          body: { ...THREAD_FIXTURES.finished.session, ...SEEN, seenThroughAt: REWIND },
+        }),
+      },
     );
     // Opening the thread caches its record; leaving it makes the record inactive.
     await userEvent.click(row);
@@ -270,92 +275,58 @@ describe("a row's context menu", () => {
     await act(async () => {
       await router.navigate({ to: "/" });
     });
-    held.threads = held.threads.map((thread) =>
-      thread.id === FIXTURE_THREAD_IDS.bunPin
-        ? { ...thread, seenThroughAt: "2026-09-10T09:09:59.999Z" }
-        : thread,
-    );
-    fireEvent.contextMenu(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }), {
-      clientX: 40,
-      clientY: 90,
-    });
+    held.threads = rewound(held.threads);
+    await markFromMenu(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }));
     await waitFor(() => {
-      expect(findMarkUnread()).not.toBeNull();
-    });
-    await userEvent.click(findMarkUnread()!);
-    await waitFor(() => {
-      expect(context.controller!.pendingSessionChanges.getSnapshot()).toHaveLength(0);
+      expect(pendingOf(context).getSnapshot()).toHaveLength(0);
     });
   });
 
-  it("keeps the pending change until the record's new fetch answers, not an older one that was in flight", async () => {
+  it("opens a thread whose first read is in flight while the mark is on its way", async () => {
     const posted = holdAnswer();
-    const reads = [holdAnswer(), holdAnswer()];
-    let nth = 0;
-    const { nav, row, context } = await startWithSeen((session) => session, posted.handler, {
-      record: () => reads[nth++]!.handler(),
+    const first = holdAnswer();
+    let reads = 0;
+    const { nav, row, held, context } = await startWithSeen((session) => session, posted.handler, {
+      record: () =>
+        reads++ === 0
+          ? first.handler()
+          : { body: { ...THREAD_FIXTURES.finished.session, ...SEEN, seenThroughAt: REWIND } },
     });
-    fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
-    await waitFor(() => {
-      expect(findMarkUnread()).not.toBeNull();
-    });
-    await userEvent.click(findMarkUnread()!);
-    // Opening the thread starts its first read, which predates the controller's answer.
+    await markFromMenu(row);
     await userEvent.click(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }));
     await waitFor(() => {
-      expect(nth).toBe(1);
+      expect(reads).toBe(1);
     });
-    posted.answer({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } });
-    await waitFor(() => {
-      expect(nth).toBe(2);
-    });
+    held.threads = rewound(held.threads);
+    posted.answer({ body: { seenThroughAt: REWIND } });
+    await sleep(100);
+    first.answer({ body: { ...THREAD_FIXTURES.finished.session, ...SEEN } });
 
-    const pending = context.controller!.pendingSessionChanges;
-    reads[0]!.answer({ body: { ...THREAD_FIXTURES.finished.session, ...SEEN } });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
-    expect(pending.getSnapshot()).toHaveLength(1);
-
-    reads[1]!.answer({ body: { ...THREAD_FIXTURES.finished.session, ...SEEN } });
+    // The read in flight was not cancelled, so the thread opens.
+    await screen.findByRole("group", { name: "Thread actions" });
+    expect(screen.queryByText(/something went wrong/i)).toBeNull();
+    // That read held the old watermark; the one after it brings the rewind.
     await waitFor(() => {
-      expect(pending.getSnapshot()).toHaveLength(0);
+      expect(pendingOf(context).getSnapshot()).toHaveLength(0);
     });
   });
 
-  it("stops waiting for a record whose refresh failed once it is removed from the cache", async () => {
-    let failing = false;
-    const { nav, row, context, router } = await startWithSeen(
+  it("stops waiting for a record that has not heard of the mark once it is removed from the cache", async () => {
+    const { nav, row, held, context, router } = await startWithSeen(
       (session) => session,
-      () => ({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } }),
-      {
-        retryFailedReads: false,
-        record: () =>
-          failing
-            ? { status: 500, body: buildErrorBody("internal", "boom") }
-            : { body: { ...THREAD_FIXTURES.finished.session, ...SEEN } },
-      },
+      () => ({ body: { seenThroughAt: REWIND } }),
+      { record: () => ({ body: { ...THREAD_FIXTURES.finished.session, ...SEEN } }) },
     );
     await userEvent.click(row);
     await screen.findByRole("group", { name: "Thread actions" });
     await act(async () => {
       await router.navigate({ to: "/" });
     });
-    // From here on the record cannot be read.
-    failing = true;
-    fireEvent.contextMenu(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }), {
-      clientX: 40,
-      clientY: 90,
-    });
-    await waitFor(() => {
-      expect(findMarkUnread()).not.toBeNull();
-    });
-    await userEvent.click(findMarkUnread()!);
-    const pending = context.controller!.pendingSessionChanges;
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    });
-    expect(pending.getSnapshot()).toHaveLength(1);
+    // The list has the rewind, the record keeps the old watermark.
+    held.threads = rewound(held.threads);
+    await markFromMenu(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }));
+    await sleep(300);
+    expect(pendingOf(context).getSnapshot()).toHaveLength(1);
 
     act(() => {
       context.queryClient.removeQueries({
@@ -363,7 +334,7 @@ describe("a row's context menu", () => {
       });
     });
     await waitFor(() => {
-      expect(pending.getSnapshot()).toHaveLength(0);
+      expect(pendingOf(context).getSnapshot()).toHaveLength(0);
     });
   });
 

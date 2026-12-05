@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isRewindAcknowledged,
   isUnreadVisitLatched,
   latchUnreadVisit,
   releaseUnreadVisit,
@@ -37,5 +38,26 @@ describe("the visit latch", () => {
     latchUnreadVisit("open");
     end();
     expect(isUnreadVisitLatched("open")).toBe(false);
+  });
+});
+
+describe("isRewindAcknowledged", () => {
+  const REWIND = "2026-09-10T09:09:59.999Z";
+  const OLD = "2026-09-10T09:10:00.000Z";
+  const LATER = "2026-09-10T09:20:00.000Z";
+  const EARLIER = "2026-09-10T09:00:00.000Z";
+
+  it.each([
+    ["a copy holding the rewind", { seenThroughAt: OLD }, REWIND, true],
+    ["a copy still holding what the mark replaced", { seenThroughAt: OLD }, OLD, false],
+    ["a copy older than what it held", { seenThroughAt: OLD }, EARLIER, false],
+    ["a copy a seen write moved past what it held", { seenThroughAt: OLD }, LATER, true],
+    ["a copy that held none and now holds a point", { seenThroughAt: undefined }, LATER, true],
+    ["a copy that held none and still holds none", { seenThroughAt: undefined }, undefined, false],
+    ["a record without data then, holding the rewind", null, REWIND, true],
+    ["a record without data then, holding a later point", null, LATER, false],
+    ["a record without data then, holding the old one", null, OLD, false],
+  ] as const)("%s", (_name, before, copy, expected) => {
+    expect(isRewindAcknowledged(REWIND, before, copy)).toBe(expected);
   });
 });

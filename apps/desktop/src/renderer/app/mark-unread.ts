@@ -7,7 +7,7 @@
  * screen.
  */
 import { useSyncExternalStore } from "react";
-import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { hashKey, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage, type HerculeClient } from "@hercule/client-core";
 import type { Session } from "@hercule/contract";
@@ -86,58 +86,115 @@ export const useUnreadVisitId = (): string | null =>
  */
 export const buildSeenScopeId = (sessionId: string): string => `markSeen:${sessionId}`;
 
+/** The `seenThroughAt` a cached copy of a session held when the mark was made, or `null` when it held none. */
+type CopyBefore = { readonly seenThroughAt: string | undefined } | null;
+
 /**
- * Retires the pending `change` of session `id` once the controller's answer has reached
- * what draws the session: the list (the sidebar) and the session's record (the seen
- * tracker), each as far as it is cached now. A query is done with when it answers a
- * fetch, or is removed from the cache. A manual update (another thread's move) is not
- * an answer, and no times are compared. The cache is watched before the fetches start,
- * so none is missed.
- *
- * The list is invalidated. The record's fetch in flight, which may predate the answer,
- * is cancelled, and the record is fetched anew even when no screen reads it, or only a
- * disabled reader does.
+ * Checks whether a cached copy, which holds `copy` as its `seenThroughAt`, has
+ * heard of the mark: it holds the controller's `rewind`, or a later point than it
+ * held before (`before`) because a seen write landed. A copy that held nothing
+ * when the mark was made (`before` is `null`) is acknowledged only by the rewind.
  */
-const retireOnceRefreshed = (
+export const isRewindAcknowledged = (
+  rewind: string,
+  before: CopyBefore,
+  copy: string | undefined,
+): boolean =>
+  copy === rewind ||
+  (before !== null &&
+    copy !== undefined &&
+    (before.seenThroughAt === undefined || Date.parse(copy) > Date.parse(before.seenThroughAt)));
+
+/** The cached copies of a session: its entry in the list and its own record, when they hold data. */
+const readCopies = (queryClient: QueryClient, client: HerculeClient, id: string) => ({
+  list: queryClient
+    .getQueryData(threadAndAgentSessionsQuery(client).queryKey)
+    ?.find((each) => each.id === id),
+  record: queryClient.getQueryData(sessionQuery(client, id).queryKey),
+});
+
+/** Reads what the cached copies of a session hold now, to compare with later. */
+const readBefore = (queryClient: QueryClient, client: HerculeClient, id: string) => {
+  const { list, record } = readCopies(queryClient, client, id);
+  return {
+    list: list === undefined ? null : { seenThroughAt: list.seenThroughAt },
+    record: record === undefined ? null : { seenThroughAt: record.seenThroughAt },
+  };
+};
+
+/**
+ * Settles the pending `change` of session `id` after the controller answered the
+ * mark with `rewind`. It starts a read of the list and of the session's record, which
+ * never cancels a read already in flight (the thread's loader waits on it), and
+ * reads a query once more when the read that was in flight did not bring the rewind.
+ * It retires `change` when every cached copy has heard of the mark
+ * (`isRewindAcknowledged`), or when this window's seen write of the session succeeds
+ * with a point later than `rewind` (the user has seen it, so the dot goes anyway; a
+ * write that moves nothing does not count). It looks at the two queries' updates and
+ * removals only, so a manual write of the list for another thread changes nothing, and
+ * once now, in case the reads came first.
+ */
+const retireWhenAcknowledged = (
   queryClient: QueryClient,
   store: PendingSessionChanges,
   change: symbol,
   client: HerculeClient,
   id: string,
+  { rewind, before }: { readonly rewind: string; readonly before: ReturnType<typeof readBefore> },
 ): void => {
-  const cache = queryClient.getQueryCache();
-  const list = threadAndAgentSessionsQuery(client);
-  const record = sessionQuery(client, id);
-  const waiting = new Set(
-    [list.queryKey, record.queryKey].flatMap((queryKey) => {
-      const hash = cache.find({ queryKey, exact: true })?.queryHash;
-      return hash === undefined ? [] : [hash];
-    }),
-  );
-  const recordIsCached = cache.find({ queryKey: record.queryKey, exact: true }) !== undefined;
-  const unsubscribe = cache.subscribe((event) => {
-    const isFetchedAnswer =
-      event.type === "updated" && event.action.type === "success" && event.action.manual !== true;
-    if (isFetchedAnswer || event.type === "removed") waiting.delete(event.query.queryHash);
-    if (waiting.size > 0 && store.getSnapshot().some((each) => each.token === change)) return;
-    unsubscribe();
+  const listKey = threadAndAgentSessionsQuery(client).queryKey;
+  const recordKey = sessionQuery(client, id).queryKey;
+  const hashes = new Set([hashKey(listKey), hashKey(recordKey)]);
+  let isSeen = false;
+  const isHeard = (which: "list" | "record"): boolean => {
+    const copy = readCopies(queryClient, client, id)[which];
+    return copy === undefined || isRewindAcknowledged(rewind, before[which], copy.seenThroughAt);
+  };
+  const check = (): void => {
+    const isPending = store.getSnapshot().some((each) => each.token === change);
+    if (isPending && !isSeen && !(isHeard("list") && isHeard("record"))) return;
+    stopQueries();
+    stopMutations();
     store.remove(change);
+  };
+  const stopQueries = queryClient.getQueryCache().subscribe((event) => {
+    if (hashes.has(event.query.queryHash)) check();
   });
-  // Not awaited: the mutation holds the scope of the seen writes. A failed fetch keeps the patch.
-  void queryClient.invalidateQueries({ queryKey: list.queryKey });
-  if (recordIsCached) {
-    void queryClient
-      .cancelQueries({ queryKey: record.queryKey, exact: true })
-      .then(() => queryClient.fetchQuery({ ...record, staleTime: 0 }))
-      .catch(() => undefined);
-  }
+  const stopMutations = queryClient.getMutationCache().subscribe((event) => {
+    if (event.type !== "updated") return;
+    const { mutation } = event;
+    const answer = mutation.state.data as { readonly seenThroughAt: string } | undefined;
+    if (
+      mutation.options.scope?.id === buildSeenScopeId(id) &&
+      typeof mutation.state.variables === "string" &&
+      mutation.state.status === "success" &&
+      answer !== undefined &&
+      Date.parse(answer.seenThroughAt) > Date.parse(rewind)
+    ) {
+      isSeen = true;
+      check();
+    }
+  });
+  // Not awaited: the mutation holds the scope of the seen writes. The record is read even
+  // when no screen reads it now, or only a disabled reader does.
+  const refresh = (which: "list" | "record", invalidate: () => Promise<void>): void => {
+    void invalidate().then(() => {
+      if (!isHeard(which)) void invalidate();
+    });
+  };
+  check();
+  const notCancelling = { cancelRefetch: false };
+  refresh("list", () => queryClient.invalidateQueries({ queryKey: listKey }, notCancelling));
+  refresh("record", () =>
+    queryClient.invalidateQueries({ queryKey: recordKey, refetchType: "all" }, notCancelling),
+  );
 };
 
 /**
  * Returns the function that marks `session` unread. The unread mark shows at
  * once as a pending change: `seenThroughAt` one millisecond before the end of
  * the latest turn, the point the controller will write. It stays until the
- * controller has answered and the list and the session's record, as far as they are cached, have each answered a fetch. While a mark of the session is pending, the function does nothing. When the
+ * controller has answered and every cached copy of the session has heard of it. While a mark of the session is pending, the function does nothing. When the
  * session's transcript is on screen, the function also latches its visit,
  * before anything is sent, so the seen tracker does not mark it seen again.
  * The write waits for a seen write of the same session that is in flight.
@@ -159,15 +216,20 @@ export function useMarkUnread(session: Session): () => void {
       return client.session.markUnread({ params: { id } });
     },
     // `canMarkUnread` holds, so a turn has ended.
-    onMutate: () =>
-      pendingSessionChanges.add(id, {
+    onMutate: () => ({
+      change: pendingSessionChanges.add(id, {
         seenThroughAt: new Date(Date.parse(session.lastTurnEndedAt!) - 1).toISOString(),
       }),
-    onSuccess: (_answer, _visit, change) => {
-      retireOnceRefreshed(queryClient, pendingSessionChanges, change, client, id);
+      before: readBefore(queryClient, client, id),
+    }),
+    onSuccess: ({ seenThroughAt: rewind }, _visit, { change, before }) => {
+      retireWhenAcknowledged(queryClient, pendingSessionChanges, change, client, id, {
+        rewind,
+        before,
+      });
     },
-    onError: (error, visit, change) => {
-      if (change !== undefined) pendingSessionChanges.remove(change);
+    onError: (error, visit, context) => {
+      if (context !== undefined) pendingSessionChanges.remove(context.change);
       releaseUnreadVisit(visit);
       toasts.showFailure(`Couldn't mark as unread: ${readErrorMessage(error)}`, null);
     },

@@ -99,7 +99,7 @@ const openThread = async (
   // What the controller holds now; a test replaces it before it pushes.
   const held = { session };
   // While set, the session's own read waits for it.
-  const gates = { record: null as Promise<void> | null };
+  const gates = { record: null as Promise<void> | null, rewinds: true };
   const sidebar = () =>
     buildSidebarHandlers({
       ...SIDEBAR_FIXTURE,
@@ -126,7 +126,7 @@ const openThread = async (
       unmarked.push(true);
       const answer = await answerUnread();
       // The controller rewinds the mark only when it accepts the request.
-      if (answer.status === undefined || answer.status < 400) {
+      if (gates.rewinds && (answer.status === undefined || answer.status < 400)) {
         held.session = {
           ...held.session,
           seenThroughAt: new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString(),
@@ -140,7 +140,7 @@ const openThread = async (
     },
   });
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
-  const { router, live } = await renderApp(fake, { path: `/threads/${SESSION_ID}` });
+  const { router, live, context } = await renderApp(fake, { path: `/threads/${SESSION_ID}` });
   await screen.findByRole("textbox");
   // The app reads everything again once its live connection opens, which would
   // replace the session mid-test; let that finish first.
@@ -149,7 +149,7 @@ const openThread = async (
   });
   await settle(300);
   vi.setTimerTickMode("manual");
-  return { written, unmarked, router, live, held, fake, gates };
+  return { written, unmarked, router, live, held, fake, gates, context };
 };
 
 describe("the seen tracker", () => {
@@ -412,6 +412,64 @@ describe("the seen tracker", () => {
     await settle();
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
     release();
+  });
+
+  /**
+   * Marks the open thread unread, reopens it and leaves it again before the controller answers, so
+   * the dwell of the revisit queues a seen write behind the mark. The controller's answer to the
+   * mark says `rewind`, and its answer to the seen write is `answerSeen`. Returns once both answered.
+   */
+  const markThenSeeOnRevisit = async (
+    answerSeen: (seenThroughAt: string) => Answer,
+    { rewinds }: { readonly rewinds: boolean },
+  ) => {
+    const rewind = new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString();
+    const pending = holdAnswer();
+    const opened = await openThread(
+      { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
+      answerSeen,
+      pending.handler,
+    );
+    opened.gates.rewinds = rewinds;
+    setWindowFocus(true);
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+    const visit = async (to: "/" | "/threads/$sessionId") => {
+      await act(async () => {
+        await opened.router.navigate(
+          to === "/" ? { to } : { to, params: { sessionId: SESSION_ID } },
+        );
+      });
+    };
+    await visit("/");
+    await visit("/threads/$sessionId");
+    await wait(300);
+    await visit("/");
+    pending.answer({ body: { seenThroughAt: rewind } });
+    await settle();
+    await wait(10);
+    await settle();
+    return { ...opened, pending: opened.context.controller!.pendingSessionChanges };
+  };
+
+  it("retires the mark when the seen write that follows it moves the watermark past the rewind", async () => {
+    const { written, pending } = await markThenSeeOnRevisit(
+      (seenThroughAt) => ({ body: { seenThroughAt } }),
+      { rewinds: false },
+    );
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+    // The controller never showed the rewind to a read; the seen write is what ends the mark.
+    expect(pending.getSnapshot()).toHaveLength(0);
+  });
+
+  it("keeps the mark when the seen write that follows it moves nothing", async () => {
+    const rewind = new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString();
+    const { pending } = await markThenSeeOnRevisit(() => ({ body: { seenThroughAt: rewind } }), {
+      rewinds: false,
+    });
+    expect(pending.getSnapshot()).toHaveLength(1);
   });
 
   // Last: the split stays open after it, which the layout keeps for the rest of the file.
