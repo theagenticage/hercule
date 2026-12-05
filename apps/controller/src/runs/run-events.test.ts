@@ -247,6 +247,32 @@ describe("buildRunFailedNotification", () => {
     expect(notification.body).toBe("Step `create` failed: The tracker refused the title.");
   });
 
+  it("gives only the error for a run no machine could take, because its step never ran", () => {
+    const message =
+      "No machine that can take this run can run pr-reviewer-codex. Codex is not installed on beelink. Fix that, then start the run again.";
+    const run: Run = {
+      ...RUNNING_RUN,
+      steps: [
+        {
+          stepId: "create",
+          iteration: 1,
+          status: "failed",
+          startedAt: STARTED_AT,
+          finishedAt: STARTED_AT,
+          error: { code: "no_runner", message },
+        },
+      ],
+    };
+
+    const notification = buildRunFailedNotification(
+      run,
+      { status: "failed", failureReason: "no-runner", failedStepId: "create" },
+      EVENT_ID,
+    );
+
+    expect(notification.body).toBe(message);
+  });
+
   it("falls back to the sentence for the failure reason, and leaves out the workflow of a sent run", () => {
     const notification = buildRunFailedNotification(
       { ...PENDING_RUN, workflowId: null },

@@ -87,6 +87,8 @@ import type { RunStartError } from "./start";
  *   running.
  * - `workspace_failed`: the run's workspace could not be set up, or the
  *   runner that holds it is gone, while the step was running in it.
+ * - `no_runner`: no runner can take the run, so the step, the first
+ *   workspace step of the run, never ran.
  * - `session_failed`: an agent step's session could not be opened, or it
  *   ended while the step's turn was owed, with no runner left to report how
  *   the turn ended.
@@ -108,6 +110,7 @@ type EngineStepErrorCode =
   | "unexpected"
   | "interrupted"
   | "workspace_failed"
+  | "no_runner"
   | "session_failed"
   | "text_generation_off"
   | "input_too_large"
