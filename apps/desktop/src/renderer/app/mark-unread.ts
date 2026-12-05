@@ -89,8 +89,7 @@ export const buildSeenScopeId = (sessionId: string): string => `markSeen:${sessi
  * Returns the function that marks `session` unread. The unread mark shows at
  * once as a pending change: `seenThroughAt` one millisecond before the end of
  * the latest turn, the point the controller will write. It stays until the
- * controller has answered and the cached list holds a read made after the
- * answer. While a mark of the session is pending, the function does nothing. When the
+ * controller has answered and the list has answered a fetch. While a mark of the session is pending, the function does nothing. When the
  * session's transcript is on screen, the function also latches its visit,
  * before anything is sent, so the seen tracker does not mark it seen again.
  * The write waits for a seen write of the same session that is in flight.
@@ -117,24 +116,27 @@ export function useMarkUnread(session: Session): () => void {
         seenThroughAt: new Date(Date.parse(session.lastTurnEndedAt!) - 1).toISOString(),
       }),
     onSuccess: (_answer, _visit, change) => {
-      // The invalidation is not awaited: the mutation holds the scope of the seen writes.
-      const succeededAt = Date.now();
-      const listKey = threadAndAgentSessionsQuery(client).queryKey;
-      void queryClient.invalidateQueries({ queryKey: listKey });
-      void queryClient.invalidateQueries({ queryKey: sessionQuery(client, id).queryKey });
-      // The patch stays until the list holds a read made after the answer. A push can
-      // replace the refetch above, and the replaced one settles first with the old list.
+      // The patch stays until the list answers a fetch. A manual update of the list (another
+      // thread's move) is not an answer, and a fetch can land in the same millisecond as the
+      // answer, so no time is compared. Subscribed before the fetch starts, so none is missed.
       const cache = queryClient.getQueryCache();
-      const unsubscribe = cache.subscribe(() => {
+      const listKey = threadAndAgentSessionsQuery(client).queryKey;
+      const unsubscribe = cache.subscribe((event) => {
         const stillPending = pendingSessionChanges
           .getSnapshot()
           .some((each) => each.token === change);
-        const fresh =
-          (cache.find({ queryKey: listKey, exact: true })?.state.dataUpdatedAt ?? 0) > succeededAt;
-        if (stillPending && !fresh) return;
+        const fetched =
+          event.type === "updated" &&
+          event.action.type === "success" &&
+          event.action.manual !== true &&
+          event.query.queryHash === cache.find({ queryKey: listKey, exact: true })?.queryHash;
+        if (stillPending && !fetched) return;
         unsubscribe();
         pendingSessionChanges.remove(change);
       });
+      // Not awaited: the mutation holds the scope of the seen writes.
+      void queryClient.invalidateQueries({ queryKey: listKey });
+      void queryClient.invalidateQueries({ queryKey: sessionQuery(client, id).queryKey });
     },
     onError: (error, visit, change) => {
       if (change !== undefined) pendingSessionChanges.remove(change);

@@ -8,6 +8,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
 import { isUnreadVisitLatched } from "../app/mark-unread";
+import { threadAndAgentSessionsQuery } from "../app/queries";
 import {
   buildErrorBody,
   buildSidebarHandlers,
@@ -149,13 +150,13 @@ const startWithSeen = async (
     }),
     [`POST ${UNREAD_PATH}`]: handler,
   });
-  const { live } = await renderApp(
+  const { live, context } = await renderApp(
     createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
     { retryFailedReads },
   );
   const nav = await screen.findByRole("navigation", { name: "Threads" });
   const row = within(nav).getByRole("link", { name: /^Bump the Bun pin/ });
-  return { calls, nav, row, held, live };
+  return { calls, nav, row, held, live, context };
 };
 
 /** Returns the row context menu's item, or `null` when no menu is mounted. */
@@ -207,12 +208,13 @@ describe("a row's context menu", () => {
     expect(nav.querySelector(".side-unread")).toBeNull();
   });
 
-  it("keeps the dot while the list cannot be read after the answer, and until it is read again", async () => {
-    const { nav, row, held, live } = await startWithSeen(
+  it("keeps the dot through a manual update of the list, and drops it when the list answers a fetch", async () => {
+    const { nav, row, held, live, context } = await startWithSeen(
       (session) => session,
       () => ({ body: { seenThroughAt: "2026-09-10T09:09:59.999Z" } }),
       { retryFailedReads: false },
     );
+    // The list cannot be read, so the answer's refresh fails and the patch has to stay.
     held.failing = true;
     fireEvent.contextMenu(row, { clientX: 40, clientY: 90 });
     await waitFor(() => {
@@ -224,20 +226,31 @@ describe("a row's context menu", () => {
     });
     expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
 
-    // The controller lists the rewind once it can be read, and the real mark stays.
+    // A manual update of the list, as marking another thread Done makes, is not an answer.
+    act(() => {
+      context.queryClient.setQueryData(
+        threadAndAgentSessionsQuery(context.controller!.client).queryKey,
+        (sessions) => sessions?.map((each) => ({ ...each })),
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
+
+    // The list answers a fetch, which holds a watermark a later visit advanced: the patch is gone.
     held.failing = false;
     held.threads = held.threads.map((thread) =>
       thread.id === FIXTURE_THREAD_IDS.bunPin
-        ? { ...thread, seenThroughAt: "2026-09-10T09:09:59.999Z" }
+        ? { ...thread, seenThroughAt: SEEN.lastTurnEndedAt! }
         : thread,
     );
     act(() => {
       live.pushInvalidation("session", [FIXTURE_THREAD_IDS.bunPin]);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
+    await waitFor(() => {
+      expect(nav.querySelector(".side-unread")).toBeNull();
     });
-    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
   });
 
   it("opens no menu on a row that is unread already", async () => {
