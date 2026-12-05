@@ -3,6 +3,7 @@
  * and which part of the excerpt a one-line row shows. The command palette's
  * "In transcripts" rows draw with it.
  */
+import { hasSearchWordOfLength, splitSearchWords } from "@hercule/contract";
 import { foldField, mapToOriginalRanges } from "./field-match";
 
 /** The text a row draws and where it is marked: sorted, non-overlapping, end exclusive. */
@@ -23,6 +24,9 @@ const MAX_CHARS_BEFORE_FIRST_MARK = 40;
 
 /** The cut that tells the reader the text goes on. */
 const ELLIPSIS = "…";
+
+/** The fewest letters or digits a query word has to be marked as a word start; a shorter one marks a whole word, as the controller matches it. */
+const MIN_PREFIX_LETTERS = 2;
 
 /**
  * A word of the controller's search: a run of letters and digits. The
@@ -56,7 +60,15 @@ const WORD = /[\p{L}\p{N}]+/gu;
  * Never fails.
  */
 export function buildExcerptMarks(excerpt: string, query: string): ExcerptMarks {
-  const queryWords = [...foldField(query).text.matchAll(WORD)].map((match) => match[0]);
+  // Whether a word is whole-word or prefix is decided on the typed word, as the
+  // controller does: folding splits a Hangul syllable into two letters, so the
+  // folded word would count one syllable as two.
+  const queryWords = splitSearchWords(query)
+    .map((word) => ({
+      folded: foldField(word).text,
+      wholeWord: !hasSearchWordOfLength(word, MIN_PREFIX_LETTERS),
+    }))
+    .filter((word) => word.folded !== "");
   if (queryWords.length === 0) return { text: excerpt, ranges: [] };
 
   const folded = foldField(excerpt);
@@ -68,10 +80,8 @@ export function buildExcerptMarks(excerpt: string, query: string): ExcerptMarks 
     const start = match.index;
     wordStarts.push(start);
     const longestHit = queryWords
-      .filter((queryWord) =>
-        [...queryWord].length === 1 ? word === queryWord : word.startsWith(queryWord),
-      )
-      .reduce((longest, queryWord) => Math.max(longest, queryWord.length), 0);
+      .filter(({ folded, wholeWord }) => (wholeWord ? word === folded : word.startsWith(folded)))
+      .reduce((longest, { folded }) => Math.max(longest, folded.length), 0);
     if (longestHit === 0) continue;
     if (firstMarkedWord < 0) firstMarkedWord = wordStarts.length - 1;
     foldedRanges.push([start, start + longestHit]);

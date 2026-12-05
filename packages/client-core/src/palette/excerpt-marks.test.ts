@@ -53,6 +53,11 @@ describe("marking words", () => {
     assert.deepEqual(readMarked("run 7 jobs, then 70 more", "7"), ["7"]);
   });
 
+  it("counts a Hangul syllable as one letter, so a one-syllable query marks only a whole word", () => {
+    assert.deepEqual(readMarked("가나다 가 라마", "가"), ["가"]);
+    assert.deepEqual(readMarked("가나다 가 라마", "가나"), ["가나"]);
+  });
+
   it("returns the excerpt unmarked when no word of it starts with a query word", () => {
     const excerpt = "…the retry runbook says to wait…";
 

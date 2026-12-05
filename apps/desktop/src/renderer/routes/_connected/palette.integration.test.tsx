@@ -1248,6 +1248,7 @@ describe("the command palette", () => {
 
       await userEvent.keyboard("billing");
       await waitUntilAnswered(context.queryClient, "tasks", "billing");
+      await flushQueryNotifications();
       // They wait for the slowest search, which is still inside the 600 ms.
       expect(within(dialog).queryByRole("group", { name: "Tasks" })).toBeNull();
 
@@ -1272,6 +1273,7 @@ describe("the command palette", () => {
 
       await userEvent.keyboard("billing");
       await waitUntilAnswered(context.queryClient, "tasks", "billing");
+      await flushQueryNotifications();
       // The transcripts are still out: the Tasks wait for them until the 600 ms are over.
       expect(within(dialog).queryByRole("group", { name: "Tasks" })).toBeNull();
       await within(dialog).findByRole("group", { name: "Tasks" }, { timeout: 2000 });
