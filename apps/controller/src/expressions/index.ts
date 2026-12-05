@@ -505,6 +505,17 @@ export const validateTemplate = (template: string): Effect.Effect<void, Expressi
  * around the call and an overrun becomes a failure the caller reads as a
  * no-match. The real bound on one evaluation is the parse-time limits above.
  *
+ * An evaluation over the budget is run once more, and the second reading is
+ * the one that counts. The wall clock keeps running while the process is
+ * paused (a garbage collection, a busy machine), so a first reading can be
+ * the machine's slowness and not the expression's, and failing on it would
+ * make a caller drop a result the expression never refused (the event router
+ * would skip the event). An expression is pure, so running it twice changes
+ * nothing but the time: a genuinely slow expression costs twice its time per
+ * call, which the parse-time limits cap, and it still fails. Best effort: a
+ * pause that strikes both runs still fails the evaluation, and the caller
+ * reports that failure as it always did.
+ *
  * An overrun retires nothing either. The same source is evaluated again on the
  * next tick and can go over again, which is deliberate: a slow evaluation is a
  * fact about the event as much as about the expression.
@@ -520,26 +531,35 @@ export const evaluateExpression = (
 ): Effect.Effect<unknown, ExpressionError> =>
   Effect.gen(function* () {
     const budget = Duration.toMillis(yield* ExpressionBudget);
-    const startedAt = performance.now();
-    const value: unknown = yield* Effect.try({
-      // The evaluator answers `any`; an answer is read by the caller that
-      // knows what it asked for, so it leaves this domain as `unknown`.
-      try: (): unknown =>
-        typeof expression === "string"
-          ? environment.evaluate(expression, context)
-          : expression(context),
-      catch: (failure) =>
-        new ExpressionError({
-          message: `that expression could not be evaluated: ${describeEvaluationFailure(failure, expression, context)}`,
-          ...(isMissingKeyFailure(failure) ? { isUnresolvedReference: true } : {}),
-        }),
-    });
-    const elapsed = performance.now() - startedAt;
-    if (elapsed < budget) return value;
+    const evaluateOnce = (): Effect.Effect<
+      { readonly value: unknown; readonly elapsed: number },
+      ExpressionError
+    > =>
+      Effect.gen(function* () {
+        const startedAt = performance.now();
+        const value: unknown = yield* Effect.try({
+          // The evaluator answers `any`; an answer is read by the caller that
+          // knows what it asked for, so it leaves this domain as `unknown`.
+          try: (): unknown =>
+            typeof expression === "string"
+              ? environment.evaluate(expression, context)
+              : expression(context),
+          catch: (failure) =>
+            new ExpressionError({
+              message: `that expression could not be evaluated: ${describeEvaluationFailure(failure, expression, context)}`,
+              ...(isMissingKeyFailure(failure) ? { isUnresolvedReference: true } : {}),
+            }),
+        });
+        return { value, elapsed: performance.now() - startedAt };
+      });
+    const first = yield* evaluateOnce();
+    // A pause seldom strikes twice in a row; a slow expression is slow twice.
+    const evaluation = first.elapsed < budget ? first : yield* evaluateOnce();
+    if (evaluation.elapsed < budget) return evaluation.value;
     return yield* Effect.fail(
       new ExpressionError({
         message:
-          `that expression ran for ${Math.round(elapsed)} ms, which is not under the ` +
+          `that expression ran for ${Math.round(evaluation.elapsed)} ms, which is not under the ` +
           `${budget} ms budget, so its answer is not used`,
       }),
     );

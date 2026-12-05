@@ -159,7 +159,7 @@ export function ModelList({
       <>
         {emptyNote}
         {menu.rows.map((row) => renderRow(row, buildRowKey(row), { showCheck: true }))}
-        <MenuFoot>{menu.note}</MenuFoot>
+        {menu.note === null ? null : <MenuFoot>{menu.note}</MenuFoot>}
       </>
     );
   }

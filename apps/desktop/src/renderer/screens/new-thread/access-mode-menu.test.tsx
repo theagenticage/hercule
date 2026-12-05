@@ -16,13 +16,13 @@ describe("the access-mode menu", () => {
     {
       mode: "approval-required",
       label: "Approval required",
-      meaning: "asks for every side-effecting action",
+      meaning: "approval for actions",
       unsupportedReason: null,
     },
     {
       mode: "auto",
       label: "Auto",
-      meaning: "lets a harness-side reviewer judge routine actions",
+      meaning: "routine actions judged automatically",
       unsupportedReason: "not supported by Claude Code\u00a0· runs as Approval required",
     },
   ];
@@ -32,17 +32,17 @@ describe("the access-mode menu", () => {
     render(<AccessModeMenu value="auto" rows={ROWS} onPick={onPick} />);
 
     expect(readMenuLines()).toEqual([
-      ["Approval required" + "asks for every side-effecting action", false],
+      ["Approval required" + "approval for actions", false],
       [
         "Auto" +
-          "lets a harness-side reviewer judge routine actions" +
+          "routine actions judged automatically" +
           "not supported by Claude Code\u00a0· runs as Approval required",
         true,
       ],
     ]);
-    expect(screen.queryByRole("button", { name: /harness-side reviewer/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /judged automatically/ })).toBeNull();
     await userEvent.click(screen.getByText("Auto"));
-    await userEvent.click(screen.getByRole("button", { name: /side-effecting/ }));
+    await userEvent.click(screen.getByRole("button", { name: /approval for actions/ }));
 
     expect(onPick.mock.calls).toEqual([["approval-required"]]);
   });

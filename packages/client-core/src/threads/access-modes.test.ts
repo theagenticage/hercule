@@ -36,10 +36,10 @@ describe("buildAccessModeMenu", () => {
     const rows = buildAccessModeMenu(buildHarness("Claude Code", ALL_NATIVE), "approval-required");
 
     expect(rows.map((row) => [row.mode, row.label, row.meaning, row.unsupportedReason])).toEqual([
-      ["approval-required", "Approval required", "asks for every side-effecting action", null],
-      ["auto-accept-edits", "Auto-accept edits", "allows file edits, asks for the rest", null],
-      ["auto", "Auto", "lets a harness-side reviewer judge routine actions", null],
-      ["full-access", "Full access", "allows everything", null],
+      ["approval-required", "Approval required", "approval for actions", null],
+      ["auto-accept-edits", "Auto-accept edits", "edits allowed, approval for the rest", null],
+      ["auto", "Auto", "routine actions judged automatically", null],
+      ["full-access", "Full access", "everything allowed", null],
     ]);
   });
 

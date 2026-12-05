@@ -7,6 +7,7 @@ import { adapters } from "../harnesses";
 import { makeSupervising } from "./supervisor";
 
 export type { Machine } from "./context";
+export { makeSessionLanes, type SessionLanes } from "./lanes";
 export type { Connection, SessionSupervisor, Supervising } from "./supervisor";
 
 /**

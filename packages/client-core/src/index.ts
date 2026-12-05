@@ -335,6 +335,8 @@ export {
   describeStepDuration,
   describeStepState,
   findFailedEdge,
+  findFailureMessage,
+  findNamedFailedStep,
   findStepLineKind,
   formatElapsed,
   isRunLive,

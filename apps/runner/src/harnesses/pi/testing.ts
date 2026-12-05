@@ -34,7 +34,7 @@ import {
 } from "../testing";
 import { makePiAdapter, type PiSeam } from "./adapter";
 
-export { CWD, createLines, PRIOR, settle, filterByTag, waitUntil, WAIT_MS } from "../testing";
+export { CWD, createLines, PRIOR, settle, filterByTag, waitUntil } from "../testing";
 
 /** The private agent folders the fake pi was started in, which no session has removed yet. */
 const agentFolders = new Set<string>();

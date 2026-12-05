@@ -19,6 +19,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -58,6 +59,9 @@ vi.setConfig({ testTimeout: WAIT_DEADLINE_MS * 3 + 10_000 });
 const DISCUSSION_GRANTS: ReadonlyArray<Grant> = ["discussion.read", "discussion.write"];
 
 const REPOSITORY = "github.com/acme/web";
+
+/** A deadline for the caller of an input that passes well within a test. */
+const SHORT_INPUT_DEADLINE = Duration.millis(200);
 
 /** Runs an effect in the controller and returns its value, failing the test on any error. */
 const runInController = async <A, E>(
@@ -211,33 +215,59 @@ describe("a Discussion Input at a turn's end", () => {
     });
   });
 
-  it("is cancelled when the runner refuses it, and the next turn's end tells the session again", async () => {
-    await withAgentFleet(async (arranged) => {
-      const [first, second] = await spawnPair(arranged);
-      await arrangeNewPost(arranged, first, second);
-      arranged.wire.answering(() => ({ error: new AdapterFailed({ message: "not now" }) }));
+  it.each([
+    { when: "in time", late: false },
+    { when: "after the caller stopped waiting", late: true },
+  ])(
+    "is cancelled when the runner refuses it $when, and the next turn's end tells the session again",
+    async ({ late }) => {
+      await withAgentFleet(
+        async (arranged) => {
+          const [first, second] = await spawnPair(arranged);
+          await arrangeNewPost(arranged, first, second);
+          const refusal = { error: new AdapterFailed({ message: "not now" }) };
+          arranged.wire.answering(() => (late ? undefined : refusal));
 
-      await endTurn(arranged, first.session.id, 2);
-      const [refused] = await waitForSettledDiscussionInputs(arranged, first.session.id, 1);
-      expect(refused).toMatchObject({ status: "cancelled", sentAt: null });
-      expect(refused!.reason).toContain("not now");
+          await endTurn(arranged, first.session.id, 2);
+          if (late) {
+            const [sent] = await waitUntil("sent the Discussion Input", async () => {
+              const found = await listDiscussionInputs(arranged, first.session.id);
+              return found.length > 0 && listInputFrames(arranged, found[0]!.id).length > 0
+                ? found
+                : undefined;
+            });
+            await new Promise((resolve) =>
+              setTimeout(resolve, Duration.toMillis(SHORT_INPUT_DEADLINE) * 4),
+            );
+            expect((await listDiscussionInputs(arranged, first.session.id))[0]).toMatchObject({
+              id: sent!.id,
+              status: "queued",
+            });
+            arranged.wire.release(refusal);
+          }
+          const [refused] = await waitForSettledDiscussionInputs(arranged, first.session.id, 1);
+          expect(refused).toMatchObject({ status: "cancelled", sentAt: null });
+          expect(refused!.reason).toContain("not now");
 
-      arranged.wire.answering(() => "opened");
-      const typed = await post(
-        arranged.harness.base,
-        `/api/v1/sessions/${first.session.id}/input`,
-        { text: "carry on" },
-        arranged.token,
+          arranged.wire.answering(() => "opened");
+          const typed = await post(
+            arranged.harness.base,
+            `/api/v1/sessions/${first.session.id}/input`,
+            { text: "carry on" },
+            arranged.token,
+          );
+          expect(typed.status, await typed.clone().text()).toBe(200);
+          reportTurnStarted(arranged, first.session.id, 3);
+          reportTurnCompleted(arranged, first.session.id, 4);
+
+          const told = await waitForSettledDiscussionInputs(arranged, first.session.id, 2);
+          expect(told[1]).toMatchObject({ status: "delivered", delivery: "opened" });
+          expect(told[1]!.text).toBe(refused!.text);
+        },
+        { inputDeadline: SHORT_INPUT_DEADLINE },
       );
-      expect(typed.status, await typed.clone().text()).toBe(200);
-      reportTurnStarted(arranged, first.session.id, 3);
-      reportTurnCompleted(arranged, first.session.id, 4);
-
-      const told = await waitForSettledDiscussionInputs(arranged, first.session.id, 2);
-      expect(told[1]).toMatchObject({ status: "delivered", delivery: "opened" });
-      expect(told[1]!.text).toBe(refused!.text);
-    });
-  });
+    },
+  );
   it("is not sent while another input of the session is on the wire", async () => {
     await withAgentFleet(async (arranged) => {
       const [first, second] = await spawnPair(arranged);

@@ -947,7 +947,10 @@ export type SessionInputCall = Schema.Schema.Type<typeof SessionInputCall>;
  * words for what it did with the input. `queued` is the controller's word for
  * an input the session cannot take yet, including the input that resumes an
  * exited session, and a steer on a harness that does not steer natively: the
- * running turn is interrupted, and the input is sent as the next turn.
+ * running turn is interrupted, and the input is sent as the next turn. It is
+ * also the answer for an input the runner has not confirmed within
+ * `MAX_INPUT_ANSWER_WAIT`: the input is on its way, its outcome is recorded
+ * when the runner answers, and it can no longer be edited or cancelled.
  */
 export const SessionInputOutcome = Schema.Struct({
   inputId: Id,

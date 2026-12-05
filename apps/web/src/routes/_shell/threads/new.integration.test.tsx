@@ -1702,7 +1702,7 @@ describe("Composer: the access mode menu", () => {
     // The unsupported mode keeps its row, says why, and is not a button, so
     // a click on it changes nothing.
     expect(readPageText(menu)).toContain("not supported by Claude Code");
-    expect(within(menu).queryByRole("button", { name: /harness-side reviewer/ })).toBeNull();
+    expect(within(menu).queryByRole("button", { name: /judged automatically/ })).toBeNull();
     await user.click(within(menu).getByText("Auto", { exact: true }));
     await user.keyboard("{Escape}");
 
@@ -1724,10 +1724,10 @@ describe("Composer: the access mode menu", () => {
     const menu = await screen.findByRole("dialog");
 
     const MEANINGS = [
-      "asks for every side-effecting action",
-      "allows file edits, asks for the rest",
-      "lets a harness-side reviewer judge routine actions",
-      "allows everything",
+      "approval for actions",
+      "edits allowed, approval for the rest",
+      "routine actions judged automatically",
+      "everything allowed",
     ];
     // Four rows, each with its meaning. The greyed-out row shows its reason
     // below its meaning, not instead of it.

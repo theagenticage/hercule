@@ -22,6 +22,7 @@ import {
 import {
   describeFailureReason,
   describeRunOrigin,
+  findNamedFailedStep,
   isRunLive,
   measureElapsed,
   readTimestamps,
@@ -170,7 +171,7 @@ const describeRunStatus = (run: RunSummary): string => {
       return "Cancelled";
     case "failed": {
       const reason = capitalize(describeFailureReason(run.failureReason));
-      const stepId = "failedStepId" in run ? run.failedStepId : undefined;
+      const stepId = findNamedFailedStep(run);
       return stepId === undefined ? reason : `${reason} at ${stepId}`;
     }
   }
