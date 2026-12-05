@@ -3305,7 +3305,6 @@ describe("Codex metadata lookup failures and Stop races", () => {
     await waitUntil(
       "released the turn after metadata timeout",
       () => filterByTag(run.seen, "turn.started").length === 1,
-      7000,
     );
     expect(filterByTag(run.seen, "subagent.started")[0]?.subagentId).toBe(CHILD);
     expect(filterByTag(run.seen, "runtime.warning")[0]?.message).toContain(
