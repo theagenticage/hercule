@@ -275,8 +275,9 @@ describe("what marks a Task dirty", () => {
   });
 });
 
-describe("the announcement of a summary going stale", () => {
-  it("is made once, by the first mark after a summary was written, and not for a Task with no summary", async () => {
+describe("the announcement of a dirty mark", () => {
+  // The card reads `summaryDue`, and a written summary as stale, so both turn at the first mark.
+  it("is made once, by the first mark of a dirty cycle, also for a Task with no summary yet", async () => {
     const published: Array<Change> = [];
     const result = await run(
       Effect.gen(function* () {
@@ -285,25 +286,24 @@ describe("the announcement of a summary going stale", () => {
         const withoutSummary = yield* createTask("Fix the login redirect");
         yield* makeDue(withSummary.id);
         yield* writeDue;
-        const staleAnnouncements = () =>
+        const announcements = (id: string) =>
           published.filter(
-            (change) =>
-              change._tag === "record" && change.topic === "task" && change.id === withSummary.id,
+            (change) => change._tag === "record" && change.topic === "task" && change.id === id,
           ).length;
         published.length = 0;
         yield* tasks.markSummaryDirty(withSummary.id);
-        const afterFirst = staleAnnouncements();
+        const afterFirst = announcements(withSummary.id);
         yield* tasks.markSummaryDirty(withSummary.id);
         yield* tasks.markSummaryDirty(withSummary.id);
-        const afterLater = staleAnnouncements();
+        const afterLater = announcements(withSummary.id);
         published.length = 0;
         yield* tasks.markSummaryDirty(withoutSummary.id);
         yield* tasks.markSummaryDirty(withoutSummary.id);
-        return { afterFirst, afterLater, unsummarized: published.length, id: withSummary.id };
+        return { afterFirst, afterLater, unsummarized: announcements(withoutSummary.id) };
       }),
       published,
     );
-    expect(result).toMatchObject({ afterFirst: 1, afterLater: 1, unsummarized: 0 });
+    expect(result).toEqual({ afterFirst: 1, afterLater: 1, unsummarized: 1 });
   });
 });
 

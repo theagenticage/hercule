@@ -72,3 +72,15 @@ Three things make this risky:
 - Merging two Tasks deletes the source's summary and marks the survivor dirty, so the survivor is described again from its new Threads and runs.
 - `core:tasks` is a second caller of Text Generation. [ADR 0041](./0041-text-generation-is-one-model-call-on-a-runner.md) carries a dated note for it.
 - A later feature that wants a model to say something about a Task follows the same rule: it gets its own table or field, its own bounds, and no path to the Task row.
+
+## Note: the pace while work runs, and the agent's own line between summaries
+
+*(Added 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* A summary written 30 seconds after the first change and then at most every 5 minutes kept a card busy with calls while an agent worked, and each new summary described work that was still moving. The pace now depends on whether the Task is working: one of its sessions `queued`, `starting` or `busy`, or one of its runs `running`.
+
+- **While the Task works,** it is summarized at most every 15 minutes, counted from its last attempt. A Task with no attempt yet is still summarized 30 seconds after its first change, so a new card gets its first line early.
+- **Once it is quiet,** the rule above holds: 30 seconds after the first change, with `dirty_at` unchanged, and `next_attempt_at` still pacing retries and failures. The loop's one-minute wake finds a Task that went quiet.
+- **Between summaries, the card shows the agent's own words.** The first line of the latest message the working session's own agent finished (`latestMessage` on the session, `workingMessage` on the card). It costs no model call: it is written in the transaction that folds the finished message, never per token and never for a subagent.
+
+This keeps the rejection of "Summarize at every turn end": a working Task makes at most one call per 15 minutes, which lowers the ceiling rather than raising it. The card's live line comes from a row the controller already writes, not from a model.
+
+"Writing a summary" is now shown only when a summary is coming: the Task's row is dirty and a Text Generation can run. A Task that has not changed since summaries began shows its title alone, which corrects the Consequences above. The migration still marks nothing.

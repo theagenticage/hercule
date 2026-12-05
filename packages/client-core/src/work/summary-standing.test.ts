@@ -62,18 +62,27 @@ describe("where a Task stands", () => {
       },
     ],
     [
-      "no summary yet",
+      "no summary yet, while one is due",
       undefined,
       ON,
       { standing: null, note: "Writing a summary", linksToTextGeneration: false },
+      true,
+    ],
+    [
+      "no summary and none due",
+      undefined,
+      ON,
+      { standing: null, note: null, linksToTextGeneration: false },
     ],
     [
       "no summary while Text Generation is off or unavailable",
       undefined,
       OFF,
       { standing: null, note: "Summaries are off", linksToTextGeneration: true },
+      true,
     ],
-  ])("describes %s", (_, summary, textGeneration, expected) => {
-    expect(describeSummaryStanding(summary, NOW, textGeneration)).toEqual(expected);
+  ])("describes %s", (_, summary, textGeneration, expected, summaryDue = false) => {
+    const card = { ...(summary === undefined ? {} : { summary }), summaryDue };
+    expect(describeSummaryStanding(card, NOW, textGeneration)).toEqual(expected);
   });
 });

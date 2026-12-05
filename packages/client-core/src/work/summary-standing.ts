@@ -2,7 +2,7 @@
  * The words of the details pane's "where it stands": the summary's text and
  * the quiet line under it that says how old it is, or why there is none.
  */
-import type { TaskSummary, TextGenerationStatus } from "@hercule/contract";
+import type { TextGenerationStatus, WorkCard } from "@hercule/contract";
 import { describeAge } from "../threads/age";
 import { PENDING_SUMMARY_WORDS } from "./card-words";
 
@@ -10,18 +10,22 @@ import { PENDING_SUMMARY_WORDS } from "./card-words";
 export interface SummaryStanding {
   /** The text of "where it stands", or `null` when there is none to show. */
   readonly standing: string | null;
-  /** The quiet line under it. */
-  readonly note: string;
+  /** The quiet line under it, or `null` when there is nothing to say. */
+  readonly note: string | null;
   /** True when the note is about Text Generation, so the pane links it to that setting. */
   readonly linksToTextGeneration: boolean;
 }
 
 /**
- * Describes where a Task stands from its `summary`, as of `now`.
+ * Describes where a Task stands from its card's `summary` and `summaryDue`,
+ * as of `now`.
  *
  * - A summary: its standing text, and the note "Written 12 minutes ago", with
  *   " · newer work since" when the summary is stale.
- * - No summary, and Text Generation can run: the note "Writing a summary".
+ * - No summary, one is due, and Text Generation can run: the note "Writing a
+ *   summary".
+ * - No summary and none due, while Text Generation can run: no note, because
+ *   nothing is coming until the Task's work changes.
  * - No summary, and Text Generation is off or cannot run
  *   (`textGeneration.unavailableReason` is set): the note "Summaries are
  *   off", linked to the setting.
@@ -32,7 +36,7 @@ export interface SummaryStanding {
  * The note is never an error: a stale or missing summary is quiet.
  */
 export const describeSummaryStanding = (
-  summary: TaskSummary | undefined,
+  { summary, summaryDue }: Pick<WorkCard, "summary" | "summaryDue">,
   now: Date,
   textGeneration: Pick<TextGenerationStatus, "unavailableReason">,
 ): SummaryStanding => {
@@ -40,7 +44,7 @@ export const describeSummaryStanding = (
   if (summary === undefined) {
     return {
       standing: null,
-      note: off ? "Summaries are off" : PENDING_SUMMARY_WORDS,
+      note: off ? "Summaries are off" : summaryDue ? PENDING_SUMMARY_WORDS : null,
       linksToTextGeneration: off,
     };
   }

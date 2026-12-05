@@ -593,6 +593,13 @@ Reads and moves: `task.queryBoard` and `task.move` ([./11](./11-public-api-and-a
 
 *(Added 2026-11-07, [#1031](https://github.com/theagenticage/hercule/issues/1031).)* A card also carries the Task's `summary` once one is written ([Task Summaries](#task-summaries)). The summary never sets `openQuestion`, `failure` or `workingSessionId`, and it is not drawn beside a failure or a question. The details of one card are read with `task.readDetail` ([./11](./11-public-api-and-agent-surface.md#task)).
 
+*(Added 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* Two more facts tell what the work is doing between summaries:
+
+- **`workingMessage`.** The `latestMessage` of the session `workingSessionId` names, absent when that session has none. A session's `latestMessage` is the first line of the latest assistant message its own agent finished, at most 200 characters, cut with an ellipsis. It is written in the transaction that folds the completed `assistant_message` item, and that write announces the Task's card as a derived change, so a card changes at most once per finished message. It is never written per token, for a message still streaming, or for a subagent's message. It is internal to the controller: the session record does not carry it.
+- **`summaryDue`.** The Task's summary row is dirty: a summary is coming once the writer reaches it. It is false for a Task with no row, such as one that has not changed since summaries began.
+
+A client shows `workingMessage` on the card while the work runs, below a failure, a question, a held answer and a blocker, and the summary line again once the work stops ([./17](./17-desktop-app.md)). Neither fact sets `openQuestion`, `failure` or `workingSessionId`.
+
 ## Initiatives
 
 *(Added 2026-11-08, [#1036](https://github.com/theagenticage/hercule/issues/1036), [ADR 0056](../adr/0056-initiatives-and-blockers-are-thin-structure-over-tasks.md).)* An Initiative is the user's own lasting intent, such as "Gift card refunds". Its record, fields and operations are in [./02](./02-domain-model.md#initiative) and [./11](./11-public-api-and-agent-surface.md#initiative). An outside initiative, such as a Linear initiative, is an External Entity ([./20](./20-external-entities.md)). It is only ever a lane or a filter on Work, and filtering by one never sets `initiativeId`.
@@ -667,12 +674,14 @@ interface TaskSummary {
 | The Task gains a link to an outside thing it did not link before | where the link is written: a new Task that names a ref, and `task.update` or a handoff that appends one |
 | A thing the Task links changes its kind, identifier, title, status label or lifecycle | the write of the poll or the read that changed the thing ([./20-external-entities.md](./20-external-entities.md)), in that write's own transaction. Only these facts count: a change of concerns, progress or dates, and a poll that changes nothing, mark nothing |
 
-Nothing marks a Task dirty for each token, for each stream event, or when a summary is written. A Task that is deleted, merged or at `done` or `dropped` is left alone, and moving a Task to `done` or `dropped` clears `dirty_at`, so a finished Task costs no call. `dirty_at` is the time of the first change since the last summary. Later changes raise `dirty_revision` and leave `dirty_at` where it is.
+Nothing marks a Task dirty for each token, for each stream event, or when a summary is written. A Task that is deleted, merged or at `done` or `dropped` is left alone, and moving a Task to `done` or `dropped` clears `dirty_at`, so a finished Task costs no call. `dirty_at` is the time of the first change since the last summary. Later changes raise `dirty_revision` and leave `dirty_at` where it is. *(Added 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* The first change, the one that sets `dirty_at`, announces the Task's card as a derived change, because the card reads it: `summaryDue` turns true, and a written summary turns stale. Later changes announce nothing.
 
 **When it is written.** One loop in the controller daemon. It reads the time the first dirty Task becomes due (30 seconds after its first change, or its `next_attempt_at` when that is later) and sleeps until then. A Task being marked wakes it earlier, and it never sleeps more than a minute. When a Task is due:
 
+*(Added 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* A Task is **working** while one of its sessions is `queued`, `starting` or `busy`, or one of its runs is `running`. A working Task is due at most every 15 minutes, counted from its last attempt, so a long piece of work still gets a summary now and then. Once it is quiet it is due as before: 30 seconds after its first change, or at its `next_attempt_at`. A Task that has never had an attempt is due 30 seconds after its first change even while it works. The loop's one-minute wake finds a Task that went quiet, so its summary follows within about a minute of the work stopping. Between summaries the card shows `workingMessage` ([The board](#the-board)).
+
 1. If the Text Generation Model is Off, or no runner can run a call now (`unavailableReason`, [./11-public-api-and-agent-surface.md](./11-public-api-and-agent-surface.md)), it does nothing and leaves the Tasks dirty. The setting is the only switch: there is no setting for summaries. The next wake after the setting changes finds the work still there.
-2. It picks the Tasks that are live, have been dirty for at least 30 seconds, and whose `next_attempt_at` is empty or past. It takes at most 2, oldest change first.
+2. It picks the Tasks that are live, have been dirty for at least 30 seconds, and whose `next_attempt_at` is empty or past, leaving out a working Task whose last attempt was less than 15 minutes ago. It takes at most 2, oldest change first.
 3. Before the call it sets `next_attempt_at` to 5 minutes from now. So a Task is called at most once every 5 minutes, failures included.
 4. It makes the call outside any transaction. The input is at most 24 KiB.
 5. In one short transaction it stores the answer when the Task is still live (not deleted, merged or finished). It never recreates a row, and it never replaces a summary made from a newer revision. If `dirty_revision` is the one the call started from, the summary is current and the row becomes clean. If the Task changed meanwhile, the summary is stored all the same and the row stays dirty (`dirty_at` is kept), so the card shows it as stale and `next_attempt_at` paces the call that refreshes it. Dropping that answer would leave a Task that changes during every call without a summary.
@@ -682,6 +691,10 @@ A stored summary clears the failure, resets `attempt_count`, writes the audit en
 **When a call fails,** the Task keeps its last summary, which shows as stale, and the failure is recorded. The next attempt waits 5 minutes doubled for each failure in a row, at most 1 hour.
 
 **Restarts.** `dirty_at` and `next_attempt_at` are rows. A controller restart resumes from them, and a call a restart cut off is made again once its time has passed. The upgrade marks no Task: an existing Task gets its first summary when its next turn ends.
+
+**Before the first summary.** *(Added 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* A Task with no summary says "Writing a summary" only when one is coming: its row is dirty (`summaryDue`) and Text Generation can run a call. A Task with no row, or a clean one, shows its title alone, with no promise. Nothing marks the existing Tasks to fill this in.
+
+**What the model is told.** *(Added 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* `line` is about six words, `standing` two sentences of about 300 characters, and `left` one sentence of about 150 characters. The texts describe the Task itself: they never mention the input, the data, or what is missing from it. The answer is still cut at a word to the bounds above.
 
 ## Finishing a Task
 

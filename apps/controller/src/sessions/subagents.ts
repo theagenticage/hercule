@@ -17,6 +17,7 @@
  */
 import type { ItemKind, HarnessEvent, HarnessReport, SubagentId } from "@hercule/protocol";
 import type { Subagent, SubagentStatus } from "@hercule/contract";
+import { truncateToFirstLine } from "../text";
 import { attributeEvent, TOOL_CALL_KINDS } from "./stream";
 import {
   addUsageReport,
@@ -51,13 +52,6 @@ export interface StoredSubagent {
   readonly endedAt: string | undefined;
 }
 
-/**
- * The longest line kept in a text field of a record: `description`,
- * `agentType`, `model`, `activity` or `result`. Each is shown as one line in a
- * list row, and the full text, when there is one, is in the transcript.
- */
-const MAX_LINE_LENGTH = 200;
-
 /** The words `activity` starts with for each item kind. */
 const ACTIVITY_VERBS: Readonly<Record<ItemKind, string>> = {
   user_message: "Reading its brief",
@@ -77,17 +71,6 @@ const ACTIVITY_VERBS: Readonly<Record<ItemKind, string>> = {
   todo_list: "Updating its task list",
   wait: "Waiting",
   image_generation: "Generating an image",
-};
-
-/**
- * Returns the first line of `text`, at most `MAX_LINE_LENGTH` characters and
- * ending in an ellipsis when it was cut. Returns `undefined` when the first
- * line is blank, so a record never stores an empty line.
- */
-const truncateToFirstLine = (text: string): string | undefined => {
-  const line = (text.trimStart().split("\n")[0] ?? "").trimEnd();
-  if (line === "") return undefined;
-  return line.length > MAX_LINE_LENGTH ? `${line.slice(0, MAX_LINE_LENGTH - 1)}…` : line;
 };
 
 /** Returns `truncateToFirstLine` of `text`, or `undefined` when there is no text. */
