@@ -14,6 +14,7 @@ import {
   buildWorkspaceMenu,
   findProviderPluginId,
   type Thread,
+  isMutationRunning,
   readErrorMessage,
   resolveWorkKey,
 } from "@hercule/client-core";
@@ -41,7 +42,7 @@ import { ProviderMark } from "../provider-mark";
 import { SESSION_STOP_TITLE, StopButton } from "../stop-button";
 import { ThreadServersProvider } from "../thread-servers";
 import { ReviewChips } from "../review/review-chips";
-import { useNextMessageComments } from "../review/use-review-comments";
+import { reviewCommentMutationKey, useNextMessageComments } from "../review/use-review-comments";
 import { PreviousButton, SendButton, StepButton, VoiceButton } from "./controls";
 import { DraftHero } from "./draft-hero";
 import { Lip } from "./lip";
@@ -222,6 +223,10 @@ export function Composer({
   const submitMessage = (): void => {
     // Even a send that fails ends the typing guard: the user has finished the message.
     guard.release();
+    // `canSend` is as of the last render: a chip's write pressed since is read here.
+    if (session !== null && isMutationRunning(queryClient, reviewCommentMutationKey(session.id))) {
+      return;
+    }
     model.submit(buildReviewContext(review.included).context);
   };
   const notice = answer === null ? (model.refusal ?? model.attachmentBlock) : answer.notice;

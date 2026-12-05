@@ -1062,10 +1062,10 @@ const writeBranches = (count: number, history: number) =>
       SELECT ${sqlId("workspace")}, ${sqlId("runner", "1")}, 'ephemeral', 'ready', '${AT}' FROM n`);
     yield* sql.unsafe(`
       ${numbers(LINKED, LINKED + count - 1)}
-      INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, branches, default_branch,
-                             remote_branches, position, created_at)
+      INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, default_branch,
+                             branch_on_remote, position, created_at)
       SELECT ${sqlId("checkout")}, ${sqlId("workspace")}, (SELECT id FROM resources), 'worktree',
-             'thread-' || i, '[]', 'main', json_array('thread-' || i), 0, '${AT}'
+             'thread-' || i, 'main', 1, 0, '${AT}'
       FROM n`);
     yield* sql.unsafe(`
       ${numbers(LINKED, LINKED + count - 1)}

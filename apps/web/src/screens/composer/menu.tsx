@@ -129,7 +129,11 @@ export function MenuRow({
   if (plain) return <div className={layout}>{body}</div>;
 
   if (inert ?? dimmed !== null) {
-    return <div className={cn(layout, "opacity-50")}>{body}</div>;
+    return (
+      <div aria-current={current ? "true" : undefined} className={cn(layout, "opacity-50")}>
+        {body}
+      </div>
+    );
   }
 
   return (

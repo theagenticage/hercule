@@ -163,6 +163,21 @@ export function FileListToggle({
   );
 }
 
+/** One layout segment: an icon in the control's 18px of height, 24px wide. */
+const LAYOUT_ITEM = "flex w-6 flex-none items-center justify-center p-0";
+
+/** The attributes of a layout glyph, drawn like the wrap glyph beside it. */
+const GLYPH = {
+  viewBox: "0 0 12 12",
+  className: "size-3",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 1.15,
+  strokeLinecap: "round",
+  strokeLinejoin: "round",
+  "aria-hidden": true,
+} as const;
+
 /** Renders how a diff is drawn: stacked or split (`layout`), and whether long lines wrap. */
 export function LookControls({
   layout,
@@ -183,10 +198,30 @@ export function LookControls({
         onValueChange={(value) => {
           onPickLayout(value === "split" ? "split" : "stacked");
         }}
-        className="w-auto shrink-0 [&>button]:px-2 [&>button]:py-0.5 [&>button]:text-fine"
+        className="h-6 w-auto shrink-0"
       >
-        <SegmentedControlItem value="stacked">Stacked</SegmentedControlItem>
-        <SegmentedControlItem value="split">Split</SegmentedControlItem>
+        <SegmentedControlItem
+          value="stacked"
+          aria-label="Stacked"
+          title="Stacked"
+          className={LAYOUT_ITEM}
+        >
+          <svg {...GLYPH}>
+            <rect x="1.5" y="2" width="9" height="3" rx="1" />
+            <rect x="1.5" y="7" width="9" height="3" rx="1" />
+          </svg>
+        </SegmentedControlItem>
+        <SegmentedControlItem
+          value="split"
+          aria-label="Split"
+          title="Split"
+          className={LAYOUT_ITEM}
+        >
+          <svg {...GLYPH}>
+            <rect x="2" y="1.5" width="3" height="9" rx="1" />
+            <rect x="7" y="1.5" width="3" height="9" rx="1" />
+          </svg>
+        </SegmentedControlItem>
       </SegmentedControl>
       <button
         type="button"

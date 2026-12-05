@@ -199,9 +199,9 @@ const make = Effect.gen(function* () {
 
   return {
     /**
-     * Creates a Review Comment for the session `sessionId` and returns it. The
-     * user's comment starts `included`, so it goes with the next message; a
-     * session's starts `open`. A create that quotes an outside review thread
+     * Creates a Review Comment for the session `sessionId` and returns it. It
+     * starts `open`, the user's too: it is kept, and only the user includes it
+     * in a message. A create that quotes an outside review thread
      * the session already has an active comment for returns that comment
      * unchanged. Fails with:
      *
@@ -244,7 +244,7 @@ const make = Effect.gen(function* () {
               anchor: create.anchor,
               body: create.body,
               ...(create.origin === undefined ? {} : { origin: create.origin }),
-              state: actor._tag === "user" ? "included" : "open",
+              state: "open",
               createdAt: at,
               createdBy: buildActorStamp(actor),
               updatedAt: at,
@@ -423,7 +423,9 @@ const make = Effect.gen(function* () {
      *
      * - `NotFound` for an id that names no comment, naming the id;
      * - `InvalidState` for a comment of another session, or one that is not
-     *   `open` or `included`, naming the comment and its state;
+     *   `open` or `included`, naming the comment and its state, and, for a
+     *   session caller, for an `open` comment another author wrote: the
+     *   user's kept comments go only by the user's own act;
      * - `Validation` at `["context"]` when the words, a blank line and the
      *   block together pass `MAX_PROMPT_LENGTH`.
      *
@@ -437,6 +439,8 @@ const make = Effect.gen(function* () {
     ): Effect.Effect<string, NotFound | InvalidState | Validation | SqlError> =>
       Effect.gen(function* () {
         const found = yield* comments.readMany(context.map((reference) => reference.commentId));
+        const actor = yield* CurrentActor;
+        const callerStamp = actor._tag === "session" ? buildActorStamp(actor) : undefined;
         const carried: ReviewComment[] = [];
         for (const { commentId } of context) {
           const comment = found.get(commentId);
@@ -454,6 +458,17 @@ const make = Effect.gen(function* () {
             return yield* Effect.fail(
               createInvalidStateError(
                 `Review Comment ${commentId} is ${comment.state}: a message carries only open or included comments.`,
+              ),
+            );
+          }
+          if (
+            callerStamp !== undefined &&
+            comment.state === "open" &&
+            comment.createdBy !== callerStamp
+          ) {
+            return yield* Effect.fail(
+              createInvalidStateError(
+                `Review Comment ${commentId} is open and not yours: a session sends an open comment only when it wrote it, and the user's kept comments go when the user includes them.`,
               ),
             );
           }

@@ -53,6 +53,7 @@ import {
   supportsWorkspaceLifecycle,
   requiresWorkspaceLifecycle,
   REPOSITORY_SKILLS_CAPABILITY,
+  BRANCH_LIST_CAPABILITY,
   TEXT_GENERATION_CAPABILITY,
   WORKSPACE_LIFECYCLE_CAPABILITY,
   type TextGenerationReport,
@@ -60,6 +61,8 @@ import {
   type RepositorySkillsInspect,
   type RepositorySkillsPreview,
   type RepositorySkillsInspection,
+  type BranchListReport,
+  type BranchListRequest,
   type WorkspaceChangesReport,
   type WorkspaceChangesRequest,
   type WorkspaceFileDiffReport,
@@ -134,6 +137,7 @@ export type Request =
   | WorkspaceInspect
   | RepositorySkillsInspect
   | RepositorySkillsPreview
+  | BranchListRequest
   | WorkspaceChangesRequest
   | WorkspaceFileDiffRequest
   | TextGenerationRequest
@@ -165,6 +169,8 @@ const readRequiredCapability = (request: Request): string | undefined => {
     case "repositorySkillsInspect":
     case "repositorySkillsPreview":
       return REPOSITORY_SKILLS_CAPABILITY;
+    case "branchListRequest":
+      return BRANCH_LIST_CAPABILITY;
     case "textGenerationRequest":
       return TEXT_GENERATION_CAPABILITY;
     default:
@@ -260,6 +266,7 @@ export type Answer =
   | SessionInputResult
   | WorkspaceInspection
   | RepositorySkillsInspection
+  | BranchListReport
   | WorkspaceChangesReport
   | WorkspaceFileDiffReport
   | TextGenerationReport

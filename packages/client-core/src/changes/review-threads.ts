@@ -250,38 +250,44 @@ export const describeThreadPlace = (
     : `${name}:${String(lines.startLine)}–${String(lines.endLine)}`;
 };
 
-/** What "Add all to message" sends, and how many it leaves out. */
+/** One write of "Add all to message": a create for a thread no comment quotes, or the include of the open comment that does. */
+export type QuoteAllStep =
+  | { readonly create: ReviewCommentCreateInput }
+  | { readonly include: string };
+
+/** What "Add all to message" writes, and how many threads it leaves out. */
 export interface QuoteAllPlan {
-  /** One create per thread, in the threads' order. */
-  readonly inputs: readonly ReviewCommentCreateInput[];
+  /** One write per thread, in the threads' order. */
+  readonly steps: readonly QuoteAllStep[];
   /** How many threads it would add past the most one message carries, left out. */
   readonly over: number;
 }
 
 /**
- * Returns what "Add all to message" sends for `threads`, the review threads
- * of `entity`, given `comments`, the session's Review Comments: a create for
- * each open thread that can be quoted and is not in the next message yet,
- * in order. A thread whose quoting comment is `open` is created again, which
- * answers that comment, and the caller includes it. No more are sent than
- * leave the message at `MAX_REVIEW_COMMENTS_PER_INPUT` included comments;
- * `over` counts the threads left out.
+ * Returns what "Add all to message" writes for `threads`, the review threads
+ * of `entity`, given `comments`, the session's Review Comments: for each
+ * open thread not in the next message yet, in order, the include of the
+ * comment that quotes it when that is `open` (by its id, so it needs no
+ * lines to quote again), else a create when the thread can be quoted. No
+ * more are written than leave the message at `MAX_REVIEW_COMMENTS_PER_INPUT`
+ * included comments; `over` counts the threads left out.
  */
 export const planQuoteAll = (
   entity: Pick<TaskLinkedEntity, "id" | "ref">,
   threads: readonly ReviewThread[],
   comments: readonly ReviewComment[],
 ): QuoteAllPlan => {
-  const wanted = threads.flatMap((thread) => {
+  const wanted = threads.flatMap((thread): QuoteAllStep[] => {
     if (thread.resolved) return [];
     const quoting = findThreadComment(comments, entity.id, thread.id);
     if (quoting?.state === "included" || quoting?.state === "sent") return [];
+    if (quoting?.state === "open") return [{ include: quoting.id }];
     const input = buildThreadCommentInput(entity, thread);
-    return input === undefined ? [] : [input];
+    return input === undefined ? [] : [{ create: input }];
   });
   const room = Math.max(
     0,
     MAX_REVIEW_COMMENTS_PER_INPUT - comments.filter((each) => each.state === "included").length,
   );
-  return { inputs: wanted.slice(0, room), over: Math.max(0, wanted.length - room) };
+  return { steps: wanted.slice(0, room), over: Math.max(0, wanted.length - room) };
 };
