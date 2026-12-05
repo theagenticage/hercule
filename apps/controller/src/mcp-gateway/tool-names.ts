@@ -23,6 +23,9 @@ const KEPT_CHARACTERS = /^[A-Za-z0-9_]+$/;
 /** The end of every changed name: `_` plus six lowercase hex characters. No unchanged name ends so. */
 const HASH_SUFFIX = /_[0-9a-f]{6}$/;
 
+/** Returns whether `name` has the ending of a changed name: `_` plus six lowercase hex characters. */
+export const isChangedToolName = (name: string): boolean => HASH_SUFFIX.test(name);
+
 /** One tool as a session's server lists it: the server's name and the tool's original name. */
 export interface ToolKey {
   readonly serverName: string;
