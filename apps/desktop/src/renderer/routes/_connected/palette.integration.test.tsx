@@ -254,7 +254,7 @@ describe("the command palette", () => {
     // The row's name is "New thread in webshop"; jsdom joins its two spans without the space.
     await userEvent.click(
       within(dialog).getByRole("option", {
-        name: new RegExp(`^New thread in\\s?${WEBSHOP!.name}`),
+        name: new RegExp(`^New thread in\\s?${WEBSHOP!.name}$`),
       }),
     );
 
@@ -314,7 +314,7 @@ describe("the command palette", () => {
   it("scrolls the list to its top when ↑ goes round to the first row, so its heading shows", async () => {
     const { search } = await openApp();
     const dialog = await openPalette(search);
-    const list = within(dialog).getByRole("listbox");
+    const list = dialog.querySelector<HTMLElement>(".palette-list")!;
     let scrollTop = 40;
     Object.defineProperty(list, "scrollTop", {
       configurable: true,
@@ -401,13 +401,36 @@ describe("the command palette", () => {
     expect(within(dialog).getByRole<HTMLInputElement>("combobox").value).toBe("");
   });
 
-  it("ends a query's list with New thread, which opens the project picker, and the project picked gets the text in its draft", async () => {
+  it("starts a thread in the open thread's project from New thread, pinned under the list, and ⌘↵ runs it from any row", async () => {
     const { search, router } = await openApp();
+    const dialog = await openPalette(search);
+
+    await userEvent.keyboard("runbook");
+    const pinned = within(dialog).getByRole("group", { name: "New thread" });
+    expect(pinned.closest(".palette-list")).toBeNull();
+    expect(within(pinned).getByRole("option").textContent).toBe(
+      `New thread in ${WEBSHOP!.name}: “runbook”⌘↵`,
+    );
+    expect(readSelected(dialog).textContent).not.toContain("New thread in");
+    await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+
+    await waitFor(() => {
+      expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
+    });
+    const field = await waitFor(() => document.getElementById(DRAFT_MESSAGE_ID)!);
+    await waitFor(() => {
+      expect(readFieldText(field)).toBe("runbook");
+    });
+    expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
+  });
+
+  it("asks for the project with no current one, and the project picked gets the text in its draft", async () => {
+    const { search, router } = await openApp({ path: "/" });
     const dialog = await openPalette(search);
 
     await userEvent.keyboard("zzzz no match");
     expect(within(dialog).getByText("No threads, projects or commands match.")).toBeTruthy();
-    expect(readOptions(dialog)).toEqual(["New thread: “zzzz no match”"]);
+    expect(readOptions(dialog)).toEqual(["New thread: “zzzz no match”⌘↵"]);
     await userEvent.keyboard("{Enter}");
 
     const picker = await screen.findByRole("dialog", { name: "New thread in" });
@@ -428,7 +451,7 @@ describe("the command palette", () => {
   });
 
   it("keeps what a draft already holds and adds the text after a blank line", async () => {
-    const { search, context } = await openApp();
+    const { search, context } = await openApp({ path: "/" });
     const { pendingSubmissions } = context.controller!;
     pendingSubmissions.writeText(`draft:${WEBSHOP!.id}:-`, "First idea");
     const dialog = await openPalette(search);
@@ -478,7 +501,7 @@ describe("the command palette", () => {
   });
 
   it("swallows the auto-repeats of a held ⏎ that ran a row, so they never reach what takes the focus", async () => {
-    const { search, router } = await openApp();
+    const { search, router } = await openApp({ path: "/" });
     const dialog = await openPalette(search);
     await userEvent.keyboard("zzzz no match");
 
@@ -497,7 +520,7 @@ describe("the command palette", () => {
       fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat: true });
       expect(reached).toEqual([]);
       expect(screen.getByRole("dialog", { name: "New thread in" })).toBe(picker);
-      expect(router.state.location.pathname).toBe(THREAD_PATH);
+      expect(router.state.location.pathname).toBe("/");
 
       // Once the key is released, ⏎ works again.
       fireEvent.keyUp(document.activeElement!, { key: "Enter" });
@@ -515,7 +538,7 @@ describe("the command palette", () => {
   it("scrolls the list back to its top when the query changes", async () => {
     const { search } = await openApp();
     const dialog = await openPalette(search);
-    const list = within(dialog).getByRole("listbox");
+    const list = dialog.querySelector<HTMLElement>(".palette-list")!;
     // jsdom does not scroll, so a stand-in remembers what the palette sets.
     let scrollTop = 40;
     Object.defineProperty(list, "scrollTop", {

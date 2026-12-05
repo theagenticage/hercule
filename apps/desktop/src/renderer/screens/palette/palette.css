@@ -5,6 +5,26 @@
 .palette {
   width: 600px;
 }
+/* The page under the palette fades towards the page colour, so the cards and
+   text behind its glass and around its edges read as background, not as part
+   of the list. */
+.palette::backdrop {
+  background:
+    linear-gradient(var(--scrim), var(--scrim)), color-mix(in oklab, var(--bg) 65%, transparent);
+}
+/* The results: the list, which scrolls, and the New thread row pinned under
+   it, which never scrolls away. A class's `display` beats `[hidden]`. */
+.palette-results {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.palette-results[hidden] {
+  display: none;
+}
+.palette-pinned {
+  flex: none;
+}
 /* The dialog fades in and nothing else moves, and nothing at all under Reduce
    motion. The `[open]` is what makes the animation start when the dialog shows. */
 @media (prefers-reduced-motion: no-preference) {
