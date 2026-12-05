@@ -25,9 +25,9 @@
  * starts every git process of a read through `Bun.spawn`.
  *
  * Usage: `bun scripts/bench-changes-read.ts [--out <file>]`. The table goes
- * to the standard output and the JSON to `--out`, by default
- * `/tmp/diffspeed/bench-runner-before.json`. Everything the run creates is in
- * the system's temporary directory and is deleted afterwards.
+ * to the standard output. The JSON goes to `--out` when it is given, and
+ * nowhere otherwise. Everything the run creates is in the system's temporary
+ * directory and is deleted afterwards.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
@@ -89,9 +89,6 @@ const ALL_FILES_RUNS = 5;
 
 /** How many file diffs the client reads at once. */
 const CLIENT_CONCURRENCY = 4;
-
-/** Where the JSON goes unless `--out` says otherwise. */
-const DEFAULT_OUT = "/tmp/diffspeed/bench-runner-before.json";
 
 /** Returns one plausible line of TypeScript. `variant` makes the same line differ between a file's versions. */
 const buildLine = (file: number, line: number, variant: number): string => {
@@ -345,7 +342,7 @@ const pickTypicalFile = (files: ReadonlyArray<ChangedFile>): ChangedFile => {
 const measureReads = async (fixture: Fixture): Promise<ReadonlyArray<Measurement>> => {
   const { checkout, storageDir, changes } = fixture;
   const typical = pickTypicalFile(changes.files);
-  const diffOf = (path: string): Promise<unknown> =>
+  const readDiff = (path: string): Promise<unknown> =>
     Effect.runPromise(readFileDiff(storageDir, checkout, null, path));
   const paths = changes.files.map((file) => file.path);
   return [
@@ -353,17 +350,17 @@ const measureReads = async (fixture: Fixture): Promise<ReadonlyArray<Measurement
       Effect.runPromise(readChanges(storageDir, checkout, null)),
     ),
     await measure(`readFileDiff (one typical file, ${typical.path})`, SINGLE_READ_RUNS, () =>
-      diffOf(typical.path),
+      readDiff(typical.path),
     ),
     await measure(`readFileDiff x${String(paths.length)}, sequential`, ALL_FILES_RUNS, async () => {
-      for (const path of paths) await diffOf(path);
+      for (const path of paths) await readDiff(path);
     }),
     await measure(
       `readFileDiff x${String(paths.length)}, ${String(CLIENT_CONCURRENCY)} at a time`,
       ALL_FILES_RUNS,
       () =>
         Effect.runPromise(
-          Effect.forEach(paths, (path) => Effect.promise(() => diffOf(path)), {
+          Effect.forEach(paths, (path) => Effect.promise(() => readDiff(path)), {
             concurrency: CLIENT_CONCURRENCY,
           }),
         ),
@@ -404,30 +401,32 @@ const printTable = (shape: FixtureShape, measurements: ReadonlyArray<Measurement
 };
 
 const main = async (): Promise<void> => {
-  const { values } = parseArgs({ options: { out: { type: "string", default: DEFAULT_OUT } } });
-  const out = values.out ?? DEFAULT_OUT;
+  const { values } = parseArgs({ options: { out: { type: "string" } } });
+  const out = values.out;
   startCountingGitProcesses();
   try {
     const fixture = await buildFixture();
     const measurements = await measureReads(fixture);
     printTable(fixture.shape, measurements);
-    mkdirSync(dirname(out), { recursive: true });
-    writeFileSync(
-      out,
-      `${JSON.stringify(
-        {
-          measuredAt: new Date().toISOString(),
-          git: Bun.spawnSync(["git", "--version"]).stdout.toString().trim(),
-          bun: Bun.version,
-          cpus: cpus().length,
-          fixture: fixture.shape,
-          measurements,
-        },
-        null,
-        2,
-      )}\n`,
-    );
-    console.log(`wrote ${out}`);
+    if (out !== undefined) {
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(
+        out,
+        `${JSON.stringify(
+          {
+            measuredAt: new Date().toISOString(),
+            git: Bun.spawnSync(["git", "--version"]).stdout.toString().trim(),
+            bun: Bun.version,
+            cpus: cpus().length,
+            fixture: fixture.shape,
+            measurements,
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      console.log(`wrote ${out}`);
+    }
   } finally {
     await cleanTemporaries();
   }

@@ -9,6 +9,7 @@ import { readErrorMessage } from "@hercule/client-core";
 import { isFileDiffBehind, startsFolded } from "@hercule/client-core/changes";
 import type { ChangedFile, DiffScope, ReviewComment } from "@hercule/contract";
 import { useWindowVisible } from "../../app/window-visibility";
+import { isAnimationPlaying, isMotionReduced } from "../workflows/change-motion";
 import { workspaceFileDiffQuery } from "./changes-queries";
 import { DiffFileCard, type AnchorLines, type FileThread } from "./diff-file-card";
 import type { DiffLook } from "./diff-view";
@@ -18,10 +19,11 @@ export { estimateDiffRows } from "./diff-file-card";
 /**
  * Renders the Changed File `file` of the checkout `checkoutId` under
  * `scope`, as the list read at `listReadAt` (milliseconds since the epoch)
- * lists it, with `DiffFileCard`. The list draws only the files in and near
- * its view, so a drawn file that is unfolded reads its diff (`useReadAhead`
- * reads those just outside); "Not current" says when the last read of it
- * failed.
+ * lists it, with `DiffFileCard`. `onScreen` says whether the file is in the
+ * visible part of the list; a diff that arrives then settles in. The list
+ * draws only the files in and near its view, so a drawn file that is
+ * unfolded reads its diff (`useReadAhead` reads those just outside); "Not
+ * current" says when the last read of it failed.
  *
  * Its Viewed mark is kept under the revision of the diff it shows
  * (`isViewedAt`, `onToggleViewed`), so a mark never stands for a newer
@@ -41,6 +43,7 @@ export function DiffFile({
   scope,
   file,
   listReadAt,
+  onScreen,
   foldOverride,
   look,
   takeFocus,
@@ -61,6 +64,8 @@ export function DiffFile({
   readonly scope: DiffScope | undefined;
   readonly file: ChangedFile;
   readonly listReadAt: number;
+  /** Whether the file is in the list's visible part, not only drawn near it. */
+  readonly onScreen: boolean;
   readonly foldOverride: boolean | undefined;
   readonly look: DiffLook;
   readonly takeFocus: boolean;
@@ -109,31 +114,34 @@ export function DiffFile({
     void diff.refetch();
   }, [reads, behind, listReadAt, diff]);
 
-  // The first diff to arrive while the file is drawn and on screen settles in (changes.css).
-  // One held at mount, or read again later, never does, so scrolling never flickers.
+  // The first diff to arrive while the file is on screen settles in (changes.css). A diff held
+  // at mount, one that arrives off screen, and one that arrives while Reduce motion is on never
+  // do, so scrolling a file in never flickers and turning motion on later plays no old arrival.
+  // The arrival is kept until its animation has ended, as a workflow row keeps its change
+  // (`useRowChange`).
   const sectionRef = useRef<HTMLElement>(null);
-  const seen = useRef(held !== undefined);
-  const [arrived, setArrived] = useState(false);
+  const [arrivalDecided, setArrivalDecided] = useState(held !== undefined);
+  const [arriving, setArriving] = useState(false);
+  if (!arrivalDecided && diff.data !== undefined) {
+    setArrivalDecided(true);
+    if (onScreen && !isMotionReduced()) setArriving(true);
+  }
+  // Folding the file draws its body anew, which must not play the arrival again.
+  if (!open && arriving) setArriving(false);
   useLayoutEffect(() => {
-    if (seen.current || diff.data === undefined) return;
-    seen.current = true;
-    const section = sectionRef.current;
-    if (section === null) return;
-    const view = (
-      section.closest(".changes-scroll") ?? document.documentElement
-    ).getBoundingClientRect();
-    const at = section.getBoundingClientRect();
-    setArrived(at.bottom > view.top && at.top < view.bottom);
-  }, [diff.data]);
-  // Folding the file draws its body anew, which must not play it again.
-  if (!open && arrived) setArrived(false);
+    // An arrival that starts no animation is cleared as soon as it is drawn, or it would play later.
+    if (arriving && !isAnimationPlaying(sectionRef.current!)) setArriving(false);
+  }, [arriving]);
 
   // A diff shown from before the list's revision cannot be marked as seen at it.
   const locked = open && behind;
   return (
     <DiffFileCard
       sectionRef={sectionRef}
-      arriving={arrived}
+      arriving={arriving}
+      onArrivalEnd={(event) => {
+        if (!isAnimationPlaying(event.currentTarget)) setArriving(false);
+      }}
       file={file}
       diff={diff.data}
       failure={diff.isError ? readErrorMessage(diff.error) : undefined}

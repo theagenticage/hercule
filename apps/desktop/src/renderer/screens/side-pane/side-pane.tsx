@@ -74,10 +74,7 @@ const changesLoader = createSurfaceLoader(async () => {
  * not in the first screen's chunk. Its Review mode loads the diff and its
  * highlighter on its own, so Reference mode never loads them.
  */
-const entityLoader = createSurfaceLoader(async () => {
-  const module = await import("../entity/entity-surface");
-  return module;
-});
+const entityLoader = createSurfaceLoader(() => import("../entity/entity-surface"));
 
 /** What a thread with no Task, or whose Task's links are not read yet, links. */
 const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
@@ -356,11 +353,11 @@ function ChangesPane(props: {
   readonly checkoutId: string;
   readonly sessionId: string;
 }): JSX.Element | null {
-  const surfaces = useSurfaceLoader(changesLoader);
-  if (surfaces === undefined) return null;
+  const loaded = useSurfaceLoader(changesLoader);
+  if (loaded === undefined) return null;
   return (
     <Suspense fallback={null}>
-      <surfaces.ChangesSurface {...props} />
+      <loaded.ChangesSurface {...props} />
     </Suspense>
   );
 }
@@ -371,11 +368,11 @@ function EntityPane(props: {
   readonly linked: LinkedEntityRead;
   readonly sessionId: string;
 }): JSX.Element | null {
-  const surfaces = useSurfaceLoader(entityLoader);
-  if (surfaces === undefined) return null;
+  const loaded = useSurfaceLoader(entityLoader);
+  if (loaded === undefined) return null;
   return (
     <Suspense fallback={null}>
-      <surfaces.EntitySurface {...props} />
+      <loaded.EntitySurface {...props} />
     </Suspense>
   );
 }

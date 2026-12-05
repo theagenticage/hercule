@@ -117,6 +117,20 @@ const WAIT_TIMEOUT_MS = 60_000;
 let traceTarget: { browser: Browser; directory: string; label: string } | undefined;
 const tracedSteps = new Set<string>();
 
+/**
+ * The uncaught errors the page threw so far. A handler cannot throw them
+ * itself: that would crash Node before `main` closes the browser and the
+ * server. `failOnPageErrors` throws them at a point where cleanup still runs.
+ */
+const pageErrors: Error[] = [];
+
+/** Throws if the page threw an uncaught error since the run began, naming every one. */
+function failOnPageErrors(): void {
+  if (pageErrors.length === 0) return;
+  const messages = pageErrors.map((error) => error.stack ?? error.message).join("\n");
+  throw new Error(`The page threw ${String(pageErrors.length)} uncaught error(s):\n${messages}`);
+}
+
 /** The Chromium trace categories a trace records: the timeline, V8's calls, and the CPU profile. */
 const TRACE_CATEGORIES = [
   "devtools.timeline",
@@ -383,7 +397,7 @@ async function openThread(
   const page = await context.newPage();
   await page.addInitScript(INSTRUMENT);
   page.on("pageerror", (error) => {
-    throw error;
+    pageErrors.push(error);
   });
   const query = new URLSearchParams({
     [CHANGES_PERF_QUERY.listMs]: String(delays.listMs),
@@ -667,6 +681,7 @@ async function main(): Promise<void> {
     const warmContext = await newContext();
     await (await openThread(warmContext, url, delays)).close();
     await warmContext.close();
+    failOnPageErrors();
 
     if (values.trace !== undefined) {
       const directory = resolve(values.trace);
@@ -688,6 +703,7 @@ async function main(): Promise<void> {
       } finally {
         await context.close();
       }
+      failOnPageErrors();
     }
 
     const medians: Record<string, Reading> = {};
@@ -710,6 +726,7 @@ async function main(): Promise<void> {
     if (values.video !== undefined) {
       const video = await recordVideo(browser, url, delays, resolve(values.video), label);
       process.stdout.write(`wrote ${video}\n`);
+      failOnPageErrors();
     }
   } finally {
     await browser.close();

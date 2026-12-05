@@ -1,10 +1,16 @@
+/**
+ * Which file diffs the Changes surface reads ahead of the files it draws
+ * (spec 17 §Change views). The window is fixed: a few files just outside the
+ * drawn range, so a scroll rarely meets a diff that is not read yet, and the
+ * reads stay few however long the list is.
+ */
 import type { ChangedFile } from "@hercule/contract";
 
-/** How many files past the drawn range are read ahead. */
-export const READ_AHEAD_AFTER = 2;
+/** How many files after the drawn range are in the read-ahead window. */
+const READ_AHEAD_AFTER = 2;
 
-/** How many files before the drawn range are read ahead. */
-export const READ_AHEAD_BEFORE = 1;
+/** How many files before the drawn range are in the read-ahead window. */
+const READ_AHEAD_BEFORE = 1;
 
 /** A file of the list, as the read-ahead sees it. */
 export interface ReadAheadFile {
@@ -13,29 +19,21 @@ export interface ReadAheadFile {
 }
 
 /**
- * Returns the paths of the diffs to read ahead of the files `first` to `last`
- * (indexes into `files`) that are drawn: the next `READ_AHEAD_AFTER` files
- * after them, then the `READ_AHEAD_BEFORE` before them. Only an unfolded
- * file the list does not call binary, whose diff `isHeld` says is not held,
- * counts.
+ * Returns the paths of the diffs to read ahead of the drawn files `first` to
+ * `last` (indexes into `files`): of the `READ_AHEAD_AFTER` files after `last`,
+ * then of the `READ_AHEAD_BEFORE` file before `first`. The window is fixed in
+ * the list, so a file in it that needs no read, because it is folded or the
+ * list calls it binary, uses up its place and no file further away takes it.
+ * The window stops at the ends of the list.
  */
 export const pickReadAheadPaths = (
   files: readonly ReadAheadFile[],
   first: number,
   last: number,
-  isHeld: (path: string) => boolean,
 ): string[] => {
-  const picked: string[] = [];
-  const take = (from: number, step: 1 | -1, count: number): void => {
-    let taken = 0;
-    for (let at = from; at >= 0 && at < files.length && taken < count; at += step) {
-      const { file, open } = files[at]!;
-      if (!open || file.binary || isHeld(file.path)) continue;
-      picked.push(file.path);
-      taken += 1;
-    }
-  };
-  take(last + 1, 1, READ_AHEAD_AFTER);
-  take(first - 1, -1, READ_AHEAD_BEFORE);
-  return picked;
+  const window = [
+    ...files.slice(last + 1, last + 1 + READ_AHEAD_AFTER),
+    ...files.slice(Math.max(first - READ_AHEAD_BEFORE, 0), Math.max(first, 0)),
+  ];
+  return window.filter(({ file, open }) => open && !file.binary).map(({ file }) => file.path);
 };

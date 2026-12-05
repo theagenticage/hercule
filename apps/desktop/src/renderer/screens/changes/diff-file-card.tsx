@@ -6,7 +6,15 @@
  * with it, so a checkout's file read from the runner and a pull request's
  * file read from its source draw alike.
  */
-import { useEffect, useRef, useState, type JSX, type ReactNode, type Ref } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type AnimationEvent,
+  type JSX,
+  type ReactNode,
+  type Ref,
+} from "react";
 import {
   cutExcerpt,
   describeCommentPlace,
@@ -152,6 +160,7 @@ export interface ViewedControl {
 export function DiffFileCard({
   sectionRef,
   arriving,
+  onArrivalEnd,
   file,
   diff,
   failure,
@@ -175,6 +184,8 @@ export function DiffFileCard({
   readonly sectionRef?: Ref<HTMLElement>;
   /** Whether its diff just arrived on screen, so the body settles in once. */
   readonly arriving?: boolean | undefined;
+  /** Called when an animation in the body ends, to clear `arriving`. */
+  readonly onArrivalEnd?: ((event: AnimationEvent<Element>) => void) | undefined;
   readonly file: ChangedFile;
   readonly diff: FileDiff | undefined;
   readonly failure: string | undefined;
@@ -429,7 +440,11 @@ export function DiffFileCard({
         )}
       </header>
       {open ? (
-        <div className="changes-file-body" data-arriving={arriving === true ? "" : undefined}>
+        <div
+          className="changes-file-body"
+          data-arriving={arriving === true ? "" : undefined}
+          onAnimationEnd={onArrivalEnd}
+        >
           {placed === undefined || placed.outdated.length === 0 ? null : (
             <div className="changes-outdated" role="group" aria-label="Outdated comments">
               <p className="changes-outdated-head">

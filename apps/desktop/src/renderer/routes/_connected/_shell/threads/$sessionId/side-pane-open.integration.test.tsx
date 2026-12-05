@@ -28,8 +28,11 @@ vi.mock("../../../../../screens/changes/diff-view", () => ({
   preloadDiffHighlighter: () => Promise.resolve(),
 }));
 
-/** Well under the throttle, and well over what a render and a microtask take. */
-const WELL_BEFORE_THROTTLE_MS = 200;
+/**
+ * How long React holds back the reveal of a Suspense boundary after it showed
+ * its fallback. A surface that suspends can never appear sooner than this.
+ */
+const SUSPENSE_THROTTLE_MS = 300;
 
 const THREAD = THREAD_FIXTURES.delegating;
 
@@ -59,8 +62,20 @@ it("shows the Changes surface on its first open without waiting for the Suspense
   // The pane's own code loads lazily too, so open the pane first and time only the surface.
   await userEvent.click(screen.getByRole("button", { name: "Side pane" }));
   const chooser = await screen.findByRole("complementary", { name: "Side pane" });
-  await userEvent.click(within(chooser).getByRole("button", { name: /^Changes/ }));
-  await waitFor(() => expect(screen.getByRole("region", { name: "Changes" })).toBeTruthy(), {
-    timeout: WELL_BEFORE_THROTTLE_MS,
+  // The region's first appearance is stamped when React commits it, not when this test looks,
+  // so a slow test machine delays the wait below but never the stamp.
+  let shownAt: number | undefined;
+  const watch = new MutationObserver(() => {
+    if (shownAt === undefined && document.querySelector("section.changes") !== null) {
+      shownAt = performance.now();
+    }
   });
+  watch.observe(document.body, { childList: true, subtree: true });
+  const clickedAt = performance.now();
+  await userEvent.click(within(chooser).getByRole("button", { name: /^Changes/ }));
+  await waitFor(() => expect(shownAt).toBeDefined(), { timeout: 5 * SUSPENSE_THROTTLE_MS });
+  watch.disconnect();
+  // A `React.lazy` surface shows after the throttle at the earliest. This one shows in the
+  // commit its code loads in, which takes a render, not 300 ms.
+  expect(shownAt! - clickedAt).toBeLessThan(SUSPENSE_THROTTLE_MS);
 });

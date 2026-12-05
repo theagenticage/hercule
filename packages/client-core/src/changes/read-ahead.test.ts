@@ -16,32 +16,36 @@ const buildFile = (
   open,
 });
 
-const NOTHING_HELD = (): boolean => false;
-
 describe("pickReadAheadPaths", () => {
   const files = Array.from({ length: 10 }, (_, index) => buildFile(`f${String(index)}`));
 
   it("takes the next 2 files after the drawn ones, then 1 before them", () => {
-    expect(pickReadAheadPaths(files, 4, 5, NOTHING_HELD)).toEqual(["f6", "f7", "f3"]);
+    expect(pickReadAheadPaths(files, 4, 5)).toEqual(["f6", "f7", "f3"]);
   });
 
   it("stops at the ends of the list", () => {
-    expect(pickReadAheadPaths(files, 0, 8, NOTHING_HELD)).toEqual(["f9"]);
+    expect(pickReadAheadPaths(files, 0, 8)).toEqual(["f9"]);
+    expect(pickReadAheadPaths(files, 1, 9)).toEqual(["f0"]);
+    expect(pickReadAheadPaths(files, 0, 9)).toEqual([]);
   });
 
-  it("passes over folded files, binary files and diffs already held, to the next that counts", () => {
+  it("takes nothing further than the window, however long the list", () => {
+    const long = Array.from({ length: 1000 }, (_, index) => buildFile(`f${String(index)}`));
+    expect(pickReadAheadPaths(long, 500, 510)).toEqual(["f511", "f512", "f499"]);
+  });
+
+  it("gives a folded file and a binary file a place of the window, and reads neither", () => {
     const list = [
-      buildFile("before-held"),
+      buildFile("before-folded", { open: false }),
       buildFile("drawn"),
       buildFile("folded", { open: false }),
       buildFile("binary", { binary: true }),
-      buildFile("held"),
       buildFile("one"),
       buildFile("two"),
-      buildFile("three"),
     ];
-    expect(
-      pickReadAheadPaths(list, 1, 1, (path) => path === "held" || path === "before-held"),
-    ).toEqual(["one", "two"]);
+    // The window of "drawn" is "folded" and "binary" after it and "before-folded" before it.
+    expect(pickReadAheadPaths(list, 1, 1)).toEqual([]);
+    // The window of "binary" is "one" and "two" after it, and "folded" before it.
+    expect(pickReadAheadPaths(list, 3, 3)).toEqual(["one", "two"]);
   });
 });

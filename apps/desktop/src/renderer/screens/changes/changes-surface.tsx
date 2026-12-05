@@ -336,7 +336,6 @@ export function ChangesSurface({
     checkoutId,
     scope,
     files: lines,
-    listReadAt: changes.dataUpdatedAt,
     firstDrawn: virtual.firstDrawnIndex,
     lastDrawn: virtual.lastDrawnIndex,
     visible,
@@ -487,6 +486,7 @@ export function ChangesSurface({
                 scope={scope}
                 file={line.item.file}
                 listReadAt={changes.dataUpdatedAt}
+                onScreen={line.onScreen}
                 foldOverride={folds.get(line.item.key)}
                 look={look}
                 takeFocus={focusTarget === line.item.key}

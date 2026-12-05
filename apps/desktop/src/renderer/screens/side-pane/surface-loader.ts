@@ -16,6 +16,11 @@ type LoadState<T> =
   | { readonly status: "loaded"; readonly value: T }
   | { readonly status: "failed"; readonly error: unknown };
 
+/**
+ * One load of a surface's code, shared by every tab that shows the surface:
+ * its state, a way to watch the state, and the call that starts the load.
+ * Make one with `createSurfaceLoader`, read it with `useSurfaceLoader`.
+ */
 export interface SurfaceLoader<T> {
   readonly subscribe: (listener: () => void) => () => void;
   readonly read: () => LoadState<T> | undefined;
@@ -52,7 +57,8 @@ export function createSurfaceLoader<T>(load: () => Promise<T>): SurfaceLoader<T>
 /**
  * Returns what `loader` loaded, or undefined while it loads, and starts the
  * load on the first mount. A load that failed throws its error, so the
- * nearest error boundary shows it, as a failed `React.lazy` does.
+ * nearest error boundary shows it, as a failed `React.lazy` does. The load is
+ * never tried again, so a failed load stays failed until the app reloads.
  */
 export function useSurfaceLoader<T>(loader: SurfaceLoader<T>): T | undefined {
   const state = useSyncExternalStore(loader.subscribe, loader.read);
