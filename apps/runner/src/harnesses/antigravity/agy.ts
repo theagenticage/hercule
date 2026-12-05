@@ -44,7 +44,7 @@ import { RecordNotRemoved } from "../../recorded-folders";
 import type { HarnessRunnerContext } from "../index";
 import type { LoginCommand, LoginCompletion } from "../login";
 import { isExecutableNotFound, stopChild } from "../process";
-import { keepStderrTail } from "../stderr-tail";
+import { keepStderrTail, STDERR_WAIT } from "../stderr-tail";
 import type { CheckedFramedChild, Run } from "../process";
 import { describeFileFailure, isMissingPath } from "../session-files";
 import { truncateFact } from "../text";
@@ -277,13 +277,6 @@ const LOG_FOLDER_PREFIX = "hercule-log-";
 
 /** The file in a session process's log folder that holds the session's own conversation id, for the pre-tool hook. */
 const CONVERSATION_ID_FILE = "conversation-id";
-
-/**
- * How long a failed start waits for the last words of the process on stderr.
- * A process that has exited has ended its stderr at once. A descendant that
- * keeps the pipe open must not hold up the failure.
- */
-const STDERR_WAIT = Duration.seconds(1);
 
 /**
  * Returns the environment of an `agy` process of this account: the context's

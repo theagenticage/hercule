@@ -15,12 +15,13 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { Effect, Fiber } from "effect";
+import { Duration, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { AnswerNotDelivered, MCP_GATEWAY_ENTRY_NAME } from "@hercule/protocol";
 import type { OutputSchema, SessionSpec } from "@hercule/protocol";
 import type { UserMaterial } from "../index";
 import { NO_USER_MATERIAL, PNG_BYTES, writeTestImage } from "../testing";
+import { STDERR_WAIT } from "../stderr-tail";
 import { makePiAdapter, REPROMPT } from "./adapter";
 import { RPC_DEADLINE } from "./rpc";
 import {
@@ -465,6 +466,17 @@ describe("starting pi on exactly the model that was asked for", () => {
     // The failed start is the one report: the exit is not reported as well.
     expect(filterByTag(run.seen, "session.started")).toEqual([]);
     expect(filterByTag(run.seen, "session.exited")).toEqual([]);
+  });
+
+  it("fails the start within a bounded time when a descendant holds the stderr of a pi that exited", async () => {
+    const run = createDriving({ dies: true, holdsStderr: true });
+
+    const failed = await Effect.runPromise(
+      Effect.flip(run.adapter.startSession(SESSION, SPEC, run.ctx)),
+    );
+
+    expect(failed.message).toContain("stopped while it was starting");
+    expect(failed.message).toContain("pi: could not start");
   });
 
   it("reports the exit after the start when pi answers and then exits before the check is over", async () => {
@@ -1213,12 +1225,15 @@ describe("a pi that exits while its turn is running", () => {
     const run = await startBusySession();
     const complaint = "pi: the model provider refused the request";
 
+    const crashedAt = Date.now();
     run.child.crash(complaint);
 
     await waitUntil(
       "said the session ended",
       () => filterByTag(run.seen, "session.exited").length === 1,
     );
+    // A pi whose stderr ends is reported without the wait that bounds a held pipe.
+    expect(Date.now() - crashedAt).toBeLessThan(Duration.toMillis(STDERR_WAIT));
     const completed = filterByTag(run.seen, "turn.completed")[0];
     // Not interrupted: that state means the user stopped the turn, and it
     // would hide that the session crashed.
@@ -1228,6 +1243,39 @@ describe("a pi that exits while its turn is running", () => {
     expect(exited?.reason).toBe("process_exit");
     expect(JSON.stringify(exited?.message)).toContain(complaint);
     expect(await Effect.runPromise(run.adapter.listSessions)).toEqual([]);
+  });
+
+  it("reports the exit within a bounded time when a descendant holds pi's stderr open", async () => {
+    const run = await startBusySession();
+    const complaint = "pi: the model provider refused the request";
+
+    run.child.crashHoldingStderr(complaint);
+
+    // The budget is the wait on stderr plus a margin; without the limit the
+    // exit is never reported.
+    await waitUntil(
+      "said the session ended",
+      () => filterByTag(run.seen, "session.exited").length === 1,
+      Duration.toMillis(STDERR_WAIT) + 1_500,
+    );
+    const exited = filterByTag(run.seen, "session.exited")[0];
+    expect(exited?.reason).toBe("process_exit");
+    expect(exited?.message).toBe(complaint);
+  });
+
+  it("leaves a resumed session alone when the old pi's exit is reported late", async () => {
+    const run = await startTestSession({ holdsStderr: true });
+
+    // The old pi exits with its stderr held, the session is stopped, and the
+    // same session id is started again, all within the wait on that stderr.
+    run.child.crashHoldingStderr("pi: crashed");
+    await settle();
+    await Effect.runPromise(run.adapter.stopSession(SESSION, "stopped"));
+    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, run.ctx));
+    await new Promise((resolve) => setTimeout(resolve, Duration.toMillis(STDERR_WAIT) + 300));
+
+    expect(await Effect.runPromise(run.adapter.listSessions)).toHaveLength(1);
+    expect(filterByTag(run.seen, "session.exited")).toHaveLength(1);
   });
 
   it("stops a pi whose output cannot be read, and puts the cause before pi's own error output on the exit", async () => {
