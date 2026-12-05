@@ -31,6 +31,26 @@ describe("arrangeLanes", () => {
     expect(building.cardCount).toBe(8);
   });
 
+  it.each([3, 8])("folds a Landed cell of %i exactly like a Building cell", (count) => {
+    const atStage = (stage: "building" | "landed") =>
+      arrangeLanes(
+        buildLanes(
+          buildBoard(
+            ...Array.from({ length: count }, (_, index) =>
+              buildCard(`${stage}${String(index)}`, { projectId: "storefront", stage }),
+            ),
+          ),
+          PROJECTS,
+        ),
+        CLOSED,
+      )[0]!.cells.find((cell) => cell.stage === stage)!.arrangement;
+    const [landed, building] = [atStage("landed"), atStage("building")];
+
+    expect(landed.cards).toHaveLength(building.cards.length);
+    expect(landed.hiddenCards).toHaveLength(building.hiddenCards.length);
+    expect(landed.foot).toBe(building.foot);
+  });
+
   it("shows every card of a cell the user opened", () => {
     const opened = { ...CLOSED, openedCellIds: new Set([buildCellId("storefront", "building")]) };
     const building = arrangeLanes(lanes, opened)[0]!.cells.find(

@@ -94,7 +94,7 @@ const findLandedCard = (scroller: HTMLElement, carry: EndedCarry): HTMLElement |
 /**
  * Sends `ghost`, the copy of a card, to the line that now stands for the
  * card, and fades it there: its bead on the folded row it went into, the
- * count of the folded lane it went into, or the "3 landed" line of a cell that
+ * count of the folded lane it went into, or the "13 more" line of a cell that
  * hides it (`findHidingPlace`). A card with no such place fades where it is.
  * Both go on `travel`, because the user dropped the card. A bead appears as the
  * copy arrives.

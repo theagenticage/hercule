@@ -117,7 +117,11 @@ const findLane = (scroller: HTMLElement, laneId: string): HTMLElement | null =>
 
 /** Returns the cards under `elements`, in order. */
 const listCards = (elements: readonly Element[]): HTMLElement[] =>
-  elements.flatMap((element) => [...element.querySelectorAll<HTMLElement>("[data-card-id]")]);
+  elements.flatMap((element) =>
+    element instanceof HTMLElement && element.dataset["cardId"] !== undefined
+      ? [element]
+      : [...element.querySelectorAll<HTMLElement>("[data-card-id]")],
+  );
 
 /**
  * Returns `lanes` and, after them, the rows under any of them, none repeated,
@@ -210,13 +214,12 @@ const listCardIds = (element: Element): Set<string> =>
   );
 
 /**
- * Returns the cards of `cell` that a closed cell does not show: all of them
- * in the Landed cell, and the ones past the first rows in the other cells.
- * A row is a card alone, or a lead with its stack, so the members of an open
- * stack go with their lead's row.
+ * Returns the cards of `cell` that a closed cell does not show: the ones past
+ * the first rows. A row is a card alone, or a lead with its stack, so the
+ * members of an open stack go with their lead's row.
  */
 const listCardsPastTheLimit = (cell: HTMLElement): HTMLElement[] =>
-  listCards([...cell.children].slice(cell.dataset["stage"] === "landed" ? 0 : ROWS_BEFORE_HIDING));
+  listCards([...cell.children].slice(ROWS_BEFORE_HIDING));
 
 /** Fades in, from 6px above, every card under `root` that is not in `before`: a card the change brought in. */
 const fadeInCardsNotIn = (root: Element, before: ReadonlySet<string>): void => {
@@ -235,7 +238,7 @@ const fadeInCardsNotIn = (root: Element, before: ReadonlySet<string>): void => {
  *   its count and shrinks, 12ms apart, and the lanes below wait 70ms and glide
  *   up. Opening plays it back: each card grows from its count, 16ms apart.
  *   Fold everything is one change however many lanes it touches.
- * - "13 more" and "3 landed": the cards fade in from 6px above, under the last
+ * - "13 more": the cards fade in from 6px above, under the last
  *   one, and everything below glides down. "Show fewer" sends each card back to
  *   the button.
  * - A stack's sheet works like "13 more": its members fade in from 6px above,
