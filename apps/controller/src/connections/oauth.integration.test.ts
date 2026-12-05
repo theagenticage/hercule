@@ -507,7 +507,7 @@ describe("the resource a type declares", () => {
       | { authorization: URL; requests: ReadonlyArray<Record<string, string>> }
       | undefined;
     await withOAuth(async ({ base }, registry, token, provider) => {
-      provider.answers["authorization_code"] = () =>
+      provider.answers.byGrant["authorization_code"] = () =>
         buildJsonResponse({ access_token: FIRST_TOKEN, refresh_token: "refresh-1", expires_in: 0 });
       await setClientId(base, token, plugin);
       await setClientSecret(base, token, plugin);
@@ -523,7 +523,7 @@ describe("the resource a type declares", () => {
           plugin === "oauthy" ? registry.oauth : registry.resourceful,
         ).credentials(one?.id ?? ""),
       );
-      received = { authorization: url, requests: provider.requests };
+      received = { authorization: url, requests: provider.tokenRequests };
     });
     if (received === undefined) throw new Error("the scenario did not run");
     return received;
@@ -1061,7 +1061,7 @@ describe("the access token a plugin asks the core for", () => {
     await withOAuth(async ({ base }, registry, token, provider) => {
       makeTokensExpireNow(provider);
       const one = await connect(base, token);
-      provider.answers["refresh_token"] = () =>
+      provider.answers.byGrant["refresh_token"] = () =>
         buildJsonResponse({ ok: false, error: "invalid_refresh_token" });
 
       const failure = await Effect.runPromise(
@@ -1079,7 +1079,7 @@ describe("the access token a plugin asks the core for", () => {
     const refreshAgainst = async (answer: () => Response) => {
       let outcome: { failure: unknown; status: unknown } | undefined;
       await withOAuth(async ({ base }, registry, token, provider) => {
-        provider.answers["authorization_code"] = () =>
+        provider.answers.byGrant["authorization_code"] = () =>
           buildJsonResponse({
             access_token: FIRST_TOKEN,
             refresh_token: "refresh-1",
@@ -1093,7 +1093,7 @@ describe("the access token a plugin asks the core for", () => {
           code: "the-code",
         });
         const [one] = await listConnections(base, token);
-        provider.answers["refresh_token"] = answer;
+        provider.answers.byGrant["refresh_token"] = answer;
         const failure = await Effect.runPromise(
           Effect.flip(readConnectionsSurface(registry.resourceful).credentials(one?.id ?? "")),
         );

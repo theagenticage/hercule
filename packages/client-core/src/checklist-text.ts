@@ -38,7 +38,8 @@ const isWebAddress = (href: string): boolean => {
 
 /**
  * Converts parsed inlines to checklist inlines. A link whose address is not a
- * web address keeps its text and loses the link. An image becomes its
+ * web address keeps its text and loses the link, and so does an app link, which
+ * reads as its label or else its address. An image becomes its
  * alternative text. A footnote mark, a skill reference and a task box are
  * dropped, and a line break becomes a newline.
  */
@@ -60,6 +61,10 @@ const readInlines = (inlines: ReadonlyArray<MarkdownInline>): ChecklistInline[] 
         return isWebAddress(inline.href)
           ? [{ type: "link", href: inline.href, children: readInlines(inline.children) }]
           : readInlines(inline.children);
+      case "appLink":
+        return [
+          { type: "text", text: inline.label ?? `hercule://${inline.kind}/${inline.target}` },
+        ];
       case "image":
         return inline.alt === "" ? [] : [{ type: "text", text: inline.alt }];
       case "skill":

@@ -355,7 +355,14 @@ describe("readTypedValue", () => {
 describe("readFinishFailure", () => {
   it("leaves the sign-in open when the controller did not answer, or failed", () => {
     expect(
-      readFinishFailure(new ConnectionError("http://127.0.0.1:4937", new Error("down"))),
+      readFinishFailure(
+        new ConnectionError({
+          operation: "connection.read",
+          url: "http://127.0.0.1:4937",
+          reason: "cannot connect to http://127.0.0.1:4937",
+          cause: new Error("down"),
+        }),
+      ),
     ).toEqual({
       kind: "retry",
       message: "The controller could not be reached, so the sign-in is not finished. Try again.",
