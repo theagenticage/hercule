@@ -81,6 +81,7 @@ describe("the menu bar", () => {
       { label: "Toggle Changes", accelerator: "CmdOrCtrl+Shift+D", enabled: false },
     ]);
     expect(await readMenuItems(app, "Go")).toEqual([
+      { label: "Search…", accelerator: "CmdOrCtrl+K", enabled: false },
       { label: "Office", accelerator: "CmdOrCtrl+Shift+O", enabled: false },
       { label: "Inbox", accelerator: "CmdOrCtrl+Shift+I", enabled: false },
       { label: "Workflows", accelerator: "CmdOrCtrl+Shift+W", enabled: false },
@@ -88,7 +89,7 @@ describe("the menu bar", () => {
     ]);
   });
 
-  it("lists the sidebar's threads in Go under Office, Inbox and Workflows, top to bottom, and opens the one chosen", async () => {
+  it("lists the sidebar's threads in Go under Search, Office, Inbox and Workflows, top to bottom, and opens the one chosen", async () => {
     const { url, fleet, waitForStatus } = await arrangeFleet();
     const runner = await fleet.enlistRunner("studio");
     const threads = await fleet.spawnThreads(2, { runner });
@@ -100,6 +101,7 @@ describe("the menu bar", () => {
     await expect
       .poll(() => readMenuItems(app, "Go"))
       .toEqual([
+        { label: "Search…", accelerator: "CmdOrCtrl+K", enabled: true },
         { label: "Office", accelerator: "CmdOrCtrl+Shift+O", enabled: true },
         { label: "Inbox", accelerator: "CmdOrCtrl+Shift+I", enabled: true },
         { label: "Workflows", accelerator: "CmdOrCtrl+Shift+W", enabled: true },
