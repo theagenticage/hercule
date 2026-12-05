@@ -421,6 +421,7 @@ Fields:
 | `body` | the comment, 1 to 4,096 characters |
 | `origin` | optional; the outside review thread it quotes (below) |
 | `state` | `open`, `included`, `sent` or `dismissed` (below) |
+| `publication` | *(Amended 2026-12-05, [#1417](https://github.com/theagenticage/hercule/issues/1417).)* optional `{ url, publishedAt }`, the receipt of a comment the user posted to the outside review. Separate from `origin`: `origin` says the comment quotes a thread that was already there, `publication` says it was written there. Once set, `body` no longer changes |
 | `sentInputId`, `sentBy` | set exactly when `state` is `sent`: the Queued Input that carried it, and the Actor whose `session.input` sent it. `sentBy` stays the original sender when a later `input.update` makes another caller the row's actor |
 | `createdAt`, `createdBy`, `updatedAt` | `createdBy` is the Actor (`user` or `session:<id>`); the author |
 
@@ -429,7 +430,7 @@ Fields:
 | `kind` | Fields | Points at |
 |---|---|---|
 | `workspaceDiff` | `checkoutId`, `path`, `side`, `startLine`, `endLine`, `excerpt` | lines of a Checkout's diff ([03-controller-and-runners.md](./03-controller-and-runners.md) section 6.10). `checkoutId` must be a checkout of the session's workspace, else `validation` at `["anchor", "checkoutId"]`; a session with no workspace takes no `workspaceDiff` comment |
-| `entityDiff` | `entityId`, `path`, `side`, `startLine`, `endLine`, `excerpt` | lines of an External Entity's diff, such as a pull request's ([20-external-entities.md](./20-external-entities.md)) |
+| `entityDiff` | `entityId`, `path`, `side`, `startLine`, `endLine`, `excerpt` | lines of an External Entity's diff, such as a pull request's ([20-external-entities.md](./20-external-entities.md)). *(Amended 2026-12-05, [#1417](https://github.com/theagenticage/hercule/issues/1417).)* Also an optional `commit`, the commit the lines were numbered at when the comment was written; GitHub places a comment by commit and line, so a comment without one cannot be posted |
 
 - `path` is relative and POSIX, 1 to 4,096 characters, with no leading `/` and no `..` segment. `side` is `old` or `new`. `startLine` is at least 1 and `endLine` at least `startLine`, numbered as in the diff the author saw.
 - `excerpt` is the quoted lines, 1 to 4,096 characters, cut in the middle when longer. It is what places the comment again after the file changed, and what the agent reads.

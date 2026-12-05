@@ -6,13 +6,15 @@
  * thread wrote, which wait on the user. The world is the change views prototype's (branch
  * `prototype/change-views`, Variant A).
  */
-import type {
-  PluginDetail,
-  Resource,
-  ReviewComment,
-  Session,
-  Task,
-  TaskLinkedEntity,
+import {
+  GITHUB_CONNECTION_TYPE,
+  type Connection,
+  type PluginDetail,
+  type Resource,
+  type ReviewComment,
+  type Session,
+  type Task,
+  type TaskLinkedEntity,
 } from "@hercule/contract";
 import { buildRepo } from "@hercule/client-core/threads/testing";
 import { buildPlugin, GITHUB_PLUGIN, LINEAR_PLUGIN, SENTRY_MARK } from "./plugins-fixture";
@@ -36,6 +38,34 @@ import {
 /** The Task the Fix thread works on. */
 const TASK_ID = "01a0ec64-7b00-7000-8000-000000000001";
 
+/**
+ * The user's work GitHub Connection, which the webshop repository
+ * designates, so a Review Comment on its pull request is posted as it, not as
+ * the user's default account (`PERSONAL_ACCOUNT`): its card offers "Post to
+ * GitHub as @rogier-acme".
+ */
+const REVIEW_ACCOUNT: Connection = {
+  id: "01a0ec64-7b00-7000-8000-000000000002",
+  type: GITHUB_CONNECTION_TYPE,
+  label: "acme work",
+  displayName: "rogier-acme",
+  status: "connected",
+  labels: [],
+  config: {},
+  feedIntervals: {},
+  credentials: [],
+  createdAt: new Date(SPECIMEN_NOW - 24 * 60 * 60_000).toISOString(),
+  updatedAt: new Date(SPECIMEN_NOW - 24 * 60 * 60_000).toISOString(),
+};
+
+/** The user's personal GitHub Connection, their default GitHub account. */
+const PERSONAL_ACCOUNT: Connection = {
+  ...REVIEW_ACCOUNT,
+  id: "01a0ec64-7b00-7000-8000-000000000003",
+  label: "personal",
+  displayName: "rogier",
+};
+
 const AT = new Date(SPECIMEN_NOW - 2 * 60 * 60_000).toISOString();
 
 const CARD_TASK: Task = {
@@ -56,19 +86,20 @@ const CARD_TASK: Task = {
 };
 
 /** webshop's repo, whose canonical remote the pull request's head is on. */
-const WEBSHOP_REPO: Resource = buildRepo(
-  "r-webshop",
-  "https://github.com/acme/webshop",
-  "github.com/acme/webshop",
-  ["p-webshop"],
-);
+const WEBSHOP_REPO: Resource = {
+  ...buildRepo("r-webshop", "https://github.com/acme/webshop", "github.com/acme/webshop", [
+    "p-webshop",
+  ]),
+  connectionId: REVIEW_ACCOUNT.id,
+};
 
 /** Returns a linked entity with the fields every one of the fixture's shares. */
 const buildLinked = (
   over: Pick<TaskLinkedEntity, "id" | "kind" | "noun" | "identifier" | "title"> &
     Partial<TaskLinkedEntity>,
 ): TaskLinkedEntity => ({
-  ref: `${over.kind}:${over.identifier}`,
+  // A qualified kind (`github/pull-request`) becomes a valid external ref (`github:pull-request:#1291`).
+  ref: `${over.kind.replace("/", ":")}:${over.identifier}`,
   url: `https://example.com/${over.identifier}`,
   facts: [],
   pace: "slow",
@@ -262,6 +293,8 @@ export const CARD_RECORDS: SidebarRecords = {
       GEMINI,
     ]),
   ],
+  connections: [REVIEW_ACCOUNT, PERSONAL_ACCOUNT],
+  userSettings: { "github.defaultConnectionId": PERSONAL_ACCOUNT.id },
 };
 
 /** The Fix thread on the Task, with everything it links. */

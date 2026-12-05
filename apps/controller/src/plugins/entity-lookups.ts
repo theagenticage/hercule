@@ -4,7 +4,7 @@
  *
  * - `recognize` is pure. It asks every active plugin's lookup what the text
  *   names, with no credentials and no request.
- * - `search`, `resolve`, `readBlocks`, `readFiles` and `readReviewThreads`
+ * - `search`, `resolve`, `readBlocks`, `readFiles`, `readReviewThreads` and `publishComment`
  *   call one plugin's lookup through its eligible
  *   Connections: `connected` or `error`, of a plugin that is active, oldest
  *   first. Credentials are read by the plugin at the moment of each call, and
@@ -26,7 +26,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
-import { summarizeCause } from "@hercule/contract";
+import { choosePostingConnection, summarizeCause, type PostingChoice } from "@hercule/contract";
 import {
   AuthError,
   ConnectionUnavailable,
@@ -41,7 +41,9 @@ import {
   type EntityMissing,
   type EntityResolution,
   type EntityReviewThreadsDraft,
+  type ChangeComment,
   type IngestConnection,
+  type PublishedComment,
 } from "@hercule/plugin-host";
 import {
   connectionRepository,
@@ -56,6 +58,9 @@ import { PluginHost } from "./host";
 
 /** How long one call to a plugin's lookup may run, in seconds. */
 export const LOOKUP_TIMEOUT_SECONDS = 8;
+
+/** How long `publishComment` may run: it asks GitHub twice in a row, and a timeout leaves its outcome unknown. */
+const PUBLISH_TIMEOUT_SECONDS = 20;
 
 /** The most Connections `resolve` asks. Eligible Connections beyond them are left out. */
 export const MAX_RESOLVE_CONNECTIONS = 8;
@@ -119,6 +124,25 @@ export type BlocksOutcome = { readonly blocks: ReadonlyArray<EntityBlockDraft> }
 
 /** What `readFiles` and `readReviewThreads` return: the draft a Connection read, or `Unreadable`. */
 export type ReadOutcome<A> = { readonly read: A } | Unreadable;
+
+/**
+ * How `publishComment` ended.
+ *
+ * - `published`: the source wrote the comment; its address.
+ * - `refused`: the comment was not written; the message tells the user why
+ *   and what to do.
+ * - `timedOut`: the call ran past its timeout, so the comment may be written.
+ * - `Unreadable`: the source could not be asked now, with the wait when it
+ *   asked to wait.
+ */
+export type PublishOutcome =
+  | { readonly published: PublishedComment }
+  | { readonly refused: string }
+  | { readonly timedOut: true }
+  | Unreadable;
+
+const NO_PUBLISHING =
+  "This thing's source cannot take a comment from Hercule. Write it on the source instead.";
 
 /**
  * How one call to a lookup ended. A `failed` call carries
@@ -551,6 +575,62 @@ const make = Effect.gen(function* () {
         }),
         (outcome) => ("unsupported" in outcome ? { unreadable: true } : outcome),
       ),
+
+    /**
+     * Writes `comment` on the change `ref` of the plugin `pluginId` through
+     * exactly one Connection, and never falls through to another: whose
+     * account posts a comment is not for the host to guess. The Connection
+     * is the one `choosePostingConnection` chooses from the eligible ones and
+     * `choice`. Answers `refused`, with words the user can act on, when:
+     *
+     * - the plugin is not active or cannot write comments;
+     * - the chosen Connection (the repository's, else the default) is not
+     *   eligible now, which includes a deleted Connection and one of another
+     *   plugin. No other Connection is tried;
+     * - neither the repository nor the user names a Connection;
+     * - the plugin refused. The message names the account and gives the
+     *   plugin's own message, so the user sees the source's reason.
+     *
+     * Answers `timedOut` when the call ran past the timeout, so the comment
+     * may be written, and `Unreadable` when the source asked to wait, or the
+     * Connection stopped being eligible or its config could not be read.
+     */
+    publishComment: (
+      pluginId: string,
+      choice: PostingChoice,
+      ref: string,
+      comment: ChangeComment,
+    ): Effect.Effect<PublishOutcome> =>
+      Effect.gen(function* () {
+        const found = yield* findLookupSource(pluginId);
+        const changeReview = Option.isSome(found) ? found.value.lookup.changeReview : undefined;
+        const publish = changeReview?.publishComment;
+        if (Option.isNone(found) || publish === undefined) return { refused: NO_PUBLISHING };
+        const { source } = found.value;
+        const chosen = choosePostingConnection(yield* listEligibleConnections(source), choice);
+        if ("refusal" in chosen) return { refused: chosen.refusal };
+        const { connection } = chosen;
+        const asked = yield* ask(
+          source,
+          connection,
+          (ingestConnection, context) =>
+            Effect.match(publish(ingestConnection, context, ref, comment), {
+              onSuccess: (published) => ({ published }),
+              onFailure: (refusal) => ({ refusal }),
+            }),
+          PUBLISH_TIMEOUT_SECONDS,
+        );
+        if (asked.status === "timed-out") return { timedOut: true };
+        if (asked.status === "failed") return { unreadable: true };
+        if ("published" in asked.value) return asked.value;
+        const { refusal } = asked.value;
+        yield* Effect.logWarning(
+          `The source refused a Review Comment on ${ref}: ${refusal.message}`,
+        );
+        return refusal instanceof SourceRateLimited
+          ? { unreadable: true, retryAfterSeconds: refusal.retryAfterSeconds }
+          : { refused: `Could not post as @${connection.displayName}: ${refusal.message}` };
+      }),
 
     /**
      * Reads the thing `target` names through the eligible Connections of the

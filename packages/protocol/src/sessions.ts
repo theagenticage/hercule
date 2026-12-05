@@ -157,11 +157,38 @@ export const MCP_GATEWAY_ENTRY_NAME = "tools";
 export const MCP_GATEWAY_HARNESS_PREFIX = `mcp__${MCP_GATEWAY_ENTRY_NAME}__`;
 
 /**
+ * What Antigravity puts in front of every tool name of the MCP Gateway,
+ * instead of `mcp__tools__`: `mcp_tools_`. Its adapter strips it to read the tool back, and the
+ * controller reads it in the tool an approval asks about.
+ */
+export const MCP_GATEWAY_ANTIGRAVITY_PREFIX = `mcp_${MCP_GATEWAY_ENTRY_NAME}_`;
+
+/**
  * The separator in a gateway tool name, `<server name>__<tool name>`. An MCP
  * Server's name holds no double underscore (spec 21 section 2.2), so the first
  * one ends the server's name.
  */
 export const MCP_GATEWAY_TOOL_SEPARATOR = "__";
+
+/**
+ * Splits the name of a tool of the MCP Gateway into the MCP Server it belongs
+ * to and the tool's own name: `sentry__search_issues` gives the server
+ * `sentry` and the tool `search_issues`. The gateway builds every tool name as
+ * `<server>__<tool>`, and each harness then shows it under its own prefix, so
+ * this works on the name without that prefix.
+ *
+ * The split is at the first `__`, so a tool name that holds `__` stays whole.
+ * Returns `undefined` for a name with no server part or no tool part, which the
+ * gateway never builds.
+ */
+export const splitGatewayToolName = (
+  name: string,
+): { readonly server: string; readonly tool: string } | undefined => {
+  const split = name.indexOf(MCP_GATEWAY_TOOL_SEPARATOR);
+  const toolStart = split + MCP_GATEWAY_TOOL_SEPARATOR.length;
+  if (split <= 0 || toolStart >= name.length) return undefined;
+  return { server: name.slice(0, split), tool: name.slice(toolStart) };
+};
 
 /**
  * The gateway's entry in `SessionSpec.mcpServers` (spec 06 section 4): the one

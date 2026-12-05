@@ -10,6 +10,7 @@ import {
   MAX_TODO_STEPS,
   MAX_ANSWERS_LENGTH,
   isAsyncQuestion,
+  splitGatewayToolName,
   ContextCompactionDetail,
   HarnessEvent,
   parseStoredEvent,
@@ -1238,4 +1239,16 @@ describe("the detail of a context compaction", () => {
     expect(decodeDetail({ summary: "x".repeat(MAX_MESSAGE_LENGTH) })).toBe("Success");
     expect(decodeDetail({ summary: "x".repeat(MAX_MESSAGE_LENGTH + 1) })).toBe("Failure");
   });
+});
+
+// The cases of a normal name and of a tool name holding `__` are covered
+// through the Claude Code and Codex item tests. These are the names the
+// gateway never builds.
+describe("splitGatewayToolName", () => {
+  it.each(["__search_issues", "sentry__"])(
+    "returns undefined for %j, which has an empty server part or tool part",
+    (name) => {
+      expect(splitGatewayToolName(name)).toBeUndefined();
+    },
+  );
 });
