@@ -33,7 +33,8 @@ import {
 import type { SentryFailure } from "../api";
 import type { SentryConnectionConfig } from "../connection-type";
 import { readUserId } from "../identity";
-import { SENTRY_EVENT_KINDS, type LatestEvent } from "../kinds";
+import { isDeletedInSentry } from "../entity-reads";
+import { SENTRY_EVENT_KINDS, type LatestEvent, type LeftReason } from "../kinds";
 import { lookUpIssues } from "../issue-list";
 import type { OrganizationAccess } from "../organization";
 import {
@@ -413,17 +414,34 @@ interface Departure {
   readonly remembered?: LeftIssue;
 }
 
+/** Returns why an issue that is neither resolved nor archived left the list. */
+const readLeftReason = (scope: PollScope, found: ApiIssue | undefined): LeftReason => {
+  if (found === undefined) return "unavailable";
+  if (found.status === "unresolved") {
+    return Date.parse(found.lastSeen) <
+      scope.pollMillis - scope.filter.lastSeenDays * MILLIS_PER_DAY
+      ? "aged-out"
+      : "unmatched";
+  }
+  return isDeletedInSentry(found) ? "deleted" : "unavailable";
+};
+
 /**
  * Builds the event for one issue that left the list. `stored` is the issue's
  * entry from the last poll, and `found` is the issue as Sentry has it now, or
- * undefined when Sentry does not have it any more.
+ * undefined when the lookup omitted it. An issue being reprocessed never gets
+ * here: the poll keeps it in the watched set until reprocessing ends.
  *
  * - resolved and archived issues get their own events;
  * - an unresolved issue is `left`, as `aged-out` when it has had no event
  *   within the window and as `unmatched` when it no longer matches the other
  *   filters;
- * - an issue Sentry no longer has, or has in a state this plugin does not
- *   know, is `left` as `deleted`, with the issue as the last poll stored it.
+ * - an issue Sentry says it is deleting or merging away is `left` as
+ *   `deleted`, the only evidence of deletion, with the issue as the last poll
+ *   stored it;
+ * - any other issue that the lookup omitted or returned in a state this plugin
+ *   does not know is `left` as `unavailable`: the lookup also omits issues the
+ *   token cannot see, so omission is no proof of deletion.
  *
  * Every event is keyed by the issue's `since`, so an issue that is resolved,
  * unresolved by hand with no new event, and resolved again raises two events.
@@ -468,12 +486,7 @@ const buildDeparture = (
     };
   }
   const issue = found?.status === "unresolved" ? buildIssueBlock(found) : stored.issue;
-  const reason =
-    found?.status !== "unresolved"
-      ? ("deleted" as const)
-      : Date.parse(found.lastSeen) < scope.pollMillis - scope.filter.lastSeenDays * MILLIS_PER_DAY
-        ? ("aged-out" as const)
-        : ("unmatched" as const);
+  const reason = readLeftReason(scope, found);
   const assignee = found?.assignedTo ?? null;
   const reassigned =
     assignee !== null &&
@@ -583,15 +596,20 @@ export const pollSentryIssues = (
       departedIds.length === 0
         ? new Map<string, ApiIssue>()
         : yield* lookUpIssues(access, departedIds);
-    const departures = departedIds.map((id) => ({
-      id,
-      departure: buildDeparture(
-        scope,
-        organization,
-        state.issues[id] as WatchedIssue,
-        lookedUp.get(id),
-      ),
-    }));
+    // Sentry's search leaves out an issue while it is reprocessing, but that
+    // ends and the issue comes back, so it stays watched and nothing is emitted.
+    const reprocessing = departedIds.filter((id) => lookedUp.get(id)?.status === "reprocessing");
+    const departures = departedIds
+      .filter((id) => !reprocessing.includes(id))
+      .map((id) => ({
+        id,
+        departure: buildDeparture(
+          scope,
+          organization,
+          state.issues[id] as WatchedIssue,
+          lookedUp.get(id),
+        ),
+      }));
 
     const issues: Record<string, WatchedIssue> = {};
     for (const issue of listed) {
@@ -602,6 +620,7 @@ export const pollSentryIssues = (
         state.issues[issue.id];
       if (watched !== undefined) issues[issue.id] = watched;
     }
+    for (const id of reprocessing) issues[id] = state.issues[id] as WatchedIssue;
     // An issue that is in the set again is no longer remembered as left.
     const left: Record<string, LeftIssue> = {};
     for (const [id, remembered] of Object.entries(state.left)) {
