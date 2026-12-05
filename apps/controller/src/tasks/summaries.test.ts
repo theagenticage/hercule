@@ -535,6 +535,28 @@ describe("the pacing of a Task that is working", () => {
     });
   });
 
+  it("makes no call while new work runs on a Task summarized long ago, and one when it stops", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const model = buildStandInModel();
+        const task = yield* createTask("Add a refund button");
+        yield* makeDue(task.id);
+        yield* writeDue(model);
+        yield* wait(SUMMARY_WORKING_INTERVAL_SECONDS);
+        const runId = yield* startRun(task.id);
+        yield* makeDue(task.id);
+        yield* writeDue(model);
+        const whileWorking = model.asked.length;
+        yield* wait(SUMMARY_MIN_INTERVAL_SECONDS);
+        yield* endRun(runId, task.id);
+        yield* writeDue(model);
+        return { whileWorking, asked: model.asked.length };
+      }),
+    );
+    // The first call wrote the old summary; the new work made none until it stopped.
+    expect(result).toEqual({ whileWorking: 1, asked: 2 });
+  });
+
   it("calls for a quiet Task that is due while a Task that changed before it works", async () => {
     const result = await run(
       Effect.gen(function* () {

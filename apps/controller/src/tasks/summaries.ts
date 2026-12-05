@@ -43,11 +43,12 @@ export const SUMMARY_QUIET_SECONDS = 30;
 /**
  * The fewest seconds between two attempts to write the summary of a Task that
  * is working: one of its sessions is `queued`, `starting` or `busy`, or one of
- * its runs is running. A Task never tried waits this long from its first
- * change. Its card shows the agent's latest message meanwhile, so a summary
- * written while the work runs is soon out of date, and work shorter than this
- * makes no call until it stops. Once the Task is quiet, only
- * `SUMMARY_QUIET_SECONDS` and `SUMMARY_MIN_INTERVAL_SECONDS` pace it.
+ * its runs is running, counted from the later of its last attempt and its
+ * first change since its last summary. Its card shows the agent's latest
+ * message meanwhile, so a summary written while the work runs is soon out of
+ * date, and work shorter than this makes no call until it stops. Once the
+ * Task is quiet, only `SUMMARY_QUIET_SECONDS` and
+ * `SUMMARY_MIN_INTERVAL_SECONDS` pace it.
  */
 export const SUMMARY_WORKING_INTERVAL_SECONDS = 900;
 
@@ -109,10 +110,10 @@ const make = Effect.gen(function* () {
    * `limit` of them, and records an attempt on each, in one short
    * transaction. A Task is due when it is live (not deleted, merged or
    * finished), first changed at least `SUMMARY_QUIET_SECONDS` ago, is past
-   * its `next_attempt_at`, and, while it is working, was last tried (or, never
-   * tried, first changed) at least `SUMMARY_WORKING_INTERVAL_SECONDS` ago. Each pick sets `next_attempt_at`
-   * to `SUMMARY_MIN_INTERVAL_SECONDS` from now, so a Task is called for at
-   * most once in that time, failures included.
+   * its `next_attempt_at`, and, while it is working, was last tried and first
+   * changed at least `SUMMARY_WORKING_INTERVAL_SECONDS` ago. Each pick sets
+   * `next_attempt_at` to `SUMMARY_MIN_INTERVAL_SECONDS` from now, so a Task is
+   * called for at most once in that time, failures included.
    */
   const claimDue = (limit: number): Effect.Effect<ReadonlyArray<SummaryAttempt>, SqlError> =>
     withTransaction(

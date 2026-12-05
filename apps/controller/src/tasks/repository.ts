@@ -2096,8 +2096,8 @@ const make = Effect.gen(function* () {
      * `at` and `next_attempt_at` is `nextAttemptAt`. A Task is due when it is
      * live, has been dirty since `quietBefore` or earlier, its
      * `next_attempt_at` is empty or not after `at`, and, while it is working
-     * (`taskIsWorking`), its `last_attempt_at`, or its `dirty_at` when it was
-     * never tried, is not after `workingAttemptBefore`.
+     * (`taskIsWorking`), neither its `last_attempt_at` nor its `dirty_at` is
+     * after `workingAttemptBefore`.
      *
      * The read walks `task_summaries_dirty`, which holds only the dirty rows
      * in `dirty_at` order (ties by the order the rows were made), so it sorts
@@ -2120,7 +2120,7 @@ const make = Effect.gen(function* () {
            WHERE s.dirty_at IS NOT NULL AND s.dirty_at <= ${input.quietBefore}
              AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= ${input.at})
              AND ${taskCanBeSummarized}
-             AND (COALESCE(s.last_attempt_at, s.dirty_at) <= ${input.workingAttemptBefore}
+             AND (MAX(COALESCE(s.last_attempt_at, ''), s.dirty_at) <= ${input.workingAttemptBefore}
                   OR NOT ${taskIsWorking})
            ORDER BY s.dirty_at, s.rowid
            LIMIT ${input.limit}`;
@@ -2138,13 +2138,13 @@ const make = Effect.gen(function* () {
      * Returns the time the first dirty Task becomes due, or none when no live
      * Task is dirty: the least, over the dirty rows, of the latest of
      * `dirty_at` plus `quietSeconds`, `next_attempt_at`, and, for a Task that
-     * is working (`taskIsWorking`), `last_attempt_at` (or `dirty_at` when it
-     * was never tried) plus `workingIntervalSeconds`. That is the time `claimSummaryAttempts` would
-     * first pick a Task, when it is given the same times, as long as no Task
-     * starts or stops working meanwhile. Walks `task_summaries_dirty`, so it
-     * reads only dirty rows; the planner would otherwise start from the
-     * status index of all Tasks. The working check costs two indexed lookups
-     * per dirty row.
+     * is working (`taskIsWorking`), the later of `last_attempt_at` and
+     * `dirty_at` plus `workingIntervalSeconds`. That is the time
+     * `claimSummaryAttempts` would first pick a Task, when it is given the
+     * same times, as long as no Task starts or stops working meanwhile. Walks
+     * `task_summaries_dirty`, so it reads only dirty rows; the planner would
+     * otherwise start from the status index of all Tasks. The working check
+     * costs two indexed lookups per dirty row.
      */
     readNextSummaryDueAt: (
       quietSeconds: number,
@@ -2155,7 +2155,8 @@ const make = Effect.gen(function* () {
           SELECT MIN(MAX(strftime('%Y-%m-%dT%H:%M:%fZ', s.dirty_at, ${`+${String(quietSeconds)} seconds`}),
                          COALESCE(s.next_attempt_at, ''),
                          CASE WHEN ${taskIsWorking}
-                              THEN strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(s.last_attempt_at, s.dirty_at),
+                              THEN strftime('%Y-%m-%dT%H:%M:%fZ',
+                                            MAX(COALESCE(s.last_attempt_at, ''), s.dirty_at),
                                             ${`+${String(workingIntervalSeconds)} seconds`})
                               ELSE '' END)) AS due_at
           FROM task_summaries s INDEXED BY task_summaries_dirty JOIN tasks t ON t.id = s.task_id

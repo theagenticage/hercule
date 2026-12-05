@@ -77,7 +77,7 @@ Three things make this risky:
 
 *(Added 2026-12-05, [#1112](https://github.com/theagenticage/hercule/issues/1112).)* A summary written 30 seconds after the first change and then at most every 5 minutes kept a card busy with calls while an agent worked, and each new summary described work that was still moving. The pace now depends on whether the Task is working: one of its sessions `queued`, `starting` or `busy`, or one of its runs `running`.
 
-- **While the Task works,** it is summarized at most every 15 minutes, counted from its last attempt, or from its first change when it has had none. The card shows the agent's own line meanwhile, so an early summary would be hidden and soon out of date, and work shorter than 15 minutes makes one call, when it stops.
+- **While the Task works,** it is summarized at most every 15 minutes, counted from the later of its last attempt and its first change. The card shows the agent's own line meanwhile, so an early summary would be hidden and soon out of date, and work shorter than 15 minutes makes one call, when it stops.
 - **Once it is quiet,** the rule above holds: 30 seconds after the first change, with `dirty_at` unchanged, and `next_attempt_at` still pacing retries and failures. The loop's one-minute wake finds a Task that went quiet.
 - **Between summaries, the card shows the agent's own words.** The first line of the latest message the working session's own agent finished (`latestMessage` on the session, `workingMessage` on the card). It costs no model call: it is written in the transaction that folds the finished message, never per token and never for a subagent.
 

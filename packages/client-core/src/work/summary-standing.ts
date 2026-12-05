@@ -46,7 +46,7 @@ export const describeSummaryStanding = (
 ): SummaryStanding => {
   const off = textGeneration !== undefined && textGeneration.unavailableReason !== null;
   if (summary === undefined) {
-    const coming = textGeneration !== undefined && !off && summaryDue;
+    const coming = textGeneration !== undefined && summaryDue;
     return {
       standing: null,
       note: off ? "Summaries are off" : coming ? PENDING_SUMMARY_WORDS : null,
