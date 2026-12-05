@@ -44,6 +44,7 @@ const start = async (
   change: (session: Session) => Session,
   handlers: Readonly<Record<string, Handler>> = {},
   changed: readonly string[] = [BUN],
+  path?: string,
 ) => {
   // What the controller holds: a test changes it to say what the reads after a write find.
   const server = {
@@ -71,6 +72,7 @@ const start = async (
   });
   const { context } = await renderApp(
     createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
+    path === undefined ? {} : { path },
   );
   const nav = await screen.findByRole("navigation", { name: "Threads" });
   return { calls, nav, context, server };
@@ -104,8 +106,6 @@ const unsnoozed = ({ snoozedAt, snoozedUntil, snoozeId, ...session }: Session): 
   void snoozeId;
   return session;
 };
-/** The row of the two threads that share a worktree, named after its lead. */
-const ROW_OF_TWO = /^(Fix flaky webhook tests|Write the retry runbook)/;
 
 describe("snoozing from a row's context menu", () => {
   it("moves the row to the folded Snoozed shelf at once and sends the members' ids", async () => {
@@ -330,27 +330,34 @@ describe("a pending snooze", () => {
 
   it("sends a queued Unsnooze to the sessions of the click, not those the row has when it is sent", async () => {
     const held = holdAnswer();
-    const { nav, context, calls } = await start(
-      (session) => ({ ...session, status: "idle", openRequests: [] }),
+    // The runbook thread shares the open Bun thread's workspace, so the thread's row has two members.
+    const bunWorkspace = SIDEBAR_FIXTURE.threads.find((thread) => thread.id === BUN)!.workspaceId;
+    const { calls, context } = await start(
+      (session) => ({ ...session, status: "idle", openRequests: [], workspaceId: bunWorkspace }),
       { [`POST ${SNOOZE_PATH}`]: held.handler, ...SETTINGS_OPEN },
-      [FIXTURE_THREAD_IDS.runbook, FIXTURE_THREAD_IDS.flaky],
+      [BUN, FIXTURE_THREAD_IDS.runbook],
+      `/threads/${BUN}`,
     );
-    await openRowMenu(nav, ROW_OF_TWO);
-    await pressItem("snooze");
-    await pressItem("snooze:news");
+    const end = await screen.findByRole("group", { name: "Thread actions" });
+    const more = () => userEvent.click(within(end).getByRole("button", { name: "More" }));
+    const press = (item: string) =>
+      userEvent.click(document.querySelector<HTMLElement>(`.more-menu [data-item='${item}']`)!);
+    await more();
+    await press("snooze");
+    await press("snooze:news");
     await waitFor(() => {
       expect(readBodies(calls, SNOOZE_PATH)).toHaveLength(1);
     });
-    // The user undoes it while the Snooze is out: the Unsnooze waits behind it.
-    await openRowMenu(nav, ROW_OF_TWO);
-    await pressItem("unsnooze");
+    // The user undoes it from the same thread while the Snooze is out: the Unsnooze waits behind it.
+    await more();
+    await press("unsnooze");
     await settle();
 
-    // A member leaves the row before the queued call is sent.
+    // A member leaves the row while the thread stays open, before the queued call is sent.
     act(() => {
       context.queryClient.setQueryData(
         threadAndAgentSessionsQuery(context.controller!.client).queryKey,
-        (sessions) => sessions?.filter((session) => session.id !== FIXTURE_THREAD_IDS.flaky),
+        (sessions) => sessions?.filter((session) => session.id !== FIXTURE_THREAD_IDS.runbook),
       );
     });
     held.answer({ body: { snoozedAt: ANSWERED_AT } });
@@ -358,9 +365,7 @@ describe("a pending snooze", () => {
       expect(readBodies(calls, UNSNOOZE_PATH)).toHaveLength(1);
     });
     const [sent] = readBodies(calls, UNSNOOZE_PATH) as { sessionIds: string[] }[];
-    expect(sent!.sessionIds.toSorted()).toEqual(
-      [FIXTURE_THREAD_IDS.runbook, FIXTURE_THREAD_IDS.flaky].toSorted(),
-    );
+    expect(sent!.sessionIds.toSorted()).toEqual([BUN, FIXTURE_THREAD_IDS.runbook].toSorted());
   });
 
   it("shows an unsnooze at once and ends its change after the ordered read", async () => {
@@ -437,6 +442,52 @@ describe("the choices follow the row", () => {
       expect(document.querySelector(".session-menu [data-item='snooze']")).not.toBeNull();
     });
     expect(document.querySelector("[data-item='snooze:news']")).toBeNull();
+  });
+
+  /** Puts a snooze from another window on the Bun pin thread in the cached list. */
+  const snoozeElsewhere = (context: RouterContext): void => {
+    context.queryClient.setQueryData(
+      threadAndAgentSessionsQuery(context.controller!.client).queryKey,
+      (sessions) =>
+        sessions?.map((session) =>
+          session.id === BUN
+            ? { ...session, snoozedAt: ANSWERED_AT, snoozeId: "other-window" }
+            : session,
+        ),
+    );
+  };
+
+  it("offers Unsnooze instead of the row menu's choices once another window snoozed the row", async () => {
+    const { nav, context } = await start((session) => session, SETTINGS_OPEN);
+    await openRowMenu(nav, BUN_ROW);
+    await pressItem("snooze");
+    expect(document.querySelector("[data-item='snooze:news']")).not.toBeNull();
+
+    act(() => {
+      snoozeElsewhere(context);
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector("[data-item='snooze:news']")).toBeNull();
+    });
+    expect(document.querySelector(".session-menu [data-item='unsnooze']")).not.toBeNull();
+  });
+
+  it("offers Unsnooze instead of the More menu's choices once another window snoozed the row", async () => {
+    const { context } = await start((session) => session, SETTINGS_OPEN, [BUN], `/threads/${BUN}`);
+    const end = await screen.findByRole("group", { name: "Thread actions" });
+    await userEvent.click(within(end).getByRole("button", { name: "More" }));
+    await userEvent.click(document.querySelector<HTMLElement>(".more-menu [data-item='snooze']")!);
+    expect(document.querySelector("[data-item='snooze:news']")).not.toBeNull();
+
+    act(() => {
+      snoozeElsewhere(context);
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector("[data-item='snooze:news']")).toBeNull();
+    });
+    expect(document.querySelector(".more-menu [data-item='unsnooze']")).not.toBeNull();
   });
 
   it("clears the menu request when no item remains, so it does not come back", async () => {

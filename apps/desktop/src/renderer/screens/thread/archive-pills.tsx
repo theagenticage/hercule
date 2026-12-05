@@ -69,10 +69,11 @@ export function ThreadMorePill({
   const markUnread = useMarkUnread(presented);
   const { snooze, unsnooze } = useSnooze(row);
   const canSnooze = canSnoozeRow(row);
-  const view = useSnoozeView(menuProps.ref, canSnooze);
   // The sidebar's wake clock: a row that wakes while the menu is open stops offering Unsnooze.
   const now = useSnoozeNow([row]);
   const snoozed = isRowSnoozed(row, now);
+  // The choices yield to Unsnooze once the row is snoozed, here or in another window.
+  const view = useSnoozeView(menuProps.ref, canSnooze && !snoozed);
   // The plan the open confirmation asks about, fixed when it opens.
   const [confirmPlan, setConfirmPlan] = useState<ArchivePlan | null>(null);
   const blockReason = findArchiveBlockReason(row);

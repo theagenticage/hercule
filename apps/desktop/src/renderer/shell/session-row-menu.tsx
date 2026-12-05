@@ -94,7 +94,7 @@ function Menu({
 }): JSX.Element {
   const { menuProps, buildItemProps, close } = usePopoverMenu();
   const { snooze, unsnooze } = useSnooze(row);
-  const view = useSnoozeView(menuProps.ref, canSnooze);
+  const view = useSnoozeView(menuProps.ref, canSnooze && !snoozed);
 
   // Opens the menu where the user clicked, moved in if it would run past the
   // window's edge. The popover must be shown before its size can be measured.
