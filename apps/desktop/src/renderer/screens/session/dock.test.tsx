@@ -400,8 +400,12 @@ const readBodies = (calls: readonly Call[]): readonly unknown[] =>
     )
     .map((call) => call.body);
 
-/** Returns the dock of a question request, named by the card's title. */
-const readQuestionDock = (): HTMLElement => readDock(buildApprovalCard(QUESTIONS).title);
+/**
+ * Returns the dock of a question request, named by the card's title, which
+ * says "an answer" for one question and "answers" for more.
+ */
+const readQuestionDock = (): HTMLElement =>
+  screen.getByRole("group", { name: /^The agent needs (an answer|answers)\.$/ });
 
 /**
  * Returns the choice for the option `label`: a radio on a single-select
