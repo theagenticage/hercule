@@ -2183,6 +2183,34 @@ export const CLI = {
       },
     },
   },
+  "resource.listBranches": {
+    command: "resource list-branches",
+    help: "Lists the branches of a repo on one runner, read live from its main workspace there. The local branches come first, then those of its remote. Each list is sorted by the newest commit, newest first, and holds at most --max names; a line after the lists says when more branches match. Use --text to find a branch in a repository with many.",
+    examples: [
+      { args: ["a1b2c3d4", "--runner", "3c9e12f8"] },
+      { args: ["a1b2c3d4", "--runner", "3c9e12f8", "--text", "release", "--max", "10"] },
+    ],
+    fields: {
+      id: {
+        positional: true,
+        help: "The repo's id, or a tail of eight or more characters.",
+        resolves: "resource.query",
+      },
+      runnerId: {
+        flag: "runner",
+        help: "The runner whose main workspace of the repo is read, by its id or a tail of eight or more characters.",
+        resolves: "runner.query",
+      },
+      text: {
+        flag: "text",
+        help: "Only branches whose name contains this text, ignoring letter case.",
+      },
+      maxBranches: {
+        flag: "max",
+        help: "The most branches of each kind to list, from 1 to 100. 50 when left out.",
+      },
+    },
+  },
   "resource.create": {
     command: "resource create",
     help: "Records a Resource: a git repo Hercule checks out, or a folder or mailbox it works with. A repo is identified by its remote however you spell it, so the same repository is added only once.",
@@ -5507,13 +5535,13 @@ export const CLI = {
         flag: "review-comment",
         itemKey: "commentId",
         standsInForStdin: true,
-        help: "A Review Comment of this session to send with the text, by its id or a tail of eight or more characters, as `hercule review-comment list` prints it; repeat it for up to 50, in the order the agent should read them. Each must be `open` or `included`, and becomes `sent`. The text may then be empty. A session also needs review.read and session.read.",
+        help: "A Review Comment of this session to send with the text, by its id or a tail of eight or more characters, as `hercule review-comment list` prints it; repeat it for up to 50, in the order the agent should read them. Each becomes `sent`. A session sends an `included` comment, or an `open` one it wrote itself; the user's kept comments go only once the user adds them. The text may then be empty. A session also needs review.read and session.read.",
         resolves: "reviewComment.query",
       },
     },
     errors: {
       invalid_state:
-        "the session cannot take it: it left no harness-native session to resume, or its runner is retired, draining or no longer connected, or an earlier input with this --dedup-key was cancelled, or a --review-comment is another session's, or already sent or dismissed",
+        "the session cannot take it: it left no harness-native session to resume, or its runner is retired, draining or no longer connected, or an earlier input with this --dedup-key was cancelled, or a --review-comment is another session's, or an open comment another author wrote, or already sent or dismissed",
     },
   },
   "session.interrupt": {
@@ -5826,7 +5854,7 @@ export const CLI = {
   // help and its `<session-id>` positional.
   "reviewComment.create": {
     command: "review-comment add",
-    help: "Writes a Review Comment on lines of a diff, for a session. The diff is a checkout's with --checkout, or a change's such as a pull request's with --entity. A session's comment is a finding: the user reads it in the thread's margin and can add it to their next message. The body is read from stdin. The CLI quotes the lines from the diff (`hercule workspace diff`, the checkout's default scope, or the pages of `hercule entity changes`) and creates nothing when the path is not in the diff, its patch is left out, or the lines are not in a hunk on that side. A comment a session writes starts `open`; the user's starts `included`. Returns the comment; `hercule review-comment list` shows a session's comments.",
+    help: "Writes a Review Comment on lines of a diff, for a session. The diff is a checkout's with --checkout, or a change's such as a pull request's with --entity. A session's comment is a finding: the user reads it in the thread's margin and can add it to their next message. The body is read from stdin. The CLI quotes the lines from the diff (`hercule workspace diff`, the checkout's default scope, or the pages of `hercule entity changes`) and creates nothing when the path is not in the diff, its patch is left out, or the lines are not in a hunk on that side. A comment starts `open`, the user's too. Returns the comment; `hercule review-comment list` shows a session's comments.",
     examples: [
       {
         args: ["1f3a9c2e", "--checkout", "7d4c1b9e", "--path", "src/cart.ts", "--lines", "42-45"],

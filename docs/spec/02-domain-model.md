@@ -446,10 +446,9 @@ States and who moves them:
 
 | From | To | Who | How |
 |---|---|---|---|
-| (new) | `included` | the user | `reviewComment.create` by the user |
-| (new) | `open` | a session | `reviewComment.create` by a session: a finding |
+| (new) | `open` | the user or a session | `reviewComment.create`: the user's comment, kept until the user includes it, or a session's finding *(Amended 2026-12-05, [#1419](https://github.com/theagenticage/hercule/issues/1419).)* |
 | `open` | `included` | the user only | `reviewComment.update` ("Add to message") |
-| `included` | `open` | the user | `reviewComment.update` (the user removes the chip of a comment a session wrote) |
+| `included` | `open` | the user | `reviewComment.update` (the user takes a comment that is not a quote of an outside thread off the message, by its chip's x or by the toggle "In next message" of its card; a quote is deleted instead, below) *(Amended 2026-12-05, [#1419](https://github.com/theagenticage/hercule/issues/1419).)* |
 | `open` | `dismissed` | the user or the author | `reviewComment.update` |
 | `dismissed` | `open` | the user or the author | `reviewComment.update` |
 | `open`, `included` | `sent` | the caller of `session.input` | `session.input` with `context` naming it; never `reviewComment.update` |
@@ -459,7 +458,7 @@ States and who moves them:
 
 - Only the user moves a comment to `included`, so a session can never put a chip in the user's composer. A cancelled input returns its comments to `included` only when its actor is the user.
 - The body is edited by its author only. A session may edit, dismiss or delete its own comments. The user may delete any comment that is not `sent`. A `sent` comment is not edited, moved or deleted: it belongs to the message that carried it.
-- When the user removes the chip of a comment the user wrote, the comment is deleted.
+- *(Amended 2026-12-05, [#1419](https://github.com/theagenticage/hercule/issues/1419).)* When the user takes a comment off the message, by its chip's x or by the toggle "In next message" of its card, what happens depends on what the comment is. A comment the user wrote, and a session's finding, go back to `open`, kept on the diff. A quote of an outside review thread (it has an `origin`) is deleted with `reviewComment.delete`: the user wrote none of it, and adding the thread again makes it anew. A quote's card offers no Edit, since its body is the outside reviewer's words and the user writes their own comment beside it, so a removal never deletes words the user typed. Apart from that removal, only the user deletes a comment of the user's, and a session only its own.
 - **One active comment per outside thread.** At most one comment of a session in `open` or `included` has a given `(origin.entityId, origin.externalThreadId)`. A create that names a pair already active returns that comment unchanged. Moving a comment from `dismissed` to `open` fails `conflict` when another active comment of the session has its pair.
 - **Cancelling an input gives its comments back.** Every transition of a Queued Input row to `cancelled` reaches its comments in the same transaction, whatever the path: an explicit cancel, the Thread's exit, a permanent refusal by the runner, the boot sweep of stranded rows (`cancelStranded`), an archive, and the drop of rows a session can no longer resume (`dropUnresumableInputs`). The sessions domain declares the port `SessionInputObserver.inputsCancelled(inputIds)`, called with the cancelled rows' ids; the review comments domain answers it. Where a comment returns depends on its `sentBy`, the original sender, never on the row's current actor:
 

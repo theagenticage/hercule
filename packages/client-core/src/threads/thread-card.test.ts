@@ -358,9 +358,9 @@ describe("buildThreadCard", () => {
     );
 
     const changes = card.active[0]!;
-    expect(changes).toMatchObject({ kind: "changes", waiting: 3 });
+    expect(changes).toMatchObject({ kind: "changes", waiting: 2 });
     expect(describeCardRow(changes)).toBe(
-      "4 files changed: 79 lines added, 5 lines removed. 3 review comments wait on you.",
+      "4 files changed: 79 lines added, 5 lines removed. 2 review comments wait on you.",
     );
     // Findings do not change the order: the working thread comes first, then ties by id.
     expect(card.agents!.siblings.map((row) => [row.name, row.findings])).toEqual([

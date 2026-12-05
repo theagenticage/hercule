@@ -80,8 +80,8 @@ const buildJoinableTaskSessions = (sql: SqlClient.SqlClient): Statement.Fragment
 
 /**
  * Builds a `SELECT` with the columns of `buildSessionBranches` that keeps only
- * the branches a plugin should look up pull requests for: the branch is among
- * the checkout's remote branches, and the session's Task does not link an
+ * the branches a plugin should look up pull requests for: the branch is on
+ * the checkout's remote (`branch_on_remote`), and the session's Task does not link an
  * entity whose head is exactly this `(remote, branch)`. A Task that links
  * something else, or whose pull request the user unlinked, still lists its
  * branch, and so does a session with no Task. `sessions` and `alsoRequire`
@@ -95,8 +95,7 @@ const buildUnlinkedBranches = (
   SELECT t.* FROM (${buildSessionBranches(
     sql,
     sessions,
-    sql`EXISTS (SELECT 1 FROM json_each(c.remote_branches) WHERE value = c.branch)
-      AND ${alsoRequire}`,
+    sql`c.branch_on_remote = 1 AND ${alsoRequire}`,
   )}) t
   WHERE NOT EXISTS (
     SELECT 1 FROM task_entity_links l

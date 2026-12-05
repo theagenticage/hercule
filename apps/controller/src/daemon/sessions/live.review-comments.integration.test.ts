@@ -285,6 +285,17 @@ describe("a session that sends Review Comments", () => {
       expect(refused.status).toBe(403);
       expect(await refused.json()).toMatchObject({ error: { details: { grant: "review.read" } } });
 
+      // The user's comment is kept open until the user adds it; only then may a session send it.
+      const kept = await sendWithComments(arranged, target.id, "", [comment.id], token);
+      expect(kept.status).toBe(409);
+      const included = await send(
+        "PATCH",
+        arranged.harness.base,
+        `/api/v1/review-comments/${comment.id}`,
+        { body: { state: "included" }, token: arranged.token },
+      );
+      expect(included.status, await included.clone().text()).toBe(200);
+
       const sent = await sendWithCommentsOrFail(arranged, target.id, "", [comment.id], token);
       expect((await readComment(arranged, comment.id)).sentBy).toBe(`session:${sender.id}`);
 

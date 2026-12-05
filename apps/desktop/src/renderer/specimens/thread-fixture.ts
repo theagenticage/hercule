@@ -72,7 +72,7 @@ export const FIX_WORKSPACE: Workspace = buildWorkspace({
   kind: "ephemeral",
   checkouts: [
     {
-      ...buildCheckout("r-webshop", "fix/3ds-eu-cards", ["main", "fix/3ds-eu-cards"]),
+      ...buildCheckout("r-webshop", "fix/3ds-eu-cards"),
       checkoutId: "01a0ec64-7a00-7000-8000-000000000002",
       form: "worktree",
       startingRevision: { kind: "remote", branch: "main" },

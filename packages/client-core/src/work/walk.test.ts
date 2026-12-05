@@ -25,7 +25,7 @@ const at = (id: string, projectId: string, stage: BoardStage) =>
  *   cart:        [a1 a2 a3] [ ]      [b1]      [ ]  [ ]
  *   delivery:    [x]        [ ]      [ ]       [ ]  [ ]      (folded)
  *   returns:     [c1]       [c2 c3]  [ ]       [ ]  [d1 d2]
- *   storefront:  [ ]        [ ]      [ ]       [ ]  [e]      (open, but "1 landed" hides e)
+ *   storefront:  [ ]        [ ]      [ ]       [ ]  [e1..e6] ("2 more" hides e5 and e6)
  */
 const LANES = arrangeLanes(
   buildLanes(
@@ -46,7 +46,7 @@ const LANES = arrangeLanes(
         ...at("d2", "returns", "landed"),
         openQuestion: { sessionId: "s", requestId: "r", text: "?" },
       },
-      at("e", "storefront", "landed"),
+      ...["e1", "e2", "e3", "e4", "e5", "e6"].map((id) => at(id, "storefront", "landed")),
     ),
     PROJECTS,
   ),
@@ -147,15 +147,10 @@ describe("walkBoard", () => {
       "previousLane",
       card("a1"),
     ],
-    [
-      "next lane from the last lane with cards stays, passing over an open lane that shows none",
-      card("c2"),
-      "nextLane",
-      undefined,
-    ],
+    ["next lane from the last lane stays", card("e1"), "nextLane", undefined],
     ["previous lane from the first lane stays", card("b1"), "previousLane", undefined],
     ["a folded lane head has no card to go down from", head("delivery"), "down", undefined],
-    ["a card hidden behind a line is not on screen", card("e"), "left", card("a1")],
+    ["a card hidden behind a line is not on screen", card("e6"), "left", card("a1")],
   ])("%s", (_, from, walk, expected) => {
     expect(walkBoard(LANES, from, walk)).toEqual(expected);
   });
@@ -172,7 +167,7 @@ describe("walkBoard", () => {
   });
 
   it("goes nowhere on a board with no card on screen", () => {
-    expect(walkBoard([LANES[3]!], undefined, "down")).toBeUndefined();
+    expect(walkBoard([LANES[1]!], undefined, "down")).toBeUndefined();
   });
 
   describe("with a Task under two outside places", () => {

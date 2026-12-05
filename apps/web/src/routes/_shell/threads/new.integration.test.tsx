@@ -30,7 +30,7 @@ import type {
   Session,
   Workspace,
 } from "@hercule/contract";
-import { queryKeys } from "@hercule/client-core";
+import { MENU_BRANCHES_PER_KIND, queryKeys } from "@hercule/client-core";
 import { HARNESSES } from "@hercule/client-core/testing";
 import { buildRunner, buildThreadsWorld } from "@hercule/client-core/threads/testing";
 import {
@@ -1659,10 +1659,9 @@ describe("Composer: the model options selector's label", () => {
 });
 
 /**
- * An account whose harness does not support `auto`, so `auto` runs as the
- * nearest supported mode below it. The account is labelled "Work", so its name
- * is "Anthropic · Work", yet the fallback note must name the harness "Claude
- * Code": it reads the harness definition, not the account.
+ * An account whose harness does not support `auto`. The account is labelled
+ * "Work", so its name is "Anthropic · Work", yet the reason must name the
+ * harness "Claude Code": it reads the harness definition, not the account.
  */
 const NO_AUTO: ProviderAccount = { ...ACCOUNT_A, label: "Work" };
 
@@ -1684,7 +1683,7 @@ const HARNESSES_WITHOUT_AUTO: Readonly<Record<string, Handler>> = {
 };
 
 describe("Composer: the access mode menu", () => {
-  it("lists four modes with no header, and shows the fallback of a mode that is not native", async () => {
+  it("lists four modes with no header, and greys out a mode the harness does not support so it cannot be picked", async () => {
     const user = userEvent.setup();
     await openApp([NO_AUTO], {}, HARNESSES_WITHOUT_AUTO);
 
@@ -1700,24 +1699,24 @@ describe("Composer: the access mode menu", () => {
     // The four modes need no introduction, so this menu has no header.
     expect(readPageText(menu)).not.toContain("Access mode");
 
-    // The unsupported mode keeps its row and can still be picked. The row
-    // shows which mode it will actually run as.
-    expect(readPageText(menu)).toContain("runs as Auto-accept edits on Claude Code");
+    // The unsupported mode keeps its row, says why, and is not a button, so
+    // a click on it changes nothing.
+    expect(readPageText(menu)).toContain("not supported by Claude Code");
+    expect(within(menu).queryByRole("button", { name: /judged automatically/ })).toBeNull();
     await user.click(within(menu).getByText("Auto", { exact: true }));
     await user.keyboard("{Escape}");
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(screen.getByRole("button", { name: "Auto" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Approval required" })).toBeDefined();
   });
 
   /**
-   * The fallback annotation names the harness that caused the
-   * fallback, as in "runs as Auto-accept edits on pi". It is shown in the
-   * attention color below the mode's meaning, which every row keeps.
+   * The reason names the harness, as in "not supported by pi". It is shown in
+   * the attention color below the mode's meaning, which every row keeps.
    */
-  it("shows each mode's meaning and names the harness in the fallback annotation, in the attention color", async () => {
+  it("shows each mode's meaning and names the harness in the reason, in the attention color", async () => {
     const user = userEvent.setup();
     await openApp([NO_AUTO], {}, HARNESSES_WITHOUT_AUTO);
 
@@ -1730,13 +1729,13 @@ describe("Composer: the access mode menu", () => {
       "routine actions judged automatically",
       "everything allowed",
     ];
-    // Four rows, each with its meaning. The row that falls back shows the
-    // fallback below its meaning, not instead of it.
+    // Four rows, each with its meaning. The greyed-out row shows its reason
+    // below its meaning, not instead of it.
     for (const meaning of MEANINGS) {
       expect(readPageText(menu)).toContain(meaning);
     }
 
-    const annotation = within(menu).getByText("runs as Auto-accept edits on Claude Code");
+    const annotation = within(menu).getByText("not supported by Claude Code");
     expect(annotation.className).toContain("text-attn");
     // The annotation names the harness, not a vague "this provider".
     expect(readPageText(menu)).not.toContain("on this provider");
@@ -1854,7 +1853,6 @@ const buildCheckout = (
   resourceId: string,
   form: "clone" | "worktree",
   branch: string,
-  branches: readonly string[],
   defaultBranch: string,
 ) => ({
   checkoutId: id,
@@ -1862,9 +1860,7 @@ const buildCheckout = (
   form,
   subdirectory: null,
   branch,
-  branches,
   defaultBranch,
-  remoteBranches: [],
   headCommit: null,
   baseCommit: null,
   startingRevision: null,
@@ -1920,7 +1916,6 @@ const W_THREAD_8A0 = buildWorkspace(
       R_WEBSHOP.id,
       "worktree",
       "hercule/thread-8a0",
-      ["hercule/thread-8a0"],
       "main",
     ),
   ],
@@ -1931,32 +1926,14 @@ const W_PRIMARY_INFRA = buildWorkspace(
   "01a06d02-7200-7000-8000-000000000004",
   "primary",
   RUNNER.id,
-  [
-    buildCheckout(
-      "01a06d02-7300-7000-8000-000000000004",
-      R_INFRA.id,
-      "clone",
-      "master",
-      ["master", "hetzner-migration"],
-      "master",
-    ),
-  ],
+  [buildCheckout("01a06d02-7300-7000-8000-000000000004", R_INFRA.id, "clone", "master", "master")],
 );
 
 const W_PRIMARY_RUNBOOKS = buildWorkspace(
   "01a06d02-7200-7000-8000-000000000005",
   "primary",
   RUNNER.id,
-  [
-    buildCheckout(
-      "01a06d02-7300-7000-8000-000000000005",
-      R_RUNBOOKS.id,
-      "clone",
-      "main",
-      ["main"],
-      "main",
-    ),
-  ],
+  [buildCheckout("01a06d02-7300-7000-8000-000000000005", R_RUNBOOKS.id, "clone", "main", "main")],
 );
 
 const buildThread = (
@@ -2477,6 +2454,9 @@ describe("Composer: the workspace selector", () => {
   });
 });
 
+/** The route the branch menu reads webshop's branches from. */
+const BRANCHES_PATH = `/api/v1/resources/${R_WEBSHOP.id}/branches`;
+
 describe("Composer: the branch selector", () => {
   it("shows the actual main branch without offering to switch shared files", async () => {
     await openDraftAt(buildProjectDraftPath(WEBSHOP.id));
@@ -2487,16 +2467,120 @@ describe("Composer: the branch selector", () => {
 
   it("offers explicit starting sources and updates the lead for a local branch", async () => {
     const user = userEvent.setup();
-    await openDraftAt(buildProjectDraftPath(WEBSHOP.id), {});
+    const { api } = await openDraftAt(
+      buildProjectDraftPath(WEBSHOP.id),
+      {},
+      {
+        [`GET ${BRANCHES_PATH}`]: {
+          body: { local: ["release/2.4", "main"], remote: ["main"], truncated: false },
+        },
+      },
+    );
     const menu = await openBranchMenu(user, /^From remote default$/);
     expect(readPageText(menu)).toContain("Starting revision");
     expect(readPageText(menu)).toContain("Current working copy");
     expect(readPageText(menu)).toContain("Remote sources fetch before creating the new branch");
+    await within(menu).findByRole("button", { name: /^Remote branch: main/ });
+    // The menu asks the main workspace's runner, with no text yet.
+    expect(api.calls.find((call) => call.path === BRANCHES_PATH)?.search).toBe(
+      `?runnerId=${RUNNER.id}&text=&maxBranches=${MENU_BRANCHES_PER_KIND}`,
+    );
     await pickRow(user, /^Local branch: release\/2\.4/);
     expect(
       await screen.findByRole("button", { name: /^From local branch release\/2\.4$/ }),
     ).toBeDefined();
     expect(readPageText()).toContain("on a new branch from local branch release/2.4.");
+  });
+
+  it("searches the runner for the typed text, keeps the fixed rows, and says when more branches match", async () => {
+    const user = userEvent.setup();
+    const { api } = await openDraftAt(
+      buildProjectDraftPath(WEBSHOP.id),
+      {},
+      {
+        [`GET ${BRANCHES_PATH}`]: (call) => ({
+          body: call.search.includes("text=fix")
+            ? { local: ["fix/cart"], remote: [], truncated: false }
+            : { local: ["main"], remote: [], truncated: true },
+        }),
+      },
+    );
+    const menu = await openBranchMenu(user, /^From remote default$/);
+    expect(await within(menu).findByText(/More branches match/)).toBeDefined();
+
+    await user.type(within(menu).getByRole("textbox", { name: "Filter branches" }), "fix");
+
+    expect(
+      await within(menu).findByRole("button", { name: /^Local branch: fix\/cart/ }),
+    ).toBeDefined();
+    expect(within(menu).queryByRole("button", { name: /^Local branch: main/ })).toBeNull();
+    expect(within(menu).queryByText(/More branches match/)).toBeNull();
+    // Typing three keys sent one search, not one per key.
+    expect(
+      api.calls.filter((call) => call.path === BRANCHES_PATH).map((call) => call.search),
+    ).toEqual([
+      `?runnerId=${RUNNER.id}&text=&maxBranches=${MENU_BRANCHES_PER_KIND}`,
+      `?runnerId=${RUNNER.id}&text=fix&maxBranches=${MENU_BRANCHES_PER_KIND}`,
+    ]);
+    expect(within(menu).getByRole("button", { name: /^Current working copy/ })).toBeDefined();
+    expect(within(menu).getByRole("button", { name: /^Remote default/ })).toBeDefined();
+  });
+
+  it("says it is reading, not that nothing matches, while a new search is on its way", async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await openDraftAt(
+      buildProjectDraftPath(WEBSHOP.id),
+      {},
+      {
+        [`GET ${BRANCHES_PATH}`]: async (call) => {
+          if (call.search.includes("text=main")) await gate;
+          return {
+            body: {
+              local: call.search.includes("text=main") ? ["main"] : [],
+              remote: [],
+              truncated: false,
+            },
+          };
+        },
+      },
+    );
+    const menu = await openBranchMenu(user, /^From remote default$/);
+    const filter = within(menu).getByRole("textbox", { name: "Filter branches" });
+    await user.type(filter, "zz");
+    expect(await within(menu).findByText('No branch name contains "zz".')).toBeDefined();
+
+    await user.clear(filter);
+    await user.type(filter, "main");
+
+    expect(await within(menu).findByText("Reading branches…")).toBeDefined();
+    expect(within(menu).queryByText(/No branch name contains/)).toBeNull();
+    release();
+    expect(await within(menu).findByRole("button", { name: /^Local branch: main/ })).toBeDefined();
+  });
+
+  it("says why the runner could not list branches, and still offers the fixed rows", async () => {
+    const user = userEvent.setup();
+    await openDraftAt(
+      buildProjectDraftPath(WEBSHOP.id),
+      {},
+      {
+        [`GET ${BRANCHES_PATH}`]: {
+          body: {
+            local: [],
+            remote: [],
+            truncated: false,
+            unavailableReason: "moss is too old to list branches",
+          },
+        },
+      },
+    );
+    const menu = await openBranchMenu(user, /^From remote default$/);
+    expect(await within(menu).findByText("moss is too old to list branches")).toBeDefined();
+    expect(within(menu).getByRole("button", { name: /^Remote default/ })).toBeDefined();
   });
 
   it("shows one starting revision per repository without a combined picker", async () => {

@@ -141,7 +141,8 @@ interface ArrangedBranch {
   readonly remote?: string;
   readonly defaultBranch?: string | null;
   readonly workspaceKind?: "ephemeral" | "primary";
-  readonly remoteBranches?: ReadonlyArray<string>;
+  /** Whether the checkout's branch is on its remote; false by default. */
+  readonly onRemote?: boolean;
   /** When the workspace was created. */
   readonly createdAt?: string;
   /** The Tasks that have a session in the workspace: one session for each. */
@@ -179,11 +180,11 @@ const arrangeBranch = (arranged: ArrangedBranch) =>
                            ${uuidToString(runner)}, ${AT}, ${AT})`;
         yield* sql`INSERT INTO workspaces (id, runner_id, kind, status, created_at)
                    VALUES (${workspace}, ${runner}, ${arranged.workspaceKind ?? "ephemeral"}, 'ready', ${arranged.createdAt ?? AT})`;
-        yield* sql`INSERT INTO checkouts (id, workspace_id, resource_id, form, branch, branches,
-                                          default_branch, remote_branches, position, created_at)
-                   VALUES (${checkout}, ${workspace}, ${resource}, 'clone', ${arranged.branch}, '[]',
+        yield* sql`INSERT INTO checkouts (id, workspace_id, resource_id, form, branch,
+                                          default_branch, branch_on_remote, position, created_at)
+                   VALUES (${checkout}, ${workspace}, ${resource}, 'clone', ${arranged.branch},
                            ${arranged.defaultBranch === undefined ? "main" : arranged.defaultBranch},
-                           ${JSON.stringify(arranged.remoteBranches ?? [])}, 0, ${AT})`;
+                           ${arranged.onRemote === true ? 1 : 0}, 0, ${AT})`;
         for (const taskId of arranged.taskIds) {
           yield* sql`INSERT INTO sessions (id, permission_profile_id, provider_account_id, runner_id,
                                            requested_access_mode, access_mode, spec, title, status,
@@ -530,7 +531,7 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
         const task = yield* createTask("Fix login");
         yield* arrangeBranch({
           branch: "fix-login",
-          remoteBranches: ["fix-login"],
+          onRemote: true,
           taskIds: [task.id],
         });
         // The scan lists open pull requests only, and this one never was in it.
@@ -719,10 +720,10 @@ describe("the branches a plugin is asked to look up", () => {
       Effect.gen(function* () {
         const first = yield* createTask("First");
         const second = yield* createTask("Second");
-        yield* arrangeBranch({ branch: "shared", remoteBranches: ["shared"], taskIds: [first.id] });
+        yield* arrangeBranch({ branch: "shared", onRemote: true, taskIds: [first.id] });
         yield* arrangeBranch({
           branch: "shared",
-          remoteBranches: ["shared"],
+          onRemote: true,
           taskIds: [second.id],
         });
         return yield* askTracked();
@@ -737,26 +738,25 @@ describe("the branches a plugin is asked to look up", () => {
         const tasks = yield* TaskService;
         const task = yield* createTask("Fix login");
         const finished = yield* createTask("Finished");
-        yield* arrangeBranch({ branch: "listed", remoteBranches: ["listed"], taskIds: [task.id] });
+        yield* arrangeBranch({ branch: "listed", onRemote: true, taskIds: [task.id] });
         yield* arrangeBranch({
           branch: "local-only",
-          remoteBranches: ["other"],
           taskIds: [task.id],
         });
         yield* arrangeBranch({
           branch: "in-main-workspace",
           workspaceKind: "primary",
-          remoteBranches: ["in-main-workspace"],
+          onRemote: true,
           taskIds: [task.id],
         });
-        yield* arrangeBranch({ branch: "main", remoteBranches: ["main"], taskIds: [task.id] });
+        yield* arrangeBranch({ branch: "main", onRemote: true, taskIds: [task.id] });
         yield* arrangeBranch({
           branch: "elsewhere",
           remote: "gitlab.com/northwind/web",
-          remoteBranches: ["elsewhere"],
+          onRemote: true,
           taskIds: [task.id],
         });
-        yield* arrangeBranch({ branch: "done", remoteBranches: ["done"], taskIds: [finished.id] });
+        yield* arrangeBranch({ branch: "done", onRemote: true, taskIds: [finished.id] });
         yield* tasks.update({ taskId: finished.id, stage: "done" });
         return yield* askTracked();
       }),
@@ -779,7 +779,7 @@ describe("the branches a plugin is asked to look up", () => {
           [withPullRequest, "pr-branch"],
           [unlinked, "unlinked-branch"],
         ] as const) {
-          yield* arrangeBranch({ branch, remoteBranches: [branch], taskIds: [task.id] });
+          yield* arrangeBranch({ branch, onRemote: true, taskIds: [task.id] });
         }
         yield* scan(
           pullRequest(2, { branch: "pr-branch" }),
@@ -800,9 +800,9 @@ describe("the branches a plugin is asked to look up", () => {
       Effect.gen(function* () {
         const first = yield* createTask("First");
         const second = yield* createTask("Second");
-        yield* arrangeBranch({ branch: "b", remoteBranches: ["b"], taskIds: [first.id] });
+        yield* arrangeBranch({ branch: "b", onRemote: true, taskIds: [first.id] });
         yield* scan(pullRequest(1, { branch: "b" }));
-        yield* arrangeBranch({ branch: "b", remoteBranches: ["b"], taskIds: [second.id] });
+        yield* arrangeBranch({ branch: "b", onRemote: true, taskIds: [second.id] });
         return yield* askTracked();
       }),
     );
@@ -816,17 +816,17 @@ describe("the branches a plugin is asked to look up", () => {
         const live = yield* createTask("Live");
         yield* arrangeBranch({
           branch: "archived-only",
-          remoteBranches: ["archived-only"],
+          onRemote: true,
           taskIds: [archived.id],
           archived: true,
         });
         yield* arrangeBranch({
           branch: "shared",
-          remoteBranches: ["shared"],
+          onRemote: true,
           taskIds: [archived.id],
           archived: true,
         });
-        yield* arrangeBranch({ branch: "shared", remoteBranches: ["shared"], taskIds: [live.id] });
+        yield* arrangeBranch({ branch: "shared", onRemote: true, taskIds: [live.id] });
         return yield* askTracked();
       }),
     );
@@ -840,14 +840,14 @@ describe("the branches a plugin is asked to look up", () => {
         const task = yield* createTask("Fix login");
         yield* arrangeBranch({
           branch: "bound",
-          remoteBranches: ["bound"],
+          onRemote: true,
           taskIds: [task.id],
           connectionId: CONNECTION,
         });
         yield* arrangeBranch({
           branch: "unbound",
           remote: "github.com/northwind/api",
-          remoteBranches: ["unbound"],
+          onRemote: true,
           taskIds: [task.id],
         });
         return {
@@ -870,7 +870,7 @@ describe("the branches a plugin is asked to look up", () => {
       Effect.gen(function* () {
         const task = yield* createTask("Many branches");
         for (const branch of ["a", "b", "c", "d", "e"]) {
-          yield* arrangeBranch({ branch, remoteBranches: [branch], taskIds: [task.id] });
+          yield* arrangeBranch({ branch, onRemote: true, taskIds: [task.id] });
         }
         const rounds: Array<ReadonlyArray<string>> = [];
         for (let round = 0; round < 4; round++) {
@@ -892,7 +892,7 @@ describe("the branches a plugin is asked to look up", () => {
     const asked = await run(
       Effect.gen(function* () {
         const task = yield* createTask("Fix login");
-        yield* arrangeBranch({ branch: "a", remoteBranches: ["a"], taskIds: [task.id] });
+        yield* arrangeBranch({ branch: "a", onRemote: true, taskIds: [task.id] });
         return [yield* askTracked(0), yield* askTracked(50, "bitbucket.org/")];
       }),
     );
@@ -906,10 +906,10 @@ describe("the branches a plugin is asked to look up", () => {
         const task = yield* createTask("Fix login");
         const checkout = yield* arrangeBranch({
           branch: "a",
-          remoteBranches: ["a"],
+          onRemote: true,
           taskIds: [task.id],
         });
-        yield* arrangeBranch({ branch: "b", remoteBranches: ["b"], taskIds: [task.id] });
+        yield* arrangeBranch({ branch: "b", onRemote: true, taskIds: [task.id] });
         yield* askTracked();
         yield* moveCheckout(checkout, "main");
         yield* askTracked();
@@ -933,7 +933,7 @@ const A_DAY = 24 * AN_HOUR;
 const arrangeIdleBranch = (branch: string, idleFor: number) =>
   Effect.gen(function* () {
     const task = yield* createTask(`Work on ${branch}`);
-    yield* arrangeBranch({ branch, remoteBranches: [branch], taskIds: [task.id] });
+    yield* arrangeBranch({ branch, onRemote: true, taskIds: [task.id] });
     yield* TestClock.adjust(idleFor);
     return task;
   });
@@ -1011,7 +1011,7 @@ describe("how often a tracked branch is looked up again", () => {
         // A second, archived Thread of the same Task that worked a moment ago.
         yield* arrangeBranch({
           branch: "a",
-          remoteBranches: ["a"],
+          onRemote: true,
           taskIds: [task.id],
           archived: true,
         });

@@ -11,8 +11,8 @@
  *
  * A comment moves through `open`, `included`, `sent` and `dismissed`:
  *
- * - the user's comment starts `included`, so it goes with the next message;
- * - a session's comment starts `open`, and only the user includes it;
+ * - a comment starts `open`, the user's too: it is kept, and only the user
+ *   includes it in a message;
  * - `session.input` with `context` naming it makes it `sent`, and cancelling
  *   that input gives it back.
  */
@@ -58,8 +58,8 @@ export const MAX_REVIEW_THREAD_URL_LENGTH = 2048;
 /**
  * Where a Review Comment is:
  *
- * - `open`: a session's finding, or a comment the user took off the next
- *   message. It waits; only the user includes it.
+ * - `open`: a session's finding, or a comment the user wrote or took off the
+ *   next message. It waits; only the user includes it.
  * - `included`: goes with the user's next message.
  * - `sent`: a message carried it to the agent. Final, unless that message is
  *   cancelled before it is delivered.

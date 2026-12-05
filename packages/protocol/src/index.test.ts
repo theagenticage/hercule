@@ -343,6 +343,12 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
     },
   },
   {
+    _tag: "branchListReport",
+    requestId: REQUEST_ID,
+    workspaceId: WORKSPACE_ID,
+    outcome: { status: "listed", local: ["fix/login", "main"], remote: ["main"], truncated: true },
+  },
+  {
     _tag: "workspaceChangesReport",
     requestId: REQUEST_ID,
     result: {
@@ -511,6 +517,13 @@ const controllerMessages: ReadonlyArray<ControllerMessage> = [
       { remote: "github.com/acme/api", subdirectory: "api", workspaceId: WORKSPACE_ID },
       { remote: "github.com/acme/web", subdirectory: "web", workspaceId: null },
     ],
+  },
+  {
+    _tag: "branchListRequest",
+    requestId: REQUEST_ID,
+    workspaceId: WORKSPACE_ID,
+    text: "fix",
+    maxBranches: 50,
   },
   {
     _tag: "workspaceChangesRequest",

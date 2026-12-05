@@ -16,6 +16,7 @@ import { Button, EmptyState } from "@hercule/ui";
 import { useLiveInvalidation } from "../../../app/live-invalidation";
 import {
   assistantsQuery,
+  harnessesQuery,
   memoryDocumentQuery,
   memoryIndexQuery,
   profilesQuery,
@@ -45,6 +46,7 @@ export const Route = createFileRoute("/_shell/settings/assistants")({
       queryClient.ensureQueryData(assistantsQuery(client)),
       queryClient.ensureQueryData(providerAccountsQuery(client)),
       queryClient.ensureQueryData(providersQuery(client)),
+      queryClient.ensureQueryData(harnessesQuery(client)),
       queryClient.ensureQueryData(profilesQuery(client)),
     ]);
     const first = page.items[0];
