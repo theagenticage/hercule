@@ -2,7 +2,7 @@
  * One Changed File of the Changes surface: reads its diff from the checkout's
  * runner and draws it with `DiffFileCard` (spec 17 §Change views, Files).
  */
-import { useEffect, useRef, type JSX } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
@@ -109,10 +109,31 @@ export function DiffFile({
     void diff.refetch();
   }, [reads, behind, listReadAt, diff]);
 
+  // The first diff to arrive while the file is drawn and on screen settles in (changes.css).
+  // One held at mount, or read again later, never does, so scrolling never flickers.
+  const sectionRef = useRef<HTMLElement>(null);
+  const seen = useRef(held !== undefined);
+  const [arrived, setArrived] = useState(false);
+  useLayoutEffect(() => {
+    if (seen.current || diff.data === undefined) return;
+    seen.current = true;
+    const section = sectionRef.current;
+    if (section === null) return;
+    const view = (
+      section.closest(".changes-scroll") ?? document.documentElement
+    ).getBoundingClientRect();
+    const at = section.getBoundingClientRect();
+    setArrived(at.bottom > view.top && at.top < view.bottom);
+  }, [diff.data]);
+  // Folding the file draws its body anew, which must not play it again.
+  if (!open && arrived) setArrived(false);
+
   // A diff shown from before the list's revision cannot be marked as seen at it.
   const locked = open && behind;
   return (
     <DiffFileCard
+      sectionRef={sectionRef}
+      arriving={arrived}
       file={file}
       diff={diff.data}
       failure={diff.isError ? readErrorMessage(diff.error) : undefined}

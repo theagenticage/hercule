@@ -151,6 +151,7 @@ export interface ViewedControl {
  */
 export function DiffFileCard({
   sectionRef,
+  arriving,
   file,
   diff,
   failure,
@@ -172,6 +173,8 @@ export function DiffFileCard({
   focusThreadId,
 }: {
   readonly sectionRef?: Ref<HTMLElement>;
+  /** Whether its diff just arrived on screen, so the body settles in once. */
+  readonly arriving?: boolean | undefined;
   readonly file: ChangedFile;
   readonly diff: FileDiff | undefined;
   readonly failure: string | undefined;
@@ -426,7 +429,7 @@ export function DiffFileCard({
         )}
       </header>
       {open ? (
-        <div className="changes-file-body">
+        <div className="changes-file-body" data-arriving={arriving === true ? "" : undefined}>
           {placed === undefined || placed.outdated.length === 0 ? null : (
             <div className="changes-outdated" role="group" aria-label="Outdated comments">
               <p className="changes-outdated-head">
