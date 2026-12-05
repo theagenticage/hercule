@@ -1,0 +1,129 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HerculeClient } from "@hercule/client-core";
+import type { Session } from "@hercule/contract";
+import { createPendingSessionChanges } from "./pending-session-changes";
+import { sessionQuery, threadAndAgentSessionsQuery } from "./queries";
+import { retireAfterOrderedRead } from "./retire-after-read";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/** A read the test answers when it chooses. */
+const hold = () => {
+  let answer!: (session: Session) => void;
+  const promise = new Promise<Session>((resolve) => {
+    answer = resolve;
+  });
+  return { promise, answer };
+};
+
+/**
+ * A client whose record reads (`session.read`) the test answers one by one, and
+ * whose list answers at once. `reads` counts the record reads started.
+ */
+const buildClient = () => {
+  const held: ReturnType<typeof hold>[] = [];
+  const read = vi.fn(() => {
+    const next = hold();
+    held.push(next);
+    return next.promise;
+  });
+  const client = {
+    session: { read, query: () => Promise.resolve({ items: [], nextCursor: undefined }) },
+  } as unknown as HerculeClient;
+  return { client, held, read };
+};
+
+const session = (seenThroughAt: string) => ({ id: "s1", seenThroughAt }) as Session;
+
+/** Returns a cache that holds the list and the record of `s1`, and the pending change over `s1`. */
+const setup = async () => {
+  const queryClient = new QueryClient();
+  const { client, held, read } = buildClient();
+  await queryClient.fetchQuery(threadAndAgentSessionsQuery(client));
+  const store = createPendingSessionChanges();
+  const token = store.add("s1", { seenThroughAt: "mark" });
+  return { queryClient, client, held, read, store, token };
+};
+
+/** Lets the promises that already settled run their continuations. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("retireAfterOrderedRead", () => {
+  it("ends the change after the read that follows the one in flight, not after that one", async () => {
+    const { queryClient, client, held, read, store, token } = await setup();
+    void queryClient.fetchQuery(sessionQuery(client, "s1"));
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const done = retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    // The read in flight began before the answer: it lands with the old session.
+    held[0]!.answer(session("old"));
+    await flush();
+    expect(store.getSnapshot()).toHaveLength(1);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    held[1]!.answer(session("rewound"));
+    await done;
+    expect(store.getSnapshot()).toHaveLength(0);
+  });
+
+  it("reads an entry that was idle once, and ends the change when that read lands", async () => {
+    const { queryClient, client, held, read, store, token } = await setup();
+    queryClient.setQueryData(sessionQuery(client, "s1").queryKey, session("old"));
+
+    const done = retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    expect(read).toHaveBeenCalledTimes(1);
+    held[0]!.answer(session("rewound"));
+    await done;
+    expect(store.getSnapshot()).toHaveLength(0);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads an entry no screen uses, which a disabled query holds", async () => {
+    const { queryClient, client, held, read, store, token } = await setup();
+    const unused = new QueryObserver(queryClient, {
+      ...sessionQuery(client, "s1"),
+      enabled: false,
+    }).subscribe(() => {});
+
+    const done = retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    expect(read).toHaveBeenCalledTimes(1);
+    held[0]!.answer(session("rewound"));
+    await done;
+    expect(store.getSnapshot()).toHaveLength(0);
+    unused();
+  });
+
+  it("does not read a record that is not in the cache", async () => {
+    const { queryClient, client, read, store, token } = await setup();
+    await retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    expect(read).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toHaveLength(0);
+  });
+
+  it("ends the change when a read fails", async () => {
+    const { queryClient, client, read, store, token } = await setup();
+    read.mockRejectedValueOnce(new Error("offline"));
+    queryClient.setQueryData(sessionQuery(client, "s1").queryKey, session("old"));
+    await retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    expect(store.getSnapshot()).toHaveLength(0);
+  });
+
+  it("ends the change after 15 seconds without cancelling the read", async () => {
+    const { queryClient, client, store, token } = await setup();
+    queryClient.setQueryData(sessionQuery(client, "s1").queryKey, session("old"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const done = retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(store.getSnapshot()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(store.getSnapshot()).toHaveLength(0);
+    expect(queryClient.getQueryState(sessionQuery(client, "s1").queryKey)?.fetchStatus).toBe(
+      "fetching",
+    );
+  });
+});

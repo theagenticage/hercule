@@ -3,10 +3,10 @@
  * is on screen (`session.markSeen`). The sidebar's unread mark follows from it.
  */
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { decideMarkSeenThrough } from "@hercule/client-core";
-import { buildMarkUnreadKey, buildSeenScopeId, isLater } from "../../app/mark-unread";
+import { buildSeenScopeId } from "../../app/mark-unread";
 import { useUnreadLatchId } from "../../app/unread-latch";
 import {
   applyPendingSessionChanges,
@@ -56,8 +56,8 @@ const isWindowFocused = (): boolean => document.hasFocus();
  * screen (`useMarkUnread` sets the unread latch), it writes nothing until
  * its transcript leaves the screen, or the mark fails and the latch ends, and
  * then it writes the latest point. It reads the session as presented, with a
- * mark the controller has not answered yet applied, so a revisit that starts
- * before the answer still writes, behind the mark. What a write changes in
+ * mark that is still pending applied, so a revisit that starts before the
+ * mark is read back still writes, behind the mark. What a write changes in
  * the cache is the controller's push of the session, as for every other
  * change of a session.
  */
@@ -65,7 +65,6 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
   const { client, pendingSessionChanges, unreadLatch } = useRouteContext({
     from: "/_connected",
   }).controller;
-  const queryClient = useQueryClient();
   const pending = usePendingSessionChanges(pendingSessionChanges);
   const visible = useWindowVisible();
   const focused = useSyncExternalStore(subscribeToFocus, isWindowFocused);
@@ -84,18 +83,6 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
     scope: { id: buildSeenScopeId(sessionId) },
     mutationFn: (seenThroughAt: string) =>
       client.session.markSeen({ params: { id: sessionId }, payload: { seenThroughAt } }),
-    // A seen write that runs after a mark as unread was answered, and moves the point past the
-    // mark's, ends the mark: the user has seen the session, and no read of the old point may
-    // keep the dot. A write that ran before the mark (the mark is still on its way) does not.
-    onSuccess: (answer) => {
-      if (queryClient.isMutating({ mutationKey: buildMarkUnreadKey(sessionId) }) > 0) return;
-      const mark = pendingSessionChanges
-        .getSnapshot()
-        .find((each) => each.sessionId === sessionId && "seenThroughAt" in each.patch);
-      if (mark !== undefined && isLater(answer.seenThroughAt, mark.patch.seenThroughAt)) {
-        pendingSessionChanges.remove(mark.token);
-      }
-    },
   });
 
   // The transcript is on screen: a mark as unread can latch this visit, and

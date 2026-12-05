@@ -7,7 +7,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Session } from "@hercule/contract";
-import { sessionQuery, threadAndAgentSessionsQuery } from "../app/queries";
 import {
   buildErrorBody,
   buildSidebarHandlers,
@@ -235,35 +234,6 @@ describe("a row's context menu", () => {
       thread.id === FIXTURE_THREAD_IDS.bunPin ? { ...thread, seenThroughAt: REWIND } : thread,
     );
 
-  it("keeps the dot through a read that still holds the old watermark and a manual write of the list, and retires it when the rewind arrives", async () => {
-    const { row, held, live, context } = await startWithSeen(
-      (session) => session,
-      () => ({ body: { seenThroughAt: REWIND } }),
-    );
-    await markFromMenu(row);
-    // The controller answered, and its push makes the list read again: it still shows the
-    // watermark the mark replaced.
-    pushMarked(live);
-    await sleep(300);
-    expect(pendingOf(context).getSnapshot()).toHaveLength(1);
-
-    // A manual write of the list, as marking another thread Done makes, is not the rewind.
-    act(() => {
-      context.queryClient.setQueryData(
-        threadAndAgentSessionsQuery(context.controller!.client).queryKey,
-        (sessions) => sessions?.map((each) => ({ ...each })),
-      );
-    });
-    await sleep(100);
-    expect(pendingOf(context).getSnapshot()).toHaveLength(1);
-
-    held.threads = rewound(held.threads);
-    pushMarked(live);
-    await waitFor(() => {
-      expect(pendingOf(context).getSnapshot()).toHaveLength(0);
-    });
-  });
-
   it("retires the pending change of a thread that is not open, whose record is cached", async () => {
     const { nav, row, held, live, context, router } = await startWithSeen(
       (session) => session,
@@ -317,34 +287,6 @@ describe("a row's context menu", () => {
     await screen.findByRole("group", { name: "Thread actions" });
     expect(screen.queryByText(/something went wrong/i)).toBeNull();
     // That read held the old watermark; the one after it brings the rewind.
-    await waitFor(() => {
-      expect(pendingOf(context).getSnapshot()).toHaveLength(0);
-    });
-  });
-
-  it("stops waiting for a record that has not heard of the mark once it is removed from the cache", async () => {
-    const { nav, row, held, live, context, router } = await startWithSeen(
-      (session) => session,
-      () => ({ body: { seenThroughAt: REWIND } }),
-      { record: () => ({ body: { ...THREAD_FIXTURES.finished.session, ...SEEN } }) },
-    );
-    await userEvent.click(row);
-    await screen.findByRole("group", { name: "Thread actions" });
-    await act(async () => {
-      await router.navigate({ to: "/" });
-    });
-    // The list has the rewind, the record keeps the old watermark.
-    held.threads = rewound(held.threads);
-    await markFromMenu(within(nav).getByRole("link", { name: /^Bump the Bun pin/ }));
-    pushMarked(live);
-    await sleep(300);
-    expect(pendingOf(context).getSnapshot()).toHaveLength(1);
-
-    act(() => {
-      context.queryClient.removeQueries({
-        queryKey: sessionQuery(context.controller!.client, FIXTURE_THREAD_IDS.bunPin).queryKey,
-      });
-    });
     await waitFor(() => {
       expect(pendingOf(context).getSnapshot()).toHaveLength(0);
     });

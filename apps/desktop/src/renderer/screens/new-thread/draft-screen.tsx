@@ -15,6 +15,7 @@ import {
   findExpiredShelfKeys,
   findWorkspaceGroupRow,
   holdsMessageContent,
+  invalidateWithoutCancelling,
   isMutationRunning,
   joinPhraseText,
   listProjectRepos,
@@ -158,9 +159,9 @@ export function DraftScreen({
     onSuccess: (session, sent) => {
       // The thread screen opens on this session without reading it again.
       queryClient.setQueryData(queryKeys.session(session.id), session);
-      void queryClient.invalidateQueries({
-        queryKey: threadAndAgentSessionsQuery(client).queryKey,
-      });
+      // Not cancelling: a pending change of a session waits for the read in flight, and the
+      // read this asks for follows it.
+      invalidateWithoutCancelling(queryClient, threadAndAgentSessionsQuery(client).queryKey);
       pendingSubmissions.clearSent(key, sent);
       if (sent.recent !== null) rememberRecentModel(controller.url, sent.recent);
     },
