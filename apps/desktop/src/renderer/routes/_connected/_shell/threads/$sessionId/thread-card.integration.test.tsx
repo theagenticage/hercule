@@ -494,6 +494,30 @@ describe("the Thread Card", () => {
         await expectReordered(card);
       });
 
+      it("ends the focus hold when focus arrives outside the group, though the focused row fired no blur", async () => {
+        stubFocusVisible(true);
+        const { card, change, link } = await startHeld();
+        act(() => {
+          link.focus();
+        });
+        await change();
+        expect(names(card)).toEqual(["Write the retry runbook", "Audit the retry policy"]);
+
+        // A removed row's focus is lost with no blur: only the next focus tells.
+        fireEvent.focusIn(document.body);
+
+        await expectReordered(card);
+      });
+
+      it("does not hold for a press of the secondary button, which may leave no pointerup", async () => {
+        const { card, change, link } = await startHeld();
+        fireEvent.pointerDown(link, { button: 2 });
+
+        await change();
+
+        await expectReordered(card);
+      });
+
       it("does not hold for the focus a press left on a row", async () => {
         stubFocusVisible(false);
         const { card, change, link } = await startHeld();
@@ -665,7 +689,7 @@ describe("the Thread Card", () => {
     expect(body.hasAttribute("inert")).toBe(true);
   });
 
-  it("shows a fold that is open when the card is drawn at once, and grows it only once pressed", async () => {
+  it("shows a fold that is open when the card is drawn at once, and never grows that body, pressed or not", async () => {
     await openApp(`/threads/${SESSION_ID}`, 1400, {
       handlers: {
         "GET /api/v1/settings": {
@@ -685,7 +709,7 @@ describe("the Thread Card", () => {
 
     await userEvent.click(chevron);
     await userEvent.click(chevron);
-    expect(card.querySelector(".thread-card-fold")!.hasAttribute("data-pressed")).toBe(true);
+    expect(card.querySelector(".thread-card-fold")!.hasAttribute("data-pressed")).toBe(false);
   });
 
   describe("a sibling's subagent fold", () => {

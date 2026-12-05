@@ -3,7 +3,16 @@
  * drawn beside the transcript or floating over it. Each row is one line; its
  * tooltip and accessible description are `describeCardRow`'s sentence.
  */
-import { useLayoutEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type JSX,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouteContext } from "@tanstack/react-router";
 import { SUBAGENTS_TAB, openSidePaneTab, type SidePaneTab } from "@hercule/client-core";
@@ -121,12 +130,19 @@ function FoldBody({
   readonly open: boolean;
   /** The fold's trigger, the button that opens and closes it. */
   readonly triggerRef: RefObject<HTMLElement | null>;
-  /** Whether the user has pressed the fold's trigger: only a press moves a fold. */
+  /** Whether the user's press of the fold's trigger is what opens it: only a press moves a fold. */
   readonly pressed: boolean;
   readonly children: ReactNode;
 }): JSX.Element | null {
+  const outer = useContext(FoldOpenContext);
   const [opened, setOpened] = useState(open);
-  if (open && !opened) setOpened(true);
+  // Whether the body was inserted by a press, and so grows from 0: kept from
+  // the moment of insertion, whatever `pressed` says after.
+  const [grows, setGrows] = useState(pressed);
+  if (open && !opened) {
+    setOpened(true);
+    setGrows(pressed);
+  }
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (open || body.current === null || !body.current.contains(document.activeElement)) return;
@@ -137,10 +153,10 @@ function FoldBody({
       ref={body}
       className="thread-card-fold"
       data-open={open ? "" : undefined}
-      data-pressed={pressed ? "" : undefined}
+      data-pressed={grows ? "" : undefined}
       inert={!open}
     >
-      <FoldOpenContext value={open}>{children}</FoldOpenContext>
+      <FoldOpenContext value={outer && open}>{children}</FoldOpenContext>
     </div>
   ) : null;
 }
@@ -419,8 +435,9 @@ function SiblingRow({
 }): JSX.Element {
   // The group keeps the fold, so it stays open when the thread moves between
   // the shown rows and the folded ones and this row is drawn anew.
-  const open = group.siblingFolds.get(row.sessionId) === true;
-  const pressed = group.siblingFolds.has(row.sessionId);
+  const fold = group.siblingFolds.get(row.sessionId);
+  const open = fold?.open === true;
+  const pressed = fold?.pressed === true;
   const unfoldRef = useRef<HTMLButtonElement>(null);
   const { total } = row.subagentCounts;
   const line = buildSiblingLine(row);
@@ -439,6 +456,13 @@ function SiblingRow({
   };
   const subagentsRead = useQuery({ ...read, enabled: open, subscribed: open && visible });
   const subagents = subagentsRead.data;
+  const bodyDrawn = open && (subagents !== undefined || subagentsRead.isError);
+  const { settleSiblingFold } = group;
+  // Once the body is drawn open, the press has had its grow: a body drawn
+  // anew later, as the thread moves between shown and folded, shows open at once.
+  useEffect(() => {
+    if (bodyDrawn && pressed) settleSiblingFold(row.sessionId);
+  }, [bodyDrawn, pressed, settleSiblingFold, row.sessionId]);
   return (
     <>
       <Row
@@ -603,6 +627,12 @@ function LinkedFold({
   );
 }
 
+/** One pressed sibling fold: whether it is open now, and whether its press still waits for its grow. */
+interface SiblingFold {
+  readonly open: boolean;
+  readonly pressed: boolean;
+}
+
 /** What the Agents group keeps for the rows drawn inside it. */
 interface GroupState {
   /** Whether the group holds its rows still. */
@@ -613,8 +643,10 @@ interface GroupState {
    * state moves between the shown rows and the folded ones, and its row is
    * then drawn anew.
    */
-  readonly siblingFolds: ReadonlyMap<string, boolean>;
+  readonly siblingFolds: ReadonlyMap<string, SiblingFold>;
   readonly toggleSiblingFold: (sessionId: string) => void;
+  /** Called once a fold's body is drawn open: its press has had its grow. */
+  readonly settleSiblingFold: (sessionId: string) => void;
 }
 
 /** The work's other threads past the first five, behind one fold. */
@@ -716,14 +748,27 @@ function AgentsGroup({
   );
   const { shown, folded, foldedLabel } =
     heldSplit === undefined ? live : splitSiblings(agents.siblings, heldSplit);
-  const [siblingFolds, setSiblingFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const [siblingFolds, setSiblingFolds] = useState<ReadonlyMap<string, SiblingFold>>(
+    () => new Map(),
+  );
   const group: GroupState = {
     holding,
     siblingFolds,
     toggleSiblingFold: (sessionId) => {
       setSiblingFolds((current) =>
-        new Map(current).set(sessionId, current.get(sessionId) !== true),
+        new Map(current).set(sessionId, {
+          open: current.get(sessionId)?.open !== true,
+          pressed: true,
+        }),
       );
+    },
+    settleSiblingFold: (sessionId) => {
+      setSiblingFolds((current) => {
+        const fold = current.get(sessionId);
+        return fold === undefined || !fold.pressed
+          ? current
+          : new Map(current).set(sessionId, { ...fold, pressed: false });
+      });
     },
   };
   const ownUnfoldRef = useRef<HTMLButtonElement>(null);
