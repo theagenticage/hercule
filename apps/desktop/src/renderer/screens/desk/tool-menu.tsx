@@ -6,7 +6,7 @@ import { ChevronRightIcon } from "../../icons/chevron-right";
 import type { PopoverMenu } from "../use-popover-menu";
 import { ViewSwitch, type ViewChoice } from "../view-switch";
 import "../thread/menus.css";
-import "./toolbar.css";
+import "./tool-menu.css";
 
 /** The props `usePopoverMenu` returns for one item: spread on the item's button. */
 export type MenuItemProps = ReturnType<PopoverMenu["buildItemProps"]>;
