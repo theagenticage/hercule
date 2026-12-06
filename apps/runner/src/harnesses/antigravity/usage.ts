@@ -51,20 +51,26 @@ const QuotaBucket = Schema.Struct({
 type QuotaBucket = Schema.Schema.Type<typeof QuotaBucket>;
 
 /**
- * The whole answer of `agy usage --json` (`printmode.quotaJSON`): groups of
- * buckets, such as one group for Gemini models. A Go list that is empty is
- * printed as `null`, so both lists may be `null`.
+ * The whole answer of `agy usage --json`. `agy` prints the result envelope of
+ * every command (`status`, `response`, `usage` and so on, ignored here), with
+ * the quota (`printmode.quotaJSON`) in `command.data`: groups of buckets, such
+ * as one group for Gemini models. A Go list that is empty is printed as
+ * `null`, so both lists may be `null`.
  */
 const QuotaAnswer = Schema.fromJsonString(
   Schema.Struct({
-    groups: Schema.NullOr(
-      Schema.Array(
-        Schema.Struct({
-          name: Schema.String,
-          buckets: Schema.NullOr(Schema.Array(QuotaBucket)),
-        }),
-      ),
-    ),
+    command: Schema.Struct({
+      data: Schema.Struct({
+        groups: Schema.NullOr(
+          Schema.Array(
+            Schema.Struct({
+              name: Schema.String,
+              buckets: Schema.NullOr(Schema.Array(QuotaBucket)),
+            }),
+          ),
+        ),
+      }),
+    }),
   }),
 );
 
@@ -113,7 +119,7 @@ export const parseAgyUsage = (
   const answer = decodeQuotaAnswer(text);
   if (Option.isNone(answer)) return undefined;
   const byWindow = new Map<UsageWindow["window"], UsageWindow>();
-  for (const group of answer.value.groups ?? []) {
+  for (const group of answer.value.command.data.groups ?? []) {
     if (!GEMINI_GROUP.test(group.name)) continue;
     for (const bucket of group.buckets ?? []) {
       const window = readWindow(bucket);

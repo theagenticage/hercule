@@ -41,7 +41,9 @@ const definition: ProviderDefinition = {
       description:
         "Uses your Google Workspace or Gemini Enterprise plan through Antigravity. You sign in to Antigravity once on each machine that runs it.",
       setup: [{ kind: "harness-login", method: "sign-in" }],
-      usage: { readBy: "harness", harnessId: "antigravity/antigravity" },
+      // No usage: for these plans `agy usage --json` lists one bucket per
+      // model with no window and no reset time, so it names no limit Hercule
+      // can draw.
       harnesses: ["antigravity/antigravity"],
     },
   ],

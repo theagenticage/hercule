@@ -614,12 +614,20 @@ describe("the usage read", () => {
   const USAGE_ANSWER = {
     code: 0,
     stdout: JSON.stringify({
-      groups: [
-        {
-          name: "Gemini models",
-          buckets: [{ name: "Gemini", window: "5 hours", remaining_fraction: 0.75 }],
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [
+                { name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.75 },
+              ],
+            },
+          ],
         },
-      ],
+      },
     }),
     stderr: "",
   };
