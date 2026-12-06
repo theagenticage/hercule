@@ -393,6 +393,32 @@ const runnerMessages: ReadonlyArray<RunnerMessage> = [
     },
   },
   {
+    _tag: "workspaceFileDiffsReport",
+    requestId: REQUEST_ID,
+    result: {
+      _tag: "read",
+      results: [
+        {
+          _tag: "read",
+          file: {
+            path: "src/app.ts",
+            previousPath: null,
+            change: "modified",
+            additions: 1,
+            deletions: 1,
+            binary: false,
+            patch: "@@ -1 +1 @@\n-a\n+b\n",
+          },
+        },
+        {
+          _tag: "failed",
+          path: "src/gone.ts",
+          message: "It did not change in this scope.",
+        },
+      ],
+    },
+  },
+  {
     _tag: "credentialRequest",
     requestId: REQUEST_ID,
     remote: "github.com/acme/web",
@@ -540,6 +566,14 @@ const controllerMessages: ReadonlyArray<ControllerMessage> = [
     scope: null,
     path: "src/app.ts",
   },
+  {
+    _tag: "workspaceFileDiffsRequest",
+    requestId: REQUEST_ID,
+    workspaceId: WORKSPACE_ID,
+    checkoutId: CHECKOUT_ID,
+    scope: null,
+    paths: ["src/app.ts", "src/gone.ts"],
+  },
   // The git identity is sent once on `sessionStart`, not with every credential.
   { _tag: "credentialAnswer", requestId: REQUEST_ID, token: "ghp_a-token", username: "octocat" },
   { _tag: "credentialAnswer", requestId: REQUEST_ID, error: "no_connection" },
@@ -663,6 +697,24 @@ describe("a checkout's changes on the wire", () => {
         checkoutId: CHECKOUT_ID,
         scope: null,
         path,
+      })._tag,
+    ).toBe("Failure");
+  });
+
+  it.each([
+    ["no paths", []],
+    ["a repeated path", ["a.ts", "a.ts"]],
+    ["a path that leaves the checkout", ["a.ts", "../outside"]],
+    ["more than 16 paths", Array.from({ length: 17 }, (_, index) => `f${String(index)}.ts`)],
+  ])("refuses a batched request with %s", (_name, paths) => {
+    expect(
+      decodeFromController({
+        _tag: "workspaceFileDiffsRequest",
+        requestId: REQUEST_ID,
+        workspaceId: WORKSPACE_ID,
+        checkoutId: CHECKOUT_ID,
+        scope: null,
+        paths,
       })._tag,
     ).toBe("Failure");
   });

@@ -8,7 +8,11 @@
  * Review Comment on each of the first ten files, a finding on every other
  * one, so the margin places and draws them as the files come near.
  */
-import { buildErrorBody, type Handler } from "@hercule/client-core/testing";
+import {
+  buildFileDiffHandler,
+  buildFileDiffsHandler,
+  type Handler,
+} from "@hercule/client-core/testing";
 import type { FileDiff, ReviewComment, TranscriptRow } from "@hercule/contract";
 import { FIXTURE_THREADS, FIXTURE_WORLD } from "../app/fake-controller";
 import { buildFixtureChanges, buildFixtureDiff } from "./changes-fixture";
@@ -136,12 +140,11 @@ export function buildChangesWorld(): Record<string, Handler> {
     [`GET /api/v1/workspaces/${WORKSPACE.id}/changes`]: {
       body: buildFixtureChanges(CHECKOUT_ID, DIFFS),
     },
-    [`GET /api/v1/workspaces/${WORKSPACE.id}/file-diff`]: (call) => {
-      const path = new URLSearchParams(call.search).get("path");
-      const diff = DIFFS.find((each) => each.path === path);
-      return diff === undefined
-        ? { status: 404, body: buildErrorBody("not_found", `no file ${String(path)}`) }
-        : { body: diff };
-    },
+    [`GET /api/v1/workspaces/${WORKSPACE.id}/file-diff`]: buildFileDiffHandler((path) =>
+      DIFFS.find((each) => each.path === path),
+    ),
+    [`POST /api/v1/workspaces/${WORKSPACE.id}/file-diffs`]: buildFileDiffsHandler((path) =>
+      DIFFS.find((each) => each.path === path),
+    ),
   };
 }

@@ -2508,6 +2508,9 @@ export const CLI = {
         "the runner is offline, the workspace is not ready, the branch scope has no base, or the runner could not read the file; the message says which",
     },
   },
+  // The Changes surface's batched read of the patches it shows. A terminal
+  // reads one file with `hercule workspace diff`.
+  "workspace.readFileDiffs": { hidden: true },
   "workspace.dispose": {
     command: "workspace dispose",
     help: "Removes a managed workspace after its holders stop. Ordinary removal preserves tracked changes, untracked files, ignored files and files outside checkouts. Choose --discard-changes true to discard those managed files explicitly. Committed branches and the source Git repository remain. A managed main workspace requires --discard-changes true even when clean. A standalone main clone contains its source repository and cannot be discarded. An attached checkout must be detached instead.",

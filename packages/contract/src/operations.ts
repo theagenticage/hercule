@@ -536,6 +536,13 @@ const TABLE = {
     method: "GET",
     path: "/api/v1/workspaces/:id/file-diff",
   },
+  "workspace.readFileDiffs": {
+    requires: "workspace.read",
+    method: "POST",
+    path: "/api/v1/workspaces/:id/file-diffs",
+    // A POST because sixteen paths do not fit a query string; it changes nothing.
+    readOnly: true,
+  },
   "workspace.dispose": {
     requires: "workspace.write",
     method: "DELETE",

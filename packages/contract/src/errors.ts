@@ -208,6 +208,10 @@ export class Conflict extends Schema.Error<Conflict>("hercule/Conflict")(
  *   or the answer was not the one the sign-in waits for. The message names
  *   the provider's error code only when it is a standard one. A client may
  *   start the sign-in again.
+ * - `diff-read-failed`: the runner read the diffs of several files in one
+ *   read and failed as a whole: a file changed while it was read, or the read
+ *   ran out of its time. Reading fewer files at once may succeed. A runner
+ *   that did not answer, or is offline, has no such reason.
  */
 export const InvalidStateDetails = Schema.Struct({
   reason: Schema.Literals([
@@ -220,6 +224,7 @@ export const InvalidStateDetails = Schema.Struct({
     "sign-in-unsupported",
     "sign-in-expired",
     "sign-in-refused",
+    "diff-read-failed",
   ]),
 });
 

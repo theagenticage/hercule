@@ -1736,6 +1736,19 @@ async function mountShellSpecimen(
             const diff = changes.diffs.find((each) => each.path === path);
             if (diff !== undefined) return answerJson(diff);
           }
+          if (address.pathname === `${base}/file-diffs`) {
+            return new Request(url, init).text().then((body) => {
+              const { paths } = JSON.parse(body) as { readonly paths: readonly string[] };
+              return answerJson({
+                results: paths.map((path) => {
+                  const file = changes.diffs.find((each) => each.path === path);
+                  return file === undefined
+                    ? { _tag: "failed", path, message: "It did not change in this scope." }
+                    : { _tag: "read", file };
+                }),
+              });
+            });
+          }
           return fetchWithInbox(url, init);
         };
   // An Entity tab and the Changes overlay read what a linked thing's source shows.

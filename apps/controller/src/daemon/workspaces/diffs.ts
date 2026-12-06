@@ -1,8 +1,9 @@
 /**
  * A checkout's changes, read from its runner when a client asks
- * (`workspace.readChanges`, `workspace.readFileDiff`, spec 11 "Changes of a
- * workspace, read on demand"). Each read sends one frame to the workspace's
- * runner and waits at most 10 seconds for the answer.
+ * (`workspace.readChanges`, `workspace.readFileDiff`, `workspace.readFileDiffs`,
+ * spec 11 "Changes of a workspace, read on demand"). Each read sends one frame
+ * to the workspace's runner and waits at most 10 seconds for the answer; a
+ * batch read of an older runner sends one frame, for the first file.
  *
  * Nothing is stored: the runner reads its git each time, and the controller
  * passes the answer on. The wait happens outside any transaction, because a
@@ -21,6 +22,8 @@ import {
   createValidationError,
   type DiffScope,
   type FileDiff,
+  type FileDiffResult,
+  type FileDiffResults,
   type Forbidden,
   type Id,
   type InvalidState,
@@ -31,8 +34,13 @@ import {
   type WorkspaceChanges,
   type WorkspaceChangesQuery,
   type WorkspaceFileDiffQuery,
+  type WorkspaceFileDiffsInput,
 } from "@hercule/contract";
-import type { WorkspaceChangesRequest, WorkspaceFileDiffRequest } from "@hercule/protocol";
+import type {
+  WorkspaceChangesRequest,
+  WorkspaceFileDiffRequest,
+  WorkspaceFileDiffsRequest,
+} from "@hercule/protocol";
 import { requireGrant } from "../../actor";
 import { mintUuid, uuidToString } from "../../db";
 import { RunnerConnections, type Answer } from "../../runners";
@@ -52,9 +60,12 @@ const ANSWER_DEADLINE = Duration.seconds(10);
 const MISMATCHED_ANSWER =
   "The workspace's runner answered about another checkout or file than the one asked for. Read the changes again, and update the runner if this repeats.";
 
+const RUNNER_OFFLINE =
+  "The workspace's runner is offline. Reconnect it, then read the changes again.";
+
 type ReadError = Unauthenticated | Forbidden | Validation | NotFound | InvalidState | SqlError;
 
-/** What both reads send: the runner, the checkout and the Diff Scope, or null for the default. */
+/** What every read sends: the runner, the checkout and the Diff Scope, or null for the default. */
 interface ReadTarget {
   readonly runnerId: string;
   readonly workspaceId: string;
@@ -89,6 +100,10 @@ const buildScope = (query: WorkspaceChangesQuery): Effect.Effect<DiffScope | nul
   }
   return Effect.succeed(query.scope === undefined ? null : { kind: query.scope });
 };
+
+/** Returns the path a result is about. */
+const readResultPath = (result: FileDiffResult): string =>
+  result._tag === "read" ? result.file.path : result.path;
 
 const make = Effect.gen(function* () {
   const workspaces = yield* WorkspaceService;
@@ -137,33 +152,74 @@ const make = Effect.gen(function* () {
           ),
         );
       if (!(yield* connections.holdsConnection(workspace.runnerId)))
-        return yield* Effect.fail(
-          createInvalidStateError(
-            "The workspace's runner is offline. Reconnect it, then read the changes again.",
-          ),
-        );
+        return yield* Effect.fail(createInvalidStateError(RUNNER_OFFLINE));
       return { runnerId: workspace.runnerId, workspaceId: workspace.id, checkoutId, scope };
     });
 
   /**
-   * Sends `frame` to the runner and returns its answer of the expected kind.
-   * Fails with `InvalidState` when no answer came within 10 seconds, because
-   * the runner went offline or took too long.
+   * Sends `frame` to the runner and returns its answer of the expected kind,
+   * or undefined when the frame was not sent: the runner went offline, or
+   * reconnected on a build that cannot read the frame, since the target was
+   * found. Fails with `InvalidState` when no answer came within 10 seconds,
+   * because the runner went offline or took too long.
    */
-  const askRunner = <A extends Answer>(
+  const askRunnerIfSent = <A extends Answer>(
     runnerId: string,
-    frame: WorkspaceChangesRequest | WorkspaceFileDiffRequest,
+    frame: WorkspaceChangesRequest | WorkspaceFileDiffRequest | WorkspaceFileDiffsRequest,
     isExpected: (answer: Answer) => answer is A,
-  ): Effect.Effect<A, InvalidState> =>
-    Effect.flatMap(connections.asked(runnerId, frame, ANSWER_DEADLINE), (answer) =>
-      Option.isSome(answer) && isExpected(answer.value)
-        ? Effect.succeed(answer.value)
+  ): Effect.Effect<A | undefined, InvalidState> =>
+    Effect.flatMap(connections.sendRequest(runnerId, frame, ANSWER_DEADLINE), (outcome) => {
+      if (outcome._tag === "notSent") return Effect.succeed(undefined);
+      return Option.isSome(outcome.answer) && isExpected(outcome.answer.value)
+        ? Effect.succeed(outcome.answer.value)
         : Effect.fail(
             createInvalidStateError(
               "The workspace's runner did not answer within 10 seconds. Check that it is online, then read the changes again.",
             ),
-          ),
+          );
+    });
+
+  /** As `askRunnerIfSent`, and fails with `InvalidState` when the frame was not sent. */
+  const askRunner = <A extends Answer>(
+    runnerId: string,
+    frame: WorkspaceChangesRequest | WorkspaceFileDiffRequest | WorkspaceFileDiffsRequest,
+    isExpected: (answer: Answer) => answer is A,
+  ): Effect.Effect<A, InvalidState> =>
+    Effect.flatMap(askRunnerIfSent(runnerId, frame, isExpected), (answer) =>
+      answer === undefined
+        ? Effect.fail(createInvalidStateError(RUNNER_OFFLINE))
+        : Effect.succeed(answer),
     );
+
+  /**
+   * Asks the runner, with one `workspaceFileDiffRequest`, for one file's File
+   * Diff. A runner that could not read it answers `failed`, which is the
+   * file's own result here: the single frame does not say whether the whole
+   * read failed or only this file.
+   */
+  const readOneFile = (
+    target: ReadTarget,
+    path: string,
+  ): Effect.Effect<FileDiffResult, InvalidState> =>
+    Effect.gen(function* () {
+      const answer = yield* askRunner(
+        target.runnerId,
+        {
+          _tag: "workspaceFileDiffRequest",
+          requestId: uuidToString(mintUuid()),
+          workspaceId: target.workspaceId,
+          checkoutId: target.checkoutId,
+          scope: target.scope,
+          path,
+        },
+        (frame) => frame._tag === "workspaceFileDiffReport",
+      );
+      if (answer.result._tag === "failed")
+        return { _tag: "failed", path, message: answer.result.message };
+      if (answer.result.file.path !== path)
+        return yield* Effect.fail(createInvalidStateError(MISMATCHED_ANSWER));
+      return { _tag: "read", file: answer.result.file };
+    });
 
   return {
     /**
@@ -204,23 +260,53 @@ const make = Effect.gen(function* () {
     ): Effect.Effect<FileDiff, ReadError> =>
       Effect.gen(function* () {
         const target = yield* findReadTarget("workspace.readFileDiff", input);
-        const answer = yield* askRunner(
+        const result = yield* readOneFile(target, input.path);
+        return result._tag === "failed"
+          ? yield* Effect.fail(createInvalidStateError(result.message))
+          : result.file;
+      }),
+
+    /**
+     * Reads the File Diffs of several files of one checkout from the
+     * workspace's runner, in one frame when the runner can. Answers the
+     * requested paths' results in order, for a non-empty prefix of them: the
+     * runner stops when the answer would not fit a frame, and a runner without
+     * the batch frame is asked for the first path only. The caller asks for the
+     * paths after the prefix again. A file that cannot be read alone is a
+     * `failed` result, not a failed read. Fails as `readChanges` does.
+     */
+    readFileDiffs: (
+      input: WorkspaceFileDiffsInput & { readonly id: Id },
+    ): Effect.Effect<FileDiffResults, ReadError> =>
+      Effect.gen(function* () {
+        const target = yield* findReadTarget("workspace.readFileDiffs", input);
+        const answer = yield* askRunnerIfSent(
           target.runnerId,
           {
-            _tag: "workspaceFileDiffRequest",
+            _tag: "workspaceFileDiffsRequest",
             requestId: uuidToString(mintUuid()),
             workspaceId: target.workspaceId,
             checkoutId: target.checkoutId,
             scope: target.scope,
-            path: input.path,
+            paths: input.paths,
           },
-          (frame) => frame._tag === "workspaceFileDiffReport",
+          (frame) => frame._tag === "workspaceFileDiffsReport",
         );
+        if (answer === undefined) {
+          // The send refuses the batch frame to a runner without the capability. So
+          // the runner either reconnected on an older build, which reads the first
+          // path alone, or is gone, which `readOneFile` answers as offline.
+          const result = yield* readOneFile(target, input.paths[0]!);
+          return { results: [result] };
+        }
         if (answer.result._tag === "failed")
-          return yield* Effect.fail(createInvalidStateError(answer.result.message));
-        if (answer.result.file.path !== input.path)
+          return yield* Effect.fail(
+            createInvalidStateError(answer.result.message, { reason: "diff-read-failed" }),
+          );
+        const { results } = answer.result;
+        if (results.some((result, index) => readResultPath(result) !== input.paths[index]))
           return yield* Effect.fail(createInvalidStateError(MISMATCHED_ANSWER));
-        return answer.result.file;
+        return { results };
       }),
   };
 });

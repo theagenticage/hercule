@@ -4,11 +4,14 @@
  * one, and that ends the stream of every session on the runner.
  */
 import {
+  MAX_FACT_LENGTH,
   MAX_FRAME_BYTES,
+  type FileDiffResult,
   type RepositorySkillsInspection,
   type RunnerToController,
   type WorkspaceChangesReport,
   type WorkspaceFileDiffReport,
+  type WorkspaceFileDiffsReport,
 } from "@hercule/protocol";
 
 const BYTES_PER_MIB = 1024 * 1024;
@@ -143,3 +146,53 @@ export const fitWorkspaceFileDiffReport = (
     ? withoutPatch
     : { ...report, result: { _tag: "failed", message: "The file's diff is too large to send." } };
 };
+
+/**
+ * The bytes the results of a `workspaceFileDiffsReport` may take together:
+ * `DIFF_FRAME_BUDGET` less the report around them, measured with the longest
+ * `requestId`, so a read that stays within it never needs a second fit.
+ */
+export const FILE_DIFFS_ROOM =
+  DIFF_FRAME_BUDGET -
+  measureFrameBytes({
+    _tag: "workspaceFileDiffsReport",
+    requestId: "x".repeat(MAX_FACT_LENGTH),
+    result: { _tag: "read", results: [] },
+  });
+
+/**
+ * Takes the next result of a file diffs answer that has `room` bytes left,
+ * and returns it with the room left after it; returns undefined when it does
+ * not fit, so the answer ends before it. The first result is always taken: when
+ * it alone does not fit, its patch is left out as `tooLarge` (a patch under 1
+ * MiB of characters can still pass the budget as JSON). Measures UTF-8 JSON
+ * bytes, with a comma each.
+ */
+export const takeFileDiffResult = (
+  result: FileDiffResult,
+  room: number,
+  isFirst: boolean,
+): { readonly result: FileDiffResult; readonly room: number } | undefined => {
+  const size = measureJsonBytes(result) + 1;
+  if (size <= room) return { result, room: room - size };
+  if (!isFirst) return undefined;
+  const withoutPatch: FileDiffResult =
+    result._tag === "read"
+      ? { _tag: "read", file: { ...result.file, patch: null, patchOmitted: "tooLarge" } }
+      : result;
+  return { result: withoutPatch, room: room - measureJsonBytes(withoutPatch) - 1 };
+};
+
+/**
+ * Returns `report` when it fits in `DIFF_FRAME_BUDGET`, else answers `failed`.
+ * The results were already taken within `FILE_DIFFS_ROOM`, so this check
+ * should never fire. It is a deliberate guard, kept for the day the two
+ * measures drift apart: a frame over 2 MiB closes the socket and ends every
+ * session on the runner.
+ */
+export const fitWorkspaceFileDiffsReport = (
+  report: WorkspaceFileDiffsReport,
+): WorkspaceFileDiffsReport =>
+  report.result._tag === "failed" || measureFrameBytes(report) <= DIFF_FRAME_BUDGET
+    ? report
+    : { ...report, result: { _tag: "failed", message: "The files' diffs are too large to send." } };
