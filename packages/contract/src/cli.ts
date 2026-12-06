@@ -2508,6 +2508,9 @@ export const CLI = {
         "the runner is offline, the workspace is not ready, the branch scope has no base, or the runner could not read the file; the message says which",
     },
   },
+  // The Changes surface's batched read of the patches it shows. A terminal
+  // reads one file with `hercule workspace diff`.
+  "workspace.readFileDiffs": { hidden: true },
   "workspace.dispose": {
     command: "workspace dispose",
     help: "Removes a managed workspace after its holders stop. Ordinary removal preserves tracked changes, untracked files, ignored files and files outside checkouts. Choose --discard-changes true to discard those managed files explicitly. Committed branches and the source Git repository remain. A managed main workspace requires --discard-changes true even when clean. A standalone main clone contains its source repository and cannot be discarded. An attached checkout must be detached instead.",
@@ -5763,6 +5766,63 @@ export const CLI = {
   // session is on screen. By hand it has no use: nothing in a terminal shows
   // what the user has seen.
   "session.markSeen": { hidden: true },
+  "session.markUnread": {
+    command: "session mark-unread",
+    help: "Marks a session unread again, as you, so its latest result shows as one you have not seen. It needs a session whose agent has ended a turn. A session that is already unread stays as it is. Returns the point the session is now seen through. Opening the session in an app marks it seen again.",
+    examples: [{ args: ["1f3a9c2e"] }],
+    fields: {
+      id: {
+        positional: true,
+        help: "A session's id, or a tail of eight or more characters; find it with `hercule session list`.",
+        resolves: "session.query",
+      },
+    },
+    errors: {
+      forbidden: USER_ONLY_FORBIDDEN,
+      invalid_state:
+        "no turn of the session has ended yet, or it ended too close to the session's creation for the mark to go before it; there is nothing to mark unread",
+    },
+  },
+  "session.snooze": {
+    command: "session snooze",
+    help: "Hides sessions from your sidebar, as you. A session comes back at the time you give, or when it has news: its agent ends a turn, or it opens a Request. Without --until, only news brings it back. The list is applied all or nothing: if one id is unknown, one has an open Request, or --until is not in the future, none is snoozed. Snoozing a session again replaces its times. Undo it with `hercule session unsnooze`.",
+    examples: [
+      { args: ["1f3a9c2e"] },
+      { args: ["1f3a9c2e", "--until", "2026-12-08T09:00:00+01:00"] },
+      { args: ["1f3a9c2e", "7b41d0a5"] },
+    ],
+    fields: {
+      sessionIds: {
+        positional: true,
+        placeholder: "session-id",
+        help: "A session's id, or a tail of eight or more characters; find it with `hercule session list`. Give several to snooze them in one call.",
+        resolves: "session.query",
+      },
+      until: {
+        flag: "until",
+        help: "When the snooze ends, as a time with its offset or Z, such as 2026-12-08T09:00:00Z. It must be in the future. Leave it off to snooze until the session has news.",
+      },
+    },
+    errors: {
+      forbidden: USER_ONLY_FORBIDDEN,
+      invalid_state:
+        "a session has an open Request, so it waits on you and the question must not be hidden; answer it first or leave that session out of the list. None of the list was snoozed",
+    },
+  },
+  "session.unsnooze": {
+    command: "session unsnooze",
+    help: "Ends the snooze of sessions, as you, so they show in your sidebar again. The list is applied all or nothing: if one id is unknown, none is changed. A session that is not snoozed stays as it is.",
+    examples: [{ args: ["1f3a9c2e"] }, { args: ["1f3a9c2e", "7b41d0a5"] }],
+    fields: {
+      sessionIds: {
+        positional: true,
+        placeholder: "session-id",
+        help: "A session's id, or a tail of eight or more characters; find it with `hercule session list`. Give several to end their snooze in one call.",
+        resolves: "session.query",
+      },
+    },
+    errors: { forbidden: USER_ONLY_FORBIDDEN },
+  },
   "session.markDone": {
     command: "session done",
     help: "Marks Threads Done, as you: each leaves the project lists and waits on the Done shelf. Nothing about a Thread itself changes - a running Thread keeps running. The list is applied all or nothing: if one id is unknown or is not a Thread, none is marked. Marking a Thread that is already Done changes nothing. Undo it with `hercule session reopen`; new input to a Thread reopens it too.",

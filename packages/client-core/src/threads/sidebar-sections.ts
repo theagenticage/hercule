@@ -26,6 +26,12 @@
  *   group that holds the open session is always shown, so a project's list
  *   shows at most one more group than the cap, and a shelf that holds it
  *   shows it alone.
+ * - A snoozed group (`isRowSnoozed`) is in none of the lists above: it is in
+ *   the Snoozed shelf between the body and the Done shelf, the soonest wake
+ *   first, then those snoozed until news, the latest snoozed first. The shelf
+ *   is folded until the user unfolds it, and a folded shelf shows only the
+ *   open row. Every Show choice keeps it, but `needsMe`, which closes it
+ *   as it closes the Done shelf, for the open row.
  * - A group is in the lists above until it is done: every Thread marked Done
  *   and every Agent session ended. The Done shelf at the bottom lists the
  *   done groups, closed until the user opens it, then 10 at a time and 25
@@ -43,6 +49,7 @@ import type { GroupMember, GroupRow } from "./group-row";
 import { decideGroupProjectId, type DraftPlace } from "./groups";
 import { orderGroupProjectIds } from "./session-groups";
 import type { SessionPresentation } from "./session-presentation";
+import { isRowSnoozed } from "./snooze";
 import {
   filterRowsByShow,
   orderByTier,
@@ -72,6 +79,8 @@ export interface ExpandedSections {
 
 /** What the user chose, which `selectSidebar` applies to the presentation. */
 export interface SidebarChoices {
+  /** The time now, in epoch milliseconds, which decides whether a snooze has ended. */
+  readonly now: number;
   /** The entries of Waiting on you, as `listWaiting` returns them. */
   readonly waiting: readonly Waiting[];
   /**
@@ -79,6 +88,12 @@ export interface SidebarChoices {
    * to a Done Thread, which is why its group's shelf row always shows.
    */
   readonly selectedId: string | null;
+  /**
+   * The session the unread latch holds, or `null`: the open session the user
+   * marked unread, while its transcript is on screen. It is the one open session whose unread mark
+   * is drawn, until the user leaves it.
+   */
+  readonly unreadLatchId: string | null;
   /** Where the draft being written will go, or `null`. */
   readonly draft: DraftPlace | null;
   /** The sections whose "more" row the user pressed. */
@@ -100,7 +115,7 @@ export type SidebarLine =
   | {
       readonly kind: "member";
       readonly member: GroupMember;
-      /** Whether the line is drawn unread: `GroupMember.unread`, except for the open session. */
+      /** Whether the line is drawn unread: `GroupMember.unread`, except for the open session unless the user marked it unread. */
       readonly unread: boolean;
     }
   | { readonly kind: "quiet"; readonly count: number };
@@ -119,7 +134,8 @@ export interface SidebarRow {
   /**
    * Whether the row is drawn unread: one of its sessions is unread
    * (`GroupMember.unread`) and is not the open session, so the open session
-   * alone never marks the row but a partner beside it does.
+   * alone never marks the row but a partner beside it does. The one exception
+   * is the open session the user marked unread (`unreadLatchId`).
    */
   readonly unread: boolean;
   /** Whether the row is unfolded: the user unfolded it, and it has more than one session. */
@@ -196,8 +212,22 @@ export interface WorkingShelf {
   readonly rows: readonly SidebarRow[];
 }
 
+/** The Snoozed shelf, between the body and the Done shelf of the sidebar. */
+export interface SnoozedShelf {
+  /** How many groups are snoozed and not hidden by the Show choice: the number in the shelf's header. */
+  readonly count: number;
+  /** Whether the shelf is unfolded: the user unfolded it and the Show choice does not close it. */
+  readonly open: boolean;
+  /**
+   * The groups the shelf shows: all of them while it is open, else only the
+   * open row. The soonest wake first, then those snoozed until news, the
+   * latest snoozed first, and ties by key.
+   */
+  readonly rows: readonly SidebarRow[];
+}
+
 /**
- * What the sidebar draws between Waiting on you and the Done shelf, which
+ * What the sidebar draws between Waiting on you and the Snoozed shelf, which
  * depends on how the user groups the rows (`SidebarPreferences.grouping`).
  */
 export type SidebarBody =
@@ -213,11 +243,13 @@ export type SidebarBody =
       readonly projects: readonly ProjectSection[];
     };
 
-/** What the sidebar draws, top to bottom: Waiting on you, the body, the Done shelf. */
+/** What the sidebar draws, top to bottom: Waiting on you, the body, the Snoozed shelf, the Done shelf. */
 export interface SidebarView {
   /** `null` when nothing is waiting, because the section is then not drawn. */
   readonly waiting: WaitingSection | null;
   readonly body: SidebarBody;
+  /** `null` when the shelf has nothing to draw: no group is snoozed, or `needsMe` closes the shelf and the open row is not in it. */
+  readonly snoozed: SnoozedShelf | null;
   readonly doneShelf: DoneShelf;
   /** The key of the group that holds the open session, shown or not, or `null` when it is in none. */
   readonly openGroupKey: string | null;
@@ -382,6 +414,54 @@ const buildDoneShelf = (
 };
 
 /**
+ * Orders the shelf: timed snoozes first, the soonest wake first; then those
+ * until news, the latest snoozed first; ties by key.
+ */
+const compareSnoozes = (a: GroupRow, b: GroupRow): number => {
+  const [first, second] = [a.snooze!, b.snooze!];
+  return (
+    Number(first.until === null) - Number(second.until === null) ||
+    (first.until === null
+      ? Date.parse(second.at) - Date.parse(first.at)
+      : Date.parse(first.until) - Date.parse(second.until!)) ||
+    compareText(a.key, b.key)
+  );
+};
+
+/**
+ * Returns the Snoozed shelf, or `null` when it would draw nothing.
+ *
+ * - `rows` is the snoozed groups (`isRowSnoozed`), so each has a snooze.
+ * - `open` is whether the shelf is unfolded. A folded shelf shows only the
+ *   open row, so the open session always has a row.
+ */
+const buildSnoozedShelf = (
+  rows: readonly GroupRow[],
+  open: boolean,
+  openRow: GroupRow | undefined,
+  showRow: (row: GroupRow) => SidebarRow,
+): SnoozedShelf | null => {
+  if (rows.length === 0) return null;
+  const sorted = rows.toSorted(compareSnoozes);
+  return {
+    count: sorted.length,
+    open,
+    rows: sorted.filter((row) => open || row === openRow).map(showRow),
+  };
+};
+
+/**
+ * Checks whether the sidebar draws `member`'s unread mark: it is unread, and it
+ * is not the open session, unless the user marked it unread while it was open.
+ */
+const drawsUnread = (
+  member: GroupMember,
+  selectedId: string | null,
+  unreadLatchId: string | null,
+): boolean =>
+  member.unread && (member.sessionId !== selectedId || member.sessionId === unreadLatchId);
+
+/**
  * Returns the lines an unfolded row draws, one per session in the group's
  * order, with the quiet ones folded into one "n quiet" line when more than
  * two are quiet and at least one other line would still show. A session is
@@ -397,6 +477,7 @@ const buildDoneShelf = (
 const listLines = (
   row: GroupRow,
   selectedId: string | null,
+  unreadLatchId: string | null,
   quietShown: boolean,
 ): readonly SidebarLine[] => {
   const quiet = new Set(
@@ -412,7 +493,7 @@ const listLines = (
   ).map((member): SidebarLine => ({
     kind: "member",
     member,
-    unread: member.unread && member.sessionId !== selectedId,
+    unread: drawsUnread(member, selectedId, unreadLatchId),
   }));
   return folds ? [...lines, { kind: "quiet", count: quiet.size }] : lines;
 };
@@ -436,7 +517,7 @@ const pickOpenId = (
  * `choices`, top to bottom: Waiting on you (`waiting` is `listWaiting`'s
  * output, a Done Thread's entry included, because a question never hides),
  * the body, which is the Threads list and the Working shelf or one section
- * per project (`preferences.grouping`), and the Done shelf.
+ * per project (`preferences.grouping`), the Snoozed shelf and the Done shelf.
  *
  * Every decision is made here: which rows show, their order, the session a
  * row opens and whether the Office seats it, which lines an unfolded row
@@ -446,8 +527,16 @@ export const selectSidebar = (
   presentation: SessionPresentation,
   choices: SidebarChoices,
 ): SidebarView => {
-  const { waiting, selectedId, doneShelfLimit, unfolded, quietShown, lastOpen, preferences } =
-    choices;
+  const {
+    waiting,
+    selectedId,
+    doneShelfLimit,
+    unfolded,
+    quietShown,
+    lastOpen,
+    preferences,
+    unreadLatchId,
+  } = choices;
   const { groupRows, seatedIds } = presentation;
   const openRow =
     selectedId === null
@@ -460,15 +549,21 @@ export const selectSidebar = (
       row,
       openId,
       seated: seatedIds.has(openId),
-      unread: row.members.some((member) => member.unread && member.sessionId !== selectedId),
+      unread: row.members.some((member) => drawsUnread(member, selectedId, unreadLatchId)),
       unfolded: isUnfolded,
-      lines: isUnfolded ? listLines(row, selectedId, quietShown.has(row.key)) : [],
+      lines: isUnfolded ? listLines(row, selectedId, unreadLatchId, quietShown.has(row.key)) : [],
     };
   };
   const keepShown = (rows: readonly GroupRow[]): readonly GroupRow[] =>
     filterRowsByShow(rows, preferences.show, openRow?.key ?? null);
   const live = groupRows.filter((row) => row.doneAt === null);
-  const shownLive = keepShown(live);
+  const isSnoozed = (row: GroupRow): boolean => isRowSnoozed(row, choices.now);
+  // The Show choice never touches the rows that stay awake, but for `needsMe` it
+  // closes the Snoozed shelf, which keeps the open row, as the Done shelf does.
+  const shownSnoozed = live.filter(
+    (row) => isSnoozed(row) && (preferences.show !== "needsMe" || row === openRow),
+  );
+  const shownLive = keepShown(live.filter((row) => !isSnoozed(row)));
   const shownWaiting = choices.expanded.waiting ? waiting : waiting.slice(0, WAITING_LIMIT);
   return {
     waiting:
@@ -493,6 +588,12 @@ export const selectSidebar = (
               showRow,
             ),
           },
+    snoozed: buildSnoozedShelf(
+      shownSnoozed,
+      preferences.show !== "needsMe" && preferences.snoozedOpen,
+      openRow,
+      showRow,
+    ),
     doneShelf: buildDoneShelf(
       // Only "Only what needs me" touches the Done shelf: it hides it, but for
       // the open row. A done group that still runs keeps its working pose, so

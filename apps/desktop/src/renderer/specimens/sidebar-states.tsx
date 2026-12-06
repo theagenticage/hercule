@@ -155,6 +155,38 @@ function openArrangeMenu(): void {
   }
 }
 
+/**
+ * Right-clicks the row of the group titled `title`, as a mouse would, waits
+ * for its context menu to load and open, and presses Snooze, which shows the
+ * choices. Fails when the menu does not open, has no Snooze item, or still
+ * shows its items afterwards.
+ */
+async function openSnoozeChoices(title: string): Promise<void> {
+  const link = findGroupRow(title).querySelector<HTMLElement>("a");
+  if (link === null) throw new Error(`The row "${title}" has no link to right-click.`);
+  const { left, top } = link.getBoundingClientRect();
+  link.dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: left + 120,
+      clientY: top + 20,
+    }),
+  );
+  // The menu's code loads on the first right-click. The page's `Date` is stopped, so the wait counts with `performance.now`.
+  const deadline = performance.now() + CARD_WAIT_MS;
+  while (document.querySelector(".session-menu:popover-open [data-item='snooze']") === null) {
+    if (performance.now() > deadline) throw new Error(`The menu of "${title}" did not open.`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  flushSync(() => {
+    document.querySelector<HTMLElement>(".session-menu [data-item='snooze']")!.click();
+  });
+  if (document.querySelector(".session-menu [data-item='snooze:news']") === null) {
+    throw new Error("The Snooze choices are not showing after Snooze was pressed.");
+  }
+}
+
 const scene = readScene();
 // The capture script reads this to know how many scenes there are to capture.
 document.documentElement.dataset.sceneCount = String(SIDEBAR_SCENES.length);
@@ -165,4 +197,5 @@ if (scene.unfoldGroup !== null) unfoldGroup(scene.unfoldGroup);
 pressFaceSegment(scene.face);
 if (scene.showCardOf !== null) await showGroupCard(scene.showCardOf);
 if (scene.openArrangeMenu) openArrangeMenu();
+if (scene.openSnoozeChoicesOf !== null) await openSnoozeChoices(scene.openSnoozeChoicesOf);
 await markSheetReady();

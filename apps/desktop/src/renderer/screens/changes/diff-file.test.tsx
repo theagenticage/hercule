@@ -129,7 +129,7 @@ describe("DiffFile arrival", () => {
   it("does not mark a diff held at mount", () => {
     const client = new QueryClient();
     client.setQueryData(
-      workspaceFileDiffQuery(undefined as never, "w", "c", undefined, "a.ts").queryKey,
+      workspaceFileDiffQuery(undefined as never, "w", "c", undefined, "a.ts", "drawn").queryKey,
       {
         ...buildDiff(),
         requestedAt: 2,

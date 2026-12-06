@@ -21,6 +21,8 @@ import { Link, useMatch, useRouteContext } from "@tanstack/react-router";
 import { formatAccelerator, MENU_ACCELERATORS } from "../../ipc/menu-accelerators";
 import { useAssistantRows } from "../app/assistant-rows";
 import { useDoneMoves } from "../app/done-moves";
+import { useUnreadLatchId } from "../app/unread-latch";
+import { useSnoozeNow } from "../app/snooze";
 import { useDraftThread } from "../app/draft-thread";
 import { useUnsentKeys } from "../app/pending-submissions";
 import { projectsQuery, settingsQuery, userQuery } from "../app/queries";
@@ -38,6 +40,7 @@ import { DoneToastHost } from "./done-toast";
 import { FaceSwitch } from "./face-switch";
 import { LazyProjectProfileMenu } from "./lazy-project-profile-menu";
 import { showSidebarFace, useSidebarFace } from "../app/sidebar-face";
+import { LazySessionRowMenu } from "./lazy-session-row-menu";
 import { buildSidebar, listGoMenuItems, type SectionKey } from "./sidebar-items";
 import { SidebarFoot } from "./sidebar-foot";
 import { SidebarList } from "./sidebar-list";
@@ -79,6 +82,8 @@ const NO_ARCHIVE_PLAN: ArchivePlan = { rows: [], skippedWorking: 0, leftOver: 0 
  *     composer holds unsent work is tinted. A row's Done button marks the
  *     group's Threads Done: the group leaves its project at once, and the
  *     toast over the list's bottom edge says "Marked done" with Undo. Then
+ *     the Snoozed shelf, folded until its heading is pressed, whose rows wake
+ *     when their time passes (`useSnoozeNow`). Then
  *     the Done shelf, closed until its heading is pressed, whose rows of
  *     several sessions unfold into their lines too. A shelf row has Reopen
  *     and Archive, and the open shelf's heading has "Archive all"; both ask
@@ -161,6 +166,8 @@ export const Sidebar = memo(function Sidebar({
   // The open session: the one on its own screen, or the one in the Office's
   // drawer while the Office is open.
   const selectedId = useOpenSessionId();
+  // The open session the user marked unread: its row keeps the unread mark.
+  const unreadLatchId = useUnreadLatchId(controller.unreadLatch);
   const officeOpen =
     useMatch({ from: "/_connected/_shell/office", shouldThrow: false }) !== undefined;
   const listId = useId();
@@ -216,6 +223,14 @@ export const Sidebar = memo(function Sidebar({
     },
     [savePreferences],
   );
+  const setSnoozedOpen = useCallback(
+    (open: boolean) => {
+      savePreferences({ "ui.sidebar.snoozedOpen": open });
+    },
+    [savePreferences],
+  );
+  // The time the rows are selected at: a snoozed row wakes when it passes.
+  const now = useSnoozeNow(presentation.groupRows);
   // The project whose context menu is open, and where the user clicked.
   const [projectMenu, setProjectMenu] = useState<{
     readonly projectId: string;
@@ -224,6 +239,17 @@ export const Sidebar = memo(function Sidebar({
   } | null>(null);
   const openProjectMenu = useCallback((projectId: string, x: number, y: number) => {
     setProjectMenu({ projectId, x, y });
+  }, []);
+
+  // The session whose row menu is open, and where the user clicked.
+  const [rowMenu, setRowMenu] = useState<{
+    readonly groupKey: string;
+    readonly sessionId: string;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
+  const openRowMenu = useCallback((groupKey: string, sessionId: string, x: number, y: number) => {
+    setRowMenu({ groupKey, sessionId, x, y });
   }, []);
 
   // What the user asked to archive from the Done shelf, while the confirmation is open: a row's
@@ -263,6 +289,7 @@ export const Sidebar = memo(function Sidebar({
   if (archivePlan !== null && archivePlan.rows.length === 0) setArchiving(null);
 
   const { items: newestItems, openGroupKey } = buildSidebar({
+    now,
     presentation,
     archiveAll: archiveAllPlan,
     waiting,
@@ -273,6 +300,7 @@ export const Sidebar = memo(function Sidebar({
     expanded,
     doneShelfLimit,
     selectedId,
+    unreadLatchId,
     unfolded,
     quietShown,
     lastOpen,
@@ -308,9 +336,11 @@ export const Sidebar = memo(function Sidebar({
       onArchiveAll: archiveAll,
       onToggleDoneShelf: toggleDoneShelf,
       onWorkingOpenChange: setWorkingOpen,
+      onSnoozedOpenChange: setSnoozedOpen,
       onToggleGroup: toggleGroup,
       onShowQuiet: showQuiet,
       onOpenProjectMenu: openProjectMenu,
+      onOpenRowMenu: openRowMenu,
     }),
     [
       expandSection,
@@ -321,9 +351,11 @@ export const Sidebar = memo(function Sidebar({
       archiveAll,
       toggleDoneShelf,
       setWorkingOpen,
+      setSnoozedOpen,
       toggleGroup,
       showQuiet,
       openProjectMenu,
+      openRowMenu,
     ],
   );
   return (
@@ -413,6 +445,18 @@ export const Sidebar = memo(function Sidebar({
             // opened. Closing clears only this menu, never the next one.
             onClose={() => {
               setProjectMenu((current) => (current === projectMenu ? null : current));
+            }}
+          />
+        </Suspense>
+      )}
+      {rowMenu !== null && (
+        <Suspense fallback={null}>
+          <LazySessionRowMenu
+            key={`${rowMenu.groupKey}:${rowMenu.sessionId}:${String(rowMenu.x)}:${String(rowMenu.y)}`}
+            {...rowMenu}
+            // As the project menu: closing clears only this menu, never the next one.
+            onClose={() => {
+              setRowMenu((current) => (current === rowMenu ? null : current));
             }}
           />
         </Suspense>

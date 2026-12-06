@@ -22,8 +22,13 @@
  *
  * The page's stubbed runner answers after `--listMs` and `--fileMs`
  * milliseconds (both 0 by default), the stand-in for a real runner's latency.
+ * A read of several files' diffs takes `--fileMs` plus `--pathMs` (default 4)
+ * for each file after the first.
  *
- * Every part also counts the requests it made. The times come from the page:
+ * Every part also counts the requests it made: `readChanges`, the file diff
+ * requests (`fileDiffRequests`: one per read of a file's diff, single or
+ * batched, however many paths it names) and the paths they asked for
+ * (`pathsRead`: the sum of those paths over all the requests). The times come from the page:
  * a PerformanceObserver for long tasks, and a requestAnimationFrame loop for
  * frame gaps and for the moment each wanted state first holds.
  *
@@ -36,7 +41,7 @@
  *
  * - `--label before|after`: names the run in its output (default `before`);
  * - `--runs <n>`: how many runs (default 5);
- * - `--listMs <n>`, `--fileMs <n>`: the stubbed runner's delays;
+ * - `--listMs <n>`, `--fileMs <n>`, `--pathMs <n>`: the stubbed runner's delays;
  * - `--out <file>`: the JSON file (default `out/perf-changes/<label>.json`);
  * - `--video <dir>`: also records one run at a human pace, as `<label>.webm`
  *   in `dir`: open, scroll, switch to split.
@@ -221,12 +226,21 @@ const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(do
 /** Returns the longest of `values`, or 0. */
 const findLongest = (values: readonly number[]): number => Math.max(0, ...values);
 
-/** How many requests of each kind the page's app has sent so far. */
-const countRequests = async (page: Page): Promise<{ list: number; diffs: number }> => {
+/** How many requests of each kind the page's app has sent so far, and how many paths its file diff requests named. */
+interface RequestCounts {
+  readonly list: number;
+  readonly diffs: number;
+  readonly paths: number;
+}
+
+const countRequests = async (page: Page): Promise<RequestCounts> => {
   const requests = await page.evaluate<readonly string[]>("window.changesPerf.listRequests()");
   return {
     list: requests.filter((request) => request.endsWith("/changes")).length,
-    diffs: requests.filter((request) => request.endsWith("/file-diff")).length,
+    diffs: requests.filter(
+      (request) => request.endsWith("/file-diff") || request.endsWith("/file-diffs"),
+    ).length,
+    paths: await page.evaluate<number>("window.changesPerf.countPathsRead()"),
   };
 };
 
@@ -274,7 +288,7 @@ async function waitForMarks(page: Page, names: readonly string[]): Promise<void>
 async function openThread(
   context: BrowserContext,
   url: string,
-  delays: { listMs: number; fileMs: number },
+  delays: { listMs: number; fileMs: number; pathMs: number },
 ): Promise<Page> {
   const page = await context.newPage();
   await page.addInitScript(INSTRUMENT);
@@ -284,6 +298,7 @@ async function openThread(
   const query = new URLSearchParams({
     listMs: String(delays.listMs),
     fileMs: String(delays.fileMs),
+    pathMs: String(delays.pathMs),
   });
   await page.goto(`${url}?${query.toString()}`);
   await page.waitForSelector('.header-end button[aria-label="Side pane"]', {
@@ -318,14 +333,18 @@ async function pressChanges(page: Page): Promise<void> {
 /** Reads what the benchmark in the page measured since `begin()`, and the requests made since `before`. */
 async function readStep(
   page: Page,
-  before: { list: number; diffs: number },
-): Promise<{ page: PageReading; requests: { list: number; diffs: number } }> {
+  before: RequestCounts,
+): Promise<{ page: PageReading; requests: RequestCounts }> {
   await waitForQuiet(page);
   const reading = await page.evaluate<PageReading>("window.benchmark.end()");
   const after = await countRequests(page);
   return {
     page: reading,
-    requests: { list: after.list - before.list, diffs: after.diffs - before.diffs },
+    requests: {
+      list: after.list - before.list,
+      diffs: after.diffs - before.diffs,
+      paths: after.paths - before.paths,
+    },
   };
 }
 
@@ -344,7 +363,8 @@ async function timeOpening(page: Page): Promise<Reading> {
     visibleDrawnMs: reading.marks.visibleDrawn!,
     longestTaskMs: findLongest(reading.longTasks),
     readChanges: requests.list,
-    readFileDiffs: requests.diffs,
+    fileDiffRequests: requests.diffs,
+    pathsRead: requests.paths,
   };
 }
 
@@ -352,7 +372,7 @@ async function timeOpening(page: Page): Promise<Reading> {
 async function measureOpenReopenLayout(
   context: BrowserContext,
   url: string,
-  delays: { listMs: number; fileMs: number },
+  delays: { listMs: number; fileMs: number; pathMs: number },
 ): Promise<RunReadings> {
   const page = await openThread(context, url, delays);
   try {
@@ -365,13 +385,14 @@ async function measureOpenReopenLayout(
     const before = await countRequests(page);
     await page.evaluate("window.benchmark.begin()");
     await page.evaluate(`window.benchmark.watch("redrawn", "visibleSplit")`);
-    await page.click('.changes-layout button:has-text("Split")');
+    await page.click('.changes-layout button[aria-label="Split"]');
     await waitForMarks(page, ["redrawn"]);
     const { page: reading, requests } = await readStep(page, before);
     const layout = {
       redrawnMs: reading.marks.redrawn!,
       longestTaskMs: findLongest(reading.longTasks),
-      readFileDiffs: requests.diffs,
+      fileDiffRequests: requests.diffs,
+      pathsRead: requests.paths,
     };
     return { open, reopen, layout };
   } finally {
@@ -383,7 +404,7 @@ async function measureOpenReopenLayout(
 async function measureScroll(
   context: BrowserContext,
   url: string,
-  delays: { listMs: number; fileMs: number },
+  delays: { listMs: number; fileMs: number; pathMs: number },
 ): Promise<RunReadings> {
   const page = await openThread(context, url, delays);
   try {
@@ -398,7 +419,8 @@ async function measureScroll(
         longestTaskMs: findLongest(reading.longTasks),
         droppedFrames: reading.gaps.filter((gap) => gap > DROPPED_FRAME_MS).length,
         longestFrameGapMs: findLongest(reading.gaps),
-        readFileDiffs: requests.diffs,
+        fileDiffRequests: requests.diffs,
+        pathsRead: requests.paths,
       },
     };
   } finally {
@@ -410,7 +432,7 @@ async function measureScroll(
 async function measureSecondFile(
   context: BrowserContext,
   url: string,
-  delays: { listMs: number; fileMs: number },
+  delays: { listMs: number; fileMs: number; pathMs: number },
 ): Promise<RunReadings> {
   const page = await openThread(context, url, delays);
   try {
@@ -429,7 +451,8 @@ async function measureSecondFile(
       secondFile: {
         drawnMs: reading.marks.drawn!,
         longestTaskMs: findLongest(reading.longTasks),
-        readFileDiffs: requests.diffs,
+        fileDiffRequests: requests.diffs,
+        pathsRead: requests.paths,
       },
     };
   } finally {
@@ -441,7 +464,7 @@ async function measureSecondFile(
 async function recordVideo(
   browser: Awaited<ReturnType<typeof launchCaptureBrowser>>,
   url: string,
-  delays: { listMs: number; fileMs: number },
+  delays: { listMs: number; fileMs: number; pathMs: number },
   directory: string,
   label: string,
 ): Promise<string> {
@@ -465,7 +488,7 @@ async function recordVideo(
     "window.scrollTo(0, 0); document.querySelector('.changes-files').parentElement.scrollTop = 0",
   );
   await sleep(1000);
-  await page.click('.changes-layout button:has-text("Split")');
+  await page.click('.changes-layout button[aria-label="Split"]');
   await sleep(2500);
   const recorded = await video!.path();
   await context.close();
@@ -493,12 +516,17 @@ async function main(): Promise<void> {
       runs: { type: "string", default: "5" },
       listMs: { type: "string", default: "0" },
       fileMs: { type: "string", default: "0" },
+      pathMs: { type: "string", default: "4" },
       out: { type: "string" },
       video: { type: "string" },
     },
   });
   const runs = Number(values.runs);
-  const delays = { listMs: Number(values.listMs), fileMs: Number(values.fileMs) };
+  const delays = {
+    listMs: Number(values.listMs),
+    fileMs: Number(values.fileMs),
+    pathMs: Number(values.pathMs),
+  };
   if (!Number.isInteger(runs) || runs < 1) {
     throw new Error("--runs must be a whole number of at least 1.");
   }

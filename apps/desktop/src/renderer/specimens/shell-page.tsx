@@ -180,6 +180,9 @@ import {
   createPendingSubmissions,
   type PendingSubmissions,
 } from "../app/pending-submissions";
+import { createPendingSessionChanges } from "../app/pending-session-changes";
+import { createUnreadLatch } from "../app/unread-latch";
+import type { SavedController } from "../app/context";
 import { createAppearanceStore } from "../app/appearance";
 import { rememberRecentModel } from "../app/recent-models";
 import { createQueryClient } from "../app/query-client";
@@ -1174,6 +1177,18 @@ const buildRouter = (
     queryClient,
     storage: localStorage,
   });
+  // Every store the saved controller holds except the two no specimen reads
+  // (`uploads`, `threadCopies`), so a store added to it and missing here is a
+  // type error.
+  const controller: Omit<SavedController, "uploads" | "threadCopies"> = {
+    url: CONTROLLER_URL,
+    client,
+    live,
+    pendingSubmissions,
+    pendingSessionChanges: createPendingSessionChanges(),
+    unreadLatch: createUnreadLatch(),
+    accountScopes,
+  };
   const connectedRoute = createRoute({
     getParentRoute: () => rootRoute,
     id: "_connected",
@@ -1181,13 +1196,7 @@ const buildRouter = (
     beforeLoad: () => ({
       bridge: REFUSING_BRIDGE,
       appearance: createAppearanceStore(REFUSING_BRIDGE),
-      controller: {
-        url: CONTROLLER_URL,
-        client,
-        live,
-        pendingSubmissions,
-        accountScopes,
-      },
+      controller,
     }),
   });
   const shellRoute = createRoute({
@@ -1757,6 +1766,19 @@ async function mountShellSpecimen(
             const path = address.searchParams.get("path");
             const diff = changes.diffs.find((each) => each.path === path);
             if (diff !== undefined) return answerJson(diff);
+          }
+          if (address.pathname === `${base}/file-diffs`) {
+            return new Request(url, init).text().then((body) => {
+              const { paths } = JSON.parse(body) as { readonly paths: readonly string[] };
+              return answerJson({
+                results: paths.map((path) => {
+                  const file = changes.diffs.find((each) => each.path === path);
+                  return file === undefined
+                    ? { _tag: "failed", path, message: "It did not change in this scope." }
+                    : { _tag: "read", file };
+                }),
+              });
+            });
           }
           return fetchWithInbox(url, init);
         };

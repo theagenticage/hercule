@@ -38,6 +38,24 @@ describe("promotion gate", () => {
     });
   });
 
+  // The workspace does not exist, so the answer is `not_found`: the read got
+  // past the gate. A write would have been refused with `promotion_in_progress`.
+  it("answers workspace.readFileDiffs while frozen", async () => {
+    await withServer(async (harness) => {
+      const user = await completeSetup(harness.base);
+      await freezeController(harness.base, user);
+
+      const read = await post(
+        harness.base,
+        "/api/v1/workspaces/0198e4b0-0000-7000-8000-000000000001/file-diffs",
+        { paths: ["a.txt"] },
+        user,
+      );
+      expect(read.status).toBe(404);
+      expect((await readErrorBody(read)).code).toBe("not_found");
+    });
+  });
+
   // An upload writes a file and a row that B would never receive, so a frozen
   // controller refuses it before it even checks the credential.
   it("refuses a runner's image upload while frozen", async () => {

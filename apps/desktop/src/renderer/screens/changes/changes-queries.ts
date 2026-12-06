@@ -20,12 +20,12 @@ import {
 } from "@tanstack/react-query";
 import { queryKeys, type HerculeClient } from "@hercule/client-core";
 import {
-  MAX_FILE_DIFF_READS,
   buildChangesQuery,
-  createReadLimit,
   decideNextChangesCursor,
   decideReviewThreadsRefetch,
+  getFileDiffBatcher,
   keyDiffScope,
+  type FileDiffReadKind,
   type ReadFileDiff,
 } from "@hercule/client-core/changes";
 import type { DiffScope } from "@hercule/contract";
@@ -67,17 +67,18 @@ export const workspaceChangesQuery = (
     refetchOnMount: "always",
   });
 
-/** The one limit every file diff read of the app shares. */
-const limitFileDiffRead = createReadLimit(MAX_FILE_DIFF_READS);
-
 /**
  * Returns the query that reads the File Diff of `path` in the checkout
- * `checkoutId` under `scope`, at most `MAX_FILE_DIFF_READS` at a time. A
- * read the cache gives up on, because the file left the screen or the tab
- * closed, leaves the queue without being sent. Its key holds the path, not
- * the file's revision: when a newer list says the file changed, the file
- * reads it again under the same key (`isFileDiffBehind`), so a read that
- * fails leaves the last diff in place.
+ * `checkoutId` under `scope`. Reads asked for in one task go to the
+ * controller as one request (`getFileDiffBatcher`). A `readAhead` read
+ * is never in the request of a `drawn` one, and goes after it, and a
+ * `focused` one goes alone and first. The kind is not in the key: they are
+ * the same read. A read the cache gives up on,
+ * because the file left the screen or the tab closed, leaves the batch
+ * without being sent. Its key holds the path, not the file's revision: when
+ * a newer list says the file changed, the file reads it again under the same
+ * key (`isFileDiffBehind`), so a read that fails leaves the last diff in
+ * place.
  */
 export const workspaceFileDiffQuery = (
   client: HerculeClient,
@@ -85,21 +86,12 @@ export const workspaceFileDiffQuery = (
   checkoutId: string,
   scope: DiffScope | undefined,
   path: string,
+  kind: FileDiffReadKind,
 ) =>
   queryOptions({
     queryKey: queryKeys.workspaceFileDiff(workspaceId, checkoutId, keyQueryScope(scope), path),
     queryFn: ({ signal }): Promise<ReadFileDiff> =>
-      limitFileDiffRead(async () => {
-        const requestedAt = Date.now();
-        const diff = await client.workspace.readFileDiff(
-          {
-            params: { id: workspaceId },
-            query: { ...buildChangesQuery(checkoutId, scope), path },
-          },
-          { signal },
-        );
-        return { ...diff, requestedAt };
-      }, signal),
+      getFileDiffBatcher(client).read({ workspaceId, checkoutId, scope }, path, signal, kind),
     ...CHANGES_READ_OPTIONS,
   });
 

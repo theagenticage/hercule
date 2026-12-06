@@ -12,7 +12,7 @@ import type { SettingsState, SidebarGrouping, SidebarShow } from "@hercule/contr
 import type { AttentionTier, GroupRow, RowAttention } from "./group-row";
 import { compareText } from "../compare-text";
 
-/** The user's three sidebar choices, each at its default when the user has not set it. */
+/** The user's sidebar choices, each at its default when the user has not set it. */
 export interface SidebarPreferences {
   /** How the rows are grouped: by what each needs (`state`, the default) or under their project. */
   readonly grouping: SidebarGrouping;
@@ -20,6 +20,8 @@ export interface SidebarPreferences {
   readonly show: SidebarShow;
   /** Whether the Working shelf is unfolded. It starts folded. */
   readonly workingOpen: boolean;
+  /** Whether the Snoozed shelf is unfolded. It starts folded. */
+  readonly snoozedOpen: boolean;
 }
 
 /** The sidebar choices of a user who has set none. This is the only place the defaults are written. */
@@ -27,6 +29,7 @@ export const DEFAULT_SIDEBAR_PREFERENCES: SidebarPreferences = {
   grouping: "state",
   show: "all",
   workingOpen: false,
+  snoozedOpen: false,
 };
 
 /** Returns the sidebar choices in the user settings, with the default for each one that is unset. */
@@ -34,6 +37,7 @@ export const readSidebarPreferences = (user: SettingsState["user"]): SidebarPref
   grouping: user["ui.sidebar.grouping"] ?? DEFAULT_SIDEBAR_PREFERENCES.grouping,
   show: user["ui.sidebar.show"] ?? DEFAULT_SIDEBAR_PREFERENCES.show,
   workingOpen: user["ui.sidebar.workingOpen"] ?? DEFAULT_SIDEBAR_PREFERENCES.workingOpen,
+  snoozedOpen: user["ui.sidebar.snoozedOpen"] ?? DEFAULT_SIDEBAR_PREFERENCES.snoozedOpen,
 });
 
 const TIER_RANK: Readonly<Record<AttentionTier, number>> = {

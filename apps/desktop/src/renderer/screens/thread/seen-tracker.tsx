@@ -6,6 +6,12 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { decideMarkSeenThrough } from "@hercule/client-core";
+import { buildSeenScopeId } from "../../app/mark-unread";
+import { useUnreadLatchId } from "../../app/unread-latch";
+import {
+  applyPendingSessionChanges,
+  usePendingSessionChanges,
+} from "../../app/pending-session-changes";
 import { sessionQuery } from "../../app/queries";
 import { isWindowVisible, useWindowVisible } from "../../app/window-visibility";
 
@@ -46,34 +52,52 @@ const isWindowFocused = (): boolean => document.hasFocus();
  * write that fails is not repeated by itself: the next turn that ends tries
  * again. A `seenThroughAt` that was written once is not written again,
  * whether it failed or a read that started earlier puts the old session back
- * in the cache. What a write changes in the cache is the controller's push of
- * the session, as for every other change of a session.
+ * in the cache. Once the user marks the session unread while it is on
+ * screen (`useMarkUnread` sets the unread latch), it writes nothing until
+ * its transcript leaves the screen, or the mark fails and the latch ends, and
+ * then it writes the latest point. It reads the session as presented, with a
+ * mark that is still pending applied, so a revisit that starts before the
+ * mark is read back still writes, behind the mark. What a write changes in
+ * the cache is the controller's push of the session, as for every other
+ * change of a session.
  */
 export function SeenTracker({ sessionId }: { readonly sessionId: string }): null {
-  const { client } = useRouteContext({ from: "/_connected" }).controller;
+  const { client, pendingSessionChanges, unreadLatch } = useRouteContext({
+    from: "/_connected",
+  }).controller;
+  const pending = usePendingSessionChanges(pendingSessionChanges);
   const visible = useWindowVisible();
   const focused = useSyncExternalStore(subscribeToFocus, isWindowFocused);
   const attended = focused && visible;
   const { data: through } = useQuery({
     ...sessionQuery(client, sessionId),
-    select: decideMarkSeenThrough,
+    // The session as presented: a mark as unread the controller has not answered yet
+    // counts, so a visit that starts before it ends still marks the turn seen, behind it.
+    select: (session) => decideMarkSeenThrough(applyPendingSessionChanges(session, pending)),
     subscribed: visible,
   });
   const lastWritten = useRef<string | null>(null);
   // Writes of one session's seen mark run one at a time, so a point whose dwell
   // passed during a write goes out when that write settles.
   const { mutate } = useMutation({
-    scope: { id: `markSeen:${sessionId}` },
+    scope: { id: buildSeenScopeId(sessionId) },
     mutationFn: (seenThroughAt: string) =>
       client.session.markSeen({ params: { id: sessionId }, payload: { seenThroughAt } }),
   });
 
+  // The transcript is on screen: a mark as unread can latch this visit, and
+  // the latch ends with it. The latch's release draws this again, so a point
+  // that came while it held is written then.
+  useEffect(() => unreadLatch.startVisit(sessionId), [unreadLatch, sessionId]);
+  const latched = useUnreadLatchId(unreadLatch) === sessionId;
+
   useEffect(() => {
-    if (through === undefined || through === null || !attended) return;
+    if (through === undefined || through === null || !attended || latched) return;
     const timer = setTimeout(() => {
       // The window can lose the focus or be hidden just before this fires and
       // before React has run the cleanup below, so ask again.
       if (!isWindowFocused() || !isWindowVisible()) return;
+      if (unreadLatch.getSnapshot() === sessionId) return;
       if (lastWritten.current === through) return;
       lastWritten.current = through;
       mutate(through);
@@ -81,7 +105,7 @@ export function SeenTracker({ sessionId }: { readonly sessionId: string }): null
     return () => {
       clearTimeout(timer);
     };
-  }, [through, attended, mutate]);
+  }, [through, attended, latched, mutate, sessionId, unreadLatch]);
 
   return null;
 }

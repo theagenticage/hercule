@@ -3,7 +3,7 @@
  *
  * Every field on the record comes from the row, except `unenforced` and
  * `resumeHeld`. `done`, `archived`, `reopenedAt`, `lastTurnEndedAt` and `seenThroughAt` are left off the record while the row
- * holds `NULL` for them. Each open Request a subagent asked also gets that
+ * holds `NULL` for them, and so are `snoozedAt`, `snoozedUntil` and `snoozeId`. Each open Request a subagent asked also gets that
  * subagent's name, from the names the row was read with. `resumeHeld` is the crash-loop guard's rule applied to the
  * row, so every reader of the record agrees with the controller about it. The list
  * of spec fields the session's harness ignores is read from the harness
@@ -76,6 +76,9 @@ export const sessionRecordComposer: Effect.Effect<
       "reopenedAt",
       "lastTurnEndedAt",
       "seenThroughAt",
+      "snoozedAt",
+      "snoozedUntil",
+      "snoozeId",
       "taskId",
     ]),
     // Each key is left out, not set to `undefined`, while it holds nothing.
@@ -85,6 +88,9 @@ export const sessionRecordComposer: Effect.Effect<
     ...(stored.reopenedAt === null ? {} : { reopenedAt: stored.reopenedAt }),
     ...(stored.lastTurnEndedAt === null ? {} : { lastTurnEndedAt: stored.lastTurnEndedAt }),
     ...(stored.seenThroughAt === null ? {} : { seenThroughAt: stored.seenThroughAt }),
+    ...(stored.snoozedAt === null ? {} : { snoozedAt: stored.snoozedAt }),
+    ...(stored.snoozedUntil === null ? {} : { snoozedUntil: stored.snoozedUntil }),
+    ...(stored.snoozeId === null ? {} : { snoozeId: stored.snoozeId }),
     openRequests: buildOpenRequests(stored),
     ...buildUsageFields(stored.usage),
     resumeHeld: isResumeHeld(stored),

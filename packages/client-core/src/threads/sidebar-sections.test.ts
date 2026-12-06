@@ -70,8 +70,16 @@ const thread = (id: string, created: number, over: Partial<Session> = {}): Sessi
     ...over,
   });
 
-const BY_STATE: SidebarPreferences = { grouping: "state", show: "all", workingOpen: false };
-const BY_PROJECT: SidebarPreferences = { grouping: "project", show: "all", workingOpen: false };
+const BY_STATE: SidebarPreferences = {
+  grouping: "state",
+  show: "all",
+  workingOpen: false,
+  snoozedOpen: false,
+};
+const BY_PROJECT: SidebarPreferences = { ...BY_STATE, grouping: "project" };
+
+/** The time the tests select at: minute 60 after 09:00. */
+const NOW = Date.parse("2026-09-10T09:00:00.000Z") + 60 * 60_000;
 
 /** Returns the sidebar view of `sessions` under `choices`. */
 const select = (sessions: readonly Session[], choices: Partial<SidebarChoices> = {}): SidebarView =>
@@ -86,8 +94,10 @@ const select = (sessions: readonly Session[], choices: Partial<SidebarChoices> =
       accounts: [buildProviderAccount(ANTHROPIC_IDENTITY)],
     }),
     {
+      now: NOW,
       waiting: [],
       selectedId: null,
+      unreadLatchId: null,
       draft: null,
       expanded: { waiting: false, projectIds: new Set() },
       doneShelfLimit: null,
@@ -113,6 +123,31 @@ const readProjects = (view: SidebarView): readonly ProjectSection[] => {
 
 /** Returns the leads of `rows`, in order. */
 const leads = (rows: readonly SidebarRow[]): string[] => rows.map(({ row }) => row.leadId);
+
+describe("the open session's unread mark", () => {
+  it("is drawn for the open session the user marked unread, on its row and on its line", () => {
+    const sameGroup = (session: Session): Session => ({ ...session, workspaceId: "w-1" });
+    const sessions = [
+      sameGroup(thread("open", 0, turn(10, 1))),
+      sameGroup(thread("partner", 1, turn(5, 5))),
+    ];
+    const readGroup = (unreadLatchId: string | null) =>
+      readStateBody(
+        select(sessions, {
+          selectedId: "open",
+          unreadLatchId,
+          unfolded: new Set(["workspace:w-1"]),
+        }),
+      ).threads.rows[0]!;
+    const lineMarks = (group: SidebarRow) =>
+      group.lines.map((line) => (line.kind === "member" ? line.unread : null));
+
+    expect(readGroup(null).unread).toBe(false);
+    expect(lineMarks(readGroup(null))).toEqual([false, false]);
+    expect(readGroup("open").unread).toBe(true);
+    expect(lineMarks(readGroup("open"))).toEqual([true, false]);
+  });
+});
 
 describe("By state", () => {
   const threadsOf = (sessions: readonly Session[], choices: Partial<SidebarChoices> = {}) =>
@@ -438,5 +473,86 @@ describe("the order", () => {
 
     expect(listOrders(streaming)).toEqual(listOrders(sessions));
     expect(listOrders(sessions).state).toEqual(["c", "b", "a"]);
+  });
+});
+
+describe("the Snoozed shelf", () => {
+  /** The fields of a Thread snoozed at minute `snoozed`, until minute `until` or until news. */
+  const snoozed = (snoozedAt: number, until?: number): Partial<Session> => ({
+    snoozedAt: at(snoozedAt),
+    snoozeId: "call-1",
+    ...(until === undefined ? {} : { snoozedUntil: at(until) }),
+  });
+  const ASLEEP = snoozed(5);
+  const read = (view: SidebarView) => view.snoozed;
+  const bodyLeads = (view: SidebarView): string[] =>
+    view.body.grouping === "state"
+      ? [...leads(view.body.threads.rows), ...leads(view.body.working?.rows ?? [])]
+      : readProjects(view).flatMap((section) => leads(section.rows));
+
+  it.each([
+    ["By state", BY_STATE],
+    ["By project", BY_PROJECT],
+  ])("takes a snoozed row out of the body and into the shelf, %s", (_name, preferences) => {
+    const sessions = [thread("awake", 0), thread("asleep", 1, ASLEEP), thread("busy", 2, BUSY)];
+    const view = select(sessions, {
+      preferences: { ...preferences, snoozedOpen: true, workingOpen: true },
+    });
+
+    expect(bodyLeads(view).toSorted()).toEqual(["awake", "busy"]);
+    expect(leads(read(view)!.rows)).toEqual(["asleep"]);
+    expect(read(view)!.count).toBe(1);
+  });
+
+  it("is absent when no row is snoozed", () => {
+    expect(read(select([thread("a", 0)]))).toBeNull();
+  });
+
+  it("orders the shelf: the soonest wake first, then until news, the latest snoozed first, ties by key", () => {
+    const view = select(
+      [
+        thread("news-old", 0, snoozed(5)),
+        thread("late", 1, snoozed(5, 200)),
+        thread("news-new", 2, snoozed(8)),
+        thread("soon-b", 3, snoozed(5, 100)),
+        thread("soon-a", 4, snoozed(5, 100)),
+      ],
+      { preferences: { ...BY_STATE, snoozedOpen: true } },
+    );
+
+    expect(leads(read(view)!.rows)).toEqual(["soon-a", "soon-b", "late", "news-new", "news-old"]);
+  });
+
+  it("is folded at first, and then shows only the open row but counts them all", () => {
+    const sessions = [thread("a", 0, ASLEEP), thread("b", 1, ASLEEP)];
+
+    expect(read(select(sessions))).toMatchObject({ count: 2, open: false, rows: [] });
+    expect(leads(read(select(sessions, { selectedId: "b" }))!.rows)).toEqual(["b"]);
+  });
+
+  it("keeps the open row out of the body when the open thread is snoozed", () => {
+    const view = select([thread("a", 0, ASLEEP), thread("b", 1)], { selectedId: "a" });
+
+    expect(bodyLeads(view)).toEqual(["b"]);
+    expect(view.openGroupKey).not.toBeNull();
+  });
+
+  it("is kept by hideWorking and closed by needsMe, which keeps the open row", () => {
+    const sessions = [thread("a", 0, ASLEEP), thread("b", 1, ASLEEP)];
+    const open = { snoozedOpen: true };
+
+    expect(
+      leads(
+        read(select(sessions, { preferences: { ...BY_STATE, ...open, show: "hideWorking" } }))!
+          .rows,
+      ),
+    ).toEqual(["b", "a"].toSorted());
+    const needsMe = { ...BY_STATE, ...open, show: "needsMe" } as const;
+    expect(read(select(sessions, { preferences: needsMe }))).toBeNull();
+    expect(read(select(sessions, { preferences: needsMe, selectedId: "a" }))).toMatchObject({
+      count: 1,
+      open: false,
+      rows: [{ row: { leadId: "a" } }],
+    });
   });
 });

@@ -7,7 +7,7 @@
  * The clock is faked after the app has loaded, with the focus held away, so
  * the 250 ms the tracker waits starts exactly when the test gives the focus.
  */
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "@hercule/contract";
 import {
@@ -89,16 +89,31 @@ const openThread = async (
   ) => ({
     body: { seenThroughAt },
   }),
+  answerUnread: () => Answer | Promise<Answer> = () => ({
+    body: { seenThroughAt: new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString() },
+  }),
 ) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const written: unknown[] = [];
+  const unmarked: unknown[] = [];
   // What the controller holds now; a test replaces it before it pushes.
   const held = { session };
-  stubApi({
-    ...buildSidebarHandlers({
+  // While set, the session's own read waits for it.
+  const gates = { record: null as Promise<void> | null, rewinds: true };
+  const sidebar = () =>
+    buildSidebarHandlers({
       ...SIDEBAR_FIXTURE,
-      threads: SIDEBAR_FIXTURE.threads.map((each) => (each.id === SESSION_ID ? session : each)),
-    }),
+      threads: SIDEBAR_FIXTURE.threads.map((each) =>
+        each.id === SESSION_ID ? held.session : each,
+      ),
+    });
+  stubApi({
+    ...sidebar(),
+    // The list shows what the controller holds now, as every read does.
+    "GET /api/v1/sessions": (call) => {
+      const answer = sidebar()["GET /api/v1/sessions"]!;
+      return typeof answer === "function" ? answer(call) : answer;
+    },
     ...buildThreadHandlers({ ...THREAD, session }),
     [`POST ${SEEN_PATH}`]: (call) => {
       written.push(call.body);
@@ -107,10 +122,25 @@ const openThread = async (
       held.session = { ...held.session, seenThroughAt };
       return answerWrite(seenThroughAt, written.length);
     },
-    [`GET /api/v1/sessions/${SESSION_ID}`]: () => ({ body: held.session }),
+    [`POST /api/v1/sessions/${SESSION_ID}/unread`]: async () => {
+      unmarked.push(true);
+      const answer = await answerUnread();
+      // The controller rewinds the mark only when it accepts the request.
+      if (gates.rewinds && (answer.status === undefined || answer.status < 400)) {
+        held.session = {
+          ...held.session,
+          seenThroughAt: new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString(),
+        };
+      }
+      return answer;
+    },
+    [`GET /api/v1/sessions/${SESSION_ID}`]: async () => {
+      await gates.record;
+      return { body: held.session };
+    },
   });
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
-  const { router, live } = await renderApp(fake, { path: `/threads/${SESSION_ID}` });
+  const { router, live, context } = await renderApp(fake, { path: `/threads/${SESSION_ID}` });
   await screen.findByRole("textbox");
   // The app reads everything again once its live connection opens, which would
   // replace the session mid-test; let that finish first.
@@ -119,7 +149,7 @@ const openThread = async (
   });
   await settle(300);
   vi.setTimerTickMode("manual");
-  return { written, router, live, held, fake };
+  return { written, unmarked, router, live, held, fake, gates, context };
 };
 
 describe("the seen tracker", () => {
@@ -237,6 +267,151 @@ describe("the seen tracker", () => {
     await wait(2000);
 
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+  });
+
+  it("keeps the dot and writes nothing while the thread the user marked unread stays open, and marks it seen on the next visit", async () => {
+    const { written, unmarked, router } = await openThread({
+      ...UNSEEN,
+      seenThroughAt: TURN_ENDED_AT,
+    });
+    setWindowFocus(true);
+    const nav = screen.getByRole("navigation", { name: "Threads" });
+    expect(nav.querySelector(".side-unread")).toBeNull();
+
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+    // The query library hands the new cache on from a timer.
+    await wait(10);
+
+    expect(unmarked).toHaveLength(1);
+    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
+    await wait(2000);
+    expect(written).toEqual([]);
+    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
+
+    // Leaving ends the visit; coming back is a new one, which marks it seen as usual.
+    await act(async () => {
+      await router.navigate({ to: "/" });
+    });
+    await act(async () => {
+      await router.navigate({ to: "/threads/$sessionId", params: { sessionId: SESSION_ID } });
+    });
+    await wait(250);
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+  });
+
+  it("marks the turn that ended while a failing mark as unread held the latch, once the latch ends", async () => {
+    const later = "2026-09-10T09:20:00.000Z";
+    const refusal = holdAnswer();
+    const { written, live, held } = await openThread(
+      { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
+      undefined,
+      refusal.handler,
+    );
+    setWindowFocus(true);
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+
+    // Another turn ends and its dwell passes while the mark is out: the latch holds it back.
+    held.session = { ...held.session, lastTurnEndedAt: later };
+    act(() => {
+      live.pushInvalidation("session", [SESSION_ID]);
+    });
+    await wait(1000);
+    expect(written).toEqual([]);
+
+    // The mark fails, the latch ends, and the turn is marked seen without a new push.
+    refusal.answer({ status: 409, body: buildErrorBody("invalid_state", "Too close.") });
+    await settle();
+    await wait(300);
+    expect(written).toEqual([{ seenThroughAt: later }]);
+  });
+
+  it("offers Mark as unread once while the first mark is on its way", async () => {
+    const pending = holdAnswer();
+    const { unmarked } = await openThread(
+      { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
+      undefined,
+      pending.handler,
+    );
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+    expect(unmarked).toHaveLength(1);
+
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("menuitem", { name: "Mark as unread", hidden: true })).toBeNull();
+    pending.answer({ body: { seenThroughAt: TURN_ENDED_AT } });
+  });
+
+  it("marks the thread seen when it is reopened and left again before the mark as unread is answered", async () => {
+    const pending = holdAnswer();
+    const { written, router } = await openThread(
+      { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
+      undefined,
+      pending.handler,
+    );
+    setWindowFocus(true);
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+
+    const visit = async (to: "/" | "/threads/$sessionId") => {
+      await act(async () => {
+        await router.navigate(to === "/" ? { to } : { to, params: { sessionId: SESSION_ID } });
+      });
+    };
+    await visit("/");
+    await visit("/threads/$sessionId");
+    // The dwell passes on the revisit, which then ends before the controller answers the mark.
+    await wait(300);
+    await visit("/");
+    expect(written).toEqual([]);
+
+    // The seen write was queued behind the mark and goes out once it is answered.
+    pending.answer({
+      body: { seenThroughAt: new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString() },
+    });
+    await settle();
+    await wait(10);
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+  });
+
+  it("marks the thread seen on a revisit while the read after the mark's answer of the session's own record is still out", async () => {
+    const { written, router, gates } = await openThread({
+      ...UNSEEN,
+      seenThroughAt: TURN_ENDED_AT,
+    });
+    setWindowFocus(true);
+    // The list answers at once; the session's own read is held.
+    let release!: () => void;
+    gates.record = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const end = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
+    await settle();
+    await wait(10);
+
+    const visit = async (to: "/" | "/threads/$sessionId") => {
+      await act(async () => {
+        await router.navigate(to === "/" ? { to } : { to, params: { sessionId: SESSION_ID } });
+      });
+    };
+    await visit("/");
+    await visit("/threads/$sessionId");
+    await wait(300);
+    await visit("/");
+    await settle();
+    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+    release();
   });
 
   // Last: the split stays open after it, which the layout keeps for the rest of the file.

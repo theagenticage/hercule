@@ -40,7 +40,7 @@ export interface ThreadCardToggle {
  *   when there is one (a subagent's page has none). The thread's split
  *   draws the end with it; the Office's drawer and the screen shown while a
  *   thread opens have no side pane, and draw it without;
- * - More, with Mark done or Reopen above Archive… for the thread's row
+ * - More, with Mark done or Reopen, then Mark as unread, above Archive… for the thread's row
  *   (`ThreadMorePill`). A session with no row, such as a run's step
  *   session, has a More that is drawn but does nothing. An archived thread
  *   shows "Archived 2 Nov" in More's place: it has no row in the sidebar's
@@ -74,7 +74,7 @@ export function HeaderEnd({
       ) : row === undefined ? (
         <MorePill />
       ) : (
-        <ThreadMorePill row={row} />
+        <ThreadMorePill row={row} session={session} />
       )}
     </div>
   );

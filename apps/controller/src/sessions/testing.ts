@@ -23,6 +23,7 @@ import {
   ARCHIVED_SESSION_FILES_CAPABILITY,
   ATTACHMENTS_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FILE_DIFFS_CAPABILITY,
   WORKSPACE_LIFECYCLE_CAPABILITY,
   buildWorkspaceActionCapability,
   ControllerToRunner,
@@ -84,8 +85,8 @@ import { buildRunnerSocketUrl, type RunnerWireFrame } from "../runners/testing";
  * The capabilities a runner of this build lists at hello: every workspace
  * action the controller's catalog knows, agent steps, the workspace lifecycle,
  * images in inputs, text generation, library skills, repository skills,
- * deleting the harness files of archived sessions, measuring disk usage, and
- * branch lists.
+ * deleting the harness files of archived sessions, measuring disk usage,
+ * reading several files' diffs at once, and branch lists.
  */
 export const CURRENT_CAPABILITIES: ReadonlyArray<string> = [
   ...[...WORKSPACE_ACTION_IDS].map(buildWorkspaceActionCapability),
@@ -97,6 +98,7 @@ export const CURRENT_CAPABILITIES: ReadonlyArray<string> = [
   REPOSITORY_SKILLS_CAPABILITY,
   ARCHIVED_SESSION_FILES_CAPABILITY,
   DISK_USAGE_CAPABILITY,
+  FILE_DIFFS_CAPABILITY,
   BRANCH_LIST_CAPABILITY,
 ];
 

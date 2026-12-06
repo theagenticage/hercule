@@ -6,6 +6,7 @@
  * same way. It is imported as `@hercule/client-core/testing`, which no app
  * code imports.
  */
+import type { FileDiff } from "@hercule/contract";
 import type { FetchLike } from "./client";
 
 /** One request the app sent the controller, as the stub received it. */
@@ -34,6 +35,41 @@ export interface Answer {
  *   the controller cannot be reached.
  */
 export type Handler = Answer | ((call: Call) => Answer | Promise<Answer>);
+
+/**
+ * Returns the handler of `POST /workspaces/:id/file-diffs`: it answers every
+ * path of the request, in order, with the File Diff `find` returns for it, or
+ * with a `failed` result when `find` returns `undefined`.
+ */
+export const buildFileDiffsHandler =
+  (find: (path: string) => FileDiff | undefined): ((call: Call) => Answer) =>
+  (call) => {
+    const { paths } = call.body as { readonly paths: readonly string[] };
+    return {
+      body: {
+        results: paths.map((path) => {
+          const file = find(path);
+          return file === undefined
+            ? { _tag: "failed", path, message: "It did not change in this scope." }
+            : { _tag: "read", file };
+        }),
+      },
+    };
+  };
+
+/**
+ * Returns the handler of `GET /workspaces/:id/file-diff`, the read of one
+ * file: it answers the path of the query with the File Diff `find` returns
+ * for it, or with a `not_found` error when `find` returns `undefined`.
+ */
+export const buildFileDiffHandler =
+  (find: (path: string) => FileDiff | undefined): ((call: Call) => Answer) =>
+  (call) => {
+    const file = find(new URLSearchParams(call.search).get("path") ?? "");
+    return file === undefined
+      ? { status: 404, body: buildErrorBody("not_found", "It did not change in this scope.") }
+      : { body: file };
+  };
 
 /** Builds the error body the API sends. Only a `validation` error includes issues. */
 export const buildErrorBody = (code: string, message: string): { error: unknown } => ({

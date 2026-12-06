@@ -181,7 +181,7 @@ A mark the user puts on a Thread they have finished with (`session.markDone`), r
 _Avoid_: settled (a client's derived reading of a session that has exited and cannot be resumed, whoever marked it), a Task at stage `done`, archived (a separate, final state: see Archived; a Done Thread is listed, readable and takes input), closed, resolved; a Signal marked done (a different record with its own `signal.markDone`, and it leaves the Inbox rather than a project list)
 
 **Unread (Session)**:
-A session is unread when its own agent ended a turn after the point the user has seen it through (`seenThroughAt`, set by `session.markSeen`). A Thread the user starts counts as seen at its creation. A session the user never saw, such as one an agent or a run started, or any session from before the field existed, is never unread. *(Added 2026-12-05, [#1420](https://github.com/theagenticage/hercule/issues/1420).)*
+A session is unread when its own agent ended a turn after the point the user has seen it through (`seenThroughAt`, set by `session.markSeen`). A Thread the user starts counts as seen at its creation. The point is absent until the user first marks the session seen (`session.markSeen`) or unread, so a session an agent or a run started, or any session from before the field existed, is never unread until then. *(Added 2026-12-05, [#1420](https://github.com/theagenticage/hercule/issues/1420).)* The user can mark a session unread again (`session.markUnread`), which sets `seenThroughAt` to one millisecond before the end of its latest turn, whether or not it had a point before. *(Added 2026-12-05, [#1473](https://github.com/theagenticage/hercule/issues/1473).)*
 _Avoid_: unseen, new
 
 **Archived (Thread)**:
@@ -731,8 +731,12 @@ One part of a Signal's body: data a producer fills, drawn by each app in its own
 _Avoid_: widget, card, section
 
 **Snooze**:
-Retired. *(Amended 2026-11-21, [#1243](https://github.com/theagenticage/hercule/issues/1243).)* Snoozing hid an open Signal from Intake's To do until a chosen time. It went with the Intake screen, and a Signal that was snoozed is live again. Nothing hides a Signal for a while any more; Not urgent, which lowered a Signal's priority, is retired the same way.
-_Avoid_: snooze, Later, Not urgent, remind me, defer, park
+Retired. *(Amended 2026-11-21, [#1243](https://github.com/theagenticage/hercule/issues/1243).)* *(Amended 2026-12-05, [#1474](https://github.com/theagenticage/hercule/issues/1474): Rogier asked for snoozing a Thread, which is **Snooze (Thread)** below.)* Snoozing hid an open Signal from Intake's To do until a chosen time. It went with the Intake screen, and a Signal that was snoozed is live again. Nothing hides a Signal for a while any more; Not urgent, which lowered a Signal's priority, is retired the same way.
+_Avoid_: Later, Not urgent, remind me, defer, park
+
+**Snooze (Thread)**:
+A Thread the user hides from the sidebar until a chosen time, or until it has news: its agent ends a turn, or it opens a Request (`session.snooze`, `snoozedAt` and `snoozedUntil` on the session). News ends the snooze at once, because the controller clears all three fields (`snoozedAt`, `snoozedUntil`, `snoozeId`) when a turn ends (or the session exits in the middle of one) or a Request opens. News on one session wakes every session snoozed in the same request (`snoozeId`: the id one snooze call shares; sessions with the same id wake together), so a group never stays hidden because one member's news left the group. A chosen time that passes is not cleared; clients treat a snooze whose `snoozedUntil` is past as over. A session with an open Request cannot be snoozed, because the question must not be hidden. Not the retired Signal snooze above. *(Added 2026-12-05, [#1474](https://github.com/theagenticage/hercule/issues/1474).)*
+_Avoid_: Later, remind me, defer, park, mute, hide (a snoozed Thread comes back by itself; Done and Archived do not)
 
 **Screener**:
 The shipped, editable workflow that reads one event when a signal kind's rule answers *undecided*, and decides whether it becomes a Signal of that kind, using the guidance the kind declares. Unlike Triage, it sees one event at a time, and it writes no content: the signal's body comes from the plugin.

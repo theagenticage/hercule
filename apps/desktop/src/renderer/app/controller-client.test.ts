@@ -182,6 +182,22 @@ describe("fetchWithTimeout", () => {
     expect(failure()).toBe("TimeoutError: the controller stopped sending its answer for 5 s");
   });
 
+  it.each([
+    ["the file list", api.groups.workspace.endpoints.readChanges, "GET"],
+    ["one file's diff", api.groups.workspace.endpoints.readFileDiff, "GET"],
+    ["several files' diffs", api.groups.workspace.endpoints.readFileDiffs, "POST"],
+  ])(
+    "gives a read of %s, which waits up to 10 seconds on the runner, 15 seconds for the headers",
+    async (_case, operation, method) => {
+      const failure = sendUnanswered(operation.path.replace(":id", "w-1"), method);
+
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(failure()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failure()).toBe("TimeoutError: the controller did not answer within 15 s");
+    },
+  );
+
   it("gives the steer's path with another method 5 seconds", async () => {
     const steer = api.groups.input.endpoints.steer;
     expect(steer.method).toBe("POST");
