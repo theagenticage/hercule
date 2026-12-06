@@ -34,6 +34,7 @@ import {
   type SessionTab,
 } from "./siblings";
 import { WORKING_STATUSES } from "./status";
+import { describeRowSnooze, type RowSnooze } from "./snooze";
 import { describeThreadPlace } from "./thread-place";
 import { canMarkUnread, isSessionUnread } from "./unread";
 import { buildWorkspaceLabelParts, type WorkspaceLabel } from "./workspaces";
@@ -212,6 +213,12 @@ export interface GroupRow {
    * because it cannot be marked Done.
    */
   readonly doneIds: readonly string[];
+  /**
+   * The snooze of the row, or `null` unless every counted session is snoozed
+   * (`snoozedAt`). It does not say whether the snooze still holds, which
+   * depends on the time (`isRowSnoozed`).
+   */
+  readonly snooze: RowSnooze | null;
   /** The dots after the row's name, or `null` for a group of one session, which has no dots and does not unfold. */
   readonly summary: GroupSummary | null;
   /** When the group last started, as `SessionGroup.lastStartedAt` says. */
@@ -450,6 +457,7 @@ export const describeGroupRows = ({
       doneIds: members
         .filter((member) => member.kind === "thread" && !member.done)
         .map((member) => member.sessionId),
+      snooze: describeRowSnooze(group.sessions.filter(isCounted)),
       summary: members.length < 2 ? null : summarizeMembers(members),
       lastStartedAt: group.lastStartedAt,
       doneAt: group.doneAt,
@@ -499,14 +507,17 @@ export const findWorkspaceGroupRow = (
  * - `ask`: what waits on the user, see `GroupAsk`;
  * - `project`: the name of the row's project, or "No project";
  * - `place`: where the lead works, see `GroupRow.placeLabel`;
- * - `age`: how long ago `at` was, which the row formats with its own clock.
+ * - `age`: how long ago `at` was, which the row formats with its own clock;
+ * - `wake`: when a snoozed row wakes, `until` as a time, or `null` for until
+ *   news.
  */
 export type RowLinePart =
   | { readonly kind: "state"; readonly state: ThreadRowState; readonly word: string }
   | { readonly kind: "ask"; readonly ask: GroupAsk }
   | { readonly kind: "project"; readonly name: string }
   | { readonly kind: "place"; readonly label: WorkspaceLabel }
-  | { readonly kind: "age"; readonly at: string };
+  | { readonly kind: "age"; readonly at: string }
+  | { readonly kind: "wake"; readonly until: string | null };
 
 /**
  * Returns the parts of the second line of `row`, in the order the sidebar
@@ -530,11 +541,24 @@ export type RowLinePart =
  * ("Approval · pay… · Run pnpm run pay…"); it stays in the hover card and
  * the row's description, and the question shows in Waiting on you. So
  * "Working · webshop", "Approval · payments-api" and "20m · webshop".
+ *
+ * A row in the Snoozed shelf passes its `snooze` (`GroupRow.snooze`)
+ * and reads the wake time, then the project, in both groupings: "Until news ·
+ * webshop". Without a `projectName`, the place takes the project's turn.
  */
 export const buildRowSecondLine = (
   row: Pick<GroupRow, "status" | "activityAt" | "ask" | "placeLabel">,
   projectName?: string,
+  snooze?: RowSnooze,
 ): readonly RowLinePart[] => {
+  if (snooze !== undefined) {
+    return [
+      { kind: "wake", until: snooze.until },
+      projectName === undefined
+        ? { kind: "place", label: row.placeLabel }
+        : { kind: "project", name: projectName },
+    ];
+  }
   if (projectName !== undefined) {
     const project: RowLinePart = { kind: "project", name: projectName };
     return row.status === "age"

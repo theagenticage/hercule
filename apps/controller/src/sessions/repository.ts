@@ -201,6 +201,12 @@ export interface StoredSession {
   readonly lastTurnEndedAt: string | null;
   /** How far the user has seen the session; `null` while the user has never seen it. */
   readonly seenThroughAt: string | null;
+  /** When the user snoozed the session; `null` while it is not snoozed. */
+  readonly snoozedAt: string | null;
+  /** When the snooze ends; `null` while it is not snoozed, or when it lasts until the session has news. */
+  readonly snoozedUntil: string | null;
+  /** The id of the `session.snooze` call that snoozed the session; `null` while it is not snoozed. */
+  readonly snoozeId: string | null;
   /** Whether an input still waits on the session, sent to the runner or not. Computed on read. */
   readonly inputWaiting: boolean;
   /**
@@ -377,6 +383,9 @@ interface SessionRow {
   readonly reopened_at: string | null;
   readonly last_turn_ended_at: string | null;
   readonly seen_through_at: string | null;
+  readonly snoozed_at: string | null;
+  readonly snoozed_until: string | null;
+  readonly snooze_id: string | null;
   readonly input_waiting: number;
   readonly conversation_deleted: number;
   /** A JSON array of `{ id, name, leftOut }`, in list order; `id` is the hex of the server's id. */
@@ -399,7 +408,7 @@ const buildColumnList = (): string =>
   "access_mode, native_session_id, model_selection, parent_session_id, status, " +
   "open_requests, usage, usage_process, tool_calls, created_at, started_at, process_started_at, exited_at, exit_reason, " +
   "last_activity_at, crash_guard_armed, done_at, done_by, archived_at, archived_by, reopened_at, " +
-  "last_turn_ended_at, seen_through_at, " +
+  "last_turn_ended_at, seen_through_at, snoozed_at, snoozed_until, snooze_id, " +
   "EXISTS (SELECT 1 FROM session_inputs WHERE session_inputs.session_id = sessions.id " +
   "AND session_inputs.status = 'queued') AS input_waiting, " +
   "(conversation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conversations " +
@@ -425,6 +434,20 @@ const buildColumnList = (): string =>
  */
 export const parseUsage = (column: string | null): StoredTokenUsage | undefined =>
   column === null ? undefined : Schema.decodeUnknownSync(StoredTokenUsage)(JSON.parse(column));
+
+/** A session whose snooze ended: what the service needs to audit and announce it. */
+interface SnoozeEnded {
+  readonly id: string;
+  readonly conversationId: string | null;
+}
+
+const toSnoozeEnded = (row: {
+  readonly id: Uint8Array;
+  readonly conversation_id: Uint8Array | null;
+}): SnoozeEnded => ({
+  id: uuidToString(row.id),
+  conversationId: row.conversation_id === null ? null : uuidToString(row.conversation_id),
+});
 
 const toSession = (row: SessionRow): StoredSession => ({
   id: uuidToString(row.id),
@@ -477,6 +500,9 @@ const toSession = (row: SessionRow): StoredSession => ({
   reopenedAt: row.reopened_at,
   lastTurnEndedAt: row.last_turn_ended_at,
   seenThroughAt: row.seen_through_at,
+  snoozedAt: row.snoozed_at,
+  snoozedUntil: row.snoozed_until,
+  snoozeId: row.snooze_id,
   inputWaiting: row.input_waiting === 1,
   conversationDeleted: row.conversation_deleted === 1,
   disallowedTools:
@@ -1687,7 +1713,7 @@ const make = Effect.gen(function* () {
      * (`endedTurn`), that turn ended at the exit: it also sets the time the
      * session's own agent last ended a turn to the exit time. It decides
      * nothing: the service writes it in the transaction that moves the session
-     * to `exited`.
+     * to `exited`, and ends the snooze for that news (`endSnoozeOnNews`).
      */
     setExitReason: (
       sessionId: string,
@@ -2013,6 +2039,59 @@ const make = Effect.gen(function* () {
         UPDATE sessions SET task_id = ${uuidFromString(targetId)}
         WHERE task_id = ${uuidFromString(sourceId)}
       `),
+
+    /**
+     * Snoozes the sessions at `at` until `until` (`null`: until they have
+     * news), replacing any earlier snooze and its `snoozeId`, the one id of
+     * this call that ties the sessions together (`endSnoozeOnNews`). It checks
+     * nothing; the service decides which sessions may be snoozed.
+     */
+    snooze: (
+      sessionIds: ReadonlyArray<string>,
+      at: string,
+      until: string | null,
+      snoozeId: string,
+    ): Effect.Effect<void, SqlError> =>
+      Effect.asVoid(sql`
+        UPDATE sessions SET snoozed_at = ${at}, snoozed_until = ${until}, snooze_id = ${snoozeId}
+        WHERE id IN ${sql.in(sessionIds.map(uuidFromString))}
+      `),
+
+    /**
+     * Ends the snooze of the sessions: the user's own end of it, in one
+     * statement. Returns the sessions it changed, which leaves out a session
+     * that was not snoozed or does not exist. Other sessions snoozed with them
+     * stay snoozed.
+     */
+    unsnooze: (
+      sessionIds: ReadonlyArray<string>,
+    ): Effect.Effect<ReadonlyArray<SnoozeEnded>, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array; readonly conversation_id: Uint8Array | null }>`
+          UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
+          WHERE id IN ${sql.in(sessionIds.map(uuidFromString))} AND snoozed_at IS NOT NULL
+          RETURNING id, conversation_id
+        `,
+        (rows) => rows.map(toSnoozeEnded),
+      ),
+
+    /**
+     * Ends the snooze of the session and of every session snoozed in the same
+     * call, because the session has news (a turn ended, it exited mid-turn, a
+     * Request opened). Returns the sessions it ended the snooze of, the session
+     * included, or none when none was snoozed.
+     */
+    endSnoozeOnNews: (sessionId: string): Effect.Effect<ReadonlyArray<SnoozeEnded>, SqlError> =>
+      Effect.map(
+        // This runs on every turn end. A session that is not snoozed has a NULL `snooze_id`,
+        // which matches no row, so the usual case costs one read by primary key and no write.
+        sql<{ readonly id: Uint8Array; readonly conversation_id: Uint8Array | null }>`
+          UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
+          WHERE snooze_id = (SELECT snooze_id FROM sessions WHERE id = ${uuidFromString(sessionId)})
+          RETURNING id, conversation_id
+        `,
+        (rows) => rows.map(toSnoozeEnded),
+      ),
 
     /** Stores the Requests the session's agents are parked on, oldest first. */
     setOpenRequests: (

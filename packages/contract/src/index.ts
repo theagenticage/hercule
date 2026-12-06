@@ -411,6 +411,8 @@ export {
   SessionMarkSeenOutput,
   SessionMarkUnreadOutput,
   SessionMoveToTaskInput,
+  SessionSnoozeInput,
+  SessionSnoozeOutput,
   SessionRequest,
   SessionRespondToApprovalRequestInput,
   SessionRespondToQuestionInput,

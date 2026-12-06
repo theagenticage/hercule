@@ -335,6 +335,9 @@ const withLegacyController = async (
             last_turn_ended_at: (row as { last_activity_at: string }).last_activity_at,
             seen_through_at: null,
             latest_message: null,
+            snoozed_at: null,
+            snoozed_until: null,
+            snooze_id: null,
           };
         }),
       );

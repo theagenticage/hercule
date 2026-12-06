@@ -12,11 +12,18 @@
 import { useSyncExternalStore } from "react";
 import type { Session } from "@hercule/contract";
 
+/**
+ * The fields a pending change overrides. A field set to `undefined` is
+ * absent in the patched session: how an unsnooze shows before the controller
+ * has answered.
+ */
+type SessionPatch = { readonly [Field in keyof Session]?: Session[Field] | undefined };
+
 /** One pending change of a session: the fields it overrides, and who owns it. */
 export interface PendingSessionChange {
   readonly sessionId: string;
   readonly token: symbol;
-  readonly patch: Partial<Session>;
+  readonly patch: SessionPatch;
 }
 
 export interface PendingSessionChanges {
@@ -28,16 +35,17 @@ export interface PendingSessionChanges {
   /** Calls `listener` after every change, until the returned function is called. */
   readonly subscribe: (listener: () => void) => () => void;
   /**
-   * Adds `patch` to `sessionId` and returns the token that removes it. A
-   * pending change of the same session over the same fields is replaced, so
+   * Adds `patch` to each of `sessionIds` and returns the one token that
+   * removes them all, so a call that changes several sessions ends together.
+   * A pending change of the same session over the same fields is replaced, so
    * two changes of different fields (unread, snooze) never remove each other.
    */
-  readonly add: (sessionId: string, patch: Partial<Session>) => symbol;
+  readonly add: (sessionIds: readonly string[], patch: SessionPatch) => symbol;
   /** Removes the change `token` owns. Does nothing when it was replaced or is gone. */
   readonly remove: (token: symbol) => void;
 }
 
-const buildFieldsKey = (patch: Partial<Session>): string => Object.keys(patch).sort().join(",");
+const buildFieldsKey = (patch: SessionPatch): string => Object.keys(patch).sort().join(",");
 
 /** Creates a store with no pending changes. */
 export const createPendingSessionChanges = (): PendingSessionChanges => {
@@ -56,14 +64,14 @@ export const createPendingSessionChanges = (): PendingSessionChanges => {
         listeners.delete(listener);
       };
     },
-    add: (sessionId, patch) => {
-      const token = Symbol(sessionId);
+    add: (sessionIds, patch) => {
+      const token = Symbol(sessionIds.join(","));
       const fields = buildFieldsKey(patch);
       set([
         ...changes.filter(
-          (each) => each.sessionId !== sessionId || buildFieldsKey(each.patch) !== fields,
+          (each) => !sessionIds.includes(each.sessionId) || buildFieldsKey(each.patch) !== fields,
         ),
-        { sessionId, token, patch },
+        ...sessionIds.map((sessionId) => ({ sessionId, token, patch })),
       ]);
       return token;
     },
@@ -80,6 +88,16 @@ export const usePendingSessionChanges = (
   store: PendingSessionChanges,
 ): readonly PendingSessionChange[] => useSyncExternalStore(store.subscribe, store.getSnapshot);
 
+/** Returns `session` with `patch` laid over it: a field the patch sets to `undefined` is left off. */
+const patchSession = (session: Session, patch: SessionPatch): Session => {
+  const next: Record<string, unknown> = { ...session };
+  for (const [field, value] of Object.entries(patch)) {
+    if (value === undefined) delete next[field];
+    else next[field] = value;
+  }
+  return next as unknown as Session;
+};
+
 /** Returns `session` with each pending patch of it applied, or `session` itself when none is. */
 export const applyPendingSessionChanges = (
   session: Session,
@@ -87,7 +105,7 @@ export const applyPendingSessionChanges = (
 ): Session =>
   changes.reduce(
     (patched, change) =>
-      change.sessionId === session.id ? { ...patched, ...change.patch } : patched,
+      change.sessionId === session.id ? patchSession(patched, change.patch) : patched,
     session,
   );
 

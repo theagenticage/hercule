@@ -90,6 +90,8 @@ import {
   type SessionMarkSeenInput,
   type SessionMarkSeenOutput,
   type SessionMarkUnreadOutput,
+  type SessionSnoozeInput,
+  type SessionSnoozeOutput,
   type SessionMoveToTaskInput,
   type SessionKind,
   type SessionRequest,
@@ -725,6 +727,18 @@ const NO_TURN_TO_MARK_UNREAD =
 const TURN_TOO_CLOSE_TO_CREATION =
   "the latest turn of this session ended within a millisecond of its creation, so the mark cannot be put before it and the session could not show as unread";
 
+/** The refusal of `session.snooze` and `session.unsnooze` for a caller who is not the user. */
+const ONLY_THE_USER_SNOOZES_A_SESSION =
+  "only the user may snooze a session: it hides the session from the user's sidebar, so a session may not; there is nothing for you to do";
+
+/** The refusal of `session.snooze` for an `until` that is not in the future. */
+const describeSnoozeNotInTheFuture = (until: string, now: string): string =>
+  `${until} is not in the future (it is ${now} now); give a later time, or leave --until off to snooze until the session has news`;
+
+/** The refusal of `session.snooze` for a session that waits on the user's answer. */
+const describeSnoozeWithOpenRequest = (id: string): string =>
+  `session ${id} has an open Request, so it waits on the user and the question must not be hidden; answer it first, or leave the session out of the call; none was snoozed`;
+
 /** Returns the refusal of `session.markSeen` for a `seenThroughAt` that lies after anything the session has done. */
 const describeSeenThroughTooLate = (seenThroughAt: string, latest: string): string =>
   `${seenThroughAt} is later than the latest point of this session the user could have seen (${latest}), because no turn has ended since; send the lastTurnEndedAt of the session you showed, or its createdAt when no turn has ended`;
@@ -1322,6 +1336,20 @@ const make = Effect.gen(function* () {
     );
 
   /**
+   * Ends the snooze of the session and of every session snoozed with it,
+   * because the session has news, and announces the others. The session itself
+   * is announced by the caller, as every write to it is.
+   */
+  const endSnoozesOnNews = (sessionId: string): Effect.Effect<void, SqlError> =>
+    Effect.flatMap(sessions.endSnoozeOnNews(sessionId), (ended) =>
+      Effect.forEach(
+        ended.filter((each) => each.id !== sessionId),
+        announceSessionChange,
+        { discard: true },
+      ),
+    );
+
+  /**
    * Checks that a waiting input's attachments can go to the runner and model
    * the turn would run on (`findAttachmentRefusal`). Returns `true` when they
    * cannot, after storing the refusal as the input's reason. The input stays
@@ -1532,6 +1560,9 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* sessions.setOpenRequests(session.id, after);
       const { closed, opened } = compareOpenRequests(session.openRequests, after);
+      // A Request that opens is news: it ends the snooze, and that of the
+      // sessions snoozed with it. The caller announces the session.
+      if (opened.length > 0) yield* endSnoozesOnNews(session.id);
       // Only a question in a Thread shows on its Task's card. An approval
       // does not, and neither does a question in another kind of session.
       if (
@@ -1845,6 +1876,8 @@ const make = Effect.gen(function* () {
         // A process that ends mid-turn never reports `turn.completed`, and the
         // turn it was in ended all the same, at the exit.
         yield* sessions.setExitReason(session.id, reason, session.status === "busy");
+        // The exit ended a turn: news, as a turn end is.
+        if (session.status === "busy") yield* endSnoozesOnNews(session.id);
         // Read again after the exit: whether the session can be resumed is
         // computed only for an exited row.
         const after = yield* sessions.one(session.id);
@@ -2483,6 +2516,106 @@ const make = Effect.gen(function* () {
               payload: { sessionId: id, seenThroughAt },
             });
             return { seenThroughAt };
+          }),
+        );
+      }),
+
+    /**
+     * Snoozes the sessions, as the user: the sidebar hides each until
+     * `input.until`, or, when `until` is absent, until it has news (its agent
+     * ends a turn, or it opens a Request, which clear the snooze themselves).
+     * Snoozing again replaces the times. Returns the time it recorded.
+     *
+     * The list is applied all or nothing, in one transaction. It writes one
+     * `session.snoozed` audit entry for each session, which announces it.
+     *
+     * Fails with `Forbidden` for a session caller, whatever grants it holds,
+     * with `Validation` when `until` is not in the future, with `NotFound`
+     * when an id is not a session, and with `InvalidState` when a session has
+     * an open Request.
+     */
+    snooze: (
+      input: SessionSnoozeInput,
+    ): Effect.Effect<
+      SessionSnoozeOutput,
+      Unauthenticated | Forbidden | Validation | NotFound | InvalidState | SqlError
+    > =>
+      Effect.gen(function* () {
+        yield* requireUserActor("session.snooze", ONLY_THE_USER_SNOOZES_A_SESSION);
+        const stamp = yield* currentStamp;
+        return yield* withTransaction(
+          sql,
+          Effect.gen(function* () {
+            const snoozedAt = yield* nowIso;
+            if (input.until !== undefined && input.until <= snoozedAt) {
+              return yield* Effect.fail(
+                createValidationError([
+                  {
+                    path: ["until"],
+                    message: describeSnoozeNotInTheFuture(input.until, snoozedAt),
+                  },
+                ]),
+              );
+            }
+            // A repeated id is one session: it is written and audited once.
+            const sessionIds = [...new Set(input.sessionIds)];
+            const found = yield* Effect.forEach(sessionIds, readSession);
+            const waiting = found.find((session) => session.openRequests.length > 0);
+            if (waiting !== undefined) {
+              return yield* Effect.fail(
+                createInvalidStateError(describeSnoozeWithOpenRequest(waiting.id)),
+              );
+            }
+            const until = input.until ?? null;
+            yield* sessions.snooze(sessionIds, snoozedAt, until, crypto.randomUUID());
+            for (const session of found) {
+              yield* audit.append({
+                kind: "session.snoozed",
+                actor: stamp,
+                record: {
+                  topic: "session",
+                  id: session.id,
+                  conversationId: session.conversationId,
+                },
+                payload: { sessionId: session.id, snoozedAt, until },
+                at: snoozedAt,
+              });
+            }
+            return { snoozedAt };
+          }),
+        );
+      }),
+
+    /**
+     * Ends the snooze of the sessions, as the user. A session that is not
+     * snoozed is left as it is: nothing is written or announced for it. The
+     * list is applied all or nothing. It writes one `session.unsnoozed` audit
+     * entry for each session it changed.
+     *
+     * Fails with `Forbidden` for a session caller, and with `NotFound` when
+     * an id is not a session.
+     */
+    unsnooze: (
+      input: SessionIdsInput,
+    ): Effect.Effect<Record<string, never>, Unauthenticated | Forbidden | NotFound | SqlError> =>
+      Effect.gen(function* () {
+        yield* requireUserActor("session.unsnooze", ONLY_THE_USER_SNOOZES_A_SESSION);
+        const stamp = yield* currentStamp;
+        return yield* withTransaction(
+          sql,
+          Effect.gen(function* () {
+            // A repeated id is one session: it is audited once.
+            const sessionIds = [...new Set(input.sessionIds)];
+            yield* Effect.forEach(sessionIds, readSession);
+            for (const ended of yield* sessions.unsnooze(sessionIds)) {
+              yield* audit.append({
+                kind: "session.unsnoozed",
+                actor: stamp,
+                record: { topic: "session", id: ended.id, conversationId: ended.conversationId },
+                payload: { sessionId: ended.id },
+              });
+            }
+            return {};
           }),
         );
       }),
@@ -4598,7 +4731,10 @@ const make = Effect.gen(function* () {
           eventChangesSession &&
           event._tag === "turn.completed" &&
           attributeEvent(event) === undefined;
-        if (ownTurnEnded) yield* sessions.turnEnded(id, at);
+        if (ownTurnEnded) {
+          yield* sessions.turnEnded(id, at);
+          yield* endSnoozesOnNews(id);
+        }
         // Written together with the status change from the same event, so a
         // session that reads `idle` already has its harness-native id.
         const native = findNativeId(event);

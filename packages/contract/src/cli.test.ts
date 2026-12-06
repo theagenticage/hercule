@@ -356,6 +356,8 @@ const COMMANDS: Record<string, string> = {
   "session.continue": "session continue",
   "session.moveToTask": "session move-to-task",
   "session.markUnread": "session mark-unread",
+  "session.snooze": "session snooze",
+  "session.unsnooze": "session unsnooze",
   "session.markDone": "session done",
   "session.reopen": "session reopen",
   "session.archive": "session archive",
@@ -637,6 +639,8 @@ const RESOLVES: Record<string, string> = {
   "session.moveToTask id": "session.query",
   "session.moveToTask taskId": "task.query",
   "session.markUnread id": "session.query",
+  "session.snooze sessionIds": "session.query",
+  "session.unsnooze sessionIds": "session.query",
   "session.markDone sessionIds": "session.query",
   "session.archive sessionIds": "session.query",
   "session.query workspaceId": "workspace.query",
@@ -896,6 +900,8 @@ const USER_ONLY = [
   "initiative.delete",
   "session.moveToTask",
   "session.markUnread",
+  "session.snooze",
+  "session.unsnooze",
 ];
 
 /**
