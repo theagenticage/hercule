@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  planArchiveAll,
   listWaiting,
   listWaitingRunSessions,
   prepareSessionPresentation,
   type AssistantRow,
   type DraftPlace,
+  type SidebarPreferences,
 } from "@hercule/client-core";
 import {
   buildProject,
@@ -22,6 +24,7 @@ import type { OpenRequest, Project, Session, Workspace } from "@hercule/contract
 import type { GoMenuItem } from "../../ipc/contract";
 import {
   buildSidebar,
+  holdSidebarItems,
   listGoMenuItems,
   pickFocusFallback,
   type SectionKey,
@@ -72,6 +75,12 @@ const waitingRunSession = (id: string, minutes: number): Session =>
     stepId: id,
   });
 
+/** The choices most tests here draw under: By project, nothing hidden, the Working shelf folded. */
+const BY_PROJECT: SidebarPreferences = { grouping: "project", show: "all", workingOpen: false };
+
+/** The default choices: By state. */
+const BY_STATE: SidebarPreferences = { ...BY_PROJECT, grouping: "state" };
+
 /** Returns the key of the row of the group of the lone thread `id`, which has no workspace. */
 const rowOf = (id: string): string => `group:session:${id}`;
 
@@ -80,7 +89,8 @@ const rowOf = (id: string): string => `group:session:${id}`;
  * sessions `runSessions`, in the fixture's
  * projects, workspaces and resources. With a `draft`, its row's second line
  * is "draft workspace · draft machine". The Done shelf is closed unless
- * `doneShelfLimit` says how many it shows.
+ * `doneShelfLimit` says how many it shows. The rows are grouped by project
+ * unless `preferences` says otherwise.
  */
 const buildFixtureSidebar = ({
   threads,
@@ -96,6 +106,7 @@ const buildFixtureSidebar = ({
   unfolded = new Set(),
   quietShown = new Set(),
   lastOpen = new Map(),
+  preferences = BY_PROJECT,
 }: {
   readonly threads: readonly Session[];
   readonly assistantRows?: readonly AssistantRow[];
@@ -110,6 +121,7 @@ const buildFixtureSidebar = ({
   readonly unfolded?: ReadonlySet<string>;
   readonly quietShown?: ReadonlySet<string>;
   readonly lastOpen?: ReadonlyMap<string, string>;
+  readonly preferences?: SidebarPreferences;
 }): Sidebar => {
   const presentation = prepareSessionPresentation({
     listedSessions: threads,
@@ -122,6 +134,7 @@ const buildFixtureSidebar = ({
   });
   return buildSidebar({
     presentation,
+    archiveAll: planArchiveAll(presentation.groupRows),
     unfolded,
     quietShown,
     lastOpen,
@@ -139,6 +152,8 @@ const buildFixtureSidebar = ({
     expanded,
     doneShelfLimit,
     selectedId,
+    unreadLatchId: null,
+    preferences,
   });
 };
 
@@ -203,8 +218,8 @@ describe("buildSidebar", () => {
       ["waiting-thread-row", "waiting:thread:s-runbook", "waiting", 1],
       ["project-header", "header:project:p-webshop", "project:p-webshop", 8],
       ["group-row", "group:session:s-runbook", "project:p-webshop", 1],
-      ["group-row", "group:session:s-flaky", "project:p-webshop", 2],
       ["group-row", "group:session:s-bun", "project:p-webshop", 2],
+      ["group-row", "group:session:s-flaky", "project:p-webshop", 2],
       ["project-header", "header:project:p-ops", "project:p-ops", 8],
       ["group-row", "group:session:s-keys", "project:p-ops", 1],
       ["project-header", "header:project:none", "project:none", 8],
@@ -485,6 +500,13 @@ describe("buildSidebar", () => {
     expect(buildFixtureSidebar({ threads, selectedId: "s-lead" }).openGroupKey).toBe(PRIMARY_GROUP);
   });
 
+  it("recedes a queued row as it does a busy one, since both sit in the Working shelf", () => {
+    const threads = [...WORLD_THREADS, thread("s-queued", 6, { status: "queued" })];
+    const item = findItem(buildItems({ threads }), "group:session:s-queued");
+
+    expect(item).toMatchObject({ kind: "group-row", receded: true });
+  });
+
   describe("an unread row", () => {
     const UNREAD: Partial<Session> = { seenThroughAt: at(0), lastTurnEndedAt: at(5) };
     const readRow = (threads: Session[], key: string, selectedId: string | null = null) => {
@@ -579,7 +601,8 @@ describe("buildSidebar groups", () => {
 
   it("spaces lines 1px apart and adds 4px after the last line to the space the next item usually has", () => {
     const items = buildItems({
-      threads: [...CREW, thread("s-other", 0, { projectId: WEBSHOP_PROJECT.id })],
+      // Both work, and the crew started later, so the crew's row comes first.
+      threads: [...CREW, thread("s-other", 0, { projectId: WEBSHOP_PROJECT.id, status: "busy" })],
       unfolded: new Set([PRIMARY_GROUP]),
     });
 
@@ -641,6 +664,114 @@ describe("buildSidebar groups", () => {
   });
 });
 
+describe("buildSidebar by state", () => {
+  it("lays out Waiting on you, then the Threads list, the Working shelf and the Done shelf", () => {
+    const done = { at: at(9), by: "user" } as const;
+    const items = buildItems({
+      threads: [...WORLD_THREADS, thread("s-gone", 0, { done })],
+      preferences: { ...BY_STATE, workingOpen: true },
+      doneShelfLimit: 10,
+    });
+
+    expect(items.map(({ kind, key, section, leading }) => [kind, key, section, leading])).toEqual([
+      ["waiting-header", "header:waiting", "waiting", 8],
+      ["waiting-thread-row", "waiting:thread:s-runbook", "waiting", 1],
+      ["threads-header", "header:threads", "threads", 8],
+      ["group-row", "group:session:s-bun", "threads", 1],
+      ["group-row", "group:session:s-keys", "threads", 2],
+      ["group-row", "group:session:s-price", "threads", 2],
+      ["working-header", "header:working", "working", 8],
+      ["group-row", "group:session:s-flaky", "working", 1],
+      ["done-header", "header:done", "done", 8],
+      ["done-group-row", "done:session:s-gone", "done", 1],
+    ]);
+  });
+
+  it("draws the Working shelf folded: its heading with the count of working groups, and no row", () => {
+    const items = buildItems({
+      threads: [thread("s-a", 1, { status: "busy" }), thread("s-b", 2, { status: "busy" })],
+      preferences: BY_STATE,
+    });
+
+    expect(items.map(({ kind, key }) => [kind, key])).toEqual([
+      ["working-header", "header:working"],
+    ]);
+    expect(items[0]).toMatchObject({ count: 2, open: false, leading: 8 });
+  });
+
+  it("shows only the open row of a folded Working shelf, below its heading", () => {
+    const items = buildItems({
+      threads: [thread("s-a", 1, { status: "busy" }), thread("s-b", 2, { status: "busy" })],
+      preferences: BY_STATE,
+      selectedId: "s-a",
+    });
+
+    expect(listKeys(items)).toEqual(["header:working", rowOf("s-a")]);
+    expect(findItem(items, "header:working")).toMatchObject({ count: 2, open: false });
+  });
+
+  it("draws no Threads heading while the list holds no group and no draft", () => {
+    const working = buildItems({
+      threads: [thread("s-a", 1, { status: "busy" })],
+      preferences: BY_STATE,
+    });
+    const draft = buildItems({
+      threads: [],
+      preferences: BY_STATE,
+      draft: { projectId: null, workspaceId: null, createsWorkspace: false },
+    });
+
+    expect(listKeys(working)).not.toContain("header:threads");
+    expect(listKeys(draft)).toEqual(["header:threads", "draft"]);
+  });
+
+  it("puts the draft's row first in the Threads list", () => {
+    const items = buildItems({
+      threads: [thread("s-a", 1)],
+      preferences: BY_STATE,
+      draft: { projectId: null, workspaceId: null, createsWorkspace: false },
+    });
+
+    expect(listKeys(items)).toEqual(["header:threads", "draft", rowOf("s-a")]);
+  });
+
+  it("names each row's project on its second line, and No project for a group in none", () => {
+    const threads = [
+      thread("s-webshop", 3, { projectId: WEBSHOP_PROJECT.id }),
+      thread("s-none", 2),
+    ];
+    const projectOnLine = (preferences: SidebarPreferences) =>
+      buildItems({ threads, preferences }).flatMap((item) =>
+        item.kind === "group-row" ? [[item.row.leadId, item.projectOnLine]] : [],
+      );
+
+    expect(projectOnLine(BY_STATE)).toEqual([
+      ["s-webshop", "webshop"],
+      ["s-none", "No project"],
+    ]);
+    expect(projectOnLine(BY_PROJECT)).toEqual([
+      ["s-webshop", null],
+      ["s-none", null],
+    ]);
+  });
+
+  it("offers Archive all only while the Done shelf is open, which Only what needs me never leaves it", () => {
+    const done = { at: at(9), by: "user" } as const;
+    const threads = [thread("s-gone", 0, { done })];
+    const header = (preferences: SidebarPreferences) =>
+      findItem(
+        buildItems({ threads, preferences, doneShelfLimit: 10, selectedId: "s-gone" }),
+        "header:done",
+      );
+
+    expect(header(BY_STATE)).toMatchObject({ open: true, canArchiveAll: true });
+    expect(header({ ...BY_STATE, show: "needsMe" })).toMatchObject({
+      open: false,
+      canArchiveAll: false,
+    });
+  });
+});
+
 /** Returns the session ids of the thread items among `items`, in order. */
 const listThreadSessionIds = (items: readonly GoMenuItem[]): readonly string[] =>
   items.flatMap(({ destination }) =>
@@ -655,11 +786,26 @@ describe("listGoMenuItems", () => {
     });
     expect(listGoMenuItems(buildItems({ threads: WORLD_THREADS }))).toEqual([
       thread("s-runbook"),
-      thread("s-flaky"),
       thread("s-bun"),
+      thread("s-flaky"),
       thread("s-keys"),
       thread("s-price"),
     ]);
+  });
+
+  it("follows the By state list: Waiting on you, the Threads list, then the Working shelf once it is unfolded", () => {
+    const sessionIds = (workingOpen: boolean) =>
+      listThreadSessionIds(
+        listGoMenuItems(
+          buildItems({
+            threads: WORLD_THREADS,
+            preferences: { ...BY_STATE, workingOpen },
+          }),
+        ),
+      );
+
+    expect(sessionIds(false)).toEqual(["s-runbook", "s-bun", "s-keys", "s-price"]);
+    expect(sessionIds(true)).toEqual(["s-runbook", "s-bun", "s-keys", "s-price", "s-flaky"]);
   });
 
   it("lists a waiting assistant where Waiting on you shows it, titled with its name", () => {
@@ -868,5 +1014,95 @@ describe("pickFocusFallback", () => {
     const threads = [thread("s-a", 1)];
 
     expect(pickFocusFallback("group:session:s-a", buildItems({ threads }), [])).toBeNull();
+  });
+});
+
+describe("holdSidebarItems", () => {
+  const threadKeys = (items: readonly SidebarItem[]): readonly string[] =>
+    listKeys(items.filter((item) => item.kind === "group-row"));
+
+  it("puts the rows back in the order it holds when the newest list orders them differently, with the newest content", () => {
+    const held = buildItems({
+      threads: [thread("s-a", 1), thread("s-b", 2)],
+      preferences: BY_STATE,
+    });
+    const next = buildItems({
+      threads: [thread("s-a", 3, { title: "renamed" }), thread("s-b", 2)],
+      preferences: BY_STATE,
+    });
+    expect(threadKeys(next)).toEqual([rowOf("s-a"), rowOf("s-b")]);
+
+    const shown = holdSidebarItems(held, next);
+
+    expect(threadKeys(shown)).toEqual([rowOf("s-b"), rowOf("s-a")]);
+    expect(findItem(shown, rowOf("s-a"))).toMatchObject({ row: { title: "renamed" } });
+  });
+
+  it("takes a row the newest list no longer has away at once, and puts a new row where the newest list has it", () => {
+    const held = buildItems({
+      threads: [thread("s-a", 1), thread("s-b", 2), thread("s-c", 3)],
+      preferences: BY_STATE,
+    });
+    const next = buildItems({
+      threads: [thread("s-b", 2), thread("s-c", 3), thread("s-new", 4)],
+      preferences: BY_STATE,
+    });
+
+    expect(threadKeys(holdSidebarItems(held, next))).toEqual([
+      rowOf("s-new"),
+      rowOf("s-c"),
+      rowOf("s-b"),
+    ]);
+  });
+
+  it("does not pull a row back into the section it was drawn in once its state moved it to another", () => {
+    const preferences = { ...BY_STATE, workingOpen: true };
+    const held = buildItems({
+      threads: [thread("s-a", 1), thread("s-b", 2, { status: "busy" })],
+      preferences,
+    });
+    const next = buildItems({ threads: [thread("s-a", 1), thread("s-b", 2)], preferences });
+    expect(findItem(held, rowOf("s-b")).section).toBe("working");
+
+    const shown = holdSidebarItems(held, next);
+
+    expect(findItem(shown, rowOf("s-b")).section).toBe("threads");
+    expect(listKeys(shown)).toEqual(listKeys(next));
+  });
+
+  it("moves a row with the lines that follow it, and works out the space above each item again", () => {
+    const unfolded = new Set([PRIMARY_GROUP]);
+    const crew = [lead("s-lead", 5), partner("s-lint", 6), partner("s-docs", 7)];
+    const held = buildItems({
+      threads: [...crew, thread("s-solo", 1)],
+      unfolded,
+      preferences: BY_STATE,
+    });
+    const next = buildItems({
+      threads: [...crew, thread("s-solo", 20)],
+      unfolded,
+      preferences: BY_STATE,
+    });
+    expect(threadKeys(held)).toEqual([PRIMARY_ROW, rowOf("s-solo")]);
+    expect(threadKeys(next)).toEqual([rowOf("s-solo"), PRIMARY_ROW]);
+
+    const shown = holdSidebarItems(held, next);
+
+    expect(shown.map(({ key, leading }) => [key, leading])).toEqual(
+      held.map(({ key, leading }) => [key, leading]),
+    );
+  });
+
+  it("returns the newest list itself when no row changes places", () => {
+    const held = buildItems({
+      threads: [thread("s-a", 1), thread("s-b", 2)],
+      preferences: BY_STATE,
+    });
+    const next = buildItems({
+      threads: [thread("s-a", 1, { title: "renamed" }), thread("s-b", 2)],
+      preferences: BY_STATE,
+    });
+
+    expect(holdSidebarItems(held, next)).toBe(next);
   });
 });

@@ -6,6 +6,7 @@
  */
 import { MAX_SESSION_IDS, type Session } from "@hercule/contract";
 import type { HerculeClient } from "../client";
+import { compareText } from "../compare-text";
 import type { GroupRow } from "./group-row";
 import { readWorkspaceThreads } from "./workspace-threads";
 
@@ -44,11 +45,7 @@ export const findArchiveBlockReason = (row: GroupRow): string | null =>
 export const planArchiveAll = (rows: readonly GroupRow[]): ArchivePlan => {
   const shelf = rows
     .filter((row) => row.doneAt !== null)
-    .toSorted(
-      (a, b) =>
-        Date.parse(a.doneAt!) - Date.parse(b.doneAt!) ||
-        (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
-    );
+    .toSorted((a, b) => Date.parse(a.doneAt!) - Date.parse(b.doneAt!) || compareText(a.key, b.key));
   const idle = shelf.filter((row) => findArchiveBlockReason(row) === null);
   const taken: GroupRow[] = [];
   let threadCount = 0;

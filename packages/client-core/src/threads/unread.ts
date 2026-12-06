@@ -32,3 +32,15 @@ export const decideMarkSeenThrough = (session: Session): string | null => {
     ? latestSeeablePoint
     : null;
 };
+
+/**
+ * Checks whether the user can mark the session unread: a turn has ended, the
+ * controller can put the mark one millisecond before it without going before
+ * the session's creation, and the session does not read unread already. A
+ * Thread marked Done never draws the mark, so it is not offered either.
+ */
+export const canMarkUnread = (session: Session): boolean =>
+  session.lastTurnEndedAt !== undefined &&
+  Date.parse(session.lastTurnEndedAt) - 1 >= Date.parse(session.createdAt) &&
+  session.done === undefined &&
+  !isSessionUnread(session);

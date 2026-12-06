@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
-import { isFileDiffBehind, startsFolded } from "@hercule/client-core/changes";
+import { getFileDiffBatcher, isFileDiffBehind, startsFolded } from "@hercule/client-core/changes";
 import type { ChangedFile, DiffScope, ReviewComment } from "@hercule/contract";
 import { useWindowVisible } from "../../app/window-visibility";
 import { isAnimationPlaying, isMotionReduced } from "../workflows/change-motion";
@@ -98,7 +98,15 @@ export function DiffFile({
     checkoutId,
     scope,
     file.path,
+    takeFocus ? "focused" : "drawn",
   );
+  // The file may have a read already waiting to be sent, started by the read-ahead: the user
+  // jumped to it, so it goes now. The query keeps that read, and asks the batcher nothing more.
+  useEffect(() => {
+    if (takeFocus) {
+      getFileDiffBatcher(controller.client).focus({ workspaceId, checkoutId, scope }, file.path);
+    }
+  }, [takeFocus, controller.client, workspaceId, checkoutId, scope, file.path]);
   // The diff held, read without fetching, decides the fold, which decides whether to fetch.
   // A diff older than the list does not: the file changed since, so it is not viewed.
   const held = useQuery({ ...query, enabled: false, subscribed: visible }).data;

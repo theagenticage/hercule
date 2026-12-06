@@ -75,6 +75,8 @@ import {
   WorkspaceChangesRequest,
   WorkspaceFileDiffReport,
   WorkspaceFileDiffRequest,
+  WorkspaceFileDiffsReport,
+  WorkspaceFileDiffsRequest,
 } from "./workspaces";
 import {
   WorkspaceStepResult,
@@ -812,6 +814,7 @@ export const RunnerToController = Schema.Union([
   BranchListReport,
   WorkspaceChangesReport,
   WorkspaceFileDiffReport,
+  WorkspaceFileDiffsReport,
   CredentialRequest,
   WorkspaceStepResult,
   WorkspaceStepsReport,
@@ -910,6 +913,7 @@ export const ControllerToRunner = Schema.Union([
   BranchListRequest,
   WorkspaceChangesRequest,
   WorkspaceFileDiffRequest,
+  WorkspaceFileDiffsRequest,
   CredentialAnswer,
   GithubTokenAnswer,
   WorkspaceStepStart,

@@ -90,7 +90,7 @@ export const DiffFile = memo(function DiffFile({
   // under this one only once it comes near again.
   const near = useNearViewport(sectionRef, keyQueryScope(scope));
   const visible = useDocumentVisible();
-  const query = workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, file.path);
+  const query = workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, file.path, "drawn");
   // The diff held, read without fetching, decides the fold, which decides whether to fetch.
   // A diff older than the list does not: the file changed since, so it is not viewed.
   const held = useQuery({ ...query, enabled: false, subscribed: visible }).data;

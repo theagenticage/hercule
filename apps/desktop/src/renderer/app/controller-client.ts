@@ -56,6 +56,23 @@ export const BODY_SILENCE_MS = 5000;
 const RUNNER_WAIT_HEADER_WAIT_MS = MAX_INPUT_ANSWER_WAIT_MS + 5000;
 
 /**
+ * How long the controller waits for the runner to answer a read of a
+ * checkout's changes: `ANSWER_DEADLINE` in the controller's
+ * `daemon/workspaces/diffs.ts`, which no package the renderer may import
+ * exports.
+ */
+const CHANGES_READ_RUNNER_WAIT_MS = 10_000;
+
+/**
+ * How long a request to an operation in CHANGES_READ_OPERATIONS waits for
+ * the controller to start its answer: the controller's wait on the runner,
+ * plus 5 seconds for the answer to travel. The controller sends the headers
+ * only after that wait, so the usual HEADER_WAIT_MS would give up on a
+ * runner that is slow but answers in time.
+ */
+const CHANGES_READ_HEADER_WAIT_MS = CHANGES_READ_RUNNER_WAIT_MS + 5000;
+
+/**
  * How long a branch listing (`resource.listBranches`) waits for the
  * controller to start its answer: the controller's wait for the runner, plus
  * 5 seconds for the answer to travel. A shorter limit would give up on a slow
@@ -73,6 +90,13 @@ const BRANCH_LIST_HEADER_WAIT_MS = BRANCH_LIST_WAIT_MS + 5000;
 const RUNNER_WAITING_OPERATIONS = [
   api.groups.session.endpoints.input,
   api.groups.input.endpoints.steer,
+];
+
+/** The reads of a checkout's changes, which the controller answers once its runner has. */
+const CHANGES_READ_OPERATIONS = [
+  api.groups.workspace.endpoints.readChanges,
+  api.groups.workspace.endpoints.readFileDiff,
+  api.groups.workspace.endpoints.readFileDiffs,
 ];
 
 /**
@@ -111,6 +135,10 @@ const SLOW_ROUTES = [
   ...RUNNER_WAITING_OPERATIONS.map((operation) => ({
     operation,
     headerWait: RUNNER_WAIT_HEADER_WAIT_MS,
+  })),
+  ...CHANGES_READ_OPERATIONS.map((operation) => ({
+    operation,
+    headerWait: CHANGES_READ_HEADER_WAIT_MS,
   })),
   ...UPLOAD_OPERATIONS.map((operation) => ({
     operation,

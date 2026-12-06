@@ -1263,6 +1263,11 @@ export const SessionMarkSeenOutput = Schema.Struct({ seenThroughAt: Timestamp })
 
 export type SessionMarkSeenOutput = Schema.Schema.Type<typeof SessionMarkSeenOutput>;
 
+/** What `session.markUnread` answers: the point the user has now seen the session through. */
+export const SessionMarkUnreadOutput = Schema.Struct({ seenThroughAt: Timestamp });
+
+export type SessionMarkUnreadOutput = Schema.Schema.Type<typeof SessionMarkUnreadOutput>;
+
 export const session = HttpApiGroup.make("session")
   .add(
     HttpApiEndpoint.get("query", "/sessions", {
@@ -1370,6 +1375,20 @@ export const session = HttpApiGroup.make("session")
       payload: SessionMarkSeenInput,
       success: SessionMarkSeenOutput,
       error: [Unauthenticated, Forbidden, Validation, NotFound, Internal],
+    }),
+    /**
+     * Marks a session unread again, and returns the point it is now seen
+     * through: one millisecond before its latest turn ended, so the session
+     * reads unread. Only the user does it: an agent's token is refused with
+     * `Forbidden`. It fails with `InvalidState` when no turn has ended, or the
+     * turn ended within a millisecond of the session's creation, because the
+     * mark could not be put before it. A session already unread is left as it
+     * is, writes and announces nothing, and answers its current point.
+     */
+    HttpApiEndpoint.post("markUnread", "/sessions/:id/unread", {
+      params: { id: Id },
+      success: SessionMarkUnreadOutput,
+      error: [Unauthenticated, Forbidden, NotFound, InvalidState, Internal],
     }),
     HttpApiEndpoint.post("markDone", "/sessions/mark-done", {
       payload: SessionIdsInput,

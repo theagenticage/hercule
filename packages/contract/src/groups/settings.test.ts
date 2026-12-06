@@ -31,6 +31,31 @@ describe("the thread row density setting", () => {
   });
 });
 
+describe("the sidebar settings", () => {
+  it("accept each valid choice", () => {
+    const written = {
+      "ui.sidebar.grouping": "project",
+      "ui.sidebar.show": "needsMe",
+      "ui.sidebar.workingOpen": true,
+    };
+    expect(decode(SettingsPatch)({ user: written })).toMatchObject({
+      _tag: "Success",
+      value: { user: written },
+    });
+    expect(decode(SettingsPatch)({ user: { "ui.sidebar.show": "hideWorking" } })._tag).toBe(
+      "Success",
+    );
+  });
+
+  it.each([
+    ["ui.sidebar.grouping", "workspace"],
+    ["ui.sidebar.show", "working"],
+    ["ui.sidebar.workingOpen", "yes"],
+  ])("reject %s set to %j", (key, value) => {
+    expect(decode(SettingsPatch)({ user: { [key]: value } })._tag).toBe("Failure");
+  });
+});
+
 describe("the bounds on a user setting that holds a list", () => {
   const buildSteps = (count: number) =>
     Array.from({ length: count }, (_, index) => `step-${String(index)}`);

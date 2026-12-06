@@ -3,7 +3,7 @@
  * session's agent last ended a turn with how far the user has seen it.
  */
 import { describe, expect, it } from "vitest";
-import { decideMarkSeenThrough, isSessionUnread } from "./unread";
+import { canMarkUnread, decideMarkSeenThrough, isSessionUnread } from "./unread";
 import { buildSession } from "./workspaces.testing";
 
 const CREATED = "2026-09-10T09:00:00.000Z";
@@ -82,5 +82,75 @@ describe("decideMarkSeenThrough", () => {
     expect(
       decideMarkSeenThrough(buildSession({ id: "s", createdAt: CREATED, seenThroughAt: CREATED })),
     ).toBeNull();
+  });
+});
+
+describe("canMarkUnread", () => {
+  it("is true for a session seen through its latest turn end", () => {
+    expect(
+      canMarkUnread(
+        buildSession({ id: "s", createdAt: CREATED, seenThroughAt: LATE, lastTurnEndedAt: LATE }),
+      ),
+    ).toBe(true);
+  });
+
+  it("is true for a session the user never saw, which a mark makes unread", () => {
+    expect(
+      canMarkUnread(buildSession({ id: "s", createdAt: CREATED, lastTurnEndedAt: LATE })),
+    ).toBe(true);
+  });
+
+  it("is false when no turn has ended", () => {
+    expect(
+      canMarkUnread(buildSession({ id: "s", createdAt: CREATED, seenThroughAt: CREATED })),
+    ).toBe(false);
+  });
+
+  it("is false when the session is unread already", () => {
+    expect(
+      canMarkUnread(
+        buildSession({ id: "s", createdAt: CREATED, seenThroughAt: EARLY, lastTurnEndedAt: LATE }),
+      ),
+    ).toBe(false);
+  });
+
+  it("is false when the turn ended less than a millisecond after the creation", () => {
+    expect(
+      canMarkUnread(
+        buildSession({
+          id: "s",
+          createdAt: CREATED,
+          seenThroughAt: CREATED,
+          lastTurnEndedAt: CREATED,
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("is false for a Thread marked Done, which never draws the mark", () => {
+    expect(
+      canMarkUnread(
+        buildSession({
+          id: "s",
+          createdAt: CREATED,
+          seenThroughAt: LATE,
+          lastTurnEndedAt: LATE,
+          done: { at: LATE, by: "user" },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("is true when the turn ended one millisecond after the creation", () => {
+    expect(
+      canMarkUnread(
+        buildSession({
+          id: "s",
+          createdAt: CREATED,
+          seenThroughAt: "2026-09-10T09:00:00.001Z",
+          lastTurnEndedAt: "2026-09-10T09:00:00.001Z",
+        }),
+      ),
+    ).toBe(true);
   });
 });

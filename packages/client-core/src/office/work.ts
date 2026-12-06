@@ -21,6 +21,7 @@ import type {
 import { decideGroupProjectId } from "../threads/groups";
 import { decideThreadPose, isAbsentPose, type Pose, type SessionPose } from "../threads/pose";
 import { isMarkedDone } from "../threads/status";
+import { compareText } from "../compare-text";
 
 /**
  * The poses a session at work can show: every pose a session can be in, and
@@ -151,9 +152,6 @@ const decideWorkProjectId = (
   );
   return shared?.id ?? null;
 };
-
-/** Compares two strings by their UTF-16 code units, the same way in every locale. */
-const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Compares two sessions by age, oldest first; sessions created in the same instant by id. */
 const compareAge = (a: Session, b: Session): number =>

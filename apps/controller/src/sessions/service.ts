@@ -89,6 +89,7 @@ import {
   type SessionIdsInput,
   type SessionMarkSeenInput,
   type SessionMarkSeenOutput,
+  type SessionMarkUnreadOutput,
   type SessionMoveToTaskInput,
   type SessionKind,
   type SessionRequest,
@@ -711,6 +712,18 @@ const ONLY_THE_USER_MOVES_A_THREAD =
 /** The refusal of `session.markSeen` for a caller who is not the user. */
 const ONLY_THE_USER_SEES_A_SESSION =
   "only the user may mark a session seen: it records what the user has looked at, so a session may not; there is nothing for you to do";
+
+/** The refusal of `session.markUnread` for a caller who is not the user. */
+const ONLY_THE_USER_MARKS_A_SESSION_UNREAD =
+  "only the user may mark a session unread: it changes what the user has seen, so a session may not; there is nothing for you to do";
+
+/** The refusal of `session.markUnread` for a session in which no turn has ended. */
+const NO_TURN_TO_MARK_UNREAD =
+  "no turn of this session has ended, so there is no result to mark unread; wait until its agent ends a turn";
+
+/** The refusal of `session.markUnread` for a turn that ended too close to the session's creation. */
+const TURN_TOO_CLOSE_TO_CREATION =
+  "the latest turn of this session ended within a millisecond of its creation, so the mark cannot be put before it and the session could not show as unread";
 
 /** Returns the refusal of `session.markSeen` for a `seenThroughAt` that lies after anything the session has done. */
 const describeSeenThroughTooLate = (seenThroughAt: string, latest: string): string =>
@@ -2414,6 +2427,57 @@ const make = Effect.gen(function* () {
             }
             yield* audit.append({
               kind: "session.seen",
+              actor: stamp,
+              record: { topic: "session", id, conversationId: session.conversationId },
+              payload: { sessionId: id, seenThroughAt },
+            });
+            return { seenThroughAt };
+          }),
+        );
+      }),
+
+    /**
+     * Marks the session unread again, as the user, and returns the point it is
+     * now seen through: one millisecond before the end of its latest turn, so
+     * `lastTurnEndedAt` is later than it. Only the user does it: a session is
+     * refused with `Forbidden`, whatever grants it holds.
+     *
+     * A session that already reads unread is left as it is: nothing is
+     * written or announced, and the answer is the point it already has. When
+     * the point moves, it writes one `session.markedUnread` audit entry, which
+     * announces the session.
+     *
+     * Fails with `NotFound` when there is no such session, and with
+     * `InvalidState` when no turn has ended, or the point would fall before the
+     * session's creation, where it could not light the dot.
+     */
+    markUnread: (
+      id: Id,
+    ): Effect.Effect<
+      SessionMarkUnreadOutput,
+      Unauthenticated | Forbidden | NotFound | InvalidState | SqlError
+    > =>
+      Effect.gen(function* () {
+        yield* requireUserActor("session.markUnread", ONLY_THE_USER_MARKS_A_SESSION_UNREAD);
+        const stamp = yield* currentStamp;
+        return yield* withTransaction(
+          sql,
+          Effect.gen(function* () {
+            const session = yield* readSession(id);
+            if (session.lastTurnEndedAt === null) {
+              return yield* Effect.fail(createInvalidStateError(NO_TURN_TO_MARK_UNREAD));
+            }
+            const seenThroughAt = new Date(Date.parse(session.lastTurnEndedAt) - 1).toISOString();
+            if (seenThroughAt < session.createdAt) {
+              return yield* Effect.fail(createInvalidStateError(TURN_TOO_CLOSE_TO_CREATION));
+            }
+            if (session.seenThroughAt !== null && session.seenThroughAt <= seenThroughAt) {
+              // Already unread, so the stored point is the answer.
+              return { seenThroughAt: session.seenThroughAt };
+            }
+            yield* sessions.rewindSeenThrough(id, seenThroughAt);
+            yield* audit.append({
+              kind: "session.markedUnread",
               actor: stamp,
               record: { topic: "session", id, conversationId: session.conversationId },
               payload: { sessionId: id, seenThroughAt },

@@ -12,9 +12,9 @@
  * - one file renamed, one added, one removed;
  * - one very large file, `LARGE_FILE_PATH`, of about 3,000 changed lines.
  *
- * The world answers the two reads that make the diff (`workspace.readChanges`
- * and `workspace.readFileDiff`), each after a delay the page takes from its
- * address, to stand in for the runner's latency. Everything the Changes tab
+ * The world answers the reads that make the diff (`workspace.readChanges`,
+ * `workspace.readFileDiff` and `workspace.readFileDiffs`), each after a delay
+ * the page takes from its address, to stand in for the runner's latency. Everything the Changes tab
  * reads for a different reason (the thread, its settings) answers at once.
  */
 import { buildErrorBody, type Handler } from "@hercule/client-core/testing";
@@ -33,12 +33,22 @@ const RENAMED_FILE_PATH = "src/platform/order-totals.ts";
 const ADDED_FILE_PATH = "src/billing/refund-policy.ts";
 const REMOVED_FILE_PATH = "src/orders/legacy-cart.ts";
 
-/** How long the stubbed runner takes to answer each of the two reads, in milliseconds. */
+/** How long the stubbed runner takes to answer each read, in milliseconds. */
 export interface ChangesPerfDelays {
   /** The delay of `workspace.readChanges`, the list of files. */
   readonly listMs: number;
-  /** The delay of each `workspace.readFileDiff`, one file's diff. */
+  /**
+   * The delay of `workspace.readFileDiff`, one file's diff: the round trip and
+   * the snapshot of the working tree. A `workspace.readFileDiffs` of any size
+   * pays it once.
+   */
   readonly fileMs: number;
+  /**
+   * What each path of a `workspace.readFileDiffs` after the first adds to its
+   * delay: the runner's patch process for that file. A read of one path costs
+   * `fileMs`, as `workspace.readFileDiff` does.
+   */
+  readonly pathMs: number;
 }
 
 const WORKSPACE = FIXTURE_WORLD.THREAD_3F1;
@@ -589,14 +599,18 @@ const answerAfter = async <Answer>(ms: number, answer: () => Answer): Promise<An
 };
 
 /**
- * Returns the handlers of the benchmark's controller. The two that make the
- * diff are `GET .../changes`, the list of files, and `GET .../file-diff`, one
- * file's diff: a change of the read API that fetches the diffs another way
- * adds its handler beside them.
+ * Returns the handlers of the benchmark's controller. Those that make the
+ * diff are `GET .../changes`, the list of files, `GET .../file-diff`, one
+ * file's diff, and `POST .../file-diffs`, several files' diffs. The last
+ * answers after `fileMs + pathMs * (paths - 1)` milliseconds, and answers
+ * every path it is asked, so it never leaves a suffix unanswered. A change of
+ * the read API that fetches the diffs another way adds its handler beside
+ * them.
  */
 export function buildChangesPerfWorld({
   listMs,
   fileMs,
+  pathMs,
 }: ChangesPerfDelays): Record<string, Handler> {
   const threadPath = `/api/v1/sessions/${CHANGES_PERF_THREAD.id}`;
   let layout: "stacked" | "split" = "stacked";
@@ -629,5 +643,18 @@ export function buildChangesPerfWorld({
           ? { status: 404, body: buildErrorBody("not_found", `no file ${String(path)}`) }
           : { body: diff };
       }),
+    [`POST /api/v1/workspaces/${WORKSPACE.id}/file-diffs`]: (call) => {
+      const { paths } = call.body as { readonly paths: readonly string[] };
+      return answerAfter(fileMs + pathMs * (paths.length - 1), () => ({
+        body: {
+          results: paths.map((path) => {
+            const diff = CHANGES_PERF_DIFFS.find((each) => each.path === path);
+            return diff === undefined
+              ? { _tag: "failed", path, message: "It did not change in this scope." }
+              : { _tag: "read", file: diff };
+          }),
+        },
+      }));
+    },
   };
 }

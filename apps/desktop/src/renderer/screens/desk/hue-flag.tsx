@@ -1,5 +1,6 @@
 import type { CSSProperties, JSX } from "react";
 import { FlagIcon } from "../../icons/flag";
+import "./hue-flag.css";
 
 /**
  * Returns the style that gives an element a hue: it sets `--plan-hue`, from
