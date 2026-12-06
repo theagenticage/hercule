@@ -405,6 +405,7 @@ export {
   SessionKind,
   SessionMarkSeenInput,
   SessionMarkSeenOutput,
+  SessionMarkUnreadOutput,
   SessionMoveToTaskInput,
   SessionRequest,
   SessionRespondToApprovalRequestInput,

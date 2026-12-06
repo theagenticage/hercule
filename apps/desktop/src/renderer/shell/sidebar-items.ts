@@ -129,10 +129,13 @@ export type SidebarItemContent =
       readonly receded: boolean;
       /**
        * Whether the row is marked unread: its group holds a result the user
-       * has not seen (`GroupRow.unread`). Never the group that holds the open
-       * session, because the user is looking at it.
+       * has not seen (`GroupRow.unread`). Not for the group that holds only the
+       * open session, because the user is looking at it, unless the user
+       * marked that session unread on this visit.
        */
       readonly unread: boolean;
+      /** Whether the session `openId` can be marked unread, which the row's context menu offers. */
+      readonly canMarkUnread: boolean;
       /**
        * The name of the group's project, which the second line shows after the
        * state, or `null` when a heading above the row already names it, as in
@@ -613,6 +616,9 @@ const buildGroupContents = (
       seated,
       receded: row.attention.tier === "working" && !isOpen && !row.unread,
       unread: shown.unread,
+      canMarkUnread: row.members.some(
+        (member) => member.sessionId === openId && member.canMarkUnread,
+      ),
       projectOnLine: nameProject ? place.projectName : null,
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
       unfolded,

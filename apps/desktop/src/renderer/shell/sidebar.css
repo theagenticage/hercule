@@ -289,7 +289,10 @@
 /* The title takes the whole first line. While the Done button shows at its
    end, the title is cut short before it: the 48px the button needs and the
    line's 8px gap. A Done shelf row makes room for Reopen and Archive beside
-   it. Only the row under the pointer or the focus is laid out again. */
+   it. Only the row under the pointer or the focus is laid out again. The
+   button fades in but leaves at once (its fade is on the shown state only):
+   the title takes its room back the moment the pointer or focus leaves, and
+   a button still fading out would sit over its end. */
 .side-thread:has(> .side-act):is(:hover, :has(:focus-visible)) .side-line {
   padding-right: 56px;
 }
@@ -393,9 +396,7 @@
   color: var(--muted);
   font-size: var(--t-12);
   opacity: 0;
-  transition:
-    opacity var(--dur-1),
-    background var(--dur-1);
+  transition: background var(--dur-1);
 }
 .side-act:hover:not([aria-disabled="true"]) {
   background: var(--hover);
@@ -427,6 +428,7 @@
 .side-thread:hover .side-act,
 .side-thread:has(:focus-visible) .side-act {
   opacity: 1;
+  transition-property: opacity, background;
 }
 
 /* The state word that starts a row's second line, in the colours of the

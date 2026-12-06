@@ -1097,6 +1097,13 @@ const TABLE = {
     method: "POST",
     path: "/api/v1/sessions/:id/seen",
   },
+  // Marking a session unread is the user's own reading mark again, so it takes
+  // the grant markSeen takes. Only the user may do it.
+  "session.markUnread": {
+    requires: "session.steer",
+    method: "POST",
+    path: "/api/v1/sessions/:id/unread",
+  },
   // Archiving puts Threads away for good. The grant is the one the user
   // holds, but the operation is also refused to every session token, whatever
   // its profile holds, because an agent that archived a Thread could make the

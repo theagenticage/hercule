@@ -178,6 +178,9 @@ import {
   createPendingSubmissions,
   type PendingSubmissions,
 } from "../app/pending-submissions";
+import { createPendingSessionChanges } from "../app/pending-session-changes";
+import { createUnreadLatch } from "../app/unread-latch";
+import type { SavedController } from "../app/context";
 import { createAppearanceStore } from "../app/appearance";
 import { rememberRecentModel } from "../app/recent-models";
 import { createQueryClient } from "../app/query-client";
@@ -1162,6 +1165,18 @@ const buildRouter = (
     queryClient,
     storage: localStorage,
   });
+  // Every store the saved controller holds except the two no specimen reads
+  // (`uploads`, `threadCopies`), so a store added to it and missing here is a
+  // type error.
+  const controller: Omit<SavedController, "uploads" | "threadCopies"> = {
+    url: CONTROLLER_URL,
+    client,
+    live,
+    pendingSubmissions,
+    pendingSessionChanges: createPendingSessionChanges(),
+    unreadLatch: createUnreadLatch(),
+    accountScopes,
+  };
   const connectedRoute = createRoute({
     getParentRoute: () => rootRoute,
     id: "_connected",
@@ -1169,13 +1184,7 @@ const buildRouter = (
     beforeLoad: () => ({
       bridge: REFUSING_BRIDGE,
       appearance: createAppearanceStore(REFUSING_BRIDGE),
-      controller: {
-        url: CONTROLLER_URL,
-        client,
-        live,
-        pendingSubmissions,
-        accountScopes,
-      },
+      controller,
     }),
   });
   const shellRoute = createRoute({

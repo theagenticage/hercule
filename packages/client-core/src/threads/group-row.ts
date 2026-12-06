@@ -35,7 +35,7 @@ import {
 } from "./siblings";
 import { WORKING_STATUSES } from "./status";
 import { describeThreadPlace } from "./thread-place";
-import { isSessionUnread } from "./unread";
+import { canMarkUnread, isSessionUnread } from "./unread";
 import { buildWorkspaceLabelParts, type WorkspaceLabel } from "./workspaces";
 
 /** How many dots a group's row shows before it folds the rest into "+n". */
@@ -81,6 +81,11 @@ export interface GroupMember extends SessionTab {
    * `selectSidebar` makes.
    */
   readonly unread: boolean;
+  /**
+   * Whether the user can mark the session unread (`canMarkUnread`) and its
+   * line would then draw the mark: the same condition as `unread` holds.
+   */
+  readonly canMarkUnread: boolean;
   /**
    * When the session's agent last ended a turn (`Session.lastTurnEndedAt`), or
    * `null` when it never has. Unlike `activityAt`, it does not move while an
@@ -338,6 +343,9 @@ export const describeGroupRows = ({
         account: accountsById.get(session.providerAccountId),
       });
       const isAgent = session.kind === "agent";
+      // A Thread counts only while it is counted. An Agent session, even an
+      // ended one, counts while the row still has a counted member.
+      const drawsUnread = isAgent ? rowHasCountedMember : counted;
       return {
         ...tab,
         kind: isAgent ? "agent" : "thread",
@@ -348,9 +356,8 @@ export const describeGroupRows = ({
         dot: decideDot(counted, pose),
         turnEndedAt: session.lastTurnEndedAt ?? null,
         question: oldest === null ? null : formatRequestQuestion(oldest),
-        // A Thread counts only while it is counted. An Agent session, even an
-        // ended one, counts while the row still has a counted member.
-        unread: (isAgent ? rowHasCountedMember : counted) && isSessionUnread(session),
+        unread: drawsUnread && isSessionUnread(session),
+        canMarkUnread: drawsUnread && canMarkUnread(session),
       };
     };
     // The lead is described apart, so the row can fall back to it with no lookup.

@@ -131,6 +131,7 @@ const select = (
   const view = selectSidebar(prepare(sessions, reads), {
     waiting: [],
     selectedId: null,
+    unreadLatchId: null,
     draft: null,
     expanded: COLLAPSED,
     doneShelfLimit: null,
