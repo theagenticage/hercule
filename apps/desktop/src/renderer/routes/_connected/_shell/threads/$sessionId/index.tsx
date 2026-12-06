@@ -2,6 +2,7 @@ import type { JSX } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { waitForOptionalReads } from "@hercule/client-core";
 import { sessionQuery, taskLinkedEntitiesQuery, taskQuery } from "../../../../../app/queries";
+import { useDropPosition, validateThreadSearch } from "../../../../../app/thread-search";
 import { AgentPage } from "../../../../../screens/thread/agent-page";
 
 /**
@@ -18,9 +19,16 @@ import { AgentPage } from "../../../../../screens/thread/agent-page";
  * thread from opening. When the thread opened from its saved copy, it waits
  * for no read, as the layout does not, and the card fills in when they
  * answer. A subagent's page draws no card and reads neither.
+ *
+ * The `position` search param opens the page at the block that draws that
+ * transcript row (see `validateThreadSearch`). Once the page has landed there,
+ * or the reader has scrolled away from it, the page removes the param with a
+ * history replace, so Back, a reload and the stream's later rows do not jump
+ * again.
  */
 export const Route = createFileRoute("/_connected/_shell/threads/$sessionId/")({
   staticData: { title: "Thread" },
+  validateSearch: validateThreadSearch,
   loader: async ({
     context: { controller, queryClient },
     params: { sessionId },
@@ -41,6 +49,8 @@ export const Route = createFileRoute("/_connected/_shell/threads/$sessionId/")({
 
 function ThreadPage(): JSX.Element {
   const { sessionId } = Route.useParams();
+  const { position } = Route.useSearch();
+  const dropPosition = useDropPosition();
   // Keyed by the session id, so another thread starts with fresh state: its
   // own live tail, scroll position and expanded work stretches. The router
   // does not mount the page again when only the param changes.
@@ -51,6 +61,8 @@ function ThreadPage(): JSX.Element {
       subagentId={undefined}
       inThreadRoute
       marksSeen
+      position={position}
+      onJumped={dropPosition}
     />
   );
 }

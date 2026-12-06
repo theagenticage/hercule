@@ -10,7 +10,8 @@
  * `?threads=1000` swaps the made-up threads for that many generated ones, for
  * measuring how the palette ranks a long list.
  */
-import type { Session } from "@hercule/contract";
+import type { InboxThing, Passage, Session, Task } from "@hercule/contract";
+import { buildInboxThing } from "@hercule/client-core/inbox/testing";
 import { buildProject } from "@hercule/client-core/threads/testing";
 import { DRAFT_PAGE_RECORDS } from "./draft-fixture";
 import type { SidebarRecords } from "./shell-page";
@@ -25,7 +26,15 @@ import {
 } from "./sidebar-fixture";
 
 /** The state of the palette the page draws, and the text typed into its input. */
-export type PaletteState = "closed" | "empty" | "typing" | "long" | "none" | "commands" | "older";
+export type PaletteState =
+  | "closed"
+  | "empty"
+  | "typing"
+  | "long"
+  | "none"
+  | "commands"
+  | "older"
+  | "server";
 
 /** The text each state types into the input. */
 const QUERIES: Record<PaletteState, string> = {
@@ -36,6 +45,7 @@ const QUERIES: Record<PaletteState, string> = {
   none: "quarterly tax export",
   commands: ">",
   older: "invoice",
+  server: "webhook",
 };
 
 /** The projects: the sidebar specimen's three, and six more. */
@@ -119,6 +129,158 @@ const OLDER_INVOICE_THREADS: readonly MadeUpThread[] = [
   ["Draft the invoice numbering scheme for 2027", "writer", "docs-site", "done", 34 * 1440],
   ["Export last year's invoices for the accountant", null, "data-pipeline", "done", 62 * 1440],
 ];
+
+/**
+ * The Done thread from before the sidebar's 14 days that the `server` state's
+ * query finds on the controller, as "Older threads", and again in the
+ * transcripts, where the sidebar's marks do not reach it.
+ */
+const OLDER_WEBHOOK_THREAD: MadeUpThread = [
+  "Debug Adyen webhook retries in production",
+  null,
+  "payments-api",
+  "done",
+  40 * 1440,
+];
+
+/** The index the older webhook thread's id is built from. */
+const OLDER_WEBHOOK_INDEX = 2000;
+
+/** A passage of a transcript: its thread's index and title, how long ago it was written, and its excerpt. */
+type MadeUpPassage = readonly [
+  threadIndex: number,
+  title: string,
+  minutesAgo: number,
+  excerpt: string,
+];
+
+/**
+ * The passages the `server` state's query finds, best first, one for each
+ * thread. They are the thread titles of `MADE_UP_THREADS` by index, and the
+ * excerpts cut as the controller cuts them: at about 32 words, with an
+ * ellipsis at each cut end.
+ */
+const MADE_UP_PASSAGES: readonly MadeUpPassage[] = [
+  [
+    18,
+    "Rotate the signing keys for webhooks",
+    190,
+    "…the old key stays valid for 24 hours, so deploy the new key to the webhook handler before you revoke it, and watch the delivery log for failures…",
+  ],
+  [
+    8,
+    "Investigate the duplicate email receipts",
+    2900,
+    "…receipts went out twice because the webhook retried after a timeout, and the handler answered 200 only after it had sent the email…",
+  ],
+  [
+    12,
+    "Set up alerts for failed payouts",
+    5100,
+    "Alert when the payout webhook answers with a 5xx more than three times in ten minutes, and page the person on call after the third alert…",
+  ],
+  [
+    OLDER_WEBHOOK_INDEX,
+    OLDER_WEBHOOK_THREAD[0],
+    40 * 1440,
+    "Webhooks from Adyen arrive out of order, so the handler must compare the event time before it applies a refund to the order…",
+  ],
+  [
+    9,
+    "Reconcile Adyen settlement files",
+    6400,
+    "…the settlement file lists the webhook event id beside each payment, which makes the match with our orders exact…",
+  ],
+];
+
+/** The Tasks the `server` state's query finds: a title, the name of its project and its stage. */
+const MADE_UP_TASKS: ReadonlyArray<readonly [string, string | null, Task["stage"]]> = [
+  ["Retry failed webhook deliveries with backoff", "payments-api", "building"],
+  ["Document the webhook signing scheme", "docs-site", "planned"],
+  ["Replace the polling job with webhooks", null, "exploring"],
+];
+
+/** The Inbox things the `server` state's query finds: source, identifier, title and status. */
+const MADE_UP_THINGS: ReadonlyArray<
+  readonly [
+    source: string,
+    kind: string,
+    noun: string,
+    identifier: string,
+    title: string,
+    status: NonNullable<InboxThing["status"]>,
+  ]
+> = [
+  [
+    "github",
+    "github/pull-request",
+    "Pull request",
+    "#412",
+    "Verify webhook signatures in constant time",
+    { shape: "fork", tone: "active", label: "Open" },
+  ],
+  [
+    "github",
+    "github/issue",
+    "Issue",
+    "#388",
+    "Webhook handler drops events during deploys",
+    { shape: "ring", tone: "quiet", label: "Open" },
+  ],
+  [
+    "linear",
+    "linear/issue",
+    "Issue",
+    "SHOP-123",
+    "Log webhook payloads for debugging",
+    { shape: "half", tone: "active", label: "In progress" },
+  ],
+];
+
+/** Returns the passages, Tasks and things the `server` state's stand-in controller answers with. */
+const buildServerSearchAnswers = (): {
+  readonly passages: readonly Passage[];
+  readonly tasks: readonly Task[];
+  readonly things: readonly InboxThing[];
+} => ({
+  passages: MADE_UP_PASSAGES.map(([threadIndex, title, minutesAgo, excerpt], index) => ({
+    sessionId: `s-palette-${String(threadIndex)}`,
+    sessionTitle: title,
+    position: 40 + index,
+    turnId: `turn-${String(index)}`,
+    at: buildTimeBefore(minutesAgo),
+    excerpt,
+  })),
+  tasks: MADE_UP_TASKS.map(([title, projectName, stage], index) => ({
+    id: `t-palette-${String(index)}`,
+    title,
+    description: "",
+    status: stage === "exploring" || stage === "planned" ? "open" : "in-progress",
+    stage,
+    priority: "normal",
+    labels: [],
+    ...(projectName === null
+      ? {}
+      : { projectId: PROJECTS.find((project) => project.name === projectName)!.id }),
+    leadSessionId: null,
+    provenance: [],
+    createdAt: buildTimeBefore(9000),
+    updatedAt: buildTimeBefore(60 * (index + 1)),
+    statusChangedAt: buildTimeBefore(9000),
+    stageChangedAt: buildTimeBefore(9000),
+  })),
+  things: MADE_UP_THINGS.map(([source, kind, noun, identifier, title, status], index) =>
+    buildInboxThing(`t-palette-thing-${String(index)}`, {
+      ref: `${source}:${kind.split("/")[1]}:${identifier}`,
+      source,
+      kind,
+      noun,
+      identifier,
+      title,
+      status,
+    }),
+  ),
+});
 
 /** The models the threads run, in turn. */
 const MODELS: readonly SpecimenModel[] = [CLAUDE_SONNET, CLAUDE_SONNET, GPT, CLAUDE_OPUS];
@@ -219,6 +381,12 @@ export const choosePaletteFixture = (
 ): { readonly records: SidebarRecords; readonly query: string } => {
   const madeUp =
     state === "older" ? [...MADE_UP_THREADS, ...LOCAL_INVOICE_THREADS] : MADE_UP_THREADS;
+  const olderThreads =
+    state === "older"
+      ? OLDER_INVOICE_THREADS.map((thread, index) => buildThread(1000 + index, thread))
+      : state === "server"
+        ? [buildThread(OLDER_WEBHOOK_INDEX, OLDER_WEBHOOK_THREAD)]
+        : undefined;
   const threads =
     generated > 0
       ? buildGeneratedThreads(generated)
@@ -229,13 +397,8 @@ export const choosePaletteFixture = (
       projects: PROJECTS,
       // The first thread of the sidebar specimen waits on the user, so the page keeps it.
       threads: [SPECIMEN_RECORDS.threads[0]!, ...threads],
-      ...(state === "older"
-        ? {
-            olderThreads: OLDER_INVOICE_THREADS.map((thread, index) =>
-              buildThread(1000 + index, thread),
-            ),
-          }
-        : {}),
+      ...(olderThreads === undefined ? {} : { olderThreads }),
+      ...(state === "server" ? { paletteSearch: buildServerSearchAnswers() } : {}),
     },
     query: QUERIES[state],
   };

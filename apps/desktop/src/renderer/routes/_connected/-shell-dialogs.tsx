@@ -1,4 +1,5 @@
 import { lazy, Suspense, type Dispatch, type JSX, type SetStateAction } from "react";
+import type { ThreadPassage } from "../../app/thread-search";
 
 // Each dialog is loaded the first time it opens, so its code is not part of
 // the first screen's scripts (spec 17 §Performance).
@@ -52,7 +53,7 @@ export function ShellDialogs({
   readonly onDraft: (projectId: string | undefined, prompt?: string) => void;
   readonly onNewThread: () => void;
   readonly onStartThread: (prompt: string) => void;
-  readonly onOpenThread: (sessionId: string) => void;
+  readonly onOpenThread: (sessionId: string, passage?: ThreadPassage) => void;
   readonly onToggleSidebar: () => void;
 }): JSX.Element {
   // Without a boundary of their own, a dialog's load would suspend the shell

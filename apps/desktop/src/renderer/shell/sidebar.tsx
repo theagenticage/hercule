@@ -17,7 +17,7 @@ import {
   type ArchivePlan,
   readSidebarPreferences,
 } from "@hercule/client-core";
-import { Link, useLocation, useMatch, useRouteContext } from "@tanstack/react-router";
+import { Link, useMatch, useRouteContext } from "@tanstack/react-router";
 import { formatAccelerator, MENU_ACCELERATORS } from "../../ipc/menu-accelerators";
 import { useAssistantRows } from "../app/assistant-rows";
 import { useDoneMoves } from "../app/done-moves";
@@ -39,8 +39,8 @@ import { AssistantsSection } from "./assistants-section";
 import { DoneToastHost } from "./done-toast";
 import { FaceSwitch } from "./face-switch";
 import { LazyProjectProfileMenu } from "./lazy-project-profile-menu";
+import { showSidebarFace, useSidebarFace } from "../app/sidebar-face";
 import { LazySessionRowMenu } from "./lazy-session-row-menu";
-import { decideScreenFace, type SidebarFace } from "./sidebar-face";
 import { buildSidebar, listGoMenuItems, type SectionKey } from "./sidebar-items";
 import { SidebarFoot } from "./sidebar-foot";
 import { SidebarList } from "./sidebar-list";
@@ -99,9 +99,9 @@ const NO_ARCHIVE_PLAN: ArchivePlan = { rows: [], skippedWorking: 0, leftOver: 0 
  * and marks, a row that arrives or leaves, Done, a choice in the menu, a
  * fold.
  *
- * The face follows the screen (`decideScreenFace`). The switch, and View ›
- * Threads and View › Work in the menu, change it without leaving the
- * screen.
+ * The face (`useSidebarFace`) follows the screen, and the switch, View ›
+ * Threads and View › Work in the menu and the palette change it without
+ * leaving the screen.
  *
  * Search calls `onSearch`, which opens the command palette. The open thread
  * is marked in the list by its
@@ -140,6 +140,7 @@ export const Sidebar = memo(function Sidebar({
 }): JSX.Element {
   const { bridge, controller } = useRouteContext({ from: "/_connected" });
   const { client } = controller;
+  const face = useSidebarFace();
   const presentation = useSessionPresentation();
   const projects = useSuspenseQuery(projectsQuery(client)).data;
   const { username } = useSuspenseQuery(userQuery(client)).data;
@@ -170,27 +171,6 @@ export const Sidebar = memo(function Sidebar({
   const officeOpen =
     useMatch({ from: "/_connected/_shell/office", shouldThrow: false }) !== undefined;
   const listId = useId();
-
-  // The face is set again each time a screen with a face of its own opens,
-  // while rendering, so the sidebar never draws the old face beside the new
-  // screen. The whole address is compared, not only the path, because a new
-  // Draft Thread opens at "/" with other search parameters.
-  const { pathname, href } = useLocation();
-  const [face, setFace] = useState<SidebarFace>(() => decideScreenFace(pathname) ?? "threads");
-  const [faceHref, setFaceHref] = useState(href);
-  if (faceHref !== href) {
-    setFaceHref(href);
-    const screenFace = decideScreenFace(pathname);
-    if (screenFace !== null) setFace(screenFace);
-  }
-  useEffect(
-    () =>
-      bridge.menu.onCommand((command) => {
-        if (command === "showThreadsFace") setFace("threads");
-        if (command === "showOrchestrationFace") setFace("orchestration");
-      }),
-    [bridge],
-  );
 
   // The sections whose "more" row the user pressed. Kept only while the
   // window is open: a restart shows every section capped again.
@@ -390,7 +370,7 @@ export const Sidebar = memo(function Sidebar({
           <SidebarIcon />
         </button>
       </div>
-      <FaceSwitch face={face} onChange={setFace} listId={listId} />
+      <FaceSwitch face={face} onChange={showSidebarFace} listId={listId} />
       {/* The space between a row's text and its key cap keeps the row's name
           "New thread ⌘N", not "New thread⌘N". A row is a flex box, which
           draws no space between its items, so the layout is the book's. The

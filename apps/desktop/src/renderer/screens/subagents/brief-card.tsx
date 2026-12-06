@@ -21,6 +21,9 @@ const PARENT_FACE_SIZE = 18;
  * - `subagents` are the session's subagents, which hold the parent.
  * - `brief` is the brief's text, as `splitSubagentBrief` finds it. While it
  *   is undefined, the card shows the top line alone.
+ * - `isJumpTarget` is true while the page opens at the brief, because a
+ *   search found a passage in it. The card then shows the brief whole, as the
+ *   passage can lie below the three lines. The user can cut it again.
  *
  * The card is tinted in the subagent's hue, so the page cannot pass for a
  * thread. It is not a user's bubble, because nobody typed the brief here.
@@ -30,12 +33,20 @@ export function BriefCard({
   subagent,
   subagents,
   brief,
+  isJumpTarget,
 }: {
   readonly subagent: Subagent;
   readonly subagents: readonly Subagent[];
   readonly brief: string | undefined;
+  readonly isJumpTarget: boolean;
 }): JSX.Element {
-  const [isWhole, setIsWhole] = useState(false);
+  const [isWhole, setIsWhole] = useState(isJumpTarget);
+  // The card can be on screen already when the jump to it starts.
+  const [wasJumpTarget, setWasJumpTarget] = useState(isJumpTarget);
+  if (isJumpTarget !== wasJumpTarget) {
+    setWasJumpTarget(isJumpTarget);
+    if (isJumpTarget) setIsWhole(true);
+  }
   const source = describeBriefSource(subagent, subagents);
   const parentLook = buildLook(buildAgentFaceSeed(subagent.sessionId, subagent.parentSubagentId));
   return (

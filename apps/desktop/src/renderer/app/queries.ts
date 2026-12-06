@@ -45,8 +45,11 @@ import { readRunSessions } from "@hercule/client-core/run-sessions";
 import type { TimelineDay } from "@hercule/client-core/run-timeline";
 import {
   DEFAULT_PAGE_LIMIT,
+  CORE_SAVED_QUERY_IDS,
   LIVE_SESSION_STATUSES,
+  MAX_INBOX_TEXT_LENGTH,
   MAX_PAGE_LIMIT,
+  MAX_SEARCH_WORDS,
   type ConversationMessage,
   type EntityCard,
   type EntitySearchQuery,
@@ -1082,50 +1085,133 @@ export const entitySearchQuery = (client: HerculeClient, search: EntitySearchQue
 /** How many older threads the palette asks for; it shows at most 8 of them. */
 const PALETTE_OLDER_THREADS_LIMIT = 20;
 
+/** How many rows the palette asks for in each of its other server sections. */
+const PALETTE_SECTION_LIMIT = 5;
+
+/** The palette's server sections: the places its searches look in. */
+export type PaletteSearchSource = "olderThreads" | "transcripts" | "tasks" | "inbox";
+
 /**
- * Searches the Threads the sidebar's read does not hold by `text`
- * (`session.query`), for the command palette's "Older threads": the Threads
- * marked Done before the sidebar's cutoff (`readDoneSince`, the same one, so
- * the two reads split the Done Threads between them), not archived. Asking for
- * exactly the complement means the sidebar's own matches, however many, can
- * never crowd an older thread out of the answer. The answer carries the text
- * it was asked for, so the palette can tell which words it answers. With no
- * `text` it reads nothing.
+ * The read of one of the command palette's server sections for `text`: it
+ * reads nothing when `text` is undefined.
  *
- * The key sits outside every live prefix (not `sessions`), so a push never
- * reads it again, and a newer search aborts the older request through the
- * signal. The answer is not kept (`gcTime: 0`): the palette asks again each
- * time it opens, and a thread's state changes meanwhile. It is not read again
- * on a window focus or a reconnect either: with `staleTime: 0` that would
- * run the search anew and reorder the rows with no keystroke.
+ * The key sits outside every live prefix, so a push never reads it again, and
+ * a query nobody observes any more, because the user typed on, aborts its
+ * request through the signal. The answer is not kept (`gcTime: 0`): the
+ * palette asks again each time it opens, and what it finds changes meanwhile.
+ * It is not read again on a window focus or a reconnect either: with
+ * `staleTime: 0` that would run the search anew and reorder the rows with no
+ * keystroke. A failure is logged once, and not when the user's typing aborted
+ * the request.
  */
-export const paletteOlderThreadsQuery = (client: HerculeClient, text: string | undefined) =>
+const paletteSearchQuery = <Row>(
+  source: PaletteSearchSource,
+  text: string | undefined,
+  read: (text: string, signal: AbortSignal) => Promise<readonly Row[]>,
+) =>
   queryOptions({
-    queryKey: ["palette-older-threads", text ?? null],
+    queryKey: ["palette-search", source, text ?? null],
     queryFn:
       text === undefined
         ? skipToken
         : async ({ signal }) => {
-            const page = await client.session.query(
-              {
-                query: {
-                  kind: ["thread"],
-                  text,
-                  done: true,
-                  doneBefore: readDoneSince(client),
-                  archived: false,
-                  limit: PALETTE_OLDER_THREADS_LIMIT,
-                },
-              },
-              { signal },
-            );
-            return { text, sessions: page.items };
+            try {
+              return await read(text, signal);
+            } catch (error) {
+              if (!signal.aborted) console.error(`Could not search ${source}:`, error);
+              throw error;
+            }
           },
     retry: false,
     staleTime: 0,
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+  });
+
+/**
+ * Searches the Threads the sidebar's read does not hold by `text`
+ * (`session.query`), for the palette's "Older threads": the Threads marked
+ * Done before the sidebar's cutoff (`readDoneSince`, the same one, so the two
+ * reads split the Done Threads between them), not archived. Asking for exactly
+ * the complement means the sidebar's own matches, however many, can never
+ * crowd an older thread out of the answer.
+ */
+export const paletteOlderThreadsQuery = (client: HerculeClient, text: string | undefined) =>
+  paletteSearchQuery("olderThreads", text, async (words, signal) => {
+    const page = await client.session.query(
+      {
+        query: {
+          kind: ["thread"],
+          text: words,
+          done: true,
+          doneBefore: readDoneSince(client),
+          archived: false,
+          limit: PALETTE_OLDER_THREADS_LIMIT,
+        },
+      },
+      { signal },
+    );
+    return page.items;
+  });
+
+/**
+ * Searches what was said in Threads for `text` (`transcript.query`), for the
+ * palette's "In transcripts": the best passage of each Thread that is not
+ * archived, best first.
+ */
+export const paletteTranscriptsQuery = (client: HerculeClient, text: string | undefined) =>
+  paletteSearchQuery("transcripts", text, async (words, signal) => {
+    const page = await client.transcript.query(
+      {
+        query: {
+          text: words,
+          kind: ["thread"],
+          archived: false,
+          bestPerSession: true,
+          limit: PALETTE_SECTION_LIMIT,
+        },
+      },
+      { signal },
+    );
+    return page.items;
+  });
+
+/** Searches the Tasks by `text` (`task.query`), best first, for the palette's "Tasks". */
+export const paletteTasksQuery = (client: HerculeClient, text: string | undefined) =>
+  paletteSearchQuery("tasks", text, async (words, signal) => {
+    const page = await client.task.query(
+      { query: { text: words, limit: PALETTE_SECTION_LIMIT } },
+      { signal },
+    );
+    return page.items;
+  });
+
+/**
+ * Searches the Inbox's "Everything" list by `text` (`externalEntity.queryInbox`
+ * in `find` mode), for the palette's "Inbox". `find` reads the matching things
+ * and nothing else: no groups, no total, no facets. Text the Inbox's search
+ * refuses, longer than 200 characters or of
+ * more than 12 words, finds nothing.
+ */
+export const paletteInboxQuery = (client: HerculeClient, text: string | undefined) =>
+  paletteSearchQuery("inbox", text, async (words, signal) => {
+    if (words.length > MAX_INBOX_TEXT_LENGTH || words.split(/\s+/).length > MAX_SEARCH_WORDS)
+      return [];
+    const reply = await client.externalEntity.queryInbox(
+      {
+        payload: {
+          mode: "find",
+          list: { savedQuery: CORE_SAVED_QUERY_IDS.everything },
+          text: words,
+          limit: PALETTE_SECTION_LIMIT,
+        },
+      },
+      { signal },
+    );
+    if (reply.mode !== "find")
+      throw new Error(`The Inbox answered a find read in ${reply.mode} mode.`);
+    return reply.things;
   });
 
 /**

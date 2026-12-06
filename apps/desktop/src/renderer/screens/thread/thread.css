@@ -19,12 +19,50 @@
 }
 
 .tx-item {
+  --tx-gap: 22px;
   display: flex;
   flex-direction: column;
-  padding-top: 22px;
+  padding-top: var(--tx-gap);
 }
 .tx-item[data-index="0"] {
   padding-top: 0;
+}
+
+/* The block a jump landed on, such as a passage the palette found: a 2px rule
+   on its leading edge, outside the block so it covers none of its words. It
+   holds at full strength for four fifths of five `--dur-3`, then fades out
+   over the last fifth, and `useMessageList` removes the attribute when the
+   five are over. The rule is shown at once, never faded in. Under Reduce
+   motion no animation plays: the rule shows as long, and goes without a
+   fade. */
+.tx-item[data-landed] {
+  position: relative;
+}
+.tx-item[data-landed]::before {
+  content: "";
+  position: absolute;
+  top: var(--tx-gap);
+  bottom: 0;
+  left: -12px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent-ink);
+}
+.tx-item[data-index="0"][data-landed]::before {
+  top: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tx-item[data-landed]::before {
+    animation: tx-landed calc(var(--dur-3) * 5) var(--ease-out) forwards;
+  }
+}
+@keyframes tx-landed {
+  80% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
 }
 
 /* "Worked for 2m 14s ›": a quiet divider that folds a stretch of tool calls.

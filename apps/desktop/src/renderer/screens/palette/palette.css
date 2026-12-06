@@ -87,6 +87,11 @@
   color: var(--muted);
   font-size: var(--t-12);
 }
+/* The line is a status region, which stays in the page so a screen reader
+   announces what it comes to say. With nothing to say it takes no room. */
+.palette-empty:empty {
+  padding: 0;
+}
 /* The headings are quieter than the book's `.q-h`, which draws them muted:
    the rows' own text is what the eye should find. */
 .palette-list .q-h {
@@ -129,10 +134,44 @@
 .palette-prefix {
   color: var(--muted);
 }
-.palette-title mark {
+/* An Inbox row's identifier, in the ink of the meta at the right. */
+.palette-identifier {
+  color: var(--faint);
+}
+.palette-title mark,
+.palette-excerpt mark {
   background: none;
   color: var(--ink);
   font-weight: var(--w-bold);
+}
+/* The one two-line row, a passage of a transcript. The first line is the
+   other rows' own: the mark, the title and the age at the right. The excerpt
+   is the second line, under the title and the age, cut with an ellipsis like
+   a title. */
+.palette-row--passage {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  grid-template-rows: 20px 16px;
+  align-content: center;
+  column-gap: 10px;
+  row-gap: 0;
+  height: 44px;
+}
+.palette-row--passage .palette-mark {
+  align-self: center;
+}
+.palette-row--passage .palette-title {
+  line-height: 20px;
+}
+.palette-excerpt {
+  grid-column: 2 / 4;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--t-12);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* A flex box, so a keycap in it is a flex item and takes its full line height,
    as the keycaps in the project picker's rows do. As inline content its
@@ -144,4 +183,14 @@
   color: var(--faint);
   font-size: var(--t-12);
   white-space: nowrap;
+}
+/* A Task's project may be long, so it gives way to the title and is cut with an
+   ellipsis, as the title is. A flex box cannot draw an ellipsis, so it is a block. */
+.palette-meta--project {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

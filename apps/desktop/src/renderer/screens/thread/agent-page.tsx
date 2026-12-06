@@ -35,13 +35,16 @@ export interface SubagentParts {
 /**
  * Returns what a subagent's page draws of its own, for `subagent`, given the
  * thread's session, its subagents, and the brief the subagent's parent gave
- * it (undefined while the transcript does not hold it yet).
+ * it (undefined while the transcript does not hold it yet), and whether the
+ * page is opening at the brief.
  */
 export type DrawSubagentParts = (records: {
   readonly session: Session;
   readonly subagent: Subagent;
   readonly subagents: readonly Subagent[];
   readonly brief: string | undefined;
+  /** True while the page opens at the brief, the lead's passage a search found. */
+  readonly isJumpTarget: boolean;
 }) => SubagentParts;
 
 /**
@@ -81,6 +84,13 @@ export type DrawSubagentParts = (records: {
  * screen would throw `notFound` for the wrong route or navigate away from
  * the Office.
  *
+ * With a `position`, the transcript opens at the block that draws the
+ * transcript row at that position instead of at the bottom, and calls
+ * `onJumped` once it has landed there, the reader has scrolled away, or no
+ * block will ever draw the row, so the route can remove the param (see
+ * `useMessageList`). On a subagent's page, the row of the brief is drawn by
+ * the brief card, which is where the page opens and what it marks.
+ *
  * Fails with `notFound` when the session has no subagent `subagentId`.
  */
 export function AgentPage({
@@ -89,9 +99,14 @@ export function AgentPage({
   drawSubagentParts,
   inThreadRoute,
   marksSeen,
+  position,
+  onJumped,
 }: {
   /** Whether the page is drawn by the thread's route, as opposed to the Office's drawer. */
   readonly inThreadRoute: boolean;
+  /** The position of the transcript row to open at. */
+  readonly position?: number | undefined;
+  readonly onJumped?: (() => void) | undefined;
 } & (
   | {
       readonly sessionId: string;
@@ -123,7 +138,8 @@ export function AgentPage({
     describeAgent,
     attachOpenParagraph,
     isGone,
-  } = useLiveThreadBlocks(sessionId, subagentId);
+    positionIndex,
+  } = useLiveThreadBlocks(sessionId, subagentId, position);
   // A subagent's page reads no servers, so it looks for no line about them.
   const hasMcpLine = useHasMcpLine(subagentId === undefined ? sessionId : null, blocks);
   // Kept as it is while only the transcript changes, so what the provider shares does not change per streamed row.
@@ -161,7 +177,13 @@ export function AgentPage({
   const subagentParts =
     subagent === undefined || drawSubagentParts === undefined
       ? undefined
-      : drawSubagentParts({ session, subagent, subagents, brief });
+      : drawSubagentParts({
+          session,
+          subagent,
+          subagents,
+          brief,
+          isJumpTarget: positionIndex === 0,
+        });
 
   const page = (
     <>
@@ -180,6 +202,12 @@ export function AgentPage({
         attachOpenParagraph={attachOpenParagraph}
         composerStack={shrunk ? null : composerStack}
         onBottomChange={setAtBottom}
+        jump={
+          position === undefined || positionIndex === undefined
+            ? undefined
+            : { position, index: positionIndex }
+        }
+        onJumped={onJumped}
         renderSpawnLines={(items, onScreen) => (
           <SpawnLines
             sessionId={sessionId}

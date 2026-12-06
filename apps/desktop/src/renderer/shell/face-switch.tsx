@@ -3,7 +3,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { useFailedRun } from "../app/failed-run";
 import { inboxCountQuery } from "../app/queries";
-import type { SidebarFace } from "./sidebar-face";
+import type { SidebarFace } from "../app/sidebar-face";
 
 /** The switch's segments, in order, with the label each one shows. */
 const SEGMENTS: ReadonlyArray<{ readonly face: SidebarFace; readonly label: string }> = [

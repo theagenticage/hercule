@@ -28,9 +28,11 @@ import {
   renderApp,
   setVisibility,
   SIDEBAR_FIXTURE,
+  stopRequestTimeLimit,
   stubApi,
   stubElementSize,
   THREAD_FIXTURES,
+  type Call,
 } from "../../../../../../app/testing";
 import {
   answerTranscriptRead,
@@ -187,6 +189,111 @@ describe("the subagent's page", () => {
     await userEvent.click(screen.getByRole("link", { name: "Go to the thread" }));
     expect(router.state.location.pathname).toBe(`/threads/${SESSION_ID}`);
     expect(await screen.findByText(THREAD_MESSAGE)).toBeTruthy();
+  });
+});
+
+describe("the subagent's page opened at a position", () => {
+  /** Returns the position of the row that starts the subagent's brief, the first message of its transcript. */
+  const findBriefPosition = (): number =>
+    THREAD.subagentTranscripts[SUBAGENT_ID]!.find(
+      (row) => row.event._tag === "item.started" && row.event.kind === "user_message",
+    )!.position;
+
+  it("lands on the brief card for a passage of the brief, marks it, and removes the param", async () => {
+    const { router } = await openApp(
+      `/threads/${SESSION_ID}/subagents/${SUBAGENT_ID}?position=${String(findBriefPosition())}`,
+    );
+
+    const briefButton = await screen.findByRole("button", { name: SUBAGENT_BRIEF });
+    const card = briefButton.closest(".tx-item")!;
+    await waitFor(() => {
+      expect(card.getAttribute("data-landed")).toBe("");
+    });
+    // The passage can lie below the card's three lines, so the card shows the brief whole.
+    expect(briefButton.getAttribute("aria-expanded")).toBe("true");
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    expect(router.state.location.pathname).toBe(`/threads/${SESSION_ID}/subagents/${SUBAGENT_ID}`);
+  });
+
+  it("removes the param and marks nothing for a row no block draws", async () => {
+    // The first row starts the subagent's turn, which draws nothing.
+    const { router } = await openApp(
+      `/threads/${SESSION_ID}/subagents/${SUBAGENT_ID}?position=${String(THREAD.subagentTranscripts[SUBAGENT_ID]![0]!.position)}`,
+    );
+
+    await screen.findByRole("button", { name: SUBAGENT_BRIEF });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    expect(document.querySelector("[data-landed]")).toBeNull();
+  });
+});
+
+describe("a page whose jump ends while the next page loads", () => {
+  it("leaves the next page's position alone", async () => {
+    stopRequestTimeLimit();
+    const subagentRows = THREAD.subagentTranscripts[SUBAGENT_ID]!;
+    const briefPosition = subagentRows.find(
+      (row) => row.event._tag === "item.started" && row.event.kind === "user_message",
+    )!.position;
+    // The thread's page awaits a row its rows lack, until its second read answers.
+    const missingPosition = THREAD.transcript.at(-1)!.position + 1000;
+    const threadRefresh = holdAnswer();
+    const subagentRead = holdAnswer();
+    let threadReads = 0;
+    let refreshCall: Call | undefined;
+    const calls = stubApi({
+      ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, accounts: [FIXTURE_ACCOUNT] }),
+      ...buildThreadHandlers(THREAD),
+      [`GET /api/v1/sessions/${SESSION_ID}/transcript`]: (call) => {
+        if (new URLSearchParams(call.search).get("subagentId") === SUBAGENT_ID) {
+          return subagentRead.handler();
+        }
+        threadReads += 1;
+        if (threadReads === 1) return { body: { items: THREAD.transcript } };
+        refreshCall = call;
+        return threadRefresh.handler();
+      },
+    });
+    const { router } = await renderApp(
+      createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
+      { path: `/threads/${SESSION_ID}?position=${String(missingPosition)}` },
+    );
+    await screen.findByText(THREAD_MESSAGE);
+    await waitFor(() => {
+      expect(threadReads).toBe(2);
+    });
+
+    // The subagent's page starts to load, its loader held.
+    act(() => {
+      void router.navigate({
+        to: "/threads/$sessionId/subagents/$subagentId",
+        params: { sessionId: SESSION_ID, subagentId: SUBAGENT_ID },
+        search: { position: briefPosition },
+      });
+    });
+    await waitFor(() => {
+      expect(readTranscriptReads(calls, SESSION_ID)).toContainEqual({
+        after: null,
+        subagentId: SUBAGENT_ID,
+      });
+    });
+
+    // The thread's page, still on screen, finds that its row does not exist, and ends its jump.
+    threadRefresh.answer(answerTranscriptRead(THREAD)(refreshCall!));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(router.latestLocation.search.position).toBe(briefPosition);
+
+    subagentRead.answer({ body: { items: subagentRows } });
+    const briefButton = await screen.findByRole("button", { name: SUBAGENT_BRIEF });
+    await waitFor(() => {
+      expect(briefButton.closest(".tx-item")!.getAttribute("data-landed")).toBe("");
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
   });
 });
 

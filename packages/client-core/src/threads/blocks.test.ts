@@ -19,7 +19,12 @@ import {
   type TranscriptRow,
 } from "@hercule/contract";
 import { buildSessionAgentState, buildSubagentAgentState } from "./agent-state";
-import { appendSendingMessages, buildThreadBlocks, type ThreadBlock } from "./blocks";
+import {
+  appendSendingMessages,
+  buildThreadBlocks,
+  findBlockIndexAtPosition,
+  type ThreadBlock,
+} from "./blocks";
 import type { McpServerWarningEntry } from "../mcp-servers/fix";
 import { buildWorkRows } from "./work-rows";
 
@@ -2293,5 +2298,68 @@ describe("buildThreadBlocks: todo lists, page fetches and MCP calls, drawn as wo
       buildSessionAgentState(IDLE),
     );
     expect(ended.some((block) => block.kind === "agent")).toBe(false);
+  });
+});
+
+describe("findBlockIndexAtPosition", () => {
+  /** A turn with a user message, a command, and an agent message whose text came in two rows. */
+  const buildRows = () => {
+    const user = buildUserMessage("t1", "u1", 0, "Fix the login bug");
+    const command = buildCommand("t1", "c1", 1, 2);
+    const agentStart = buildItemStarted("t1", "a1", "assistant_message", 3);
+    const firstText = buildText("t1", "a1", 3, "I found ");
+    const secondText = buildText("t1", "a1", 4, "the bug.");
+    const rows = [
+      buildTurnStarted("t1", 0),
+      ...user,
+      ...command,
+      agentStart,
+      firstText,
+      secondText,
+      buildItemCompleted("t1", "a1", "assistant_message", 5),
+      buildTurnCompleted("t1", 6),
+    ];
+    return { rows, user, command, firstText, secondText };
+  };
+
+  it("finds the block that draws each row of a message, a command and an agent's text", () => {
+    const { rows, user, command, firstText, secondText } = buildRows();
+    const blocks = buildThreadBlocks(rows, buildSessionAgentState(IDLE));
+    expect(listKeys(blocks)).toEqual(["user:u1", "work:c1", "agent:a1"]);
+
+    const indexAt = (row: TranscriptRow) => findBlockIndexAtPosition(rows, blocks, row.position);
+    // Both rows of the user's message are in its block.
+    expect(user.map(indexAt)).toEqual([0, 0]);
+    // The command's start and end are in its work stretch.
+    expect(command.map(indexAt)).toEqual([1, 1]);
+    // The two text rows were merged into one agent block.
+    expect([firstText, secondText].map(indexAt)).toEqual([2, 2]);
+  });
+
+  it("finds the block of a row that sits after a message the user steered in while it was written", () => {
+    // The controller holds a message's text until it completes, so its text
+    // row can sit after a message the user sent meanwhile.
+    const first = buildItemStarted("t1", "a1", "assistant_message", 1);
+    const steered = buildUserMessage("t1", "u2", 2, "Also check the logs", true);
+    const late = buildText("t1", "a1", 3, "Done.");
+    const rows = [buildTurnStarted("t1", 0), first, ...steered, late];
+    const blocks = buildThreadBlocks(rows, buildSessionAgentState(IDLE));
+    expect(listKeys(blocks)).toEqual(["agent:a1", "user:u2"]);
+
+    expect(findBlockIndexAtPosition(rows, blocks, late.position)).toBe(0);
+    expect(findBlockIndexAtPosition(rows, blocks, steered[0]!.position)).toBe(1);
+  });
+
+  it("tells a row the rows do not hold, which can still arrive, from one that no block draws", () => {
+    const { rows, user } = buildRows();
+    const blocks = buildThreadBlocks(rows, buildSessionAgentState(IDLE));
+
+    // The turn's start and its completion draw nothing.
+    expect(findBlockIndexAtPosition(rows, blocks, rows[0]!.position)).toBe("none");
+    expect(findBlockIndexAtPosition(rows, blocks, rows.at(-1)!.position)).toBe("none");
+    // A saved copy that has not read this far yet.
+    expect(findBlockIndexAtPosition(rows, blocks, rows.at(-1)!.position + 100)).toBe("waiting");
+    // A message whose block the caller took out, such as a subagent's brief.
+    expect(findBlockIndexAtPosition(rows, blocks.slice(1), user[0]!.position)).toBe("none");
   });
 });

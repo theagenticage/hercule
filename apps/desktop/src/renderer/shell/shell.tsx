@@ -4,14 +4,15 @@ import { SidebarIcon } from "../icons/sidebar";
 import { drawSidebarWidth, SidebarHandle } from "./sidebar-handle";
 import { DoneToastHost } from "./done-toast";
 import { Sidebar } from "./sidebar";
+import { showSidebarFace } from "../app/sidebar-face";
 import { toggleSidebar, useSidebarLayout } from "./use-sidebar-layout";
 import "./shell.css";
 
 /**
  * Renders the shell: the sidebar on the left, and beside it the main pane,
  * which holds the open screen (`children`). The shell fills the window and
- * never scrolls itself. The sidebar's New thread calls `onNewThread`, and
- * its Search calls `onSearch`.
+ * never scrolls itself. The sidebar's New thread calls `onNewThread`, and its
+ * Search calls `onSearch`.
  *
  * The user resizes the sidebar by the handle on its right edge, and hides
  * and shows it by the sidebar's Hide button, the Show button that takes its
@@ -44,6 +45,8 @@ export function Shell({
     () =>
       bridge.menu.onCommand((command) => {
         if (command === "toggleSidebar") toggleSidebar();
+        if (command === "showThreadsFace") showSidebarFace("threads");
+        if (command === "showOrchestrationFace") showSidebarFace("orchestration");
       }),
     [bridge],
   );

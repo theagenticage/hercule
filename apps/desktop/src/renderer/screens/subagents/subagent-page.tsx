@@ -23,9 +23,14 @@ import { TallyPill } from "./tally-pill";
 export function SubagentPage({
   sessionId,
   subagentId,
+  position,
+  onJumped,
 }: {
   readonly sessionId: string;
   readonly subagentId: string;
+  /** The transcript row to open the page at, as `AgentPage` takes it. */
+  readonly position?: number | undefined;
+  readonly onJumped?: (() => void) | undefined;
 }): JSX.Element {
   return (
     <AgentPage
@@ -33,6 +38,8 @@ export function SubagentPage({
       subagentId={subagentId}
       drawSubagentParts={drawSubagentParts}
       inThreadRoute
+      position={position}
+      onJumped={onJumped}
     />
   );
 }
@@ -42,9 +49,22 @@ export function SubagentPage({
  * place: the tally pill, the dock of the subagent's own Requests, and the
  * status card.
  */
-const drawSubagentParts: DrawSubagentParts = ({ session, subagent, subagents, brief }) => ({
+const drawSubagentParts: DrawSubagentParts = ({
+  session,
+  subagent,
+  subagents,
+  brief,
+  isJumpTarget,
+}) => ({
   header: <SubagentHeader session={session} subagent={subagent} subagents={subagents} />,
-  lead: <BriefCard subagent={subagent} subagents={subagents} brief={brief} />,
+  lead: (
+    <BriefCard
+      subagent={subagent}
+      subagents={subagents}
+      brief={brief}
+      isJumpTarget={isJumpTarget}
+    />
+  ),
   bottom: (
     <>
       <div className="fold tally-fold">

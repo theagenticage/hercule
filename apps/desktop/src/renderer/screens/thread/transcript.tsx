@@ -37,7 +37,7 @@ import {
   type ThreadItem,
 } from "@hercule/client-core";
 import { buildLook } from "../../faces";
-import { HEADER_CLEARANCE, useMessageList } from "../session/message-list";
+import { HEADER_CLEARANCE, useMessageList, type MessageJump } from "../session/message-list";
 import { UserMessage } from "../session/messages";
 import { useStartOfToday } from "../session/start-of-today";
 import type { AttachOpenParagraph } from "../session/use-session-live";
@@ -171,6 +171,12 @@ export interface TranscriptHandle {
  *   being written is painted into.
  * - `composerStack` and `onBottomChange` are as `useMessageList` takes
  *   them. The transcript opens at the bottom.
+ * - `jump`, when set, opens the transcript at a block instead of the bottom:
+ *   `position` identifies the jump, and `index` is the block's index among
+ *   the transcript's items (the lead, when there is one, is item 0 and the
+ *   blocks follow it), `"waiting"` while no block draws the row yet, or
+ *   `"none"` when none ever will. `onJumped` is called when the jump is over. See `useMessageList`. The block the jump landed on carries
+ *   `data-landed` for a moment, which thread.css draws.
  * - `lead`, when set, is drawn above the first block, and scrolls with the
  *   blocks.
  * - `renderSpawnLines`, when set, returns what is drawn under a work
@@ -194,6 +200,8 @@ export function Transcript({
   attachOpenParagraph,
   composerStack,
   onBottomChange,
+  jump,
+  onJumped,
   lead,
   renderSpawnLines,
   layout: layoutProp,
@@ -207,6 +215,8 @@ export function Transcript({
   readonly attachOpenParagraph: AttachOpenParagraph;
   readonly composerStack: HTMLElement | null;
   readonly onBottomChange: (atBottom: boolean) => void;
+  readonly jump?: MessageJump | undefined;
+  readonly onJumped?: (() => void) | undefined;
   readonly lead?: ReactNode;
   readonly renderSpawnLines?: (items: readonly ThreadItem[], onScreen: boolean) => ReactNode;
   readonly layout?: "page" | "embedded";
@@ -256,7 +266,7 @@ export function Transcript({
     [blocks, leadCount],
   );
 
-  const { virtualizer, scrollRef, columnRef, showsScrollbar, noteScroll, scrollToBottom } =
+  const { virtualizer, scrollRef, columnRef, showsScrollbar, noteScroll, scrollToBottom, landed } =
     useMessageList({
       count: blocks.length + leadCount,
       estimateSize,
@@ -264,6 +274,8 @@ export function Transcript({
       scrollMargin: clearance,
       composerStack,
       onBottomChange,
+      jump,
+      onJumped,
     });
 
   useImperativeHandle(ref, () => ({ scrollToBottom }));
@@ -402,6 +414,7 @@ export function Transcript({
             key={key}
             ref={virtualizer.measureElement}
             data-index={index}
+            data-landed={landed === key ? "" : undefined}
             {...(index === firstMessageIndex ? { [FIRST_MESSAGE_ATTRIBUTE]: "" } : {})}
             className="tx-item"
           >

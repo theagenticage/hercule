@@ -1,3 +1,6 @@
+import { useLayoutEffect, useSyncExternalStore } from "react";
+import { useLocation } from "@tanstack/react-router";
+
 /**
  * Which of its two faces the sidebar shows: `threads`, the user's threads
  * and assistants, or `orchestration`, the places of Hercule itself, which
@@ -37,3 +40,42 @@ export const decideScreenFace = (pathname: string): SidebarFace | null => {
     ? "orchestration"
     : null;
 };
+
+let currentFace: SidebarFace = "threads";
+
+const listeners = new Set<() => void>();
+
+const subscribe = (listener: () => void): (() => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+/**
+ * Shows `face` on the sidebar. The switch, View › Threads and View › Work in
+ * the menu, and the palette's Show Threads and Show Work all call it, and none
+ * of them leaves the screen. A hidden sidebar stays hidden.
+ */
+export const showSidebarFace = (face: SidebarFace): void => {
+  if (face === currentFace) return;
+  currentFace = face;
+  for (const listener of listeners) listener();
+};
+
+/**
+ * Returns the face the sidebar shows, and draws the component again when it
+ * changes. The sidebar calls it once, and with it the face follows the screen:
+ * each time the address changes to a screen with a face of its own, that face
+ * is shown (`decideScreenFace`), before the frame paints. The whole address is
+ * compared, not only the path, because a new Draft Thread opens at "/" with
+ * other search parameters.
+ */
+export function useSidebarFace(): SidebarFace {
+  const { pathname, href } = useLocation();
+  useLayoutEffect(() => {
+    const screenFace = decideScreenFace(pathname);
+    if (screenFace !== null) showSidebarFace(screenFace);
+  }, [pathname, href]);
+  return useSyncExternalStore(subscribe, () => currentFace);
+}

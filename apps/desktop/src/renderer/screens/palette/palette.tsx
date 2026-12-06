@@ -12,29 +12,38 @@ import { useMatch, useNavigate, useRouteContext } from "@tanstack/react-router";
 import {
   findGroupRow,
   readErrorMessage,
-  type GroupMember,
   type GroupRow,
   type SessionPresentation,
 } from "@hercule/client-core";
 import { rankPaletteItems } from "@hercule/client-core/palette";
+import { CORE_SAVED_QUERY_IDS } from "@hercule/contract";
 import { useDoneMoves } from "../../app/done-moves";
 import { isPrimaryModifierHeld } from "../../app/primary-modifier";
-import { projectsQuery } from "../../app/queries";
+import { pluginsQuery, projectsQuery, type PaletteSearchSource } from "../../app/queries";
 import { readThreadOpens } from "../../app/recent-threads";
 import { useOpenSessionId, useReadSessionPresentation } from "../../app/session-presentation";
+import type { ThreadPassage } from "../../app/thread-search";
 import { SearchIcon } from "../../icons/search";
 import { GlassDialog } from "../glass-dialog";
 import { buildPaletteCommands } from "./palette-commands";
-import { buildPaletteEntries, buildThreadEntries } from "./palette-items";
+import { buildPaletteEntries, buildServerGroups } from "./palette-items";
 import { PaletteOption, type PaletteRow } from "./palette-rows";
-import { useOlderThreads } from "./use-older-threads";
+import { usePaletteServerSearch } from "./use-server-search";
 import "./palette.css";
 
-/** The most rows "Older threads" shows. */
-const OLDER_THREADS_CAP = 8;
+/** What the line that says a search failed calls each server section's search. */
+const SEARCH_NAMES: Readonly<Record<PaletteSearchSource, string>> = {
+  olderThreads: "older threads",
+  transcripts: "transcripts",
+  tasks: "tasks",
+  inbox: "the Inbox",
+};
 
-/** The sidebar's rows say nothing of an older thread, which has none, so it draws quiet. */
-const NO_MEMBERS: ReadonlyMap<string, GroupMember> = new Map();
+/** Returns `names` as one phrase: "a", "a and b", "a, b and c". */
+const joinNames = (names: readonly string[]): string =>
+  names.length < 2
+    ? names.join("")
+    : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]!}`;
 
 /**
  * Swallows every `keydown` of Enter, before anything below the window sees it,
@@ -90,7 +99,9 @@ const findOpenThreadRow = (
  * - Esc, or a click on the scrim, closes the palette, and the focus goes back
  *   to where it was.
  * - After every keystroke the first row is selected. The pointer selects the
- *   row it moves over, and never scrolls the list.
+ *   row it moves over, and never scrolls the list. A row of a server section
+ *   that still answers earlier words is drawn but never selected, so ⏎ cannot
+ *   run it.
  *
  * What the palette finds is read once when it opens: a live push neither
  * ranks again nor moves a row while it is open. With no query it lists the
@@ -102,17 +113,20 @@ const findOpenThreadRow = (
  * through `onOpenDraft`, and with no current project it calls
  * `onStartThread`, where the caller asks for the project.
  *
- * A thread the sidebar does not hold (a Done one older than 14 days) is found
- * by the controller: 180 ms after typing stops, the text is sent to
- * `session.query`, and the answer is ranked like the loaded threads and added
- * as "Older threads", below every other section and above "New thread: …".
- * It is appended, so no row on screen moves when it arrives, and an answer
- * only adds rows: they leave only when the user types. While nothing
- * else matches and the search is slow, the empty line says it is searching.
+ * What the snapshot does not hold is found by the controller, in four more
+ * sections below the palette's own and above "New thread: …": "Older threads"
+ * (Done threads from before the sidebar's 14 days, ranked like the loaded
+ * ones), "In transcripts" (the best passage of each thread, which opens the
+ * thread at that passage), "Tasks" and "Inbox". One pause in
+ * typing asks all four (`usePaletteServerSearch`, which holds the rules for
+ * when their rows arrive). The line under the field is a status region: while
+ * nothing else matches it says "Nothing matches.", that the search is slow, or
+ * which one failed.
  *
  * Running a row closes the palette first, then acts, because an open modal
  * keeps the focus inside it, so the draft or the thread could not take it.
- * A thread calls `onOpenThread`, a project `onOpenDraft`, and a command does
+ * A thread or a passage calls `onOpenThread`, a project `onOpenDraft`, a Task
+ * opens Work on it, a pull request or issue opens the Inbox on it, and a command does
  * what the shell's own action does (see `buildPaletteCommands`), among them
  * `onNewThread` and `onToggleSidebar`.
  *
@@ -134,7 +148,7 @@ export function Palette({
   readonly onNewThread: () => void;
   readonly onStartThread: (prompt: string) => void;
   readonly onOpenDraft: (projectId: string | undefined, prompt?: string) => void;
-  readonly onOpenThread: (sessionId: string) => void;
+  readonly onOpenThread: (sessionId: string, passage?: ThreadPassage) => void;
   readonly onToggleSidebar: () => void;
 }): JSX.Element {
   const { controller, bridge, appearance } = useRouteContext({ from: "/_connected" });
@@ -149,6 +163,7 @@ export function Palette({
   const [snapshot] = useState(() => {
     const presentation = readPresentation();
     const projects = queryClient.getQueryData(projectsQuery(controller.client).queryKey) ?? [];
+    const plugins = queryClient.getQueryData(pluginsQuery(controller.client).queryKey) ?? [];
     const row = findOpenThreadRow(presentation, openId);
     const commands = buildPaletteCommands({
       navigate,
@@ -171,11 +186,12 @@ export function Palette({
             },
     });
     const opens = readThreadOpens(controller.url);
+    const members = new Map(
+      presentation.groupRows.flatMap((each) => each.members).map((m) => [m.sessionId, m]),
+    );
     const entries = buildPaletteEntries({
       sessions: presentation.sessions,
-      members: new Map(
-        presentation.groupRows.flatMap((each) => each.members).map((m) => [m.sessionId, m]),
-      ),
+      members,
       projects,
       opens,
       commands,
@@ -188,6 +204,8 @@ export function Palette({
     return {
       now: Date.now(),
       projects,
+      plugins,
+      members,
       opens,
       currentProject: projects.find((project) => project.id === currentProjectId) ?? null,
       entries,
@@ -201,6 +219,9 @@ export function Palette({
 
   const [query, setQuery] = useState("");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  // Whether the user has moved the selection (an arrow key, Home, End or the
+  // pointer) since the last keystroke.
+  const [hasMovedSelection, setHasMovedSelection] = useState(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -241,6 +262,7 @@ export function Palette({
       key: match.item.key,
       match,
     })),
+    isStale: false,
   }));
   // The row that starts a thread with the text, always last, so it is never the
   // best match while something else matches. It is pinned under the list.
@@ -256,48 +278,52 @@ export function Palette({
   // The ranker drops what the words do not match, so a controller that ignores
   // `text` and answers every thread shows nothing wrong. Nothing the palette
   // already lists is shown twice.
-  const olderThreads = useOlderThreads(controller.client, commandsOnly ? "" : text);
-  const olderMatches = rankPaletteItems(
-    buildThreadEntries({
-      sessions: olderThreads.sessions,
-      members: NO_MEMBERS,
-      projects: snapshot.projects,
-      opens: snapshot.opens,
-    }).filter((entry) => !snapshot.localKeys.has(entry.key)),
-    query,
-    snapshot.now,
-  )
-    .flatMap((section) => section.matches)
-    .slice(0, OLDER_THREADS_CAP);
-  const olderGroups =
-    olderMatches.length === 0
-      ? []
-      : [
-          {
-            label: "Older threads",
-            rows: olderMatches.map((match): PaletteRow => ({
-              kind: "match",
-              key: match.item.key,
-              match,
-            })),
-          },
-        ];
-  const listGroups = [...sectionGroups, ...olderGroups];
+  const search = usePaletteServerSearch(controller.client, commandsOnly ? "" : text);
+  const serverGroups = buildServerGroups(search.sections, snapshot, query);
+  const listGroups = [...sectionGroups, ...serverGroups];
   const rows: readonly PaletteRow[] = [
     ...listGroups.flatMap((group) => group.rows),
     ...(newThreadRow === null ? [] : [newThreadRow]),
   ];
-  const hasMatches = listGroups.length > 0;
-  // The selection is pinned to a row the moment the query changes, and what
-  // arrives later (the older threads) is added around it without moving it:
-  // only the user's own keystroke, arrow or pointer moves the selection.
-  if (selectedKey === null && rows.length > 0) setSelectedKey(rows[0]!.key);
-  const selectedIndex = Math.max(
-    0,
-    rows.findIndex((row) => row.key === selectedKey),
+  // A server section keeps its last rows until the answer for the typed words
+  // replaces them. Those rows are drawn, but the keyboard never selects or
+  // runs them, so ⏎ never opens something the user's words no longer ask for.
+  const staleKeys = new Set(
+    listGroups.filter((group) => group.isStale).flatMap((group) => group.rows.map((r) => r.key)),
   );
-  const selected = rows[selectedIndex];
+  const choices = rows.filter((row) => !staleKeys.has(row.key));
+  // Whether anything but New thread answers the typed words, which is what the status line is about.
+  const hasCurrentMatches = choices.some((row) => row.kind !== "new-thread");
+  // The selection is pinned to a row the moment the query changes, and what
+  // arrives later (the server sections) is added around it without moving it:
+  // only the user's own keystroke, arrow or pointer moves the selection, or a
+  // commit that takes the selected row away, which selects the first row.
+  // The one exception is the New thread row, below.
+  if (choices.length > 0 && !choices.some((row) => row.key === selectedKey))
+    setSelectedKey(choices[0]!.key);
+  let selected = choices.find((row) => row.key === selectedKey);
+  // Typing fast leaves nothing but the New thread row to select, and the
+  // answers come in above it. Unless the user has moved the selection, the
+  // first answers move it to the best row of theirs, as slower typing, which
+  // finds that row selected already, gets.
+  if (search.hasCommitted && !hasMovedSelection && selected?.kind === "new-thread") {
+    const best = choices.find((row) => row.kind !== "new-thread");
+    if (best !== undefined) {
+      setSelectedKey(best.key);
+      selected = best;
+    }
+  }
+  const selectedIndex = selected === undefined ? 0 : rows.indexOf(selected);
   const buildRowId = (index: number): string => `${listId}-${String(index)}`;
+
+  // Closing the dialog gave the focus back to the element that had it, which
+  // is on the screen the user just left. A screen that opened and took the
+  // focus keeps it.
+  const releaseOpenerWhenOpened = (opened: Promise<void> | void): void => {
+    void Promise.resolve(opened).then(() => {
+      if (opener instanceof HTMLElement && document.activeElement === opener) opener.blur();
+    });
+  };
 
   // Closes the dialog and tells the caller at once, because the dialog's own
   // `close` event comes in a later task.
@@ -309,10 +335,27 @@ export function Palette({
   const runRow = (row: PaletteRow): void => {
     restoresOpenerRef.current = false;
     close();
-    if (row.kind === "new-thread") {
-      if (snapshot.currentProject === null) onStartThread(row.text);
-      else onOpenDraft(snapshot.currentProject.id, row.text);
-      return;
+    switch (row.kind) {
+      case "new-thread":
+        if (snapshot.currentProject === null) onStartThread(row.text);
+        else onOpenDraft(snapshot.currentProject.id, row.text);
+        return;
+      case "passage":
+        onOpenThread(row.passage.sessionId, row.passage);
+        return;
+      case "task":
+        releaseOpenerWhenOpened(navigate({ to: "/work", search: { task: row.task.id } }));
+        return;
+      case "thing":
+        releaseOpenerWhenOpened(
+          navigate({
+            to: "/inbox",
+            search: { list: CORE_SAVED_QUERY_IDS.everything, thing: row.thing.ref },
+          }),
+        );
+        return;
+      case "match":
+        break;
     }
     const { item } = row.match;
     switch (item.kind) {
@@ -326,23 +369,16 @@ export function Palette({
         const { effect, run } = item.command;
         if (effect === "stays") restoresOpenerRef.current = true;
         const done = run();
-        if (effect === "leaves") {
-          // Closing the dialog gave the focus back to the element that had it,
-          // which is on the screen the user just left. A screen that opened
-          // and took the focus keeps it.
-          void Promise.resolve(done).then(() => {
-            if (opener instanceof HTMLElement && document.activeElement === opener) opener.blur();
-          });
-        }
+        if (effect === "leaves") releaseOpenerWhenOpened(done);
         return;
       }
     }
   };
 
-  const selectIndex = (index: number): void => {
-    const row = rows[index];
-    if (row === undefined) return;
+  const selectRow = (row: PaletteRow): void => {
+    const index = rows.indexOf(row);
     setSelectedKey(row.key);
+    setHasMovedSelection(true);
     // The first row sits under its section's heading, which "nearest" would
     // leave scrolled away, so the list goes to its top instead. The row is
     // drawn already, so it is found before the selection renders.
@@ -361,7 +397,9 @@ export function Palette({
     const last = pointerRef.current;
     if (last?.x === event.clientX && last.y === event.clientY) return;
     pointerRef.current = { x: event.clientX, y: event.clientY };
+    if (staleKeys.has(key)) return;
     setSelectedKey(key);
+    setHasMovedSelection(true);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -370,9 +408,10 @@ export function Palette({
       case "ArrowDown":
       case "ArrowUp":
         event.preventDefault();
-        if (rows.length > 0) {
+        if (choices.length > 0) {
           const step = event.key === "ArrowDown" ? 1 : -1;
-          selectIndex((selectedIndex + step + rows.length) % rows.length);
+          const at = selected === undefined ? 0 : choices.indexOf(selected);
+          selectRow(choices[(at + step + choices.length) % choices.length]!);
         }
         return;
       case "Home":
@@ -380,7 +419,8 @@ export function Palette({
         // With text in the input, the keys move the caret as they do in any input.
         if (query !== "") return;
         event.preventDefault();
-        selectIndex(event.key === "Home" ? 0 : rows.length - 1);
+        if (choices.length > 0)
+          selectRow(event.key === "Home" ? choices[0]! : choices[choices.length - 1]!);
         return;
       case "Enter": {
         // ⌘⏎ is also Thread › Send, which a handled key never reaches.
@@ -406,6 +446,7 @@ export function Palette({
         row={row}
         selected={index === selectedIndex}
         platform={bridge.platform}
+        plugins={snapshot.plugins}
         onSelect={(event) => {
           selectOnPointerMove(event, row.key);
         }}
@@ -444,21 +485,24 @@ export function Palette({
           onChange={(event) => {
             setQuery(event.target.value);
             setSelectedKey(null);
+            setHasMovedSelection(false);
           }}
           onKeyDown={handleKeyDown}
         />
       </div>
-      {text !== "" && !hasMatches ? (
-        <p className="palette-empty">
-          {commandsOnly
+      <p role="status" className="palette-empty">
+        {text === "" || hasCurrentMatches
+          ? null
+          : commandsOnly
             ? "No commands match."
-            : olderThreads.hasFailed
-              ? "Could not search older threads."
-              : olderThreads.isSlow
-                ? "Searching older threads…"
-                : "No threads, projects or commands match."}
-        </p>
-      ) : null}
+            : search.failed.length > 0
+              ? `Could not search ${joinNames(search.failed.map((source) => SEARCH_NAMES[source]))}.`
+              : search.isSlow
+                ? "Searching…"
+                : listGroups.length > 0
+                  ? null
+                  : "Nothing matches."}
+      </p>
       <div
         id={listId}
         role="listbox"

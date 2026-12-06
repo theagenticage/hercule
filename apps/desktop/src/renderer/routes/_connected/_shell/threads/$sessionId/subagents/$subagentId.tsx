@@ -3,6 +3,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import type { Subagent } from "@hercule/contract";
 import { throwScreenNotFound } from "../../../../../../app/last-screen";
 import { subagentsQuery, transcriptQuery } from "../../../../../../app/queries";
+import { useDropPosition, validateThreadSearch } from "../../../../../../app/thread-search";
 import { SubagentPage } from "../../../../../../screens/subagents/subagent-page";
 import { NotFound } from "../../../../../../screens/not-found";
 
@@ -28,10 +29,13 @@ import { NotFound } from "../../../../../../screens/not-found";
  * is shown at once, and the loader starts a read in the background that
  * brings it up to date (see `transcriptQuery`). The page does not subscribe
  * to the stream until that read has ended.
+ *
+ * The `position` search param is the thread's own page's (see its route).
  */
 export const Route = createFileRoute("/_connected/_shell/threads/$sessionId/subagents/$subagentId")(
   {
     staticData: { title: "Subagent" },
+    validateSearch: validateThreadSearch,
     loader: async ({
       context: { controller, queryClient },
       params,
@@ -67,6 +71,8 @@ export const Route = createFileRoute("/_connected/_shell/threads/$sessionId/suba
 
 function SubagentPageRoute(): JSX.Element {
   const { sessionId, subagentId } = Route.useParams();
+  const { position } = Route.useSearch();
+  const dropPosition = useDropPosition();
   // Keyed by the session id and the subagent id, for the reason the
   // thread's page gives: the page holds one agent's live tail and scroll
   // position, which must not carry over to another agent.
@@ -75,6 +81,8 @@ function SubagentPageRoute(): JSX.Element {
       key={`${sessionId}/${subagentId}`}
       sessionId={sessionId}
       subagentId={subagentId}
+      position={position}
+      onJumped={dropPosition}
     />
   );
 }

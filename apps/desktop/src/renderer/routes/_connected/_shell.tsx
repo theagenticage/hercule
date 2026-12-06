@@ -10,6 +10,7 @@ import { buildProjectDraftKey } from "../../app/pending-submissions";
 import { useSendOnChange } from "../../app/send-on-change";
 import { SessionPresentationProvider } from "../../app/session-presentation";
 import { ensureShellData, openSignalsQuery, pluginsQuery, userQuery } from "../../app/queries";
+import type { ThreadPassage } from "../../app/thread-search";
 import { useWaiting } from "../../app/waiting";
 import { DRAFT_MESSAGE_ID } from "../../screens/new-thread/draft-composer";
 import { THREAD_MESSAGE_ID } from "../../screens/thread/composer";
@@ -146,10 +147,10 @@ function ShellScreen(): JSX.Element {
     setDialog((current) => current ?? { kind: "palette" });
   }, []);
   const openThread = useCallback(
-    (sessionId: string) => {
+    (sessionId: string, passage?: ThreadPassage) => {
       // The palette's thread row puts the focus in the thread's message
       // field, which the sidebar row it was pressed from would keep.
-      void openDestination({ kind: "thread", sessionId }).then(() => {
+      void openDestination({ kind: "thread", sessionId }, passage).then(() => {
         document.getElementById(THREAD_MESSAGE_ID)?.focus();
       });
     },

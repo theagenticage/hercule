@@ -18,6 +18,7 @@ import { CORE_SAVED_QUERY_IDS } from "@hercule/contract";
 import type { Destination, WaitingRequest } from "../../../ipc/contract";
 import { runnersQuery, sessionQuery } from "../../app/queries";
 import { useReadSessionPresentation } from "../../app/session-presentation";
+import type { ThreadPassage } from "../../app/thread-search";
 
 /**
  * Returns what main is sent of an entry of Waiting on you: where its
@@ -80,22 +81,40 @@ const isSeatedByCachedRecord = (
  *   thing on the Inbox, newest first, with the thing in its pane, as an
  *   urgent signal's notification asks.
  *
+ * A thread opened at a `passage` always opens on its own screen, the
+ * subagent's page for a passage of a subagent, because the Office's drawer
+ * has no page to scroll to the passage on. The page opens at the passage's
+ * block and then removes the `position` it was given.
+ *
  * The function returns when the navigation has settled. The seats are read
  * when the destination is opened, so the function keeps
  * its identity while the threads change. A session the presentation does not
  * hold is asked from its own cached record and its runner.
  */
-export function useOpenDestination(): (destination: Destination) => Promise<void> {
+export function useOpenDestination(): (
+  destination: Destination,
+  passage?: ThreadPassage,
+) => Promise<void> {
   const { controller, queryClient } = useRouteContext({ from: "/_connected/_shell" });
   const navigate = useNavigate();
   const readPresentation = useReadSessionPresentation();
   const officeOpen =
     useMatch({ from: "/_connected/_shell/office", shouldThrow: false }) !== undefined;
   return useCallback(
-    (destination: Destination) => {
+    (destination: Destination, passage?: ThreadPassage) => {
       switch (destination.kind) {
         case "thread": {
           const { sessionId } = destination;
+          if (passage !== undefined) {
+            const search = { position: passage.position };
+            return passage.subagentId === undefined
+              ? navigate({ to: "/threads/$sessionId", params: { sessionId }, search })
+              : navigate({
+                  to: "/threads/$sessionId/subagents/$subagentId",
+                  params: { sessionId, subagentId: passage.subagentId },
+                  search,
+                });
+          }
           const { sessions, seatedIds } = readPresentation();
           // A session the presentation holds has its answer, also when it is
           // "not seated"; only one it does not hold is asked from the cache.

@@ -928,3 +928,45 @@ export const appendSendingMessages = (
   const closing = blocks.at(-1)?.kind === "pending" ? blocks.length - 1 : blocks.length;
   return [...blocks.slice(0, closing), ...messages, ...blocks.slice(closing)];
 };
+
+/**
+ * Returns where the block that draws the transcript row at `position` is in
+ * `blocks`, the blocks `buildThreadBlocks` built from `rows`. A transcript
+ * search names a row by its `position` (the `position` of a `TranscriptRow`),
+ * and finds only message rows: a user's message and an agent's text.
+ *
+ * - the block's index in `blocks`, when `rows` hold the row and a block
+ *   draws its item. Every row of a message (its start, its text rows, its
+ *   end) is in the user or agent block of the message's item, however many
+ *   text rows the block merged, and a row that sits after a message that
+ *   started elsewhere still lands where its item is drawn;
+ * - `"waiting"` when `rows` do not hold the row, such as a saved copy that
+ *   has not read this far yet. It can still arrive;
+ * - `"none"` when `rows` hold the row and no block draws it: a row that
+ *   starts no item, or an item the caller took out of `blocks`, such as the
+ *   brief of a subagent's page. Waiting does not change that.
+ */
+export const findBlockIndexAtPosition = (
+  rows: readonly TranscriptRow[],
+  blocks: readonly ThreadBlock[],
+  position: number,
+): number | "waiting" | "none" => {
+  const row = rows.find((each) => each.position === position);
+  if (row === undefined) return "waiting";
+  const event = row.event;
+  switch (event._tag) {
+    case "item.started":
+    case "item.updated":
+    case "item.completed":
+    case "content.delta": {
+      const index = blocks.findIndex((block) =>
+        block.kind === "work"
+          ? block.items.some((item) => item.itemId === event.itemId)
+          : (block.kind === "user" || block.kind === "agent") && block.itemId === event.itemId,
+      );
+      return index === -1 ? "none" : index;
+    }
+    default:
+      return "none";
+  }
+};

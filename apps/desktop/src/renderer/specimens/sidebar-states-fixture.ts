@@ -84,7 +84,7 @@ import {
   STUDIO_MAC,
   type SpecimenModel,
 } from "./sidebar-fixture";
-import type { SidebarFace } from "../shell/sidebar-face";
+import type { SidebarFace } from "../app/sidebar-face";
 import type { SidebarPreferencesChange } from "../shell/use-save-sidebar-preferences";
 import { FAILED_CONNECTION } from "./settings-assistants-fixture";
 import type { SidebarRecords } from "./shell-page";
