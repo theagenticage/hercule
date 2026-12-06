@@ -52,6 +52,7 @@ import { Mark } from "../marks";
 import { ProjectTile } from "../screens/project-tile";
 import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
 import { AgeLabel } from "../screens/age-label";
+import { formatWake } from "../app/snooze-wake";
 import { AgentLabel, StatusSlot } from "../screens/session-status";
 import { openAfterRelease } from "./open-after-release";
 import { buildItemHeight, type SectionKey, type SidebarItemOf } from "./sidebar-items";
@@ -515,11 +516,14 @@ function RowLinePartText({
   statusId,
   askId,
   onScreen,
+  now,
 }: {
   readonly part: RowLinePart;
   readonly statusId: string;
   readonly askId: string;
   readonly onScreen: boolean;
+  /** The time a `wake` part is written against. */
+  readonly now: number;
 }): JSX.Element {
   switch (part.kind) {
     case "state":
@@ -547,6 +551,12 @@ function RowLinePartText({
           as="span"
           className="side-age"
         />
+      );
+    case "wake":
+      return (
+        <span id={statusId} className="side-age">
+          {formatWake(part.until === null ? null : new Date(part.until), new Date(now), true)}
+        </span>
       );
   }
 }
@@ -886,9 +896,13 @@ function GroupRowFrame({
  *   heavier, and the row never recedes. The link's name ends "unread".
  * - When `item.unsent` is true, a composer of the group holds work the user
  *   has not sent: the row is tinted and a pencil sits before the title.
- * - A right-click on the row calls `onOpenMenu` with `item.openId` and the
- *   point clicked, while the session can be marked unread
- *   (`item.canMarkUnread`). Otherwise the row opens no menu.
+ * - A right-click on the row calls `onOpenMenu` with the group's key,
+ *   `item.openId` and the point clicked, while the session can be marked
+ *   unread or the row can be snoozed (`item.hasMenu`). Otherwise the row opens
+ *   no menu.
+ * - In the Snoozed shelf (`item.wake`), the second line reads when the row
+ *   wakes, then its project: "Until news · webshop", "Tomorrow 09:00 ·
+ *   webshop".
  * - While the pointer is on the row, or the keyboard's focus is in it, a
  *   Done button shows at the end of the first line. Pressing it calls
  *   `onMarkDone` with `item.row.doneIds`, the Threads of the group not yet
@@ -924,7 +938,7 @@ export const GroupRow = memo(function GroupRow({
   readonly officeOpen: boolean;
   readonly onMarkDone: (sessionIds: readonly string[]) => void;
   readonly onToggleGroup: (groupKey: string, unfold: boolean) => void;
-  readonly onOpenMenu: (sessionId: string, x: number, y: number) => void;
+  readonly onOpenMenu: (groupKey: string, sessionId: string, x: number, y: number) => void;
 }): JSX.Element {
   const { row, unsent } = item;
   const { ask } = row;
@@ -935,7 +949,8 @@ export const GroupRow = memo(function GroupRow({
   const describedBy = [
     ...(ask === null ? [] : [askId]),
     placeId,
-    ...(row.status === "working" ? [] : [statusId]),
+    // A working row's state word is not drawn, but a snoozed one's wake time is.
+    ...(row.status === "working" && item.wake === null ? [] : [statusId]),
   ].join(" ");
   const { model } = item.details;
   return (
@@ -947,13 +962,18 @@ export const GroupRow = memo(function GroupRow({
       secondLine={
         <>
           <DetailLine
-            parts={buildRowSecondLine(row, item.projectOnLine ?? undefined).map((part) => (
+            parts={buildRowSecondLine(
+              row,
+              item.projectOnLine ?? undefined,
+              item.wake ?? undefined,
+            ).map((part) => (
               <RowLinePartText
                 key={part.kind}
                 part={part}
                 statusId={statusId}
                 askId={askId}
                 onScreen={onScreen}
+                now={item.now}
               />
             ))}
           />
@@ -987,12 +1007,12 @@ export const GroupRow = memo(function GroupRow({
       officeOpen={officeOpen}
       onToggleGroup={onToggleGroup}
       onContextMenu={
-        item.canMarkUnread
+        item.hasMenu
           ? (event) => {
               event.preventDefault();
               const { clientX, clientY } = event;
               openAfterRelease(event, () => {
-                onOpenMenu(item.openId, clientX, clientY);
+                onOpenMenu(row.key, item.openId, clientX, clientY);
               });
             }
           : undefined
@@ -1158,25 +1178,25 @@ function ShelfButton({
 }
 
 /**
- * Renders the Working shelf's heading: "Working" and the count of the groups
- * whose agents work, as a button that unfolds and folds the shelf. Pressing it
- * calls `onOpenChange` with whether the shelf should be open afterwards.
+ * Renders the heading of the Working or the Snoozed shelf: its name and the
+ * count of its groups, as a button that unfolds and folds the shelf. Pressing
+ * it calls `onOpenChange` with whether the shelf should be open afterwards.
  */
-export const WorkingHeader = memo(function WorkingHeader({
+export const ShelfHeader = memo(function ShelfHeader({
   item,
   onOpenChange,
 }: {
-  readonly item: SidebarItemOf<"working-header">;
+  readonly item: SidebarItemOf<"shelf-header">;
   readonly onOpenChange: (open: boolean) => void;
 }): JSX.Element {
   return (
     <h3
       className="side-h side-h--shelf side-item"
-      style={{ marginTop: item.leading, height: buildItemHeight("working-header") }}
+      style={{ marginTop: item.leading, height: buildItemHeight("shelf-header") }}
     >
       <ShelfButton
         itemKey={item.key}
-        label="Working"
+        label={item.shelf === "working" ? "Working" : "Snoozed"}
         count={item.count}
         open={item.open}
         onToggle={() => {

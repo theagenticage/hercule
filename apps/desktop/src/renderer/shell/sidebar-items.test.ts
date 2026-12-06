@@ -76,7 +76,12 @@ const waitingRunSession = (id: string, minutes: number): Session =>
   });
 
 /** The choices most tests here draw under: By project, nothing hidden, the Working shelf folded. */
-const BY_PROJECT: SidebarPreferences = { grouping: "project", show: "all", workingOpen: false };
+const BY_PROJECT: SidebarPreferences = {
+  grouping: "project",
+  show: "all",
+  workingOpen: false,
+  snoozedOpen: false,
+};
 
 /** The default choices: By state. */
 const BY_STATE: SidebarPreferences = { ...BY_PROJECT, grouping: "state" };
@@ -133,6 +138,7 @@ const buildFixtureSidebar = ({
     accounts: [],
   });
   return buildSidebar({
+    now: Date.parse("2026-12-05T12:00:00Z"),
     presentation,
     archiveAll: planArchiveAll(presentation.groupRows),
     unfolded,
@@ -615,6 +621,23 @@ describe("buildSidebar groups", () => {
     ]);
   });
 
+  it("gives a row a menu while it can be snoozed or marked unread, and none while it waits or sits on the Done shelf", () => {
+    const done = { at: at(5), by: "user" } as const;
+    const items = buildItems({
+      threads: [
+        thread("s-idle", 1, { projectId: WEBSHOP_PROJECT.id }),
+        waiting("s-waits", 2, { projectId: WEBSHOP_PROJECT.id }),
+        thread("s-done", 3, { projectId: WEBSHOP_PROJECT.id, done }),
+      ],
+      doneShelfLimit: 10,
+    });
+
+    expect(findItem(items, rowOf("s-idle"))).toMatchObject({ hasMenu: true });
+    expect(findItem(items, rowOf("s-waits"))).toMatchObject({ hasMenu: false });
+    expect(findItem(items, "done:session:s-done")).toMatchObject({ kind: "done-group-row" });
+    expect(findItem(items, "done:session:s-done")).not.toHaveProperty("hasMenu");
+  });
+
   it("draws a group on the Done shelf as one row with the group's Threads to reopen", () => {
     const done = { at: at(5), by: "user" } as const;
     const items = buildItems({
@@ -680,7 +703,7 @@ describe("buildSidebar by state", () => {
       ["group-row", "group:session:s-bun", "threads", 1],
       ["group-row", "group:session:s-keys", "threads", 2],
       ["group-row", "group:session:s-price", "threads", 2],
-      ["working-header", "header:working", "working", 8],
+      ["shelf-header", "header:working", "working", 8],
       ["group-row", "group:session:s-flaky", "working", 1],
       ["done-header", "header:done", "done", 8],
       ["done-group-row", "done:session:s-gone", "done", 1],
@@ -693,9 +716,7 @@ describe("buildSidebar by state", () => {
       preferences: BY_STATE,
     });
 
-    expect(items.map(({ kind, key }) => [kind, key])).toEqual([
-      ["working-header", "header:working"],
-    ]);
+    expect(items.map(({ kind, key }) => [kind, key])).toEqual([["shelf-header", "header:working"]]);
     expect(items[0]).toMatchObject({ count: 2, open: false, leading: 8 });
   });
 

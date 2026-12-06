@@ -44,7 +44,7 @@ export function useMarkUnread(session: Session): () => void {
     mutationFn: () => client.session.markUnread({ params: { id } }),
     // `canMarkUnread` holds, so a turn has ended.
     onMutate: () => ({
-      change: pendingSessionChanges.add(id, {
+      change: pendingSessionChanges.add([id], {
         seenThroughAt: new Date(Date.parse(session.lastTurnEndedAt!) - 1).toISOString(),
       }),
       latch: unreadLatch.latchUnread(id),

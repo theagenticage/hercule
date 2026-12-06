@@ -11,6 +11,7 @@
  */
 import {
   DONE_SHELF_STEP,
+  canSnoozeRow,
   selectSidebar,
   type ArchivePlan,
   type DoneShelf,
@@ -19,9 +20,11 @@ import {
   type GroupMember,
   type GroupRow,
   type ProjectSection,
+  type RowSnooze,
   type SidebarChoices,
   type SidebarRow,
   type SidebarView,
+  type SnoozedShelf,
   type SessionPresentation,
   type ThreadsSection,
   type Waiting,
@@ -40,10 +43,16 @@ import type { ThreadHoverDetails } from "./thread-hover-card";
 /**
  * Which section an item belongs to: `waiting`; in the By state grouping
  * `threads` and `working`, the Working shelf; in the By project grouping
- * `project:<id>`, with `none` for the threads in no project; and `done`, the
- * Done shelf.
+ * `project:<id>`, with `none` for the threads in no project; `snoozed`, the
+ * Snoozed shelf; and `done`, the Done shelf.
  */
-export type SectionKey = "waiting" | "threads" | "working" | `project:${string}` | "done";
+export type SectionKey =
+  | "waiting"
+  | "threads"
+  | "working"
+  | `project:${string}`
+  | "snoozed"
+  | "done";
 
 /**
  * What an item draws. Its `key` is unique in the list, and stays the same for
@@ -89,10 +98,11 @@ export type SidebarItemContent =
     }
   /** The heading of the By state grouping's Threads list: a label with no count, because the list is every thread that is not working or done. */
   | { readonly kind: "threads-header"; readonly key: string }
-  /** The Working shelf's heading, which unfolds and folds the shelf. */
+  /** The heading of the Working or the Snoozed shelf, which unfolds and folds the shelf. */
   | {
-      readonly kind: "working-header";
+      readonly kind: "shelf-header";
       readonly key: string;
+      readonly shelf: "working" | "snoozed";
       /** How many groups the shelf holds, shown or hidden. */
       readonly count: number;
       readonly open: boolean;
@@ -136,6 +146,12 @@ export type SidebarItemContent =
       readonly unread: boolean;
       /** Whether the session `openId` can be marked unread, which the row's context menu offers. */
       readonly canMarkUnread: boolean;
+      /** Whether the row's context menu offers anything: marking unread, or snoozing the row. */
+      readonly hasMenu: boolean;
+      /** Set for a row in the Snoozed shelf: its snooze. `null` for any other row. */
+      readonly wake: RowSnooze | null;
+      /** The time the sidebar was selected at, which a wake time is written against ("Tomorrow 09:00" is relative to it). */
+      readonly now: number;
       /**
        * The name of the group's project, which the second line shows after the
        * state, or `null` when a heading above the row already names it, as in
@@ -281,7 +297,7 @@ export const ITEM_HEIGHT_PROPERTIES: Readonly<Record<SidebarItemKind, string>> =
   "waiting-runs-label": "--side-height-runs-label",
   "waiting-run-row": "--side-height-waiting-row",
   "threads-header": "--side-height-header",
-  "working-header": "--side-height-header",
+  "shelf-header": "--side-height-header",
   "project-header": "--side-height-header",
   "group-row": "--side-height-thread-row",
   "group-line": "--side-height-group-line",
@@ -596,6 +612,7 @@ const buildLineContents = ({ row, lines }: SidebarRow): SidebarItemContent[] =>
  * Returns the items of one group of a list of groups: its row, then, while
  * the group is unfolded, its lines. `nameProject` says whether the row's
  * second line names the project, which it does where no heading does.
+ * `inSnoozedShelf` gives the row its snooze for the wake line.
  */
 const buildGroupContents = (
   shown: SidebarRow,
@@ -603,10 +620,14 @@ const buildGroupContents = (
   sources: SidebarSources,
   place: { readonly projectName: string; readonly tint: ProjectTint | null },
   nameProject: boolean,
+  inSnoozedShelf: boolean,
 ): SidebarItemContent[] => {
   const { row, openId, seated, unfolded } = shown;
   const { unsentKeys } = sources;
   const isOpen = row.key === openGroupKey;
+  const canMarkUnread = row.members.some(
+    (member) => member.sessionId === openId && member.canMarkUnread,
+  );
   return [
     {
       kind: "group-row",
@@ -616,9 +637,10 @@ const buildGroupContents = (
       seated,
       receded: row.attention.tier === "working" && !isOpen && !row.unread,
       unread: shown.unread,
-      canMarkUnread: row.members.some(
-        (member) => member.sessionId === openId && member.canMarkUnread,
-      ),
+      canMarkUnread,
+      hasMenu: canMarkUnread || canSnoozeRow(row),
+      wake: inSnoozedShelf ? row.snooze : null,
+      now: sources.now,
       projectOnLine: nameProject ? place.projectName : null,
       unsent: row.members.some((member) => unsentKeys.has(member.sessionId)),
       unfolded,
@@ -661,7 +683,7 @@ const buildProjectContents = (
     contents.push(buildDraftContent(sources.draft));
   }
   for (const shown of project.rows) {
-    contents.push(...buildGroupContents(shown, view, sources, place, false));
+    contents.push(...buildGroupContents(shown, view, sources, place, false, false));
   }
   if (project.hiddenCount > 0) {
     contents.push({
@@ -697,6 +719,7 @@ const buildStateGroupContents = (
   shownRows: readonly SidebarRow[],
   view: SidebarView,
   sources: SidebarSources,
+  inSnoozedShelf = false,
 ): SidebarItemContent[] =>
   shownRows.flatMap((shown) =>
     buildGroupContents(
@@ -705,6 +728,7 @@ const buildStateGroupContents = (
       sources,
       buildProjectPlace(shown.row.projectId, sources.projects),
       true,
+      inSnoozedShelf,
     ),
   );
 
@@ -741,12 +765,37 @@ const buildWorkingContents = (
     ? []
     : [
         {
-          kind: "working-header",
+          kind: "shelf-header",
           key: buildHeaderKey("working"),
+          shelf: "working",
           count: working.count,
           open: working.open,
         },
         ...buildStateGroupContents(working.rows, view, sources),
+      ];
+
+/**
+ * Returns what the Snoozed shelf draws, or nothing when no group is snoozed:
+ * its heading with the count, then, while it is unfolded or holds the open
+ * session, its groups, each followed by its lines while unfolded. A row's
+ * second line reads when it wakes, then its project, in either grouping.
+ */
+const buildSnoozedContents = (
+  snoozed: SnoozedShelf | null,
+  view: SidebarView,
+  sources: SidebarSources,
+): SidebarItemContent[] =>
+  snoozed === null
+    ? []
+    : [
+        {
+          kind: "shelf-header",
+          key: buildHeaderKey("snoozed"),
+          shelf: "snoozed",
+          count: snoozed.count,
+          open: snoozed.open,
+        },
+        ...buildStateGroupContents(snoozed.rows, view, sources, true),
       ];
 
 /**
@@ -807,7 +856,8 @@ const buildDoneContents = (doneShelf: DoneShelf, sources: SidebarSources): Sideb
 /**
  * Returns the sidebar's items, top to bottom: Waiting on you when a thread,
  * an assistant or a run's session is waiting, then the body of the grouping
- * the user chose, then the Done shelf when a group is done.
+ * the user chose, then the Snoozed shelf when a group is snoozed, then the
+ * Done shelf when a group is done.
  *
  * - By state: the Threads list, then the Working shelf when a group works.
  * - By project: each project's section, in the order of `view.body.projects`.
@@ -828,6 +878,7 @@ const buildSidebarItems = (view: SidebarView, sources: SidebarSources): readonly
           buildProjectContents(project, view, sources),
         ),
       )),
+  ...placeInSection("snoozed", buildSnoozedContents(view.snoozed, view, sources)),
   ...placeInSection("done", buildDoneContents(view.doneShelf, sources)),
 ];
 
@@ -921,7 +972,7 @@ const buildGoMenuEntry = (item: SidebarItem): GoMenuEntry | null => {
     case "waiting-runs-label":
     case "waiting-header":
     case "threads-header":
-    case "working-header":
+    case "shelf-header":
     case "project-header":
     case "group-line":
     case "quiet-line":

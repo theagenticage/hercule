@@ -934,6 +934,14 @@ export {
   type SessionDot,
 } from "./threads/group-row";
 export { indexRowMembers, type RowMember } from "./threads/row-members";
+export {
+  canSnoozeRow,
+  isRowSnoozed,
+  listSnoozeChoices,
+  nextSnoozeWakeAt,
+  type RowSnooze,
+  type SnoozeChoice,
+} from "./threads/snooze";
 export { canMarkUnread, decideMarkSeenThrough, isSessionUnread } from "./threads/unread";
 export {
   DEFAULT_SIDEBAR_PREFERENCES,
@@ -953,6 +961,7 @@ export {
   type SidebarLine,
   type SidebarRow,
   type SidebarView,
+  type SnoozedShelf,
   type ThreadsSection,
   type WaitingSection,
   type WorkingShelf,

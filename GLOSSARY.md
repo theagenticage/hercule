@@ -731,8 +731,12 @@ One part of a Signal's body: data a producer fills, drawn by each app in its own
 _Avoid_: widget, card, section
 
 **Snooze**:
-Retired. *(Amended 2026-11-21, [#1243](https://github.com/theagenticage/hercule/issues/1243).)* Snoozing hid an open Signal from Intake's To do until a chosen time. It went with the Intake screen, and a Signal that was snoozed is live again. Nothing hides a Signal for a while any more; Not urgent, which lowered a Signal's priority, is retired the same way.
-_Avoid_: snooze, Later, Not urgent, remind me, defer, park
+Retired. *(Amended 2026-11-21, [#1243](https://github.com/theagenticage/hercule/issues/1243).)* *(Amended 2026-12-05, [#1474](https://github.com/theagenticage/hercule/issues/1474): Rogier asked for snoozing a Thread, which is **Snooze (Thread)** below.)* Snoozing hid an open Signal from Intake's To do until a chosen time. It went with the Intake screen, and a Signal that was snoozed is live again. Nothing hides a Signal for a while any more; Not urgent, which lowered a Signal's priority, is retired the same way.
+_Avoid_: Later, Not urgent, remind me, defer, park
+
+**Snooze (Thread)**:
+A Thread the user hides from the sidebar until a chosen time, or until it has news: its agent ends a turn, or it opens a Request (`session.snooze`, `snoozedAt` and `snoozedUntil` on the session). News ends the snooze at once, because the controller clears all three fields (`snoozedAt`, `snoozedUntil`, `snoozeId`) when a turn ends (or the session exits in the middle of one) or a Request opens. News on one session wakes every session snoozed in the same request (`snoozeId`: the id one snooze call shares; sessions with the same id wake together), so a group never stays hidden because one member's news left the group. A chosen time that passes is not cleared; clients treat a snooze whose `snoozedUntil` is past as over. A session with an open Request cannot be snoozed, because the question must not be hidden. Not the retired Signal snooze above. *(Added 2026-12-05, [#1474](https://github.com/theagenticage/hercule/issues/1474).)*
+_Avoid_: Later, remind me, defer, park, mute, hide (a snoozed Thread comes back by itself; Done and Archived do not)
 
 **Screener**:
 The shipped, editable workflow that reads one event when a signal kind's rule answers *undecided*, and decides whether it becomes a Signal of that kind, using the guidance the kind declares. Unlike Triage, it sees one event at a time, and it writes no content: the signal's body comes from the plugin.

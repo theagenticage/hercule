@@ -48,7 +48,7 @@ const setup = async () => {
   const { client, held, read } = buildClient();
   await queryClient.fetchQuery(threadAndAgentSessionsQuery(client));
   const store = createPendingSessionChanges();
-  const token = store.add("s1", { seenThroughAt: "mark" });
+  const token = store.add(["s1"], { seenThroughAt: "mark" });
   return { queryClient, client, held, read, store, token };
 };
 

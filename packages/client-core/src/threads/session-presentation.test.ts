@@ -129,6 +129,7 @@ const select = (
   reads: Partial<Parameters<typeof prepareSessionPresentation>[0]> = {},
 ): ProjectView => {
   const view = selectSidebar(prepare(sessions, reads), {
+    now: Date.parse("2026-09-10T10:00:00.000Z"),
     waiting: [],
     selectedId: null,
     unreadLatchId: null,
@@ -138,7 +139,7 @@ const select = (
     unfolded: new Set(),
     quietShown: new Set(),
     lastOpen: new Map(),
-    preferences: { grouping: "project", show: "all", workingOpen: false },
+    preferences: { grouping: "project", show: "all", workingOpen: false, snoozedOpen: false },
     ...choices,
   });
   if (view.body.grouping !== "project") throw new Error("These tests group by project.");
