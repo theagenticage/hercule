@@ -1272,6 +1272,17 @@ export const externalEntityInbox = Effect.gen(function* () {
               ...new Set(query.held),
             ])),
           };
+        case "find": {
+          // No groups are read: the things that answer stand alone, so the
+          // read needs no relation claims, no total and no facets.
+          const matched = buildMatchedEntities(environment, selection.filter);
+          const found = yield* readPlacingRows(matched, selection, new Map(), {
+            tuple: undefined,
+            limit: query.limit ?? MAX_INBOX_PAGE,
+            withTotal: false,
+          });
+          return { mode: "find", ...(yield* hydrate(environment, found)) };
+        }
         case "refresh": {
           const groups = yield* readGroups(environment);
           const first = yield* readFirstPage(environment, selection, groups, MAX_INBOX_PAGE);

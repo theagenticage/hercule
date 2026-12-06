@@ -324,7 +324,7 @@ describe("a command's fields against the schema", () => {
     ]);
   });
 
-  // `queryInbox` is a union of four modes. The command line gets the fields of
+  // `queryInbox` is a union of five modes. The command line gets the fields of
   // all of them, and sends the mode it is given.
   it("takes the fields of a payload that is a union of modes, once each", () => {
     const list = findCommandByWords(["entity", "list"])!;
@@ -344,6 +344,7 @@ describe("a command's fields against the schema", () => {
       "next",
       "refresh",
       "rows",
+      "find",
     ]);
     // Only the modes that read it have `after`, so it is optional.
     expect(list.payload.find((field) => field.name === "after")!.optional).toBe(true);

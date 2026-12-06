@@ -501,6 +501,8 @@ const replyInMode = (query: InboxQuery, first: InboxFirstPage): InboxReply => {
         groups: [],
         offerSets,
       };
+    case "find":
+      return { mode: "find", things: first.things.slice(0, query.limit), offerSets };
   }
 };
 

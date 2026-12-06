@@ -1877,6 +1877,42 @@ describe("groups of linked things", () => {
   });
 });
 
+describe("finding things", () => {
+  const find = (minutes: number, selection: Partial<InboxSelection>, limit?: number) =>
+    inbox.readFound(environment(minutes), { list: everything, ...selection }, limit);
+
+  it("returns only the things that answer, flat and in the list's order, and nothing the other modes add", async () => {
+    const result = await run(() =>
+      Effect.gen(function* () {
+        const a = yield* insertTicket({ key: "a", title: "Login is flaky", updated: 10 });
+        const b = yield* insertTicket({ key: "b", title: "Search is slow", updated: 20 });
+        const c = yield* insertTicket({ key: "c", title: "Login page", updated: 30 });
+        // `b` does not answer "login", but it is linked to `a`: a first page draws
+        // it in the group, and a find leaves it out.
+        yield* linkTickets(a, b);
+        const selection = { text: "login" };
+        return { found: yield* find(100, selection), first: yield* list(100, selection), c };
+      }),
+    );
+    expect(refsOf(result.found)).toEqual(["c", "a"]);
+    expect(refsOf(result.first)).toEqual(["c", "a", "b"]);
+    expect(Object.keys(result.found).sort()).toEqual(["mode", "offerSets", "things"]);
+    expect(Object.keys(result.found.offerSets)).toContain(result.found.things[0]!.offerSetId);
+  });
+
+  it("holds at most `limit` things, the first ones of the list", async () => {
+    const result = await run(() =>
+      Effect.gen(function* () {
+        for (let index = 1; index <= 5; index++)
+          yield* insertTicket({ key: `t${index}`, updated: index });
+        return { three: yield* find(100, {}, 3), all: yield* find(100, {}) };
+      }),
+    );
+    expect(refsOf(result.three)).toEqual(["t5", "t4", "t3"]);
+    expect(refsOf(result.all)).toEqual(["t5", "t4", "t3", "t2", "t1"]);
+  });
+});
+
 /** Writes a link between two tickets that the plugin `acme` reports, through the account `ACCOUNT_A`. */
 const linkTicketsBySource = (from: string, to: string) =>
   Effect.gen(function* () {

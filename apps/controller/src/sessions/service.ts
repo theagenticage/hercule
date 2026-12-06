@@ -128,8 +128,8 @@ import {
   afterCommit,
   announce,
   announceTaskCardChange,
-  buildMatchExpression,
   buildPrefixMatchExpression,
+  hasSortKeys,
   nowIso,
   buildPageInputFields,
   mintUuid,
@@ -642,7 +642,7 @@ const DEFAULT_DIRECTION: SortDirection = "desc";
 /** Oldest first: a transcript is read forwards, the way it happened. */
 const TRANSCRIPT_DIRECTION: SortDirection = "asc";
 
-/** Newest first: a search of past conversations is read from the most recent. */
+/** Newest first: a search of past conversations sorted by time is read from the most recent. */
 const PASSAGE_DIRECTION: SortDirection = "desc";
 
 /**
@@ -2911,11 +2911,14 @@ const make = Effect.gen(function* () {
 
     /**
      * Returns a page of the messages that match a full-text search over every
-     * session's transcript, newest first by default (spec 11 section 2). Each
-     * filter narrows the search; `agentId: "me"` and `actor: "me"` are
-     * resolved from the calling session and fail with `Validation` for any
-     * other caller. Text with no word in it matches nothing, so it returns an
-     * empty page.
+     * session's transcript, best match first by default and in time order
+     * with a `sort` (spec 11 section 1.6). Every word of the text also matches
+     * the start of a word. Each filter narrows the search; `agentId: "me"` and
+     * `actor: "me"` are resolved from the calling session and fail with
+     * `Validation` for any other caller. `bestPerSession` keeps the best
+     * passage of each session and is a relevance question, so it fails with
+     * `Validation` beside a `sort`. Text with no word in it matches nothing,
+     * so it returns an empty page, with a cursor too.
      */
     queryPassages: (input: PassageQueryInput): Effect.Effect<PassagePage, ReadError> =>
       Effect.gen(function* () {
@@ -2927,27 +2930,47 @@ const make = Effect.gen(function* () {
           agentId,
           since,
           until,
+          kind,
+          archived,
+          bestPerSession,
           limit,
           cursor,
           sort,
           actor: actorFilter,
         } = yield* Effect.mapError(decodePassageQuery(input), createDecodeValidationError);
+        if (bestPerSession === true && hasSortKeys(sort)) {
+          return yield* Effect.fail(
+            createValidationError([
+              {
+                path: ["bestPerSession"],
+                message:
+                  "the best passage of a session is picked by relevance, so it cannot also be sorted; drop one of the two",
+              },
+            ]),
+          );
+        }
         const resolvedAgentId =
           agentId === OWN_AGENT_ALIAS ? yield* resolveOwnAgent(actor) : agentId;
         const createdBy = actorFilter === undefined ? undefined : yield* resolveOwnStamp(actor);
-        const match = buildMatchExpression(text);
+        const match = buildPrefixMatchExpression(text);
         if (match === undefined) return { items: [] };
         const listing = yield* refuseCursor(
           sessions.queryPassages({
             match,
-            sessionId,
-            agentId: resolvedAgentId,
-            createdBy,
-            since,
-            until,
+            filter: {
+              sessionId,
+              agentId: resolvedAgentId,
+              createdBy,
+              since,
+              until,
+              kinds: kind === undefined ? undefined : [kind].flat(),
+              archived,
+            },
             limit: limit ?? DEFAULT_PAGE_LIMIT,
             cursor,
-            direction: resolveSortDirection(sort, PASSAGE_DIRECTION),
+            order: hasSortKeys(sort)
+              ? { _tag: "time", direction: resolveSortDirection(sort, PASSAGE_DIRECTION) }
+              : { _tag: "relevance", bestPerSession: bestPerSession === true },
           }),
         );
         return toPageOutput(listing);

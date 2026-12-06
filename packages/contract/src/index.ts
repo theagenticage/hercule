@@ -155,6 +155,10 @@ export { decideAccountKindHarnessSupport } from "./harness-account-kinds";
 
 export {
   MAX_SEARCH_TEXT_LENGTH,
+  MAX_SEARCH_WORDS,
+  SearchText,
+  hasSearchWordOfLength,
+  splitSearchWords,
   MAX_PASSWORD_LENGTH,
   MAX_TIMEZONE_LENGTH,
   MAX_USERNAME_LENGTH,
@@ -926,6 +930,7 @@ export {
   InboxOrder,
   InboxOutline,
   InboxFirstPage,
+  InboxFound,
   InboxGroup,
   InboxGroupDetail,
   InboxGroupMember,

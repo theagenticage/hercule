@@ -153,6 +153,7 @@ import sessionSearch from "./0145-session-search";
 import oauthCreatedClients from "./0146-oauth-created-clients";
 import sessionLatestMessage from "./0147-session-latest-message";
 import sessionSnooze from "./0148-session-snooze";
+import transcriptPrefixIndex from "./0149-transcript-prefix-index";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -300,6 +301,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [146, "oauth-created-clients", Effect.succeed(oauthCreatedClients)],
   [147, "session-latest-message", Effect.succeed(sessionLatestMessage)],
   [148, "session-snooze", Effect.succeed(sessionSnooze)],
+  [149, "transcript-prefix-index", Effect.succeed(transcriptPrefixIndex)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */

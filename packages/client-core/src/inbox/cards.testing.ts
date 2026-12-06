@@ -312,7 +312,8 @@ export interface FakeInbox {
 /**
  * Returns the controller's answer to one `queryInbox` from `inbox`, in the
  * mode the query asks: the first page, the next page after a cursor, a
- * refresh of the first page with the held rows, or the held rows alone.
+ * refresh of the first page with the held rows, the held rows alone, or the
+ * first things of the list that a `find` takes.
  */
 export const answerFakeInboxQuery = (inbox: FakeInbox, query: InboxQuery): InboxReply => {
   const name = "savedQuery" in query.list ? query.list.savedQuery : "browse";
@@ -327,6 +328,9 @@ export const answerFakeInboxQuery = (inbox: FakeInbox, query: InboxQuery): Inbox
     things.filter((thing) => refs.includes(thing.ref));
   if (query.mode === "rows") {
     return { mode: "rows", things: heldThings(query.held), groups: [], offerSets };
+  }
+  if (query.mode === "find") {
+    return { mode: "find", things: things.slice(0, query.limit ?? inbox.pageSize), offerSets };
   }
   const from = query.mode === "next" ? Number(query.after) : 0;
   const page = things.slice(from, from + inbox.pageSize);

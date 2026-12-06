@@ -149,29 +149,31 @@ describe("placeReviewComment", () => {
     const excerpt = Array.from({ length: 1800 }, () => "a").join("\n");
     expect(excerpt.length).toBe(3599);
     const long = Array.from({ length: 3000 }, () => "a").join("\n");
-    // About 20 ms here, most of it reading the patch; scanning every start took
-    // 274 ms. The fastest of five runs is timed, so a machine busy with other
-    // tests does not fail it, while the slow way never gets under the bound.
-    const timeFastest = <A>(place: () => A): { readonly result: A; readonly ms: number } => {
-      let fastest = { result: place(), ms: Infinity };
-      for (let run = 0; run < 5; run++) {
-        const started = performance.now();
-        const result = place();
-        const ms = performance.now() - started;
-        if (ms < fastest.ms) fastest = { result, ms };
-      }
-      return fastest;
+    // Placing reads the patch once, about 13 ms here, and the one pass over it
+    // adds a few ms more; scanning every start took 274 ms. So the guard is
+    // relative, not a wall-clock limit: each placement may take at most 12
+    // times what a placement that finds nothing takes on the same patch. Each
+    // of the three is timed in the same five rounds and its fastest round kept,
+    // so a machine busy with other tests slows all three alike and the ratio
+    // holds, while the slow way never gets under it.
+    const place = {
+      none: () => placeReviewComment(patch, "new", "b", { line: 1, span: 1 }),
+      whole: () => placeReviewComment(patch, "new", excerpt, { line: 40_000, span: 1800 }),
+      cut: () => placeReviewComment(patch, "new", cutExcerpt(long), { line: 20_000, span: 3000 }),
     };
-    const whole = timeFastest(() =>
-      placeReviewComment(patch, "new", excerpt, { line: 40_000, span: 1800 }),
-    );
-    const cut = timeFastest(() =>
-      placeReviewComment(patch, "new", cutExcerpt(long), { line: 20_000, span: 3000 }),
-    );
-    expect(whole.ms).toBeLessThan(100);
-    expect(cut.ms).toBeLessThan(100);
-    expect(whole.result).toEqual({ kind: "placed", startLine: 40_000, endLine: 41_799 });
-    expect(cut.result).toEqual({ kind: "placed", startLine: 20_000, endLine: 22_999 });
+    const fastest = { none: Infinity, whole: Infinity, cut: Infinity };
+    const result = { whole: place.whole(), cut: place.cut() };
+    for (let round = 0; round < 5; round++) {
+      for (const name of ["none", "whole", "cut"] as const) {
+        const started = performance.now();
+        place[name]();
+        fastest[name] = Math.min(fastest[name], performance.now() - started);
+      }
+    }
+    expect(fastest.whole).toBeLessThan(12 * fastest.none);
+    expect(fastest.cut).toBeLessThan(12 * fastest.none);
+    expect(result.whole).toEqual({ kind: "placed", startLine: 40_000, endLine: 41_799 });
+    expect(result.cut).toEqual({ kind: "placed", startLine: 20_000, endLine: 22_999 });
   });
 
   it("places comments on a large patch of repeated lines in milliseconds", () => {

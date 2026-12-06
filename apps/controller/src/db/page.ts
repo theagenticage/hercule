@@ -377,18 +377,31 @@ export const decodeOffsetCursor = (
  * the `MATCH` expression, not the text the caller typed, so trimming spaces
  * in the search box between pages keeps the cursor valid.
  */
-export const buildRelevanceScope = (
+export const buildRelevanceScope = (op: OperationId, match: string, filters: object): CursorScope =>
+  buildSearchScope(op, "relevance", "asc", match, filters);
+
+/**
+ * Builds the cursor scope of a search that pages by keyset on `field`: the
+ * scope of `buildRelevanceScope`, with the sort field and direction of the
+ * listing kept beside the hash of the terms and the filters. A keyset cursor
+ * holds a boundary, and a boundary from one result set applied to another
+ * would skip or repeat rows without a word, so it must be refused the way an
+ * offset from another result set is.
+ */
+export const buildSearchScope = (
   op: OperationId,
+  field: string,
+  direction: SortDirection,
   match: string,
   filters: object,
 ): CursorScope => ({
   op,
   sort: [
     {
-      field: `relevance:${createHash("sha256")
+      field: `${field}:${createHash("sha256")
         .update(JSON.stringify([match, filters]))
         .digest("hex")}`,
-      direction: "asc",
+      direction,
     },
   ],
 });

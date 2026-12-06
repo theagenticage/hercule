@@ -13,6 +13,7 @@ import {
   MAX_SECRET_VALUE_LENGTH,
   MIN_PASSWORD_LENGTH,
   cutKeepingEnd,
+  hasSearchWordOfLength,
   nonBlankLine,
   nonBlankText,
 } from "./strings";
@@ -157,5 +158,35 @@ describe("lowerFirst", () => {
     ["", ""],
   ])("turns %j into %j", (text, expected) => {
     expect(lowerFirst(text)).toBe(expected);
+  });
+});
+
+describe("hasSearchWordOfLength", () => {
+  it("is true when some word has enough letters or digits, however short the others are", () => {
+    expect(hasSearchWordOfLength("fix a bug", 3)).toBe(true);
+    expect(hasSearchWordOfLength("a 404", 3)).toBe(true);
+    expect(hasSearchWordOfLength("go to it", 3)).toBe(false);
+    expect(hasSearchWordOfLength("go to it", 2)).toBe(true);
+  });
+
+  it("is false for text with no word, and for a combining mark on its own", () => {
+    expect(hasSearchWordOfLength("", 1)).toBe(false);
+    expect(hasSearchWordOfLength(" - / ", 1)).toBe(false);
+    expect(hasSearchWordOfLength("\u0301", 1)).toBe(false);
+  });
+
+  it("counts a letter once whether its accent is one character or a separate combining mark", () => {
+    const composed = "\u00e9t\u00e9";
+    const decomposed = "e\u0301te\u0301";
+
+    expect(decomposed.length).toBe(5);
+    expect(hasSearchWordOfLength(composed, 3)).toBe(true);
+    expect(hasSearchWordOfLength(decomposed, 3)).toBe(true);
+    expect(hasSearchWordOfLength("e\u0301t", 3)).toBe(false);
+  });
+
+  it("counts a letter outside the Basic Multilingual Plane once", () => {
+    expect(hasSearchWordOfLength("\u{1D504}\u{1D505}", 3)).toBe(false);
+    expect(hasSearchWordOfLength("\u{1D504}\u{1D505}\u{1D507}", 3)).toBe(true);
   });
 });

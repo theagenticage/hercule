@@ -665,8 +665,15 @@ const InboxSelectionFields = {
 
 const InboxHeldRefs = atMost(ExternalRef, MAX_INBOX_HELD_REFS);
 
+/** The most things a `first` or a `find` read holds, when its client asks for fewer than a page. */
+const InboxLimitField = {
+  limit: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_INBOX_PAGE })),
+  ),
+};
+
 /**
- * The query of `queryInbox`: one selection, read in one of four modes.
+ * The query of `queryInbox`: one selection, read in one of five modes.
  *
  * - `first` reads the first page of the selection, with the total and the
  *   facets of the whole result. `limit` (1 to `MAX_INBOX_PAGE`, default
@@ -681,6 +688,11 @@ const InboxHeldRefs = atMost(ExternalRef, MAX_INBOX_HELD_REFS);
  *   not on it, in one read at one moment. It is how a client that shows a list
  *   keeps its rows current.
  * - `rows` reads the `held` rows alone, at one moment, in the list's order.
+ * - `find` reads the things that answer the selection and nothing else, for
+ *   a client that looks for a few of them, such as a search box. They are
+ *   flat: no groups, no total, no facets and no cursor. `limit` (1 to
+ *   `MAX_INBOX_PAGE`, default `MAX_INBOX_PAGE`) is the most things it holds,
+ *   and the reply does not say whether more answered.
  *
  * A field that does not belong to the mode is refused, so `after` with `first`
  * fails instead of silently reading the first page. A held ref that is missing
@@ -688,13 +700,7 @@ const InboxHeldRefs = atMost(ExternalRef, MAX_INBOX_HELD_REFS);
  * CLI uses `first` and `next`.
  */
 export const InboxQuery = Schema.Union([
-  closedStruct({
-    mode: Schema.Literal("first"),
-    ...InboxSelectionFields,
-    limit: Schema.optionalKey(
-      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_INBOX_PAGE })),
-    ),
-  }),
+  closedStruct({ mode: Schema.Literal("first"), ...InboxSelectionFields, ...InboxLimitField }),
   closedStruct({ mode: Schema.Literal("next"), ...InboxSelectionFields, after: bounded(1, 512) }),
   closedStruct({
     mode: Schema.Literal("refresh"),
@@ -702,6 +708,7 @@ export const InboxQuery = Schema.Union([
     held: InboxHeldRefs,
   }),
   closedStruct({ mode: Schema.Literal("rows"), ...InboxSelectionFields, held: InboxHeldRefs }),
+  closedStruct({ mode: Schema.Literal("find"), ...InboxSelectionFields, ...InboxLimitField }),
 ]);
 
 export type InboxQuery = Schema.Schema.Type<typeof InboxQuery>;
@@ -1096,8 +1103,26 @@ export const InboxRows = Schema.Struct({ mode: Schema.Literal("rows"), ...InboxH
 
 export type InboxRows = Schema.Schema.Type<typeof InboxRows>;
 
+/**
+ * The reply to `find`: the things that answer the selection, in the list's
+ * order, with the offers they name. Whether more answered is not told.
+ */
+export const InboxFound = Schema.Struct({
+  mode: Schema.Literal("find"),
+  things: atMost(InboxThing, MAX_INBOX_PAGE),
+  offerSets: InboxOfferSets,
+});
+
+export type InboxFound = Schema.Schema.Type<typeof InboxFound>;
+
 /** The reply to `queryInbox`: the reply of the mode that was asked. */
-export const InboxReply = Schema.Union([InboxFirstPage, InboxNextPage, InboxRefresh, InboxRows]);
+export const InboxReply = Schema.Union([
+  InboxFirstPage,
+  InboxNextPage,
+  InboxRefresh,
+  InboxRows,
+  InboxFound,
+]);
 
 export type InboxReply = Schema.Schema.Type<typeof InboxReply>;
 
@@ -1809,11 +1834,12 @@ export type EntityUnlinkResult = Schema.Schema.Type<typeof EntityUnlinkResult>;
 export const externalEntity = HttpApiGroup.make("externalEntity")
   .add(
     /**
-     * Reads an Inbox list in one of four modes (see `InboxQuery`): the first
+     * Reads an Inbox list in one of five modes (see `InboxQuery`): the first
      * page with the total and the facets of the whole result, the page after a
      * cursor, a refresh (the first page and the held things beyond it, in one
-     * snapshot), or the held things alone. A page holds at most 200 things in
-     * the list's order. The reply carries the mode it answers.
+     * snapshot), the held things alone, or the things that answer the search
+     * and nothing else. A page holds at most 200 things in the list's order.
+     * The reply carries the mode it answers.
      */
     // A POST that reads and stores nothing, as `workflow.validate` is: the
     // query is a nested value (a list, an array of clauses) that a flat query
