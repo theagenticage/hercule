@@ -66,6 +66,16 @@ export const ARCHIVED_SESSION_FILES_CAPABILITY = "archivedSessionFiles";
  */
 export const DISK_USAGE_CAPABILITY = "diskUsage";
 
+/**
+ * Means the runner reads several files' diffs in one pass (`workspaceFileDiffsRequest`).
+ * The controller sends the frame only to a runner that lists it; to an older
+ * runner it asks for one file at a time.
+ */
+export const FILE_DIFFS_CAPABILITY = "fileDiffs";
+
+/** The most paths one `WorkspaceFileDiffsRequest` names, and so the most results one answer holds. */
+export const MAX_FILE_DIFFS_PER_READ = 16;
+
 /** The most workspaces one `DiskUsageReport` lists. A runner with more sends the most recently used. */
 export const MAX_MEASURED_WORKSPACES = 2000;
 
@@ -395,6 +405,69 @@ export const WorkspaceFileDiffReport = Schema.Struct({
 });
 
 export type WorkspaceFileDiffReport = Schema.Schema.Type<typeof WorkspaceFileDiffReport>;
+
+/**
+ * One requested path's answer in a batch: its File Diff, or why that path
+ * alone could not be read (it did not change in the scope). The other paths of
+ * the batch are read regardless.
+ */
+export const FileDiffResult = Schema.Union([
+  Schema.TaggedStruct("read", { file: FileDiff }),
+  Schema.TaggedStruct("failed", { path: DiffPath, message: Message }),
+]);
+
+export type FileDiffResult = Schema.Schema.Type<typeof FileDiffResult>;
+
+/**
+ * The answer to a batch: one result per requested path, in request order, for
+ * a non-empty prefix of the paths. The paths after the prefix have no result
+ * and the caller asks for them again: the answer's frame may have filled, or an
+ * older runner answers one path.
+ */
+export const FileDiffResults = Schema.Struct({
+  results: Schema.Array(FileDiffResult).check(Schema.isBetweenLength(1, MAX_FILE_DIFFS_PER_READ)),
+});
+
+export type FileDiffResults = Schema.Schema.Type<typeof FileDiffResults>;
+
+/** The paths of a batch: one to `MAX_FILE_DIFFS_PER_READ`, each named once, in the order the answer lists them. */
+export const FileDiffPaths = Schema.Array(DiffPath).check(
+  Schema.isBetweenLength(1, MAX_FILE_DIFFS_PER_READ),
+  Schema.isUnique({ message: "Each file can be listed once in paths; remove the repeated path." }),
+);
+
+/**
+ * Asks the runner for the File Diffs of several paths of one checkout in one
+ * pass. `scope: null` asks for the default scope. Sent only to a runner that
+ * lists `FILE_DIFFS_CAPABILITY`.
+ */
+export const WorkspaceFileDiffsRequest = Schema.Struct({
+  _tag: Schema.Literal("workspaceFileDiffsRequest"),
+  requestId: Fact,
+  workspaceId: StorageId,
+  checkoutId: StorageId,
+  scope: Schema.NullOr(DiffScope),
+  paths: FileDiffPaths,
+});
+
+export type WorkspaceFileDiffsRequest = Schema.Schema.Type<typeof WorkspaceFileDiffsRequest>;
+
+/**
+ * The runner's answer to a `WorkspaceFileDiffsRequest` with the same
+ * `requestId`. `failed` is the whole read failing (the checkout is unknown, the
+ * scope is unavailable, git failed, a file changed while it was read, the read
+ * took too long); a path that alone cannot be read is a `failed` result.
+ */
+export const WorkspaceFileDiffsReport = Schema.Struct({
+  _tag: Schema.Literal("workspaceFileDiffsReport"),
+  requestId: Fact,
+  result: Schema.Union([
+    Schema.TaggedStruct("read", FileDiffResults.fields),
+    Schema.Struct({ _tag: Schema.Literal("failed"), message: Message }),
+  ]),
+});
+
+export type WorkspaceFileDiffsReport = Schema.Schema.Type<typeof WorkspaceFileDiffsReport>;
 
 /** The state of one working copy, once the machine has made it. */
 export const CheckoutReport = Schema.Struct({

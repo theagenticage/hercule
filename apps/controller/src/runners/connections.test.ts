@@ -24,6 +24,7 @@ import type {
 } from "@hercule/contract";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
+  FILE_DIFFS_CAPABILITY,
   FOLDER_PROBLEMS_CAPABILITY,
   PROTOCOL_VERSION,
   REPOSITORY_SKILLS_CAPABILITY,
@@ -32,6 +33,7 @@ import {
   type SessionInput,
   type SessionInputResult,
   type TextGenerationRequest,
+  type WorkspaceFileDiffsRequest,
 } from "@hercule/protocol";
 import { hashToken } from "../credentials";
 import { AfterCommit, nowIso, uuidFromString, type Change } from "../db";
@@ -395,6 +397,47 @@ it("reports a text generation request as not sent when the runner is not connect
     withoutCapability: { _tag: "notSent" },
   });
   expect(written).toEqual([]);
+});
+
+it("sends a batched file diffs request only to a runner that negotiated the capability", async () => {
+  const written: Array<ControllerToRunner> = [];
+  const request: WorkspaceFileDiffsRequest = {
+    _tag: "workspaceFileDiffsRequest",
+    requestId: "file-diffs-request",
+    workspaceId: "workspace",
+    checkoutId: "checkout",
+    scope: null,
+    paths: ["src/app.ts"],
+  };
+  const outcomes = await Effect.runPromise(
+    Effect.gen(function* () {
+      const connections = yield* RunnerConnections;
+      const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
+      const ask = {
+        ...HELD,
+        ask: (frame: ControllerToRunner) => Effect.sync(() => written.push(frame)),
+      };
+      yield* connections.greeted(runner!.id, mintConnection(), ask, {
+        ...HELLO,
+        negotiatedCapabilities: [],
+      });
+      const without = {
+        sent: yield* connections.sendRequest(runner!.id, request, Duration.infinity),
+        written: written.length,
+      };
+      yield* connections.greeted(runner!.id, mintConnection(), ask, {
+        ...HELLO,
+        negotiatedCapabilities: [FILE_DIFFS_CAPABILITY],
+      });
+      const sent = yield* connections.sendRequest(runner!.id, request, Duration.millis(20));
+      return { without, sent, written: written.length };
+    }).pipe(Effect.provide(layer)),
+  );
+  expect(outcomes).toEqual({
+    without: { sent: { _tag: "notSent" }, written: 0 },
+    sent: { _tag: "sent", answer: Option.none() },
+    written: 1,
+  });
 });
 
 it("refuses attachment frames when a capable runner reconnects with an older binary", async () => {

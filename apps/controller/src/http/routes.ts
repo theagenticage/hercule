@@ -642,6 +642,9 @@ const workspaceRoutes = HttpApiBuilder.group(api, "workspace", (handlers) =>
       .handle("readFileDiff", ({ params, query }) =>
         withApiErrors(diffs.readFileDiff({ id: params.id, ...query })),
       )
+      .handle("readFileDiffs", ({ params, payload }) =>
+        withApiErrors(diffs.readFileDiffs({ id: params.id, ...payload })),
+      )
       .handle("dispose", ({ params, payload }) =>
         withApiErrors(provisioning.disposeWorkspace(params.id, payload)),
       )

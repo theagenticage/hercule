@@ -24,7 +24,7 @@ import {
   orderChangedFiles,
   orderSteppedComments,
   planInclusionToggle,
-  pickReadAheadPaths,
+  pickObservedPaths,
   startsFolded,
   type DiffScopeChoice,
 } from "@hercule/client-core/changes";
@@ -141,7 +141,7 @@ const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement
  * It reads the file list when it opens and again 2 seconds after the thread
  * edits a file, and the diff of each unfolded file the list draws, and of the
  * next few files just outside what it draws, so a scroll rarely meets a file
- * whose diff is not read yet (`pickReadAheadPaths`). A
+ * whose diff is not read yet (`pickObservedPaths`). A
  * read in the background that fails never replaces what is shown: the last
  * list and diffs stay, marked as not current, and the next edit tries again.
  * Only a Refresh the user pressed shows why it failed. A workspace that is
@@ -328,15 +328,17 @@ export function ChangesSurface({
     focusedKey: focusTarget ?? commentFocus?.path ?? focusedPath ?? null,
     overscan: FILE_OVERSCAN,
   });
-  // Reads the diffs just outside the drawn files, as queries observed like a drawn file's. An
-  // observer that leaves cancels its read while it is still queued. The drawn files' reads queue
-  // first, because child effects run before this component's.
+  // Reads the diffs just outside the drawn files, as queries observed like a drawn file's, and
+  // keeps the drawn files' queries observed too: a file that moves between the two as the list
+  // scrolls must never be left without an observer, which would cancel its read in flight and
+  // send it again. An observer that leaves cancels its read while it is still queued. The drawn
+  // files' reads queue first, because child effects run before this component's.
   useQueries({
     queries: (virtual.firstDrawnIndex === undefined || virtual.lastDrawnIndex === undefined
       ? []
-      : pickReadAheadPaths(lines, virtual.firstDrawnIndex, virtual.lastDrawnIndex)
+      : pickObservedPaths(lines, virtual.firstDrawnIndex, virtual.lastDrawnIndex)
     ).map((path) => ({
-      ...workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, path),
+      ...workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, path, "readAhead"),
       notifyOnChangeProps: [],
     })),
     subscribed: visible,

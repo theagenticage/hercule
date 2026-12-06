@@ -29,6 +29,10 @@ import {
   DiffPath,
   DiffScope,
   FileDiff,
+  FileDiffPaths,
+  FileDiffResult,
+  FileDiffResults,
+  MAX_FILE_DIFFS_PER_READ,
   WorkspaceChanges,
 } from "@hercule/protocol";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
@@ -68,6 +72,9 @@ export {
   DiffPath,
   DiffScope,
   FileDiff,
+  FileDiffResult,
+  FileDiffResults,
+  MAX_FILE_DIFFS_PER_READ,
   WorkspaceChanges,
 };
 
@@ -338,6 +345,20 @@ export const WorkspaceFileDiffQuery = Schema.Struct({
 
 export type WorkspaceFileDiffQuery = Schema.Schema.Type<typeof WorkspaceFileDiffQuery>;
 
+/**
+ * The input of `workspace.readFileDiffs`: the query of `workspace.readChanges`
+ * and the paths of the files to read, each once, in the order the answer
+ * lists them. A read names at most `MAX_FILE_DIFFS_PER_READ` paths, which is
+ * the most the runner answers in one frame. It is a body, not a query, because
+ * sixteen paths do not fit a query string.
+ */
+export const WorkspaceFileDiffsInput = Schema.Struct({
+  ...WorkspaceChangesQuery.fields,
+  paths: FileDiffPaths,
+});
+
+export type WorkspaceFileDiffsInput = Schema.Schema.Type<typeof WorkspaceFileDiffsInput>;
+
 export const WorkspaceFilter = Schema.Struct({
   runnerId: Schema.optionalKey(Id),
   resourceId: Schema.optionalKey(Id),
@@ -386,6 +407,20 @@ export const workspace = HttpApiGroup.make("workspace")
       params: { id: Id },
       query: WorkspaceFileDiffQuery,
       success: FileDiff,
+      error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
+    }),
+    /**
+     * Reads the File Diffs of several files of one checkout in one runner
+     * pass. The answer is a non-empty prefix of the paths, one result each, in
+     * order; the paths after it have no result and the caller asks for them
+     * again (the frame may have filled, or an older runner answers one path).
+     * A file that did not change in the scope is a `failed` result of its own
+     * and does not fail the read.
+     */
+    HttpApiEndpoint.post("readFileDiffs", "/workspaces/:id/file-diffs", {
+      params: { id: Id },
+      payload: WorkspaceFileDiffsInput,
+      success: FileDiffResults,
       error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
     }),
     HttpApiEndpoint.delete("dispose", "/workspaces/:id", {

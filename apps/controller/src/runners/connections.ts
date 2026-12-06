@@ -52,6 +52,7 @@ import {
   RETIRED_CLOSE_REASON,
   supportsWorkspaceLifecycle,
   requiresWorkspaceLifecycle,
+  FILE_DIFFS_CAPABILITY,
   REPOSITORY_SKILLS_CAPABILITY,
   BRANCH_LIST_CAPABILITY,
   TEXT_GENERATION_CAPABILITY,
@@ -67,6 +68,8 @@ import {
   type WorkspaceChangesRequest,
   type WorkspaceFileDiffReport,
   type WorkspaceFileDiffRequest,
+  type WorkspaceFileDiffsReport,
+  type WorkspaceFileDiffsRequest,
   type WorkspaceInspect,
   type WorkspaceInspection,
   type InstallRequest,
@@ -140,6 +143,7 @@ export type Request =
   | BranchListRequest
   | WorkspaceChangesRequest
   | WorkspaceFileDiffRequest
+  | WorkspaceFileDiffsRequest
   | TextGenerationRequest
   | SessionRespondToQuestion;
 
@@ -173,6 +177,8 @@ const readRequiredCapability = (request: Request): string | undefined => {
       return BRANCH_LIST_CAPABILITY;
     case "textGenerationRequest":
       return TEXT_GENERATION_CAPABILITY;
+    case "workspaceFileDiffsRequest":
+      return FILE_DIFFS_CAPABILITY;
     default:
       return undefined;
   }
@@ -269,6 +275,7 @@ export type Answer =
   | BranchListReport
   | WorkspaceChangesReport
   | WorkspaceFileDiffReport
+  | WorkspaceFileDiffsReport
   | TextGenerationReport
   | SessionRespondToQuestionResult;
 

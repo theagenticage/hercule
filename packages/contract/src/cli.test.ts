@@ -84,6 +84,7 @@ const HIDDEN = [
   "attachment.delete",
   "task.undoTryAgain",
   "task.readAttention",
+  "workspace.readFileDiffs",
   "externalEntity.countInbox",
   "externalEntity.readInboxOutline",
   "externalEntity.suggestInboxValues",
