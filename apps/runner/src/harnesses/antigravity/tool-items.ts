@@ -21,7 +21,13 @@ import {
 } from "@hercule/protocol";
 import type * as Schema from "effect/Schema";
 import { buildEditedPathFields } from "../edited-paths";
-import { truncateFact, truncateMessage, truncateWithMarker } from "../text";
+import {
+  boundProposedChanges,
+  type StatedChange,
+  truncateFact,
+  truncateMessage,
+  truncateWithMarker,
+} from "../text";
 
 /**
  * Returns the search query with ` site:<domain>` after it, at most
@@ -247,12 +253,31 @@ export const buildFailedToolItem = (call: ToolCallFields): ToolItem => {
 };
 
 /**
+ * Returns the changes `call` proposes, from its `diff` content entries: `agy`
+ * puts one in its permission request for an edit (the text replaced and the
+ * text put in its place, `edit-shell.jsonl`) and for a write (the new content
+ * only, no `oldText`). An entry with no path or no new text is left out.
+ */
+const readProposedChanges = (call: ToolCallFields): ReadonlyArray<StatedChange> =>
+  (call.content ?? []).flatMap((entry): ReadonlyArray<StatedChange> => {
+    if (entry.type !== "diff" || !entry.path || typeof entry.newText !== "string") return [];
+    return [
+      {
+        path: entry.path,
+        ...(typeof entry.oldText === "string" ? { oldText: entry.oldText } : {}),
+        newText: entry.newText,
+      },
+    ];
+  });
+
+/**
  * Returns the kind and detail of the approval Request for `call`. The Request's
  * kind follows the item's kind, so the transcript and the approval card never
  * disagree: a command asks `command_approval`, a file write
  * `file_change_approval`, a file read `file_read_approval`, and any other tool
- * `tool_approval`. The command, paths and tool name are cut to the bounds of
- * the protocol.
+ * `tool_approval`. A file change carries the changes `agy` proposes
+ * (`readProposedChanges`). The command, paths, changes and tool name are cut
+ * to the bounds of the protocol (`boundProposedChanges`).
  */
 export const buildApprovalDescription = (call: ToolCallFields): ApprovalDescription => {
   const { kind } = buildToolItem(call);
@@ -264,11 +289,15 @@ export const buildApprovalDescription = (call: ToolCallFields): ApprovalDescript
         kind: "command_approval",
         detail: { command: truncateMessage(readText(input, "CommandLine") ?? "") },
       };
-    case "file_change":
+    case "file_change": {
       return {
         kind: "file_change_approval",
-        detail: { paths: path === undefined ? [] : [truncateFact(path)] },
+        detail: {
+          paths: path === undefined ? [] : [truncateFact(path)],
+          ...boundProposedChanges(readProposedChanges(call)),
+        },
       };
+    }
     case "file_read":
       return {
         kind: "file_read_approval",

@@ -3,9 +3,10 @@
  * and to the detail of its approval Request. The calls have the shapes `agy`
  * 1.5.15 sent in the recordings of `@hercule/acp`.
  */
-import { MAX_FACT_LENGTH, MAX_MESSAGE_LENGTH } from "@hercule/protocol";
+import { readRecording } from "@hercule/acp/testing";
+import { MAX_FACT_LENGTH, MAX_MESSAGE_LENGTH, MAX_PROPOSED_CHANGES } from "@hercule/protocol";
 import { describe, expect, it } from "vitest";
-import { buildApprovalDescription, buildToolItem } from "./tool-items";
+import { buildApprovalDescription, buildToolItem, type ToolCallFields } from "./tool-items";
 
 const HEADER = "Created At: 2026-11-25T12:36:11+01:00\nCompleted At: 2026-11-25T12:36:12+01:00\n";
 
@@ -196,5 +197,72 @@ describe("buildApprovalDescription", () => {
     expect(buildApprovalDescription({ toolCallId: "c", title: "Ask" }).detail).toEqual({
       toolName: "Ask",
     });
+  });
+
+  it("carries the change agy proposes in its permission request, from a recording", () => {
+    const requests = readRecording("edit-shell").flatMap(({ direction, message }) =>
+      direction === "in" && message.method === "session/request_permission"
+        ? [(message.params as { toolCall: ToolCallFields }).toolCall]
+        : [],
+    );
+    const [edit, write] = requests.filter((call) => call.name !== "run_command");
+
+    expect(buildApprovalDescription(edit!)).toEqual({
+      kind: "file_change_approval",
+      detail: {
+        paths: ["/tmp/agy-spike/rec/w-edit-shell/notes.txt"],
+        changes: [
+          { path: "/tmp/agy-spike/rec/w-edit-shell/notes.txt", oldText: "beta", newText: "BETA" },
+        ],
+      },
+    });
+    // A write states the new content only.
+    expect(buildApprovalDescription(write!).detail).toEqual({
+      paths: ["/tmp/agy-spike/rec/w-edit-shell/hello.txt"],
+      changes: [{ path: "/tmp/agy-spike/rec/w-edit-shell/hello.txt", newText: "hi" }],
+    });
+  });
+
+  it("keeps a bounded number of changes, each cut to the protocol's length", () => {
+    const long = "x".repeat(MAX_MESSAGE_LENGTH + 10);
+    const description = buildApprovalDescription({
+      toolCallId: "c",
+      name: "edit_file",
+      rawInput: { Path: "/w/a" },
+      content: [
+        { type: "content", content: { type: "text", text: "ignored" } },
+        { type: "diff", newText: "no path" },
+        ...Array.from({ length: MAX_PROPOSED_CHANGES + 2 }, () => ({
+          type: "diff",
+          path: "/w/a",
+          oldText: null,
+          newText: long,
+        })),
+      ],
+    });
+    const detail = description.detail as {
+      changes: ReadonlyArray<{ newText: string }>;
+      changesTruncated?: true;
+    };
+
+    expect(detail.changes).toHaveLength(MAX_PROPOSED_CHANGES);
+    expect(detail.changes[0]).toEqual({
+      path: "/w/a",
+      newText: `${"x".repeat(MAX_MESSAGE_LENGTH - 1)}…`,
+    });
+    expect(detail.changesTruncated).toBe(true);
+  });
+
+  it("says the changes are incomplete when one text was cut, though none was left out", () => {
+    const description = buildApprovalDescription({
+      toolCallId: "c",
+      name: "edit_file",
+      rawInput: { Path: "/w/a" },
+      content: [
+        { type: "diff", path: "/w/a", oldText: "x".repeat(MAX_MESSAGE_LENGTH + 1), newText: "y" },
+      ],
+    });
+
+    expect(description.detail).toMatchObject({ changesTruncated: true });
   });
 });

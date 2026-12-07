@@ -5,7 +5,12 @@
  * produce a frame the runner cannot encode, and the runner drops an event it
  * cannot encode.
  */
-import { MAX_FACT_LENGTH, MAX_MESSAGE_LENGTH } from "@hercule/protocol";
+import {
+  MAX_FACT_LENGTH,
+  MAX_MESSAGE_LENGTH,
+  MAX_PROPOSED_CHANGES,
+  type ProposedChange,
+} from "@hercule/protocol";
 
 /**
  * Returns `value` unchanged when it fits in `maxLength` UTF-16 code units, and
@@ -56,4 +61,41 @@ export const requireText = (value: unknown, what: string): string => {
 export const describeErrorAsFact = (error: unknown): string => {
   const said = truncateFact(error instanceof Error ? error.message : String(error));
   return said === "" ? "the harness failed with an empty error message" : said;
+};
+
+/** A change a harness proposes to a file, as its request states it, before it is bounded. */
+export interface StatedChange {
+  readonly path: string;
+  readonly oldText?: string;
+  readonly newText: string;
+  readonly replaceAll?: true;
+}
+
+/**
+ * Returns the detail fields a `file_change_approval` carries for the changes
+ * a harness stated: the first `MAX_PROPOSED_CHANGES`, each path and text cut
+ * to the protocol's bounds, and `changesTruncated` when anything was left out
+ * or cut, so the card says it shows only part of the change. No change gives
+ * no field.
+ */
+export const boundProposedChanges = (
+  stated: ReadonlyArray<StatedChange>,
+): { readonly changes?: ReadonlyArray<ProposedChange>; readonly changesTruncated?: true } => {
+  if (stated.length === 0) return {};
+  let truncated = stated.length > MAX_PROPOSED_CHANGES;
+  const changes = stated.slice(0, MAX_PROPOSED_CHANGES).map((change): ProposedChange => {
+    const path = truncateFact(change.path);
+    const newText = truncateMessage(change.newText);
+    const oldText = change.oldText === undefined ? undefined : truncateMessage(change.oldText);
+    if (path !== change.path || newText !== change.newText || oldText !== change.oldText) {
+      truncated = true;
+    }
+    return {
+      path,
+      ...(oldText === undefined ? {} : { oldText }),
+      newText,
+      ...(change.replaceAll === true ? { replaceAll: true } : {}),
+    };
+  });
+  return { changes, ...(truncated ? { changesTruncated: true } : {}) };
 };

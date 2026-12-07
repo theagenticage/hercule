@@ -12,6 +12,7 @@ import {
 import { type ApprovalDecision, isAsyncQuestion, type SessionRequest } from "@hercule/contract";
 import { AnswerLedger, Button, cn, DecisionMark } from "@hercule/ui";
 import { useRequestDraft, useSendAnswers } from "../../app/thread-drafts";
+import { ProposedChanges } from "./proposed-changes";
 import { QuestionForm } from "./question-form";
 
 /**
@@ -56,6 +57,9 @@ const DOCK_CLASS =
  * like a separate surface; a lip looks like part of the composer, which is
  * what the dock is. Spec 14 §The thread surface and §Measurements own the
  * layout.
+ *
+ * An edit's approval shows the change it proposes under its title, when its
+ * harness stated one (`ProposedChanges`); otherwise it lists the paths.
  *
  * A `question` request is not an approval. Where a command or path would
  * otherwise go, it shows the question form. The user answers in the form's
@@ -175,6 +179,9 @@ export function PermissionCard({
             </span>
           ))}
         </div>
+        {card.changes.length === 0 ? null : (
+          <ProposedChanges changes={card.changes} note={card.changesNote} />
+        )}
         {card.questions.length === 0 ? null : (
           <QuestionForm
             questions={card.questions}

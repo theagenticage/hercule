@@ -28,6 +28,7 @@ import { useRequestDraft, useSendAnswers } from "../../app/request-drafts";
 import { buildLook, Face, type Look } from "../../faces";
 import { CheckIcon } from "../../icons/check";
 import { buildAgentFaceSeed } from "../subagents/subagent-face";
+import { ProposedChanges } from "./proposed-changes";
 import { isSendKey } from "./send-key";
 import "./dock.css";
 
@@ -458,6 +459,9 @@ export function RequestDock({
             </>
           )}
         </div>
+        {card.changes.length === 0 ? null : (
+          <ProposedChanges changes={card.changes} note={card.changesNote} />
+        )}
         {shownQuestion === undefined ? null : (
           <div className="dock-question">
             <div className="dock-question-top">

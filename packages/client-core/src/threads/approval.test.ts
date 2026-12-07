@@ -8,9 +8,9 @@
  * with the contract's `OpenRequest` so no type is repeated here.
  */
 import { describe, expect, it } from "vitest";
-import type { OpenRequest } from "@hercule/contract";
+import { MAX_MESSAGE_LENGTH, type OpenRequest } from "@hercule/contract";
 import { formatDescribeLine } from "../notifications";
-import { buildApprovalCard } from "./approval";
+import { buildApprovalCard, MAX_PROPOSED_LINES } from "./approval";
 
 const IDENTITY = { requestId: "req-1", itemId: "tool-1" };
 
@@ -66,6 +66,184 @@ describe("buildApprovalCard", () => {
 
     expect(card.subject).toEqual(["src/auth.ts", "src/auth.test.ts"]);
     expect(card.code).toBe(true);
+    expect(card.changes).toEqual([]);
+  });
+
+  describe("the changes a file_change_approval proposes", () => {
+    type Change = { path: string; oldText?: string; newText: string; replaceAll?: true };
+    const buildChanges = (
+      paths: readonly string[],
+      changes: readonly Change[],
+      changesTruncated?: true,
+    ) =>
+      buildApprovalCard({
+        ...COMMAND,
+        kind: "file_change_approval",
+        detail: { paths, changes, ...(changesTruncated ? { changesTruncated } : {}) },
+      });
+    /** Returns each line of the card's first hunk as `<kind> <text>`. */
+    const readLines = (change: Change): readonly string[] =>
+      buildChanges([change.path], [change]).changes[0]!.hunks[0]!.lines.map(
+        (line) => `${line.kind} ${line.text}`,
+      );
+
+    it("shows the lines an edit replaces and the lines it writes, keeping the lines both share as context", () => {
+      const card = buildChanges(
+        ["src/a.ts"],
+        [{ path: "src/a.ts", oldText: "one\ntwo\nthree\n", newText: "one\nTWO\n2b\nthree\n" }],
+      );
+
+      expect(card.changes).toEqual([
+        {
+          path: "src/a.ts",
+          hunks: [
+            {
+              note: null,
+              lines: [
+                { kind: "context", text: "one", label: null },
+                { kind: "removed", text: "two", label: "Removed" },
+                { kind: "added", text: "TWO", label: "Added" },
+                { kind: "added", text: "2b", label: "Added" },
+                { kind: "context", text: "three", label: null },
+              ],
+            },
+          ],
+        },
+      ]);
+      expect(card.changesNote).toBeNull();
+      // The path names itself above its change, so the subject does not repeat it.
+      expect(card.subject).toEqual([]);
+    });
+
+    it("shows a write with no old text as added lines only, and a removal as removed lines only", () => {
+      expect(readLines({ path: "new.txt", newText: "hi\nthere" })).toEqual([
+        "added hi",
+        "added there",
+      ]);
+      expect(readLines({ path: "old.txt", oldText: "gone", newText: "" })).toEqual([
+        "removed gone",
+      ]);
+    });
+
+    it("shows a final newline added or removed as a change, never as kept lines", () => {
+      expect(readLines({ path: "a", oldText: "one\ntwo", newText: "one\ntwo\n" })).toEqual([
+        "context one",
+        "removed two",
+        "note No newline at end of the shown text",
+        "added two",
+      ]);
+      expect(readLines({ path: "a", oldText: "two\n", newText: "two" })).toEqual([
+        "removed two",
+        "added two",
+        "note No newline at end of the shown text",
+      ]);
+    });
+
+    it("says nothing about a final newline when the runner says it cut the changes", () => {
+      // Cut inside a surrogate pair, the text shows no sign of the cut.
+      const cut = `${"x".repeat(MAX_MESSAGE_LENGTH - 2)}\ud83d`;
+      const card = buildChanges(["a"], [{ path: "a", oldText: cut, newText: "new\n" }], true);
+
+      expect(card.changes[0]!.hunks[0]!.lines.map((line) => `${line.kind} ${line.text}`)).toEqual([
+        `removed ${cut}`,
+        "added new",
+      ]);
+    });
+
+    it("still draws a final newline added as a change when the runner cut another text", () => {
+      const card = buildChanges(["a"], [{ path: "a", oldText: "same", newText: "same\n" }], true);
+
+      expect(card.changes[0]!.hunks[0]!.lines.map((line) => `${line.kind} ${line.text}`)).toEqual([
+        "removed same",
+        "added same",
+      ]);
+    });
+
+    it("says when only the line endings change, which the lines alone cannot show", () => {
+      expect(readLines({ path: "a", oldText: "one\r\ntwo\r\n", newText: "one\ntwo\n" })).toEqual([
+        "removed one",
+        "removed two",
+        "added one",
+        "added two",
+        "note Only the line endings change (CRLF to LF).",
+      ]);
+    });
+
+    it("says when the shown text does not change", () => {
+      expect(readLines({ path: "a", oldText: "same\n", newText: "same\n" })).toEqual([
+        "context same",
+        "note The shown text does not change.",
+      ]);
+      expect(readLines({ path: "a", oldText: "", newText: "" })).toEqual([
+        "note The shown text does not change.",
+      ]);
+    });
+
+    it("says a new file is empty rather than drawing an empty box", () => {
+      expect(readLines({ path: "a", newText: "" })).toEqual(["note Empty file."]);
+    });
+
+    it("says an edit replaces every match when the harness says so", () => {
+      const card = buildChanges(
+        ["a"],
+        [{ path: "a", oldText: "x", newText: "y", replaceAll: true }],
+      );
+
+      expect(card.changes[0]!.hunks[0]!.note).toBe("Replaces every match in the file.");
+    });
+
+    it("says only part of the change is shown when the runner cut it", () => {
+      const card = buildChanges(["a"], [{ path: "a", newText: "x" }], true);
+
+      expect(card.changesNote).toBe("Only part of the change is shown.");
+    });
+
+    it("draws at most MAX_PROPOSED_LINES lines, and says the rest is not shown", () => {
+      const long = { path: "a", newText: "x\n".repeat(MAX_PROPOSED_LINES - 1) };
+      const card = buildChanges(
+        ["a", "b"],
+        [long, { path: "b", oldText: "1\n2", newText: "3\n4" }],
+      );
+
+      expect(card.changes.flatMap((file) => file.hunks.flatMap((hunk) => hunk.lines))).toHaveLength(
+        MAX_PROPOSED_LINES,
+      );
+      expect(card.changes[1]!.hunks[0]!.lines.map((line) => line.text)).toEqual(["1"]);
+      expect(card.changesNote).toBe("Only part of the change is shown.");
+    });
+
+    it("keeps naming a file in the subject when the line bound leaves out its every change", () => {
+      const card = buildChanges(
+        ["a", "b"],
+        [
+          { path: "a", newText: "x\n".repeat(MAX_PROPOSED_LINES + 1) },
+          { path: "b", oldText: "1", newText: "2" },
+          // A path only a left-out change names is named too.
+          { path: "c", oldText: "3", newText: "4" },
+        ],
+      );
+
+      expect(card.changes.map((file) => file.path)).toEqual(["a"]);
+      expect(card.subject).toEqual(["b", "c"]);
+      expect(card.changesNote).toBe("Only part of the change is shown.");
+    });
+
+    it("groups the changes to one file in the order they come, and keeps a path with no change in the subject", () => {
+      const card = buildChanges(
+        ["a.ts", "b.ts", "c.ts"],
+        [
+          { path: "a.ts", oldText: "1", newText: "x" },
+          { path: "b.ts", oldText: "2", newText: "y" },
+          { path: "a.ts", oldText: "3", newText: "z" },
+        ],
+      );
+
+      expect(card.changes.map((file) => [file.path, file.hunks.length])).toEqual([
+        ["a.ts", 2],
+        ["b.ts", 1],
+      ]);
+      expect(card.subject).toEqual(["c.ts"]);
+    });
   });
 
   it("uses a file_read_approval's path as its subject", () => {

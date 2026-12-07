@@ -110,6 +110,98 @@
   overflow-y: auto;
   overflow-wrap: anywhere;
 }
+/* Not in the book, whose edit names only its file. The change an edit's
+   approval proposes, one box per file, drawn as the Changes surface draws a
+   suggested change: the path, then the lines it removes and adds in the
+   diff's colours. The boxes scroll together past fifteen lines, and a long
+   line scrolls sideways rather than wrapping, so the code keeps its shape. */
+.dock-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 15lh;
+  margin-bottom: 8px;
+  overflow-y: auto;
+}
+.dock-change {
+  flex: none;
+  overflow: hidden;
+  border-radius: var(--r-xs);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+.dock-change-path {
+  padding: 3px 10px;
+  background: var(--sunken);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-11);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.dock-change-lines {
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-12);
+  user-select: text;
+}
+.dock-change-hunk {
+  border-top: 1px solid var(--line-soft);
+}
+/* As wide as the longest line, so each line's colour reaches the end of the
+   scrolled box. */
+.dock-change-rows {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+.dock-change-line {
+  display: block;
+  padding-right: 10px;
+  white-space: pre;
+}
+.dock-change-line[data-kind="removed"] {
+  background: color-mix(in oklab, var(--fail) 14%, transparent);
+}
+.dock-change-line[data-kind="added"] {
+  background: color-mix(in oklab, var(--ok) 16%, transparent);
+}
+.dock-change-sign {
+  display: inline-block;
+  width: 22px;
+  text-align: center;
+  user-select: none;
+}
+.dock-change-line[data-kind="removed"] .dock-change-sign {
+  color: var(--fail-ink);
+}
+.dock-change-line[data-kind="added"] .dock-change-sign {
+  /* The ok hue alone misses 4.5:1 on its own tint; mixed with the ink it passes in every theme. */
+  color: color-mix(in oklab, var(--ok) 70%, var(--ink));
+}
+/* A note on the change: a missing final newline, line endings, an empty file. */
+.dock-change-line[data-kind="note"] {
+  color: var(--muted);
+}
+/* What the lines alone do not say, such as that every match is replaced. */
+.dock-change-note {
+  padding: 3px 10px 0;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+/* The changes are only part of the change: quiet, as the question's note. */
+.dock-changes-incomplete {
+  margin: -4px 0 8px;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+
 /* Not in the book, which draws no `question` request. One question shows
    at a time. Its options sit on the ledger's grid: each choice and its label
    in the buttons' column and what it means in the descriptions' column, so

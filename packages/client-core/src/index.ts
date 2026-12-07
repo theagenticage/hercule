@@ -678,7 +678,13 @@ export {
   buildSubagentAgentState,
   type AgentState,
 } from "./threads/agent-state";
-export { buildApprovalCard, type ApprovalQuestion } from "./threads/approval";
+export {
+  buildApprovalCard,
+  type ApprovalQuestion,
+  type ProposedChangeLine,
+  type ProposedFileChange,
+  type ProposedHunk,
+} from "./threads/approval";
 export {
   appendSendingMessages,
   buildThreadBlocks,

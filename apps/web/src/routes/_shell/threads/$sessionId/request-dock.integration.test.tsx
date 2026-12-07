@@ -235,6 +235,70 @@ describe("Request dock: paging through the thread's open Requests", () => {
   });
 });
 
+describe("Request dock: an edit's approval", () => {
+  it("shows the change an edit proposes under each file's path, and a new file's text as added lines", async () => {
+    const edit: SessionRequest = {
+      requestId: "req-edit",
+      itemId: "item-req-edit",
+      decisions: ["allow", "deny"],
+      kind: "file_change_approval",
+      detail: {
+        paths: ["src/auth.ts", "notes.md"],
+        changes: [
+          {
+            path: "src/auth.ts",
+            oldText: "const a = 1;\nexport { a };",
+            newText: "const a = 2;\nexport { a };",
+          },
+          { path: "notes.md", newText: "# Notes" },
+        ],
+      },
+    };
+    await openApp({
+      session: buildSession({ status: "busy", openRequests: [edit] }),
+      subagents: [],
+    });
+
+    const read = async (path: string) =>
+      [...(await screen.findByText(path)).parentElement!.querySelectorAll("[data-kind]")].map(
+        (line) => `${line.getAttribute("data-kind")!} ${line.textContent.slice(1)}`,
+      );
+    expect(await read("src/auth.ts")).toEqual([
+      "removed const a = 1;",
+      "added const a = 2;",
+      "context export { a };",
+    ]);
+    expect(await read("notes.md")).toEqual(["added # Notes"]);
+    // Each path heads its own change and is not listed a second time.
+    expect(screen.getAllByText("src/auth.ts")).toHaveLength(1);
+    // A screen reader tells removed from added lines by their marks' names.
+    expect(screen.getAllByRole("img", { name: "Removed" })).toHaveLength(1);
+    expect(screen.getAllByRole("img", { name: "Added" })).toHaveLength(2);
+    expect(screen.queryByText("Only part of the change is shown.")).toBeNull();
+  });
+
+  it("says when an edit replaces every match, and when it shows only part of the change", async () => {
+    const edit: SessionRequest = {
+      requestId: "req-edit",
+      itemId: "item-req-edit",
+      decisions: ["allow", "deny"],
+      kind: "file_change_approval",
+      detail: {
+        paths: ["src/auth.ts"],
+        changes: [{ path: "src/auth.ts", oldText: "a", newText: "b", replaceAll: true }],
+        changesTruncated: true,
+      },
+    };
+    await openApp({
+      session: buildSession({ status: "busy", openRequests: [edit] }),
+      subagents: [],
+    });
+
+    expect(await screen.findByText("Replaces every match in the file.")).toBeDefined();
+    expect(screen.getByText("Only part of the change is shown.")).toBeDefined();
+  });
+});
+
 describe("Request dock: an answer on its way", () => {
   it("keeps an answered Request locked when the user pages away and back before the controller closes it", async () => {
     const user = userEvent.setup();

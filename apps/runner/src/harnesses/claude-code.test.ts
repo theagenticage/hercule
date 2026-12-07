@@ -2735,6 +2735,57 @@ describe("the request kind for each tool", () => {
     ["mcp__tools__notion__search_pages_52ac82", {}, "tool_approval", []],
   ];
 
+  const CHANGES: ReadonlyArray<readonly [string, string, Record<string, unknown>, unknown]> = [
+    [
+      "an Edit",
+      "Edit",
+      { file_path: "/work/one.ts", old_string: "a", new_string: "b" },
+      [{ path: "/work/one.ts", oldText: "a", newText: "b" }],
+    ],
+    [
+      "a MultiEdit",
+      "MultiEdit",
+      {
+        file_path: "/work/multi.ts",
+        edits: [
+          { old_string: "a", new_string: "b" },
+          { old_string: "c", new_string: "" },
+        ],
+      },
+      [
+        { path: "/work/multi.ts", oldText: "a", newText: "b" },
+        { path: "/work/multi.ts", oldText: "c", newText: "" },
+      ],
+    ],
+    // An edit of every match says so, as one replacement stands for all of them.
+    [
+      "an Edit of every match",
+      "Edit",
+      { file_path: "/work/one.ts", old_string: "a", new_string: "b", replace_all: true },
+      [{ path: "/work/one.ts", oldText: "a", newText: "b", replaceAll: true }],
+    ],
+    // A write states the new content only.
+    [
+      "a Write",
+      "Write",
+      { file_path: "/work/two.ts", content: "hello" },
+      [{ path: "/work/two.ts", newText: "hello" }],
+    ],
+    // A notebook edit states no text the card can show.
+    ["a NotebookEdit", "NotebookEdit", { notebook_path: "/work/three.ipynb" }, undefined],
+  ];
+
+  for (const [what, toolName, input, changes] of CHANGES) {
+    it(`shows the change ${what} proposes on its card`, async () => {
+      const run = await startApprovalSession();
+
+      const { request } = await parkAndAwaitRequest(run, toolName, input);
+
+      expect(request.kind).toBe("file_change_approval");
+      if (request.kind === "file_change_approval") expect(request.detail.changes).toEqual(changes);
+    });
+  }
+
   for (const [toolName, input, kind, paths] of KINDS) {
     it(`asks about ${toolName} with a ${kind}`, async () => {
       const run = await startApprovalSession();
