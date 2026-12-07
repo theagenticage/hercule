@@ -47,6 +47,7 @@ import type {
   Usage,
 } from "@hercule/protocol";
 import { MCP_GATEWAY_ENTRY_NAME } from "@hercule/protocol";
+import type { AttachmentUploader } from "../../attachments";
 import { SESSION_TOKEN_VARIABLE } from "../../credentials/helper";
 import {
   buildLoadedSkills,
@@ -975,6 +976,56 @@ describe.skipIf(skipReason !== undefined)(
 
         expect(assistantText(turn.events).toLowerCase(), why).toContain("red");
         expect(turn.completed.state, why).toBe("completed");
+      },
+      TEST_MS,
+    );
+
+    it(
+      "shows the image a read of a picture showed the model, uploaded from agy's own copy (spec 06 section 10.5)",
+      async () => {
+        const uploaded: Array<Buffer> = [];
+        const uploader: AttachmentUploader = {
+          upload: (_sessionId, bytes) =>
+            Effect.sync(() => {
+              uploaded.push(Buffer.from(bytes));
+              return {
+                type: "image",
+                attachment: {
+                  id: "0199e0e7-0000-7000-8000-0000000000b1",
+                  mimeType: "image/png",
+                  sizeBytes: bytes.length,
+                },
+              };
+            }),
+        };
+        const session = await startLiveSession({
+          accessMode: "full-access",
+          context: { attachmentUploader: uploader },
+        });
+        const png = buildSolidPng(32, [0, 0, 255]);
+        writeFileSync(join(session.cwd, "blue.png"), png);
+
+        const turn = await runTurn(
+          session,
+          "Read the file blue.png in the current folder with your read_file tool, then reply with its colour in one word.",
+        );
+        const why = dumpEvents(session.id);
+
+        const read = turn.events.find(
+          (event): event is Event<"item.completed"> =>
+            event._tag === "item.completed" && event.kind === "file_read",
+        );
+        expect(read?.detail, why).toMatchObject({
+          content: [
+            {
+              type: "image",
+              attachment: { id: "0199e0e7-0000-7000-8000-0000000000b1", mimeType: "image/png" },
+            },
+          ],
+        });
+        expect(uploaded, why).toEqual([png]);
+        expect(turn.events.indexOf(read!), why).toBeLessThan(turn.events.indexOf(turn.completed));
+        expect(assistantText(turn.events).toLowerCase(), why).toContain("blue");
       },
       TEST_MS,
     );

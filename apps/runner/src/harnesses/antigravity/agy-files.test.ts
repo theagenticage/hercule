@@ -767,6 +767,35 @@ describe("a transcript with a null optional field", () => {
   });
 });
 
+describe("the media of a step", () => {
+  const readSteps = async (home: string, id: string) =>
+    (await read(await open(home, id))).flatMap((o) => (o.kind === "step" ? [o.step] : []));
+
+  it("keeps each media's type and address, and reads media of another shape as none, without losing the step", async () => {
+    const home = createScratchHome("session-files");
+    const id = randomUUID();
+    const uri = "file:///home/someone/agy/media/step_0_media_0.png";
+    write(
+      transcriptOf(home, id),
+      line(0, { media: [{ mime_type: "image/png", uri }] }) +
+        line(1, { media: [{ uri }] }) +
+        line(2, { media: [{ mime_type: "image/png", uri: 7 }] }) +
+        line(3, { media: "step_0_media_0.png" }) +
+        line(4, { media: null }),
+    );
+
+    const steps = await readSteps(home, id);
+
+    expect(steps.map((step) => step.media)).toEqual([
+      [{ mimeType: "image/png", uri }],
+      [{ uri }],
+      [],
+      [],
+      undefined,
+    ]);
+  });
+});
+
 describe("a line that is too long", () => {
   it("returns the complete lines before a too-long unfinished tail, then reports the transcript", async () => {
     const home = createScratchHome("session-files");

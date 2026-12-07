@@ -37,6 +37,7 @@ import {
   ToolResultAttachment,
   RUNNER_ATTACHMENTS_PATH,
   ATTACHMENT_UPLOAD_TIMEOUT,
+  MAX_ATTACHMENT_BYTES,
   type AttachmentReference,
   type ToolResultImage,
 } from "@hercule/protocol";
@@ -190,6 +191,12 @@ export const makeAttachmentCache = (options: {
       }),
   };
 };
+
+/** The reason an image from a tool's result that is too large for the controller is not kept. */
+export const IMAGE_TOO_LARGE = `The image is larger than ${String(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB, so it was not kept.`;
+
+/** The reason an image from a tool's result whose upload had not started when the session stopped is not kept. */
+export const SESSION_STOPPED = "The session stopped before the image was kept.";
 
 /**
  * Uploads the images from a tool's result to the controller, which stores

@@ -10,7 +10,7 @@
  * process of the same user that swaps paths while this code runs.
  */
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import * as Effect from "effect/Effect";
@@ -37,7 +37,7 @@ export const TOKEN_FILE = "antigravity-oauth-token";
 /** The most bytes of the token file that are read. A real one is well under 4 KiB. */
 export const TOKEN_FILE_LIMIT = 64 * 1024;
 
-/** How many bytes `readRegularFile` asks for in one read. */
+/** How many bytes `readRegularFileBytes` asks for in one read. */
 const READ_CHUNK = 64 * 1024;
 
 /**
@@ -65,10 +65,10 @@ export interface LoginFileInfo {
 }
 
 /**
- * Reads at most `limit` bytes from the start of the regular file at `path`,
- * and returns them as UTF-8 text. `isTruncated` is true when the file has more
- * bytes than that. Fails (the promise rejects) when the file cannot be opened,
- * is a link, or is not a regular file.
+ * Reads at most `limit` bytes from the start of the regular file at `path`.
+ * `isTruncated` is true when the file has more bytes than that. Fails (the
+ * promise rejects) when the file cannot be opened, is a link, or is not a
+ * regular file.
  *
  * The file is opened without following a link, so that a link put in its
  * place cannot send the read to another file. It is opened without blocking,
@@ -76,12 +76,17 @@ export interface LoginFileInfo {
  * reading otherwise waits for a writer. Whether it is a regular file is
  * checked on the open descriptor, which cannot change under the check. The
  * read stops one byte after the limit, so a file that grows or lies about its
- * size cannot make it read more.
+ * size cannot make it read more. `stat` is the open file's, for a caller that
+ * checks which file it read.
  */
-export const readRegularFile = async (
+export const readRegularFileBytes = async (
   path: string,
   limit: number,
-): Promise<{ readonly text: string; readonly isTruncated: boolean }> => {
+): Promise<{
+  readonly bytes: Buffer;
+  readonly isTruncated: boolean;
+  readonly stat: BigIntStats;
+}> => {
   const file = await open(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -91,7 +96,8 @@ export const readRegularFile = async (
     throw (error as NodeJS.ErrnoException).code === "ELOOP" ? new Error("it is a link") : error;
   });
   try {
-    if (!(await file.stat()).isFile()) throw new Error("it is not a regular file");
+    const stat = await file.stat({ bigint: true });
+    if (!stat.isFile()) throw new Error("it is not a regular file");
     const chunks: Array<Buffer> = [];
     let length = 0;
     while (length <= limit) {
@@ -101,11 +107,19 @@ export const readRegularFile = async (
       chunks.push(chunk.subarray(0, bytesRead));
       length += bytesRead;
     }
-    const bytes = Buffer.concat(chunks).subarray(0, limit);
-    return { text: bytes.toString("utf8"), isTruncated: length > limit };
+    return { bytes: Buffer.concat(chunks).subarray(0, limit), isTruncated: length > limit, stat };
   } finally {
     await file.close();
   }
+};
+
+/** Reads the start of a regular file like `readRegularFileBytes`, and returns it as UTF-8 text. */
+export const readRegularFile = async (
+  path: string,
+  limit: number,
+): Promise<{ readonly text: string; readonly isTruncated: boolean }> => {
+  const { bytes, isTruncated } = await readRegularFileBytes(path, limit);
+  return { text: bytes.toString("utf8"), isTruncated };
 };
 
 const isPlainEmail = (email: string): boolean =>
