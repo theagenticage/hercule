@@ -413,7 +413,13 @@ describe.skipIf(skipReason !== undefined)(
           expect(readCompletedMcpCalls(turn.events), why).toEqual([
             expect.objectContaining({
               status: "failed",
-              detail: { server: SERVER_NAME, name: "failing", kind: "mcp" },
+              // From agy 1.5.25 the failed call carries the tool's own error text.
+              detail: {
+                server: SERVER_NAME,
+                name: "failing",
+                kind: "mcp",
+                content: "the tool failed on its own",
+              },
             }),
           ]);
           expect(turn.end.state, why).toBe("completed");
