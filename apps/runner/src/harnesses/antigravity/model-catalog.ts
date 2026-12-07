@@ -8,6 +8,32 @@ import type { ConfigOption, SessionSettings } from "@hercule/acp";
 import type { ModelDescriptor, ModelOption } from "@hercule/protocol";
 import { truncateFact } from "../text";
 
+/**
+ * The models measured to read an image sent in a prompt, by the value of the
+ * `model` config option (spec 06 section 3.3). Measured on agy 1.5.25 on
+ * 2026-12-07, on a Google AI Ultra and a Gemini Enterprise account: each read
+ * a 32 by 32 red PNG and a 10,383,883-byte PNG of random noise itself, with no
+ * tool call (`image-models-personal.jsonl` and `image-models-business.jsonl`
+ * in `packages/acp/src/recordings` hold the small one). A model that is not
+ * here has not been measured and takes no images, because unknown never
+ * passes as yes; `gpt-oss-120b-medium` was measured and does not see them.
+ */
+const IMAGE_MODELS: ReadonlySet<string> = new Set([
+  "gemini-4-neon",
+  "gemini-4-carbon",
+  "gemini-4-hydrogen",
+  "gemini-4-argon",
+  "gemini-3.8-flash",
+  "gemini-3.7-flash",
+  "gemini-3.6-flash",
+  "gemini-3.1-pro",
+  "gemini-pro-orchestrator",
+  "gemini-pro-orchestrator-neon",
+  "gemini-pro-orchestrator-argon",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+]);
+
 /** The levels in the order a person reads them, lowest first. */
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -110,9 +136,10 @@ const buildEffortOption = (
  * an empty list when `agy` sent no `model` option. A model whose value or
  * name is empty is left out, because the protocol refuses it.
  *
- * `imageInput` is `null` for every model: `agy` declares images for the agent
- * as a whole, and a model that is not known to take them must not pass as
- * one that does.
+ * `agy` declares images for the agent as a whole, not per model, so
+ * `imageInput` comes from `IMAGE_MODELS`. A model there has no size limit of
+ * its own (`maxBytes: null`): the controller's 10 MiB cap is the limit, and
+ * every model read an image just under it.
  */
 export const buildModelCatalog = (
   settings: Pick<SessionSettings, "configOptions" | "models">,
@@ -138,7 +165,7 @@ export const buildModelCatalog = (
       name: truncateFact(model.name),
       ...(model.value === modelOption.currentValue ? { isDefault: true } : {}),
       ...(maker === undefined ? {} : { maker }),
-      imageInput: null,
+      imageInput: IMAGE_MODELS.has(model.value) ? { maxBytes: null } : null,
       options: levels === undefined ? [] : [buildEffortOption(levels, currentLevel)],
     };
   });

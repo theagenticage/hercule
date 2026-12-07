@@ -37,6 +37,8 @@ export const RECORDING_NAMES = [
   "hk-strict",
   "hk-subfolder",
   "hook-default-vartmp",
+  "image-models-business",
+  "image-models-personal",
   "image-prompt",
   "instructions-files",
   "interrupt-running",

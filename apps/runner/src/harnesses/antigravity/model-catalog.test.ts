@@ -81,7 +81,7 @@ describe("buildModelCatalog", () => {
         name: "Gemini 4 Hydrogen",
         isDefault: true,
         maker: "Google",
-        imageInput: null,
+        imageInput: { maxBytes: null },
         options: effort(
           [
             ["low", "Low"],
@@ -96,7 +96,7 @@ describe("buildModelCatalog", () => {
         slug: "gemini-3.8-flash",
         name: "Gemini 3.8 Flash",
         maker: "Google",
-        imageInput: null,
+        imageInput: { maxBytes: null },
         options: effort(
           [
             ["low", "Low"],
@@ -129,6 +129,25 @@ describe("buildModelCatalog", () => {
         imageInput: null,
         options: [],
       },
+    ]);
+  });
+
+  it("declares images only for the models measured to read them", () => {
+    const settings = makeSettings(
+      [
+        ["gemini-4-neon", "Gemini 4 Neon"],
+        ["claude-opus-5-5", "Claude Opus 5.5"],
+        ["gemini-9-new", "Gemini 9 New"],
+        ["gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"],
+      ],
+      [],
+    );
+
+    expect(buildModelCatalog(settings).map(({ slug, imageInput }) => [slug, imageInput])).toEqual([
+      ["gemini-4-neon", { maxBytes: null }],
+      ["claude-opus-5-5", { maxBytes: null }],
+      ["gemini-9-new", null],
+      ["gpt-oss-120b-medium", null],
     ]);
   });
 
