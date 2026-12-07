@@ -60,6 +60,7 @@ import {
   BINARY,
   CONVERSATION,
   FILE_STORAGE_LINE,
+  FORKED_CONVERSATION,
   SSH_FILE_STORAGE_LINE,
   HELD_BY_GOOGLE_LINE,
   KEYRING_LINE,
@@ -873,6 +874,59 @@ describe("opening a conversation", () => {
     expect(Result.isFailure(result) && result.failure).toBeInstanceOf(ResumeTranscriptMissing);
   });
 
+  it("forks a conversation with the session's request, and hands over the new conversation's id", async () => {
+    const { home, fake } = setUp({ withForkCapability: true });
+    createConversationFiles(home, CONVERSATION);
+    const request = { cwd: "/work", mcpServers: [] };
+    const kept: Array<string> = [];
+
+    const result = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signedIn = yield* open(fake, home, {
+            purpose: { kind: "session", accessMode: "full-access", request },
+          });
+          return yield* signedIn.forkConversation(CONVERSATION, (id) =>
+            Effect.sync(() => {
+              kept.push(id);
+            }),
+          );
+        }),
+      ),
+    );
+
+    expect(result.id).toBe(FORKED_CONVERSATION);
+    expect(kept).toEqual([FORKED_CONVERSATION]);
+    expect(
+      fake.spawns[0]!.harness.received.find((message) => message.method === "session/fork")?.params,
+    ).toEqual({ ...request, sessionId: CONVERSATION });
+  });
+
+  it("forking a conversation agy has no files for fails as a missing transcript", async () => {
+    const { home, fake } = setUp({ withForkCapability: true });
+
+    const result = await withSignedIn(fake, home, (signedIn) =>
+      signedIn.forkConversation(CONVERSATION),
+    );
+
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(ResumeTranscriptMissing);
+  });
+
+  it("refuses to fork, and sends nothing, when agy does not announce fork", async () => {
+    const { home, fake } = setUp();
+    createConversationFiles(home, CONVERSATION);
+
+    const result = await withSignedIn(fake, home, (signedIn) =>
+      signedIn.forkConversation(CONVERSATION),
+    );
+
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(AdapterFailed);
+    expect(Result.isFailure(result) && result.failure.message).toContain("fork");
+    expect(
+      fake.spawns[0]!.harness.received.some((message) => message.method === "session/fork"),
+    ).toBe(false);
+  });
+
   it("is not signed in when agy says authentication is required", async () => {
     const { home, fake } = setUp({
       scripts: { "session/new": refuse(-32000, "Authentication required") },
@@ -1541,6 +1595,7 @@ describe("the pre-tool hook of a session", () => {
           join(home, "config", "plugins"),
           join(home, "config", "plugins.json"),
           join(home, "config", "mcp_config.json"),
+          join(home, "config", "config.json"),
           join(home, "antigravity-acp", "settings.json"),
           join(home, "skills"),
           join(home, "AGENTS.md"),

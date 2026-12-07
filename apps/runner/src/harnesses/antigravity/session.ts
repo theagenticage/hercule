@@ -263,20 +263,21 @@ const buildInputConfigFailure = (
  * session reports goes through `emit`, in order.
  *
  * Follows spec 06 section 10.5: the process is opened and signed in, then the
- * conversation is created (or resumed with `spec.continue`), the account is
+ * conversation is created (or resumed or forked with `spec.continue`), the account is
  * checked, the model and level are set, and the mode is set and confirmed.
  * Nothing is prompted before all of that has passed. Fails with:
  *
  * - `HarnessNotInstalled` when `ctx.binary` is missing, and the failures of
  *   `openSignedInAgy` for the process and its sign-in;
- * - `ResumeTranscriptMissing` when `agy` has no such conversation to resume;
- * - `AdapterFailed` when the account cannot be used, when `agy` does not
+ * - `ResumeTranscriptMissing` when `agy` has no such conversation to resume
+ *   or fork;
+ * - `AdapterFailed` when `agy` does not announce fork for a fork, when the
+ *   account cannot be used, when `agy` does not
  *   accept the model or level, when `agy` does not confirm the mode within 5
  *   seconds, or when any other call fails.
  *
  * A start that fails before `session.started` leaves no event. Dies when
- * `spec.continue` asks for a fork or `ctx.cwd` is missing, because the plugin
- * declares fork unsupported and a session always has a working folder.
+ * `ctx.cwd` is missing, because a session always has a working folder.
  */
 export const startAgySession = (
   seam: AgySeam,
@@ -309,9 +310,6 @@ export const startAgySession = (
     const cwd = ctx.cwd;
     if (cwd === null)
       return yield* Effect.die(new Error("A session starts with a working folder."));
-    if (spec.continue?.mode === "fork") {
-      return yield* Effect.die(new Error("Antigravity declares fork unsupported."));
-    }
 
     // The controller gives every session of a native harness exactly one entry, the Hercule tools. An empty list means the runner dropped it or the controller is older. Another name would mean a server of the repository stands in for it, so both fail the start.
     if (ctx.mcpServers.length !== 1 || ctx.mcpServers[0]?.name !== MCP_GATEWAY_ENTRY_NAME) {
@@ -720,7 +718,9 @@ export const startAgySession = (
       const conversation = yield* (
         spec.continue === undefined
           ? agy.newConversation(startReading)
-          : agy.resumeConversation(spec.continue.nativeSessionId, startReading)
+          : spec.continue.mode === "fork"
+            ? agy.forkConversation(spec.continue.nativeSessionId, startReading)
+            : agy.resumeConversation(spec.continue.nativeSessionId, startReading)
       ).pipe(
         Effect.mapError((error) =>
           error._tag === "AcpError" ? buildStartFailure(ANTIGRAVITY_NAME, error.message) : error,
@@ -734,7 +734,8 @@ export const startAgySession = (
       // Started before any prompt, because a resume marks what the files hold now as already shown, and the files of this process's first turn must not count as old. It lives in the process's scope.
       const watch = yield* watchAgyFiles({
         home: ctx.home,
-        resumes: spec.continue !== undefined,
+        // A fork's conversation is new: `agy` copies none of its parent's files.
+        resumes: spec.continue?.mode === "resume",
         known: spec.continue?.subagents ?? [],
         normalizer: state,
         isSessionWorkOpen: () =>
@@ -802,8 +803,8 @@ export const startAgySession = (
       // From here to the monitor nothing waits, so no update slips in between.
       isStarted = true;
       emitEvents([{ _tag: "session.started", ...buildBase() }]);
-      // A resumed conversation was warned about when it first started.
-      if (spec.autoCompaction === false && spec.continue === undefined) {
+      // A resumed conversation was warned about when it first started. A fork is a thread of its own.
+      if (spec.autoCompaction === false && spec.continue?.mode !== "resume") {
         emitEvents([
           {
             _tag: "runtime.warning",

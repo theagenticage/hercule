@@ -50,6 +50,7 @@ import {
   CONVERSATION,
   createConversationFiles,
   createSignedInHome,
+  FORKED_CONVERSATION,
   GATEWAY_ENTRY,
   TEST_SESSION_TOKEN,
   noAnswer,
@@ -303,6 +304,37 @@ describe("starting a session", () => {
               ],
             },
           };
+        },
+      },
+    ));
+
+  it("forks a conversation into a new one, which the hook and the files watch know as the session's own", () =>
+    run(
+      (h) =>
+        Effect.gen(function* () {
+          const binding = yield* h.start({
+            continue: { nativeSessionId: CONVERSATION, mode: "fork" },
+            modelSelection: { model: "gemini-3.8-flash", options: { effort: "low" } },
+          });
+
+          expect(binding.nativeSessionId).toBe(FORKED_CONVERSATION);
+          expect(h.received("session/fork")[0]?.params).toMatchObject({ sessionId: CONVERSATION });
+          expect(h.received("session/resume")).toHaveLength(0);
+          expect(h.received("session/new")).toHaveLength(0);
+          const rules = decodeHookRules(h.fake.spawns[0]!.env["HERCULE_AGY_HOOK_RULES"] ?? "");
+          expect(readFileSync(rules!.conversationIdFile, "utf8")).toBe(FORKED_CONVERSATION);
+          // `agy` gives a fork its own level, so the session's model and level are set on it.
+          expect(
+            h.received("session/set_config_option").map((message) => message.params),
+          ).toMatchObject([
+            { sessionId: FORKED_CONVERSATION, configId: "model", value: "gemini-3.8-flash" },
+            { sessionId: FORKED_CONVERSATION, configId: "thought_level", value: "low" },
+          ]);
+        }),
+      {
+        fake: (home) => {
+          createConversationFiles(home, CONVERSATION);
+          return { withForkCapability: true };
         },
       },
     ));

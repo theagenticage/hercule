@@ -686,6 +686,53 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
+      "forks a stopped conversation in a new process: the fork knows the past, asks for its own commands, and the parent does not learn what the fork was told (spec 06 section 2)",
+      async () => {
+        const parent = await startLiveSession({ accessMode: "full-access" });
+        await runTurn(parent, "Remember the number 7. Reply with the single word OK.");
+        await stopLiveSession(parent, "stopped");
+
+        const fork = await startLiveSession({
+          accessMode: "approval-required",
+          cwd: parent.cwd,
+          continue: { nativeSessionId: parent.nativeSessionId, mode: "fork" },
+        });
+        const forkWhy = dumpEvents(fork.id);
+        expect(fork.nativeSessionId, forkWhy).not.toBe(parent.nativeSessionId);
+        const recalled = await runTurn(
+          fork,
+          "What number did I ask you to remember? Reply with the number alone.",
+        );
+        expect(assistantText(recalled.events), dumpEvents(fork.id)).toContain("7");
+        // The hook tells the session's own calls from a subagent's by the
+        // conversation id, so a command of the fork must reach the approval,
+        // not the subagent's denial.
+        const command = await runTurn(
+          fork,
+          "Remember the number 9 as well. Then run the command `touch forked.txt` once. Do nothing else.",
+        );
+        const commandWhy = dumpEvents(fork.id);
+        expect(findOpenedRequest(command.events, "command_approval"), commandWhy).toBeDefined();
+        expect(existsSync(join(parent.cwd, "forked.txt")), commandWhy).toBe(true);
+        await stopLiveSession(fork, "stopped");
+
+        const resumed = await startLiveSession({
+          accessMode: "full-access",
+          cwd: parent.cwd,
+          continue: { nativeSessionId: parent.nativeSessionId, mode: "resume" },
+        });
+        const numbers = await runTurn(
+          resumed,
+          "List every number I asked you to remember, separated by commas, and nothing else.",
+        );
+        const numbersText = assistantText(numbers.events);
+        expect(numbersText, dumpEvents(resumed.id)).toContain("7");
+        expect(numbersText, dumpEvents(resumed.id)).not.toContain("9");
+      },
+      TEST_MS * 3,
+    );
+
+    it(
       "applies the instructions in spec.systemPrompt, applies the ones given on a resume instead, and keeps the conversation without replaying the old events (spec 06 sections 9.2 and 10.5)",
       async () => {
         const systemPrompt =

@@ -71,7 +71,7 @@ it.effect("introduces itself with its own name and version, and writes no trace 
 );
 
 it.effect(
-  "writes what no recording has: resume, close, an image, MCP servers over HTTP and _meta, and cancel as a notification",
+  "writes what no recording has: resume, fork, close, an image, MCP servers over HTTP and _meta, and cancel as a notification",
   () =>
     Effect.gen(function* () {
       const harness = createTestHarness();
@@ -91,6 +91,7 @@ it.effect(
 
       yield* connection.newSession(request);
       yield* connection.resumeSession({ ...request, nativeSessionId: SESSION });
+      yield* connection.forkSession({ ...request, nativeSessionId: SESSION });
       yield* Effect.flatten(connection.sendPrompt(SESSION, [...TEXT, image]));
       yield* connection.cancel(SESSION);
       yield* connection.closeSession(SESSION);
@@ -103,6 +104,7 @@ it.effect(
       };
       expect(written("session/new")?.params).toEqual(sent);
       expect(written("session/resume")?.params).toEqual({ sessionId: SESSION, ...sent });
+      expect(written("session/fork")?.params).toEqual({ sessionId: SESSION, ...sent });
       expect(written("session/prompt")?.params).toEqual({
         sessionId: SESSION,
         prompt: [...TEXT, image],
@@ -161,14 +163,39 @@ it.effect("describes a harness from its reply to initialize, and one that announ
       acceptsImages: true,
       acceptsHttpMcpServers: true,
       acceptsAdditionalDirectories: true,
+      acceptsFork: false,
       meta: { antigravity: { tier: true, systemPrompt: { append: true } } },
     });
     expect(bare.harness).toEqual({
       acceptsImages: false,
       acceptsHttpMcpServers: false,
       acceptsAdditionalDirectories: false,
+      acceptsFork: false,
     });
   }),
+);
+
+it.effect(
+  "reads a harness that announces fork, and returns the new session's id and settings",
+  () =>
+    Effect.gen(function* () {
+      const modes = { currentModeId: "ask", availableModes: [{ id: "ask", name: "Ask" }] };
+      const harness = createTestHarness({
+        scripts: {
+          initialize: answerWith({
+            protocolVersion: 1,
+            agentCapabilities: { sessionCapabilities: { fork: {} } },
+          }),
+          "session/fork": answerWith({ sessionId: "child", modes }),
+        },
+      });
+      const connection = yield* harness.open;
+
+      expect(connection.harness.acceptsFork).toBe(true);
+      expect(
+        yield* connection.forkSession({ nativeSessionId: SESSION, cwd: "/work", mcpServers: [] }),
+      ).toEqual({ nativeSessionId: "child", modes, configOptions: [] });
+    }),
 );
 
 it.effect("returns the modes, models and config options of a resumed session", () =>

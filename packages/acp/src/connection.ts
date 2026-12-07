@@ -192,6 +192,7 @@ const readHarnessDescription = (reply: Compat.InitializeResponse): HarnessDescri
     acceptsHttpMcpServers: capabilities?.mcpCapabilities?.http === true,
     // The harness announces support with an object, which may be empty (`{}`).
     acceptsAdditionalDirectories: capabilities?.sessionCapabilities?.additionalDirectories != null,
+    acceptsFork: capabilities?.sessionCapabilities?.fork != null,
     ...(capabilities?._meta == null ? {} : { meta: capabilities._meta }),
   };
 };
@@ -971,6 +972,20 @@ export const openAcpConnection = (options: {
             ...buildSessionParams(request),
           }),
         ).pipe(Effect.map(readSessionSettings)),
+      forkSession: (request) =>
+        callWithSecrets(
+          "session/fork",
+          request,
+          client.agent.forkSession({
+            sessionId: request.nativeSessionId,
+            ...buildSessionParams(request),
+          }),
+        ).pipe(
+          Effect.map((reply) => ({
+            nativeSessionId: reply.sessionId,
+            ...readSessionSettings(reply),
+          })),
+        ),
       closeSession: (nativeSessionId) =>
         callHarness(
           "session/close",

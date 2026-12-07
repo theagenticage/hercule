@@ -72,7 +72,7 @@ const GAMMA: HarnessDefinition = buildHarnessDefinition("gamma", [], {
   disallowedTools: "unsupported",
 });
 
-/** A harness that cannot fork a thread, like Antigravity. */
+/** A harness that cannot fork a thread. */
 const UNFORKABLE: HarnessDefinition = buildHarnessDefinition("unforkable", [], {
   fork: "unsupported",
 });

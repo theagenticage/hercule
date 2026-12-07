@@ -51,14 +51,14 @@ const PI_TESTED_RELEASE = "1.7.0";
  * whose digest differs.
  */
 const ANTIGRAVITY = {
-  release: "1.5.22",
+  release: "1.5.25",
   checksums: {
-    agy_cli_linux_arm64: "e30a9c3967d83cbd133db82270f2f594cecf2d69b015d233687c0b9554478df1",
-    agy_cli_linux_arm64_musl: "37db01b1c48300fc114ebceff973a3b29618dbe35926a7a48baae053291b51cf",
-    agy_cli_linux_x64: "20bb40340b92eaa59adac40b4b7afa02da0d10eed87faeac46d89bea009c648b",
-    agy_cli_linux_x64_musl: "bf524daaf39ec46a212568aa62f744ae254fb9fb2c9e50231771776ee273e2a4",
-    agy_cli_mac_arm64: "41c133a87705e7ac33c5cb79f180c57ab1749468874fc11d1517f4e2b5f7e3ef",
-    agy_cli_mac_x64: "f370a68c102cc68f315c460b7e88770323e252787f20719c783d8ee954bc07de",
+    agy_cli_linux_arm64: "b0b2245872d8d1663d62567ecb8c58138c92597aca8ebaabcdfa30b03bfb9115",
+    agy_cli_linux_arm64_musl: "85683f699b605ee5a1866b9e762e1f58bbe692e2cf46db9fcb5a0d7ae3397917",
+    agy_cli_linux_x64: "1b46028b579c9e14ddff352caa5d921a4e9c6bd81cdfa936ab4c48ec5c217210",
+    agy_cli_linux_x64_musl: "e8f5894f3bc78d8139da53113110761cd3426aa85362f4e68d8c1b9991df9a9f",
+    agy_cli_mac_arm64: "e9ed99d5c5fda4dd3e426382e1b4d89965f52bfedea5883f9539225cb3f408c7",
+    agy_cli_mac_x64: "bd2b65c41a0d5790f162de3b47b5769612d2919a264ef0115aa7eada95fe4782",
   },
 };
 

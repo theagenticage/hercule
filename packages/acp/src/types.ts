@@ -242,6 +242,8 @@ export interface HarnessDescription {
   readonly acceptsHttpMcpServers: boolean;
   /** Whether `session/new` and `session/resume` may name additional directories to add to the workspace. */
   readonly acceptsAdditionalDirectories: boolean;
+  /** Whether the harness takes `session/fork`. */
+  readonly acceptsFork: boolean;
   /** The `_meta` of the harness's capabilities, where harness-specific features are announced. */
   readonly meta?: unknown;
 }
@@ -392,6 +394,13 @@ export interface AcpConnection {
   readonly resumeSession: (
     request: ResumeSessionRequest,
   ) => Effect.Effect<SessionSettings, AcpError>;
+  /**
+   * Starts a session that continues from a copy of the session
+   * `request.nativeSessionId`, which stays as it was, and returns the new
+   * session's id and settings. Check `HarnessDescription.acceptsFork` first.
+   * Hides secrets like `newSession`.
+   */
+  readonly forkSession: (request: ResumeSessionRequest) => Effect.Effect<NewSessionReply, AcpError>;
   /** Tells the harness it may free the session `nativeSessionId`. */
   readonly closeSession: (nativeSessionId: string) => Effect.Effect<void, AcpError>;
   /**

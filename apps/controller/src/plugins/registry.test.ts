@@ -222,7 +222,7 @@ const SHIPPED = [
       },
       declared: {
         steering: "native",
-        fork: "unsupported",
+        fork: "native",
         modelSwitch: "in-session",
         accessModes: {
           "approval-required": "native",

@@ -15,6 +15,7 @@ import { cleanupHomes, createScratchHome } from "../testing";
 import { listGuardedHomePaths } from "./harness-home";
 import {
   HOOK_RULES_VARIABLE,
+  INPUT_DEADLINE_MS,
   answerPreToolCall,
   buildSubagentReason,
   encodeHookRules,
@@ -894,5 +895,26 @@ describe("the verb of the binary", () => {
       if (env === FULL) expect(answer).toBe("");
       else expect(answer).toContain("too large for Hercule to check");
     },
+  );
+
+  it(
+    "denies and exits soon after the deadline when stdin never closes",
+    async () => {
+      // `agy` lets the tool run when the hook times out, so a hook left waiting
+      // on stdin must answer on its own.
+      const hook = Bun.spawn([process.execPath, MAIN, "antigravity-pre-tool-hook"], {
+        env: { PATH: process.env["PATH"] ?? "", ...GUARDED },
+        stdin: "pipe",
+        stdout: "pipe",
+      });
+      void hook.stdin.write("{");
+
+      const exitCode = await hook.exited;
+
+      expect(exitCode).toBe(0);
+      expect(isDenied(await new Response(hook.stdout).text())).toBe(true);
+      void hook.stdin.end();
+    },
+    INPUT_DEADLINE_MS + 10_000,
   );
 });
