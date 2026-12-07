@@ -174,12 +174,9 @@ describe("a card that a fact moves", () => {
     expect(inReview[0]?.classList.contains("desk-dent")).toBe(true);
     expect(inReview[1]).toBe(getCard("Order history hides cancelled items"));
 
-    await waitFor(
-      () => {
-        expect(getWebshopCell("In review").querySelector(".desk-dent")).toBeNull();
-      },
-      { timeout: 4_000 },
-    );
+    await waitFor(() => {
+      expect(getWebshopCell("In review").querySelector(".desk-dent")).toBeNull();
+    });
   });
 
   it("moves a card into Landed, where it stays a card, and says why", async () => {
@@ -272,31 +269,21 @@ describe("the morning replay", () => {
 
     // Then the change plays in turn: the cause first, then the card in Building.
     // The line is waited for on its own: it is replaced by the quiet line soon after the card moves, so reading it after a wait for the card is a race under load.
-    await waitFor(
-      () => {
-        expect(readLine()).toBe("Pull request #6221 merged");
-      },
-      { timeout: 4_000 },
-    );
+    await waitFor(() => {
+      expect(readLine()).toBe("Pull request #6221 merged");
+    });
 
     // One quiet line stays afterwards.
-    const replay = await screen.findByRole(
-      "button",
-      { name: "Replay what changed" },
-      { timeout: 4_000 },
-    );
+    const replay = await screen.findByRole("button", { name: "Replay what changed" });
     expect(readLine()).toBe("Since you last looked: one moved");
 
     // The button plays it again from how the board was left.
     fireEvent.click(replay);
     expect(getCard("Cache delivery slot lookups").dataset["stage"]).toBe("in-review");
     expect(readLine()).toBe("");
-    await waitFor(
-      () => {
-        expect(getCard("Cache delivery slot lookups").dataset["stage"]).toBe("building");
-      },
-      { timeout: 4_000 },
-    );
+    await waitFor(() => {
+      expect(getCard("Cache delivery slot lookups").dataset["stage"]).toBe("building");
+    });
   });
 
   it("plays a Task that arrived in the night by rising it in, and counts it as new", async () => {
@@ -324,14 +311,12 @@ describe("the morning replay", () => {
     }
     expect(wasNewTaskInFirstPicture).toBe(false);
 
-    const rising = await screen.findByRole(
-      "button",
-      { name: /^Refund emails show the wrong currency/ },
-      { timeout: 4_000 },
-    );
+    const rising = await screen.findByRole("button", {
+      name: /^Refund emails show the wrong currency/,
+    });
     // The ring that marks a new card is set when the card starts to rise, and stays until its animation ends.
     expect(rising.dataset["new"]).toBeDefined();
-    await screen.findByRole("button", { name: "Replay what changed" }, { timeout: 4_000 });
+    await screen.findByRole("button", { name: "Replay what changed" });
     expect(readLine()).toBe("Since you last looked: one new");
   });
 

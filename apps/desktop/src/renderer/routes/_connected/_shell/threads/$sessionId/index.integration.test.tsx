@@ -184,12 +184,9 @@ describe("a thread opened at a position", () => {
     expect(router.state.location.pathname).toBe(`/threads/${SESSION_ID}`);
 
     // The mark's animation fades it, and it goes by itself when the animation is over.
-    await waitFor(
-      () => {
-        expect(block.hasAttribute("data-landed")).toBe(false);
-      },
-      { timeout: 3000 },
-    );
+    await waitFor(() => {
+      expect(block.hasAttribute("data-landed")).toBe(false);
+    });
   });
 
   it.each([-3, 0])(

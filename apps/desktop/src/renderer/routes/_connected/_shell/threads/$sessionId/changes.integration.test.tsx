@@ -288,7 +288,7 @@ describe("the Changes surface", () => {
       live.pushStreamRows(SESSION_ID, buildFileChangeRows());
     });
     // The refresh waits 2 seconds after the edit, then fails; the last diff stays.
-    expect(await screen.findByText(/^Read /, {}, { timeout: 4000 })).toBeTruthy();
+    expect(await screen.findByText(/^Read /)).toBeTruthy();
     expect(screen.getByTestId("patch").textContent).toContain("+retry-1");
     expect(screen.queryByRole("alert")).toBeNull();
 
@@ -311,12 +311,9 @@ describe("the Changes surface", () => {
     act(() => {
       live.pushStreamRows(SESSION_ID, buildFileChangeRows());
     });
-    await waitFor(
-      () => {
-        expect(screen.getByTestId("patch").textContent).toContain("+retry-2");
-      },
-      { timeout: 4000 },
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId("patch").textContent).toContain("+retry-2");
+    });
     expect(listReads(calls, CHANGES_PATH)).toEqual(["list", "list"]);
     expect(listFileDiffReads(calls)).toEqual(["src/retry.ts", "src/retry.ts"]);
   });

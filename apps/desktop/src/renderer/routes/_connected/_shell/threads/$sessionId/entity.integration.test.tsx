@@ -521,13 +521,7 @@ describe("an Entity tab before what the work links is read", () => {
           : { body: { items: [PULL_REQUEST, ERROR] } },
     });
 
-    const title = await screen.findByText(
-      "Could not read what this work links",
-      {},
-      {
-        timeout: 5000,
-      },
-    );
+    const title = await screen.findByText("Could not read what this work links");
     const alert = title.closest<HTMLElement>('[role="alert"]')!;
     expect(alert.textContent).toContain("The Task is gone.");
     expect(screen.queryByText("Not linked to this work")).toBeNull();

@@ -1276,7 +1276,7 @@ describe("the command palette", () => {
       await flushQueryNotifications();
       // The transcripts are still out: the Tasks wait for them until the 600 ms are over.
       expect(within(dialog).queryByRole("group", { name: "Tasks" })).toBeNull();
-      await within(dialog).findByRole("group", { name: "Tasks" }, { timeout: 2000 });
+      await within(dialog).findByRole("group", { name: "Tasks" });
       const before = readOptions(dialog);
       expect(readHeadings(dialog)).toEqual(["Older threads", "Tasks"]);
 
@@ -1333,7 +1333,7 @@ describe("the command palette", () => {
       });
       const dialog = await openPalette(search);
       await userEvent.keyboard("billing");
-      await within(dialog).findByRole("group", { name: "Tasks" }, { timeout: 2000 });
+      await within(dialog).findByRole("group", { name: "Tasks" });
       // The first answers took the selection from New thread, which was all there was to select.
       expect(readSelected(dialog).textContent).toContain("Fix the billing export");
 
@@ -1564,7 +1564,7 @@ describe("the command palette", () => {
       });
       const dialog = await openPalette(search);
       await userEvent.keyboard("billing");
-      await within(dialog).findByRole("group", { name: "Tasks" }, { timeout: 2000 });
+      await within(dialog).findByRole("group", { name: "Tasks" });
 
       await userEvent.keyboard("x");
       transcripts.release({ items: [buildPassage("…the billing run failed twice…")] });

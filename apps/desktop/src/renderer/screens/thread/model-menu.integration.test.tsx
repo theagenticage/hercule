@@ -70,7 +70,7 @@ const openDraft = async (
       }
       expect(Date.now() - quietSince).toBeGreaterThanOrEqual(500);
     },
-    { interval: 50, timeout: 5000 },
+    { interval: 50 },
   );
   return calls;
 };
