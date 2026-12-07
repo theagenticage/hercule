@@ -236,7 +236,7 @@ describe("Request dock: paging through the thread's open Requests", () => {
 });
 
 describe("Request dock: an edit's approval", () => {
-  it("shows the change an edit proposes under each file's path, and a new file's text as added lines", async () => {
+  it("shows the change an edit proposes under each file's path, with its notices", async () => {
     const edit: SessionRequest = {
       requestId: "req-edit",
       itemId: "item-req-edit",
@@ -249,9 +249,11 @@ describe("Request dock: an edit's approval", () => {
             path: "src/auth.ts",
             oldText: "const a = 1;\nexport { a };",
             newText: "const a = 2;\nexport { a };",
+            replaceAll: true,
           },
-          { path: "notes.md", newText: "# Notes" },
+          { path: "notes.md", newText: "# Notes ␍\r\n" },
         ],
+        changesTruncated: true,
       },
     };
     await openApp({
@@ -268,33 +270,15 @@ describe("Request dock: an edit's approval", () => {
       "added const a = 2;",
       "context export { a };",
     ]);
-    expect(await read("notes.md")).toEqual(["added # Notes"]);
+    expect(await read("notes.md")).toEqual(["added # Notes ␍␍"]);
     // Each path heads its own change and is not listed a second time.
     expect(screen.getAllByText("src/auth.ts")).toHaveLength(1);
     // A screen reader tells removed from added lines by their marks' names.
     expect(screen.getAllByRole("img", { name: "Removed" })).toHaveLength(1);
     expect(screen.getAllByRole("img", { name: "Added" })).toHaveLength(2);
-    expect(screen.queryByText("Only part of the change is shown.")).toBeNull();
-  });
-
-  it("says when an edit replaces every match, and when it shows only part of the change", async () => {
-    const edit: SessionRequest = {
-      requestId: "req-edit",
-      itemId: "item-req-edit",
-      decisions: ["allow", "deny"],
-      kind: "file_change_approval",
-      detail: {
-        paths: ["src/auth.ts"],
-        changes: [{ path: "src/auth.ts", oldText: "a", newText: "b", replaceAll: true }],
-        changesTruncated: true,
-      },
-    };
-    await openApp({
-      session: buildSession({ status: "busy", openRequests: [edit] }),
-      subagents: [],
-    });
-
-    expect(await screen.findByText("Replaces every match in the file.")).toBeDefined();
+    // The line's \r is a mark of its own after the text; the ␍ the text holds is not.
+    expect(screen.getAllByRole("img", { name: "carriage return" })).toHaveLength(1);
+    expect(screen.getByText("Replaces every match in the file.")).toBeDefined();
     expect(screen.getByText("Only part of the change is shown.")).toBeDefined();
   });
 });

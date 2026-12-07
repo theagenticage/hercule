@@ -4,6 +4,7 @@ import { splitSuggestions } from "@hercule/client-core/changes";
 import type { ReviewThread } from "@hercule/contract";
 import { Markdown } from "../session/markdown";
 import { AgeLabel } from "../age-label";
+import "./suggestion.css";
 
 type ThreadComment = ReviewThread["comments"][number];
 
@@ -42,20 +43,28 @@ function SuggestedChange({
 }): JSX.Element {
   const removed = replaced === undefined ? [] : replaced.split("\n");
   return (
-    <div className="changes-suggest">
-      <div className="changes-suggest-head">Suggested change</div>
-      <pre className="changes-suggest-lines">
+    <div className="suggestion changes-suggest">
+      <div className="suggestion-head changes-suggest-head">Suggested change</div>
+      <pre className="suggestion-lines changes-suggest-lines">
         {removed.map((line, index) => (
-          <span key={`-${String(index)}`} className="changes-suggest-line" data-kind="removed">
-            <span className="changes-suggest-sign" aria-hidden="true">
+          <span
+            key={`-${String(index)}`}
+            className="suggestion-line changes-suggest-line"
+            data-kind="removed"
+          >
+            <span className="suggestion-sign changes-suggest-sign" aria-hidden="true">
               -
             </span>
             <code>{line}</code>
           </span>
         ))}
         {lines.map((line, index) => (
-          <span key={`+${String(index)}`} className="changes-suggest-line" data-kind="added">
-            <span className="changes-suggest-sign" aria-hidden="true">
+          <span
+            key={`+${String(index)}`}
+            className="suggestion-line changes-suggest-line"
+            data-kind="added"
+          >
+            <span className="suggestion-sign changes-suggest-sign" aria-hidden="true">
               +
             </span>
             <code>{line}</code>

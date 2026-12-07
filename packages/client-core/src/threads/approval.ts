@@ -80,16 +80,23 @@ type ProposedChange = NonNullable<
  * or a note on the change. A kept line is one the old and new text
  * share at their start or end, as an edit's text often carries a line around
  * the change to place it. A note says what the lines cannot show: that the
- * line above has no newline at its end, that only line endings change, or
- * that a new file is empty.
+ * line above has no newline at its end, or that a new file is empty.
  */
 export interface ProposedChangeLine {
   readonly kind: "context" | "removed" | "added" | "note";
+  /** The line's text, without the `\r` of a CRLF line end. */
   readonly text: string;
   /**
-   * What the line's `-` or `+` mark means, for a screen reader, which does
-   * not read the mark's colour: "Removed" or "Added". `null` for a kept line
-   * and a note, which have no mark to name.
+   * Whether the line ends with `\r`, which no screen draws. A renderer marks
+   * it after the text, apart from the text, so a change of line endings
+   * shows and is never mistaken for, or copied as, text.
+   */
+  readonly carriageReturn: boolean;
+  /** The line's mark: `-` for a removed line, `+` for an added one, else `null`. */
+  readonly sign: "-" | "+" | null;
+  /**
+   * What the line's mark means, for a screen reader, which does not read the
+   * mark's colour: "Removed" or "Added". `null` when the line has no mark.
    */
   readonly label: string | null;
 }
@@ -191,53 +198,23 @@ const NO_CHANGE_NOTE = "The shown text does not change.";
 
 const INCOMPLETE_NOTE = "Only part of the change is shown.";
 
-const LINE_LABELS: Record<ProposedChangeLine["kind"], string | null> = {
-  context: null,
-  removed: "Removed",
-  added: "Added",
-  note: null,
+const MARKS: Record<ProposedChangeLine["kind"], Pick<ProposedChangeLine, "sign" | "label">> = {
+  context: { sign: null, label: null },
+  removed: { sign: "-", label: "Removed" },
+  added: { sign: "+", label: "Added" },
+  note: { sign: null, label: null },
 };
 
-const buildLine = (kind: ProposedChangeLine["kind"], text: string): ProposedChangeLine => ({
+const buildLine = (kind: ProposedChangeLine["kind"], line: string): ProposedChangeLine => ({
   kind,
-  text,
-  label: LINE_LABELS[kind],
+  text: line.replace(/\r$/, ""),
+  carriageReturn: line.endsWith("\r"),
+  ...MARKS[kind],
 });
 
 /** Returns the lines of `text`; an empty text has none, and a last newline starts no line. */
 const splitLines = (text: string): readonly string[] =>
   text === "" ? [] : text.replace(/\n$/, "").split("\n");
-
-/** Drops a line's `\r`, which no screen draws, so a CRLF line shows its text alone. */
-const dropCarriageReturn = (line: string): string => line.replace(/\r$/, "");
-
-/**
- * Returns the note that says the removed and added lines differ only in
- * their line endings, which would otherwise look the same, or none.
- */
-const describeLineEndings = (
-  removed: readonly string[],
-  added: readonly string[],
-): readonly ProposedChangeLine[] => {
-  // Lines that match outright differ only in the final newline, which has its own note.
-  if (removed.length !== added.length || removed.every((line, index) => line === added[index])) {
-    return [];
-  }
-  if (
-    !removed.every((line, index) => dropCarriageReturn(line) === dropCarriageReturn(added[index]!))
-  ) {
-    return [];
-  }
-  const crlf = (lines: readonly string[]) => lines.every((line) => line.endsWith("\r"));
-  const lf = (lines: readonly string[]) => lines.every((line) => !line.endsWith("\r"));
-  const direction =
-    crlf(removed) && lf(added)
-      ? " (CRLF to LF)"
-      : lf(removed) && crlf(added)
-        ? " (LF to CRLF)"
-        : "";
-  return [buildLine("note", `Only the line endings change${direction}.`)];
-};
 
 /**
  * Returns the lines of one replacement of `oldText` by `newText`: the lines
@@ -252,10 +229,10 @@ const describeLineEndings = (
  * end of the shown text", as a unified diff marks it. When the runner says
  * it cut a text (`truncated`), a text's real end is unknown, so the lines
  * are still drawn as changed but the note is left out: the cut is not always
- * visible in the text, as at a surrogate pair.
- * Lines that differ only in their line endings get a note that says so. An
- * empty new file says "Empty file.", and a replacement that changes nothing
- * says so after its lines.
+ * visible in the text, as at a surrogate pair. A line's `\r` is kept apart
+ * from its text (`carriageReturn`), so lines that differ only in their line
+ * endings still differ. An empty new file says "Empty file.", and a
+ * replacement that changes nothing says so after its lines.
  */
 const buildChangeLines = (
   oldText: string | undefined,
@@ -283,7 +260,7 @@ const buildChangeLines = (
   const removed = before.slice(start, before.length - end);
   const added = after.slice(start, after.length - end);
   const lines = (kind: ProposedChangeLine["kind"], from: readonly string[]) =>
-    from.map((text) => buildLine(kind, dropCarriageReturn(text)));
+    from.map((text) => buildLine(kind, text));
   const noNewline = (missing: boolean) =>
     newlineDiffers && missing && !truncated ? [buildLine("note", NO_NEWLINE_NOTE)] : [];
   const drawn = [
@@ -292,7 +269,6 @@ const buildChangeLines = (
     ...noNewline(!oldEnds),
     ...lines("added", added),
     ...noNewline(!newEnds),
-    ...describeLineEndings(removed, added),
     ...lines("context", before.slice(before.length - end)),
   ];
   if (oldText === undefined && after.length === 0) return [buildLine("note", EMPTY_FILE_NOTE)];

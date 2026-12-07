@@ -1,12 +1,6 @@
 import type { JSX } from "react";
-import type { ProposedChangeLine, ProposedFileChange } from "@hercule/client-core";
-
-const SIGN: Record<ProposedChangeLine["kind"], string> = {
-  context: " ",
-  removed: "-",
-  added: "+",
-  note: " ",
-};
+import type { ProposedFileChange } from "@hercule/client-core";
+import "../changes/suggestion.css";
 
 /**
  * Renders the changes an edit's approval proposes, one box per file: its
@@ -32,25 +26,34 @@ export function ProposedChanges({
     <>
       <div className="dock-changes">
         {changes.map((file) => (
-          <div key={file.path} className="dock-change">
-            <div className="dock-change-path">{file.path}</div>
+          <div key={file.path} className="suggestion dock-change">
+            <div className="suggestion-head dock-change-path">{file.path}</div>
             {file.hunks.map((hunk, hunkIndex) => (
               // A file's hunks never change order, so the position is a hunk's identity.
               <div key={hunkIndex} className="dock-change-hunk">
                 {hunk.note === null ? null : <div className="dock-change-note">{hunk.note}</div>}
-                <pre className="dock-change-lines">
+                <pre className="suggestion-lines dock-change-lines">
                   <span className="dock-change-rows">
                     {hunk.lines.map((line, lineIndex) => (
-                      <span key={lineIndex} className="dock-change-line" data-kind={line.kind}>
+                      <span
+                        key={lineIndex}
+                        className="suggestion-line dock-change-line"
+                        data-kind={line.kind}
+                      >
                         <span
-                          className="dock-change-sign"
+                          className="suggestion-sign dock-change-sign"
                           {...(line.label === null
                             ? { "aria-hidden": true }
                             : { role: "img", "aria-label": line.label })}
                         >
-                          {SIGN[line.kind]}
+                          {line.sign ?? " "}
                         </span>
                         {line.text}
+                        {line.carriageReturn ? (
+                          <span className="dock-change-cr" role="img" aria-label="carriage return">
+                            ␍
+                          </span>
+                        ) : null}
                       </span>
                     ))}
                   </span>

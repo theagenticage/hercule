@@ -144,7 +144,7 @@ describe("the dock", () => {
     expect([...dock.querySelectorAll("code")].map((code) => code.textContent)).toEqual(subject);
   });
 
-  it("shows the change an edit proposes under each file's path, and a new file's text as added lines", async () => {
+  it("shows the change an edit proposes under each file's path, with its notices", async () => {
     await renderDock({
       ...COMMAND,
       kind: "file_change_approval",
@@ -155,9 +155,11 @@ describe("the dock", () => {
             path: "src/auth.ts",
             oldText: "const a = 1;\nexport { a };",
             newText: "const a = 2;\nexport { a };",
+            replaceAll: true,
           },
-          { path: "notes.md", newText: "# Notes" },
+          { path: "notes.md", newText: "# Notes ␍\r\n" },
         ],
+        changesTruncated: true,
       },
     });
 
@@ -173,25 +175,12 @@ describe("the dock", () => {
       "added const a = 2;",
       "context export { a };",
     ]);
-    expect(read("notes.md")).toEqual(["added # Notes"]);
+    expect(read("notes.md")).toEqual(["added # Notes ␍␍"]);
     // A screen reader tells removed from added lines by their marks' names.
     expect(within(dock).getAllByRole("img", { name: "Removed" })).toHaveLength(1);
     expect(within(dock).getAllByRole("img", { name: "Added" })).toHaveLength(2);
-    expect(within(dock).queryByText("Only part of the change is shown.")).toBeNull();
-  });
-
-  it("says when an edit replaces every match, and when it shows only part of the change", async () => {
-    await renderDock({
-      ...COMMAND,
-      kind: "file_change_approval",
-      detail: {
-        paths: ["src/auth.ts"],
-        changes: [{ path: "src/auth.ts", oldText: "a", newText: "b", replaceAll: true }],
-        changesTruncated: true,
-      },
-    });
-
-    const dock = readDock("Change this file?");
+    // The line's \r is a mark of its own after the text; the ␍ the text holds is not.
+    expect(within(dock).getAllByRole("img", { name: "carriage return" })).toHaveLength(1);
     expect(within(dock).getByText("Replaces every match in the file.")).toBeDefined();
     expect(within(dock).getByText("Only part of the change is shown.")).toBeDefined();
   });

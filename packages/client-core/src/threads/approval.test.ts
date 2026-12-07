@@ -100,11 +100,17 @@ describe("buildApprovalCard", () => {
             {
               note: null,
               lines: [
-                { kind: "context", text: "one", label: null },
-                { kind: "removed", text: "two", label: "Removed" },
-                { kind: "added", text: "TWO", label: "Added" },
-                { kind: "added", text: "2b", label: "Added" },
-                { kind: "context", text: "three", label: null },
+                { kind: "context", text: "one", carriageReturn: false, sign: null, label: null },
+                {
+                  kind: "removed",
+                  text: "two",
+                  carriageReturn: false,
+                  sign: "-",
+                  label: "Removed",
+                },
+                { kind: "added", text: "TWO", carriageReturn: false, sign: "+", label: "Added" },
+                { kind: "added", text: "2b", carriageReturn: false, sign: "+", label: "Added" },
+                { kind: "context", text: "three", carriageReturn: false, sign: null, label: null },
               ],
             },
           ],
@@ -159,13 +165,27 @@ describe("buildApprovalCard", () => {
       ]);
     });
 
-    it("says when only the line endings change, which the lines alone cannot show", () => {
-      expect(readLines({ path: "a", oldText: "one\r\ntwo\r\n", newText: "one\ntwo\n" })).toEqual([
-        "removed one",
-        "removed two",
-        "added one",
-        "added two",
-        "note Only the line endings change (CRLF to LF).",
+    it("keeps a line's carriage return out of its text and marks it apart, so a change of line endings shows", () => {
+      const lines = buildChanges(["a"], [{ path: "a", oldText: "x\r\n", newText: "x\n" }])
+        .changes[0]!.hunks[0]!.lines;
+
+      expect(
+        lines.map(({ kind, text, carriageReturn }) => ({ kind, text, carriageReturn })),
+      ).toEqual([
+        { kind: "removed", text: "x", carriageReturn: true },
+        { kind: "added", text: "x", carriageReturn: false },
+      ]);
+    });
+
+    it("keeps a literal ␍ in the text as text, never as the carriage return mark", () => {
+      const lines = buildChanges(["a"], [{ path: "a", oldText: "x\r\n", newText: "x␍\n" }])
+        .changes[0]!.hunks[0]!.lines;
+
+      expect(
+        lines.map(({ kind, text, carriageReturn }) => ({ kind, text, carriageReturn })),
+      ).toEqual([
+        { kind: "removed", text: "x", carriageReturn: true },
+        { kind: "added", text: "x␍", carriageReturn: false },
       ]);
     });
 

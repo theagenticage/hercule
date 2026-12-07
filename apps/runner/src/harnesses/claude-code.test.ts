@@ -2697,8 +2697,9 @@ describe("a tool call that needs approval", () => {
 });
 
 describe("the request kind for each tool", () => {
+  // A file change's last column is the change its card shows, as the tool's input states it.
   const KINDS: ReadonlyArray<
-    readonly [string, Record<string, unknown>, OpenRequest["kind"], ReadonlyArray<string>]
+    readonly [string, Record<string, unknown>, OpenRequest["kind"], ReadonlyArray<string>, unknown?]
   > = [
     ["Bash", { command: "ls -la" }, "command_approval", []],
     [
@@ -2706,24 +2707,47 @@ describe("the request kind for each tool", () => {
       { file_path: "/work/one.ts", old_string: "a", new_string: "b" },
       "file_change_approval",
       ["/work/one.ts"],
+      [{ path: "/work/one.ts", oldText: "a", newText: "b" }],
+    ],
+    // An edit of every match says so, as one replacement stands for all of them.
+    [
+      "Edit",
+      { file_path: "/work/every.ts", old_string: "a", new_string: "b", replace_all: true },
+      "file_change_approval",
+      ["/work/every.ts"],
+      [{ path: "/work/every.ts", oldText: "a", newText: "b", replaceAll: true }],
     ],
     [
       "MultiEdit",
-      { file_path: "/work/multi.ts", edits: [{ old_string: "a", new_string: "b" }] },
+      {
+        file_path: "/work/multi.ts",
+        edits: [
+          { old_string: "a", new_string: "b" },
+          { old_string: "c", new_string: "" },
+        ],
+      },
       "file_change_approval",
       ["/work/multi.ts"],
+      [
+        { path: "/work/multi.ts", oldText: "a", newText: "b" },
+        { path: "/work/multi.ts", oldText: "c", newText: "" },
+      ],
     ],
+    // A write states the new content only.
     [
       "Write",
       { file_path: "/work/two.ts", content: "hello" },
       "file_change_approval",
       ["/work/two.ts"],
+      [{ path: "/work/two.ts", newText: "hello" }],
     ],
+    // A notebook edit states no text the card can show.
     [
       "NotebookEdit",
       { notebook_path: "/work/three.ipynb" },
       "file_change_approval",
       ["/work/three.ipynb"],
+      undefined,
     ],
     ["Read", { file_path: "/work/five.ts" }, "file_read_approval", ["/work/five.ts"]],
     ["Glob", { pattern: "**/*.ts", path: "/work" }, "file_read_approval", ["/work"]],
@@ -2735,59 +2759,8 @@ describe("the request kind for each tool", () => {
     ["mcp__tools__notion__search_pages_52ac82", {}, "tool_approval", []],
   ];
 
-  const CHANGES: ReadonlyArray<readonly [string, string, Record<string, unknown>, unknown]> = [
-    [
-      "an Edit",
-      "Edit",
-      { file_path: "/work/one.ts", old_string: "a", new_string: "b" },
-      [{ path: "/work/one.ts", oldText: "a", newText: "b" }],
-    ],
-    [
-      "a MultiEdit",
-      "MultiEdit",
-      {
-        file_path: "/work/multi.ts",
-        edits: [
-          { old_string: "a", new_string: "b" },
-          { old_string: "c", new_string: "" },
-        ],
-      },
-      [
-        { path: "/work/multi.ts", oldText: "a", newText: "b" },
-        { path: "/work/multi.ts", oldText: "c", newText: "" },
-      ],
-    ],
-    // An edit of every match says so, as one replacement stands for all of them.
-    [
-      "an Edit of every match",
-      "Edit",
-      { file_path: "/work/one.ts", old_string: "a", new_string: "b", replace_all: true },
-      [{ path: "/work/one.ts", oldText: "a", newText: "b", replaceAll: true }],
-    ],
-    // A write states the new content only.
-    [
-      "a Write",
-      "Write",
-      { file_path: "/work/two.ts", content: "hello" },
-      [{ path: "/work/two.ts", newText: "hello" }],
-    ],
-    // A notebook edit states no text the card can show.
-    ["a NotebookEdit", "NotebookEdit", { notebook_path: "/work/three.ipynb" }, undefined],
-  ];
-
-  for (const [what, toolName, input, changes] of CHANGES) {
-    it(`shows the change ${what} proposes on its card`, async () => {
-      const run = await startApprovalSession();
-
-      const { request } = await parkAndAwaitRequest(run, toolName, input);
-
-      expect(request.kind).toBe("file_change_approval");
-      if (request.kind === "file_change_approval") expect(request.detail.changes).toEqual(changes);
-    });
-  }
-
-  for (const [toolName, input, kind, paths] of KINDS) {
-    it(`asks about ${toolName} with a ${kind}`, async () => {
+  for (const [toolName, input, kind, paths, changes] of KINDS) {
+    it(`asks about ${toolName} ${JSON.stringify(input)} with a ${kind}`, async () => {
       const run = await startApprovalSession();
 
       const { request } = await parkAndAwaitRequest(run, toolName, input);
@@ -2797,6 +2770,7 @@ describe("the request kind for each tool", () => {
       if (request.kind === "file_change_approval" || request.kind === "file_read_approval") {
         expect(request.detail.paths).toEqual(paths);
       }
+      if (request.kind === "file_change_approval") expect(request.detail.changes).toEqual(changes);
     });
   }
 

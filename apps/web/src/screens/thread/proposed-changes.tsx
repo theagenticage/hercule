@@ -9,13 +9,6 @@ const LINE_CLASS: Record<ProposedChangeLine["kind"], string> = {
   note: "text-muted",
 };
 
-const SIGN: Record<ProposedChangeLine["kind"], string> = {
-  context: " ",
-  removed: "-",
-  added: "+",
-  note: " ",
-};
-
 const SIGN_CLASS: Record<ProposedChangeLine["kind"], string> = {
   context: "",
   removed: "text-fail",
@@ -75,9 +68,18 @@ export function ProposedChanges({
                             SIGN_CLASS[line.kind],
                           )}
                         >
-                          {SIGN[line.kind]}
+                          {line.sign ?? " "}
                         </span>
                         {line.text}
+                        {line.carriageReturn ? (
+                          <span
+                            role="img"
+                            aria-label="carriage return"
+                            className="text-muted select-none"
+                          >
+                            ␍
+                          </span>
+                        ) : null}
                       </span>
                     ))}
                   </span>
