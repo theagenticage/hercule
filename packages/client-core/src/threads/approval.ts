@@ -70,6 +70,55 @@ export interface ApprovalQuestion {
   readonly secretWarning: string | null;
 }
 
+/** One change a `file_change_approval` states, as the harness sent it. */
+type ProposedChange = NonNullable<
+  Extract<OpenRequest, { kind: "file_change_approval" }>["detail"]["changes"]
+>[number];
+
+/**
+ * One line of a proposed change: a line the change keeps, removes, or adds,
+ * or a note on the change. A kept line is one the old and new text
+ * share at their start or end, as an edit's text often carries a line around
+ * the change to place it. A note says what the lines cannot show: that the
+ * line above has no newline at its end, or that a new file is empty.
+ */
+export interface ProposedChangeLine {
+  readonly kind: "context" | "removed" | "added" | "note";
+  /** The line's text, without the `\r` of a CRLF line end. */
+  readonly text: string;
+  /**
+   * Whether the line ends with `\r`, which no screen draws. A renderer marks
+   * it after the text, apart from the text, so a change of line endings
+   * shows and is never mistaken for, or copied as, text.
+   */
+  readonly carriageReturn: boolean;
+  /** The line's mark: `-` for a removed line, `+` for an added one, else `null`. */
+  readonly sign: "-" | "+" | null;
+  /**
+   * What the line's mark means, for a screen reader, which does not read the
+   * mark's colour: "Removed" or "Added". `null` when the line has no mark.
+   */
+  readonly label: string | null;
+}
+
+/**
+ * One replacement a request proposes. `note` says what the lines alone do
+ * not: that every match in the file is replaced, not only the one shown.
+ */
+export interface ProposedHunk {
+  readonly note: string | null;
+  readonly lines: readonly ProposedChangeLine[];
+}
+
+/**
+ * The changes a request proposes to one file, in the order it states them.
+ * A write of the whole file is one hunk of added lines only.
+ */
+export interface ProposedFileChange {
+  readonly path: string;
+  readonly hunks: readonly ProposedHunk[];
+}
+
 export interface ApprovalCard {
   /** The card's title: a question that names what is being asked about. */
   readonly title: string;
@@ -81,6 +130,19 @@ export interface ApprovalCard {
    * sentence and is shown as one (design language §Typography).
    */
   readonly code: boolean;
+  /**
+   * The changes a `file_change_approval` proposes, one entry per file, when
+   * its harness stated them (spec 06 §6.5). Empty for every other kind, and
+   * for a request that names only paths. A path shown here is not repeated
+   * in `subject`.
+   */
+  readonly changes: readonly ProposedFileChange[];
+  /**
+   * A quiet line under the changes when they are only part of what the
+   * request would change: the runner left changes out or cut a text short,
+   * or the card leaves lines out past `MAX_PROPOSED_LINES`. Else `null`.
+   */
+  readonly changesNote: string | null;
   /** The questions of a `question` request; empty for every approval kind. */
   readonly questions: readonly ApprovalQuestion[];
   /**
@@ -118,11 +180,165 @@ const buildCardTitle = (request: OpenRequest): string => {
   }
 };
 
-const buildCardSubject = (request: OpenRequest): readonly string[] => {
+/**
+ * The most lines the card draws for all of a request's changes together. The
+ * protocol's bounds allow 16 changes of 4096 characters on each side, which
+ * could be over 100,000 one-character lines; the card scrolls past about
+ * fifteen, so a few hundred is more than anyone reads there.
+ */
+export const MAX_PROPOSED_LINES = 400;
+
+const REPLACE_ALL_NOTE = "Replaces every match in the file.";
+
+const NO_NEWLINE_NOTE = "No newline at end of the shown text";
+
+const EMPTY_FILE_NOTE = "Empty file.";
+
+const NO_CHANGE_NOTE = "The shown text does not change.";
+
+const INCOMPLETE_NOTE = "Only part of the change is shown.";
+
+const MARKS: Record<ProposedChangeLine["kind"], Pick<ProposedChangeLine, "sign" | "label">> = {
+  context: { sign: null, label: null },
+  removed: { sign: "-", label: "Removed" },
+  added: { sign: "+", label: "Added" },
+  note: { sign: null, label: null },
+};
+
+const buildLine = (kind: ProposedChangeLine["kind"], line: string): ProposedChangeLine => ({
+  kind,
+  text: line.replace(/\r$/, ""),
+  carriageReturn: line.endsWith("\r"),
+  ...MARKS[kind],
+});
+
+/** Returns the lines of `text`; an empty text has none, and a last newline starts no line. */
+const splitLines = (text: string): readonly string[] =>
+  text === "" ? [] : text.replace(/\n$/, "").split("\n");
+
+/**
+ * Returns the lines of one replacement of `oldText` by `newText`: the lines
+ * both share at their start and end as context, and the rest as removed old
+ * lines followed by added new ones. No old text means the new text is all
+ * added, as for a new file.
+ *
+ * A text a harness sends is often a snippet, not the whole file, so what is
+ * said about its end is said about the shown text. When one text ends with a
+ * newline and the other does not, their last lines differ even if their
+ * characters match, and the side without one gets the note "No newline at
+ * end of the shown text", as a unified diff marks it. When the runner says
+ * it cut a text (`truncated`), a text's real end is unknown, so the lines
+ * are still drawn as changed but the note is left out: the cut is not always
+ * visible in the text, as at a surrogate pair. A line's `\r` is kept apart
+ * from its text (`carriageReturn`), so lines that differ only in their line
+ * endings still differ. An empty new file says "Empty file.", and a
+ * replacement that changes nothing says so after its lines.
+ */
+const buildChangeLines = (
+  oldText: string | undefined,
+  newText: string,
+  truncated: boolean,
+): readonly ProposedChangeLine[] => {
+  const before = splitLines(oldText ?? "");
+  const after = splitLines(newText);
+  const oldEnds = oldText?.endsWith("\n") ?? false;
+  const newEnds = newText.endsWith("\n");
+  const newlineDiffers = before.length > 0 && after.length > 0 && oldEnds !== newEnds;
+  // With the newline differing, the last lines are compared with it, so they never match.
+  const same = (beforeIndex: number, afterIndex: number): boolean =>
+    before[beforeIndex] === after[afterIndex] &&
+    !(newlineDiffers && (beforeIndex === before.length - 1 || afterIndex === after.length - 1));
+  let start = 0;
+  while (start < before.length && start < after.length && same(start, start)) start++;
+  let end = 0;
+  while (
+    end < before.length - start &&
+    end < after.length - start &&
+    same(before.length - 1 - end, after.length - 1 - end)
+  )
+    end++;
+  const removed = before.slice(start, before.length - end);
+  const added = after.slice(start, after.length - end);
+  const lines = (kind: ProposedChangeLine["kind"], from: readonly string[]) =>
+    from.map((text) => buildLine(kind, text));
+  const noNewline = (missing: boolean) =>
+    newlineDiffers && missing && !truncated ? [buildLine("note", NO_NEWLINE_NOTE)] : [];
+  const drawn = [
+    ...lines("context", before.slice(0, start)),
+    ...lines("removed", removed),
+    ...noNewline(!oldEnds),
+    ...lines("added", added),
+    ...noNewline(!newEnds),
+    ...lines("context", before.slice(before.length - end)),
+  ];
+  if (oldText === undefined && after.length === 0) return [buildLine("note", EMPTY_FILE_NOTE)];
+  if (removed.length > 0 || added.length > 0 || newlineDiffers) return drawn;
+  return [...drawn, buildLine("note", NO_CHANGE_NOTE)];
+};
+
+/**
+ * Groups the changes by file, in the order each file is first named, and
+ * draws at most `MAX_PROPOSED_LINES` lines in all. A change past the bound is
+ * left out, and a file none of whose changes is drawn is not listed. Returns
+ * whether it left lines out.
+ */
+const buildFileChanges = (
+  changes: readonly ProposedChange[],
+  truncated: boolean,
+): { readonly files: readonly ProposedFileChange[]; readonly cut: boolean } => {
+  const files = new Map<string, ProposedHunk[]>();
+  let left = MAX_PROPOSED_LINES;
+  let cut = false;
+  for (const change of changes) {
+    if (left === 0) {
+      cut = true;
+      break;
+    }
+    const lines = buildChangeLines(change.oldText, change.newText, truncated);
+    if (lines.length > left) cut = true;
+    const shown = lines.slice(0, left);
+    left -= shown.length;
+    const hunks = files.get(change.path) ?? [];
+    hunks.push({ note: change.replaceAll === true ? REPLACE_ALL_NOTE : null, lines: shown });
+    files.set(change.path, hunks);
+  }
+  return { files: [...files].map(([path, hunks]) => ({ path, hunks })), cut };
+};
+
+/** Returns the card's changes, and the note that says when they are not all of the change. */
+const buildCardChanges = (request: OpenRequest): Pick<ApprovalCard, "changes" | "changesNote"> => {
+  if (request.kind !== "file_change_approval" || request.detail.changes === undefined) {
+    return { changes: [], changesNote: null };
+  }
+  const truncated = request.detail.changesTruncated === true;
+  const { files, cut } = buildFileChanges(request.detail.changes, truncated);
+  return {
+    changes: files,
+    changesNote: cut || truncated ? INCOMPLETE_NOTE : null,
+  };
+};
+
+/**
+ * Returns what the request is about, as lines. For a file change, that is
+ * every path it names or states a change to, less the paths the card's drawn
+ * `changes` already head, so a file whose change the card left out is still
+ * named.
+ */
+const buildCardSubject = (
+  request: OpenRequest,
+  changes: readonly ProposedFileChange[],
+): readonly string[] => {
   switch (request.kind) {
     case "command_approval":
       return [request.detail.command];
-    case "file_change_approval":
+    case "file_change_approval": {
+      const named = new Set([
+        ...request.detail.paths,
+        ...(request.detail.changes ?? []).map((change) => change.path),
+      ]);
+      const drawn = new Set(changes.map((file) => file.path));
+      return [...named].filter((path) => !drawn.has(path));
+    }
     case "file_read_approval":
       return request.detail.paths;
     case "tool_approval":
@@ -152,18 +368,23 @@ const buildCardQuestions = (request: OpenRequest): readonly ApprovalQuestion[] =
     : [];
 
 /** Returns the permission card for an open request. */
-export const buildApprovalCard = (request: OpenRequest): ApprovalCard => ({
-  title: buildCardTitle(request),
-  subject: buildCardSubject(request),
-  code: request.kind !== "question",
-  questions: buildCardQuestions(request),
-  rows:
-    request.kind === "question"
-      ? []
-      : request.decisions.map((decision) => ({
-          id: decision,
-          label: APPROVAL_ANSWER_LABELS[decision],
-          primary: false,
-          describeLine: [{ kind: "text", text: describeApprovalAnswer(decision, request.kind) }],
-        })),
-});
+export const buildApprovalCard = (request: OpenRequest): ApprovalCard => {
+  const { changes, changesNote } = buildCardChanges(request);
+  return {
+    title: buildCardTitle(request),
+    subject: buildCardSubject(request, changes),
+    code: request.kind !== "question",
+    changes,
+    changesNote,
+    questions: buildCardQuestions(request),
+    rows:
+      request.kind === "question"
+        ? []
+        : request.decisions.map((decision) => ({
+            id: decision,
+            label: APPROVAL_ANSWER_LABELS[decision],
+            primary: false,
+            describeLine: [{ kind: "text", text: describeApprovalAnswer(decision, request.kind) }],
+          })),
+  };
+};

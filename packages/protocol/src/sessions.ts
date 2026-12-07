@@ -506,7 +506,43 @@ const Paths = Schema.Array(Fact);
 
 const CommandApproval = defineApprovalRequest("command_approval", { command: Message });
 
-const FileChangeApproval = defineApprovalRequest("file_change_approval", { paths: Paths });
+/** The most proposed changes a `file_change_approval` carries; a harness that proposes more lists the first ones. */
+export const MAX_PROPOSED_CHANGES = 16;
+
+/**
+ * One change a harness proposes to one file, as the harness states it before
+ * the user answers: the text it replaces (`oldText`, absent when the harness
+ * writes the file whole or creates it) and the text it puts in its place.
+ * Both are what the harness sent, which may be a snippet of the file rather
+ * than the whole of it, cut to `MAX_MESSAGE_LENGTH` with a `…` at the end.
+ * `replaceAll` says the harness replaces every match of `oldText` in the
+ * file, not only the first, so one replacement shown stands for all of them.
+ */
+export const ProposedChange = Schema.Struct({
+  path: Fact,
+  oldText: Schema.optionalKey(Message),
+  newText: Message,
+  replaceAll: Schema.optionalKey(Schema.Literal(true)),
+});
+
+export type ProposedChange = Schema.Schema.Type<typeof ProposedChange>;
+
+/**
+ * `changes` is set only by a harness whose request already states the change
+ * (spec 06 section 6.5), so a card can show it before the user answers. It is
+ * optional, so an older runner that sends paths only, and an older controller
+ * that drops the key, both still draw the paths-only card: adding it needed no
+ * new `PROTOCOL_VERSION`. `changesTruncated` says the runner left changes out
+ * past `MAX_PROPOSED_CHANGES` or cut a text or path short, so the card never
+ * passes a part of the change off as the whole of it.
+ */
+const FileChangeApproval = defineApprovalRequest("file_change_approval", {
+  paths: Paths,
+  changes: Schema.optionalKey(
+    Schema.Array(ProposedChange).check(Schema.isBetweenLength(1, MAX_PROPOSED_CHANGES)),
+  ),
+  changesTruncated: Schema.optionalKey(Schema.Literal(true)),
+});
 
 const FileReadApproval = defineApprovalRequest("file_read_approval", { paths: Paths });
 

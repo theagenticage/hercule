@@ -110,6 +110,73 @@
   overflow-y: auto;
   overflow-wrap: anywhere;
 }
+/* Not in the book, whose edit names only its file. The change an edit's
+   approval proposes, one box per file, drawn as the Changes surface draws a
+   suggested change (suggestion.css): the path, then the lines it removes and
+   adds. The boxes scroll together past fifteen lines, and a long line scrolls
+   sideways rather than wrapping, so the code keeps its shape. */
+.dock-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 15lh;
+  margin-bottom: 8px;
+  overflow-y: auto;
+}
+.dock-change {
+  flex: none;
+  background: var(--raised);
+}
+.dock-change-path {
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.dock-change-lines {
+  user-select: text;
+}
+.dock-change-hunk {
+  border-top: 1px solid var(--line-soft);
+}
+/* As wide as the longest line, so each line's colour reaches the end of the
+   scrolled box. */
+.dock-change-rows {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+.dock-change-line {
+  display: block;
+  white-space: pre;
+}
+.dock-change-sign {
+  display: inline-block;
+}
+/* A CRLF line's \r, marked after the text but never selected with it. */
+.dock-change-cr {
+  color: var(--muted);
+  user-select: none;
+}
+/* A note on the change: a missing final newline, an empty file, no change. */
+.dock-change-line[data-kind="note"] {
+  color: var(--muted);
+}
+/* What the lines alone do not say, such as that every match is replaced. */
+.dock-change-note {
+  padding: 3px 10px 0;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+/* The changes are only part of the change: quiet, as the question's note. */
+.dock-changes-incomplete {
+  margin: -4px 0 8px;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+
 /* Not in the book, which draws no `question` request. One question shows
    at a time. Its options sit on the ledger's grid: each choice and its label
    in the buttons' column and what it means in the descriptions' column, so

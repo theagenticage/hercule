@@ -130,7 +130,13 @@ import {
   removeSessionFiles,
   UUID_PATTERN,
 } from "./session-files";
-import { describeErrorAsFact, truncateFact, truncateMessage } from "./text";
+import {
+  boundProposedChanges,
+  describeErrorAsFact,
+  type StatedChange,
+  truncateFact,
+  truncateMessage,
+} from "./text";
 import { captureUnknownItemReporter } from "./message-reporting";
 import { buildUserMessage, ensureId } from "./events";
 import { buildHarnessPrompt, joinInstructions } from "./prompt";
@@ -561,6 +567,49 @@ const readInputPaths = (input: Record<string, unknown>): ReadonlyArray<string> =
     return typeof found === "string" && found !== "" ? [truncateFact(found)] : [];
   });
 
+/** Returns `value` when it is text, else `undefined`. */
+const readString = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
+
+/**
+ * Returns the changes a file tool's input states, so the approval card can
+ * show them before the user answers: an `Edit`'s `old_string` and
+ * `new_string` (every match when `replace_all` is set), each of a
+ * `MultiEdit`'s `edits`, and a `Write`'s whole `content` (no old text).
+ * `NotebookEdit` and an input without these fields state none.
+ */
+const readProposedChanges = (
+  toolName: string,
+  input: Record<string, unknown>,
+): ReadonlyArray<StatedChange> => {
+  const path = readString(input["file_path"]);
+  if (path === undefined || path === "") return [];
+  const change = (edit: Record<string, unknown>): ReadonlyArray<StatedChange> => {
+    const oldText = readString(edit["old_string"]);
+    const newText = readString(edit["new_string"]);
+    if (oldText === undefined || newText === undefined) return [];
+    return [
+      { path, oldText, newText, ...(edit["replace_all"] === true ? { replaceAll: true } : {}) },
+    ];
+  };
+  switch (toolName) {
+    case "Edit":
+      return change(input);
+    case "MultiEdit":
+      return (
+        Array.isArray(input["edits"]) ? (input["edits"] as ReadonlyArray<unknown>) : []
+      ).flatMap((edit) =>
+        typeof edit === "object" && edit !== null ? change(edit as Record<string, unknown>) : [],
+      );
+    case "Write": {
+      const content = readString(input["content"]);
+      return content === undefined ? [] : [{ path, newText: content }];
+    }
+    default:
+      return [];
+  }
+};
+
 /** The SDK's tool for asking the user questions; it gets a `question` request. */
 const ASK_USER_QUESTION = "AskUserQuestion";
 
@@ -609,7 +658,14 @@ const buildApprovalRequest = (
     return { ...common, kind: "command_approval", detail: { command: truncateMessage(command) } };
   }
   if (kind === "file_change") {
-    return { ...common, kind: "file_change_approval", detail: { paths: readInputPaths(input) } };
+    return {
+      ...common,
+      kind: "file_change_approval",
+      detail: {
+        paths: readInputPaths(input),
+        ...boundProposedChanges(readProposedChanges(toolName, input)),
+      },
+    };
   }
   // A search or a listing reads files too, so it asks the same question as a read.
   if (kind === "file_read" || kind === "file_search") {

@@ -656,52 +656,23 @@ button.changes-scope:hover {
 .changes-suggest + .changes-thread-body {
   margin-top: 6px;
 }
-/* A suggested change: the lines it replaces, then its own, in the diff's colours. */
+/* A suggested change: the lines it replaces, then its own (suggestion.css
+   draws them), one flex row per line. */
 .changes-suggest {
   margin-top: 6px;
-  overflow: hidden;
-  border-radius: var(--r-xs);
-  box-shadow: inset 0 0 0 1px var(--line-soft);
 }
 .changes-suggest-head {
-  padding: 3px 10px;
-  background: var(--sunken);
-  color: var(--muted);
-  font-size: var(--t-11);
   font-weight: var(--w-medium);
 }
 .changes-suggest-lines {
   display: flex;
   flex-direction: column;
-  margin: 0;
-  overflow-x: auto;
-  font-family: var(--font-mono);
-  font-feature-settings: normal;
-  font-variant-ligatures: none;
-  font-size: var(--t-12);
 }
 .changes-suggest-line {
   display: flex;
-  padding-right: 10px;
-}
-.changes-suggest-line[data-kind="removed"] {
-  background: color-mix(in oklab, var(--fail) 14%, transparent);
-}
-.changes-suggest-line[data-kind="added"] {
-  background: color-mix(in oklab, var(--ok) 16%, transparent);
 }
 .changes-suggest-sign {
   flex: none;
-  width: 22px;
-  text-align: center;
-  user-select: none;
-}
-.changes-suggest-line[data-kind="removed"] .changes-suggest-sign {
-  color: var(--fail-ink);
-}
-.changes-suggest-line[data-kind="added"] .changes-suggest-sign {
-  /* The ok hue alone misses 4.5:1 on its own tint; mixed with the ink it passes in every theme. */
-  color: color-mix(in oklab, var(--ok) 70%, var(--ink));
 }
 .changes-suggest-line code {
   padding: 0;

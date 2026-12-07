@@ -144,6 +144,47 @@ describe("the dock", () => {
     expect([...dock.querySelectorAll("code")].map((code) => code.textContent)).toEqual(subject);
   });
 
+  it("shows the change an edit proposes under each file's path, with its notices", async () => {
+    await renderDock({
+      ...COMMAND,
+      kind: "file_change_approval",
+      detail: {
+        paths: ["src/auth.ts", "notes.md"],
+        changes: [
+          {
+            path: "src/auth.ts",
+            oldText: "const a = 1;\nexport { a };",
+            newText: "const a = 2;\nexport { a };",
+            replaceAll: true,
+          },
+          { path: "notes.md", newText: "# Notes ␍\r\n" },
+        ],
+        changesTruncated: true,
+      },
+    });
+
+    const dock = readDock("Change these files?");
+    // Each path heads its own change, so the title's line repeats none.
+    expect(dock.querySelectorAll("code")).toHaveLength(0);
+    const read = (path: string) =>
+      [...within(dock).getByText(path).parentElement!.querySelectorAll("[data-kind]")].map(
+        (line) => `${line.getAttribute("data-kind")!} ${line.textContent.slice(1)}`,
+      );
+    expect(read("src/auth.ts")).toEqual([
+      "removed const a = 1;",
+      "added const a = 2;",
+      "context export { a };",
+    ]);
+    expect(read("notes.md")).toEqual(["added # Notes ␍␍"]);
+    // A screen reader tells removed from added lines by their marks' names.
+    expect(within(dock).getAllByRole("img", { name: "Removed" })).toHaveLength(1);
+    expect(within(dock).getAllByRole("img", { name: "Added" })).toHaveLength(2);
+    // The line's \r is a mark of its own after the text; the ␍ the text holds is not.
+    expect(within(dock).getAllByRole("img", { name: "carriage return" })).toHaveLength(1);
+    expect(within(dock).getByText("Replaces every match in the file.")).toBeDefined();
+    expect(within(dock).getByText("Only part of the change is shown.")).toBeDefined();
+  });
+
   it("offers each decision as a ledger row that says what it does, with its key", async () => {
     await renderDock(COMMAND);
 

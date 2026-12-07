@@ -1,0 +1,45 @@
+/* A suggested change, as the Changes surface draws a review thread's
+   suggestion and the Requests dock draws the change an edit's approval
+   proposes: a box with a quiet head, then lines in the diff's colours, each
+   behind its `-` or `+`. Only the look is here; each surface lays its lines
+   out itself (changes.css, dock.css). */
+.suggestion {
+  overflow: hidden;
+  border-radius: var(--r-xs);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+.suggestion-head {
+  padding: 3px 10px;
+  background: var(--sunken);
+  color: var(--muted);
+  font-size: var(--t-11);
+}
+.suggestion-lines {
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  font-size: var(--t-12);
+}
+.suggestion-line {
+  padding-right: 10px;
+}
+.suggestion-line[data-kind="removed"] {
+  background: color-mix(in oklab, var(--fail) 14%, transparent);
+}
+.suggestion-line[data-kind="added"] {
+  background: color-mix(in oklab, var(--ok) 16%, transparent);
+}
+.suggestion-sign {
+  width: 22px;
+  text-align: center;
+  user-select: none;
+}
+.suggestion-line[data-kind="removed"] .suggestion-sign {
+  color: var(--fail-ink);
+}
+.suggestion-line[data-kind="added"] .suggestion-sign {
+  /* The ok hue alone misses 4.5:1 on its own tint; mixed with the ink it passes in every theme. */
+  color: color-mix(in oklab, var(--ok) 70%, var(--ink));
+}
