@@ -18,7 +18,7 @@ import * as Scope from "effect/Scope";
 import { TestClock } from "effect/testing";
 import type { HarnessEvent } from "@hercule/protocol";
 import { cleanupHomes, createScratchHome, settle } from "../testing";
-import type { RootConversationFact } from "./agy-files";
+import type { AgyStep, RootConversationFact } from "./agy-files";
 import { watchAgyFiles } from "./agy-files-watch";
 import type { AgyFilesWatch } from "./agy-files-watch";
 import { APP_DATA_DIR, buildPlanFilePaths } from "./harness-home";
@@ -102,6 +102,7 @@ interface Watching {
   readonly watch: AgyFilesWatch;
   readonly published: Array<HarnessEvent>;
   readonly facts: Array<RootConversationFact>;
+  readonly steps: Array<AgyStep>;
   /** Says whether the session's own work is open, as the session does. */
   readonly setSessionWorkOpen: (isOpen: boolean) => void;
 }
@@ -119,6 +120,7 @@ const startWatching = (
     options.prepare?.(home);
     const published: Array<HarnessEvent> = [];
     const facts: Array<RootConversationFact> = [];
+    const steps: Array<AgyStep> = [];
     let isSessionWorkOpen = false;
     const watch = yield* watchAgyFiles({
       home,
@@ -132,12 +134,14 @@ const startWatching = (
       isSessionWorkOpen: () => isSessionWorkOpen,
       publish: (events) => published.push(...events),
       recordRootConversationFact: (fact) => facts.push(fact),
+      recordRootStep: (step) => steps.push(step),
     });
     return {
       home,
       watch,
       published,
       facts,
+      steps,
       setSessionWorkOpen: (isOpen) => {
         isSessionWorkOpen = isOpen;
       },
@@ -270,7 +274,7 @@ describe("when the watcher reads", () => {
       }),
     ));
 
-  it("shows a step of the session's own transcript to the running Turn as a fact, and shows nothing itself", () =>
+  it("shows a step of the session's own transcript to the running Turn as a fact and to the session as a step, and shows nothing itself", () =>
     run(
       Effect.gen(function* () {
         const w = yield* startWatching();
@@ -283,6 +287,7 @@ describe("when the watcher reads", () => {
         yield* readUntil("the fact", () => w.facts.length > 0);
 
         expect(w.facts).toEqual([{ kind: "input" }]);
+        expect(w.steps.map((step) => step.type)).toEqual(["USER_INPUT"]);
         expect(w.published).toEqual([]);
       }),
     ));

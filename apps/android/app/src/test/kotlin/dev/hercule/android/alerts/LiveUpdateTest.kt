@@ -31,6 +31,20 @@ class LiveUpdateTest {
     }
 
     @Test
+    fun `leaves out a step of the previous turn that completes after the new turn started`() {
+        val transcript = buildTranscript(
+            turnStarted(turnId = "turn-1"),
+            itemStarted("old", ItemKind.FileRead),
+            turnStarted(turnId = "turn-2"),
+            itemCompleted("old", ItemKind.FileRead, mapOf("path" to "shot.png"), turnId = "turn-1"),
+        )
+        val update = buildLiveUpdate(working, transcript, alert = false)
+
+        assertEquals(0, update.doneSteps)
+        assertFalse(update.text.contains("shot.png"))
+    }
+
+    @Test
     fun `leaves out the agent's messages, its reasoning and every subagent event`() {
         val transcript = buildTranscript(
             turnStarted(),

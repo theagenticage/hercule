@@ -112,17 +112,20 @@ private data class Step(val kind: ItemKind, val detail: JsonElement?, val isDone
 
 /**
  * Returns the steps of the own agent's current turn: its item events after its latest
- * `turn.started`, except the agent's messages and its reasoning. Returns none when the
- * transcript holds no `turn.started`.
+ * `turn.started` that belong to that turn, except the agent's messages and its reasoning.
+ * Returns none when the transcript holds no `turn.started`. An item of an earlier turn can
+ * complete after the next turn started (a tool result completes its item in the turn its
+ * call started in), so items are matched by the turn's id, not only by their position.
  */
 private fun readCurrentTurnSteps(transcript: List<TranscriptRow>): List<Step> {
     val events = transcript.map { it.event }
     val start = events.indexOfLast { it is HarnessEvent.TurnStarted && it.subagentId == null }
     if (start < 0) return emptyList()
+    val turnId = (events[start] as HarnessEvent.TurnStarted).turnId
     return events.drop(start + 1).mapNotNull { event ->
         when (event) {
-            is HarnessEvent.ItemStarted -> event.takeIf { it.subagentId == null }?.let { Step(it.kind, it.detail, isDone = false) }
-            is HarnessEvent.ItemCompleted -> event.takeIf { it.subagentId == null }?.let { Step(it.kind, it.detail, isDone = true) }
+            is HarnessEvent.ItemStarted -> event.takeIf { it.subagentId == null && it.turnId == turnId }?.let { Step(it.kind, it.detail, isDone = false) }
+            is HarnessEvent.ItemCompleted -> event.takeIf { it.subagentId == null && it.turnId == turnId }?.let { Step(it.kind, it.detail, isDone = true) }
             else -> null
         }
     }.filter { it.kind != ItemKind.AssistantMessage && it.kind != ItemKind.Reasoning }

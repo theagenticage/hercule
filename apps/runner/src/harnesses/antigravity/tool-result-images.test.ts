@@ -1,0 +1,698 @@
+/**
+ * Tests how the read of an image finds `agy`'s copy of it: the matching of ACP
+ * calls with the transcript's batches, the checks on the media file, and the
+ * order the session's events keep while a read waits for its image. The steps
+ * and updates have the shape `agy` 1.5.25 wrote when four files were read in
+ * one reply (a PNG, a text file, a missing file and a second PNG).
+ */
+import { linkSync, mkdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import * as Effect from "effect/Effect";
+import type * as Scope from "effect/Scope";
+import { TestClock } from "effect/testing";
+import type { SessionUpdate } from "@hercule/acp";
+import { MAX_ATTACHMENT_BYTES, type HarnessEvent, type ToolResultImage } from "@hercule/protocol";
+import { IMAGE_TOO_LARGE, SESSION_STOPPED, type AttachmentUploader } from "../../attachments";
+import { cleanupHomes, createScratchHome, PNG_BYTES, waitUntil } from "../testing";
+import type { AgyStep } from "./agy-files";
+import { APP_DATA_DIR } from "./harness-home";
+import {
+  IMAGE_NOT_MATCHED,
+  makeMediaMatcher,
+  makeToolResultImages,
+  IMAGE_INTERRUPTED,
+  IMAGE_NOT_READY,
+  IMAGE_WAIT,
+  type MediaChoice,
+  readMediaFile,
+} from "./tool-result-images";
+
+afterEach(() => {
+  cleanupHomes();
+});
+
+const SESSION = "0199e0e7-0000-7000-8000-0000000000ff";
+const CONVERSATION = "38c8aa50-2cad-4f5f-9bf7-eede7d5da21a";
+const IMAGE_OUTPUT = "Showing binary file of type image/png";
+
+const mediaFolderOf = (home: string, conversation = CONVERSATION): string =>
+  join(home, APP_DATA_DIR, "brain", conversation, ".system_generated", "logs", "media");
+
+const mediaUri = (home: string, step: number, conversation = CONVERSATION): string =>
+  pathToFileURL(join(mediaFolderOf(home, conversation), `step_${String(step)}_media_0.png`)).href;
+
+/** The two ACP messages of a call: its start and its end. `output` undefined leaves it running. */
+const acpCall = (
+  id: string,
+  name: string,
+  path: string,
+  end?: { readonly status: "completed" | "failed"; readonly output: string },
+): ReadonlyArray<SessionUpdate> => [
+  {
+    sessionUpdate: "tool_call",
+    toolCallId: id,
+    name,
+    status: "in_progress",
+    rawInput: { Path: path },
+  },
+  ...(end === undefined
+    ? []
+    : [
+        {
+          sessionUpdate: "tool_call_update" as const,
+          toolCallId: id,
+          status: end.status,
+          rawInput: { Path: path },
+          rawOutput: end.output,
+        },
+      ]),
+];
+
+const imageRead = (id: string, path: string) =>
+  acpCall(id, "read_file", path, { status: "completed", output: IMAGE_OUTPUT });
+const textRead = (id: string, path: string) =>
+  acpCall(id, "read_file", path, { status: "completed", output: "Showing lines 1-2 of 2" });
+const failedRead = (id: string, path: string) =>
+  acpCall(id, "read_file", path, { status: "failed", output: "file does not exist" });
+const write = (id: string, path: string) =>
+  acpCall(id, "write_to_file", path, { status: "completed", output: "Created file" });
+
+const planner = (index: number, calls: ReadonlyArray<readonly [string, string]>): AgyStep => ({
+  index,
+  type: "PLANNER_RESPONSE",
+  status: "DONE",
+  toolCalls: calls.map(([name, path]) => ({ name, args: { Path: path } })),
+});
+
+const result = (
+  index: number,
+  options: { readonly media?: AgyStep["media"]; readonly status?: string } = {},
+): AgyStep => ({
+  index,
+  type: "GENERIC",
+  status: options.status ?? "DONE",
+  toolCalls: [],
+  ...(options.media === undefined ? {} : { media: options.media }),
+});
+
+const imageResult = (home: string, index: number): AgyStep =>
+  result(index, { media: [{ mimeType: "image/png", uri: mediaUri(home, index) }] });
+
+const HOME = "/home/someone/agy";
+const userInput = (index: number): AgyStep => ({ index, type: "USER_INPUT", toolCalls: [] });
+
+const readX = planner(1, [["read_file", "/w/x.png"]]);
+
+/** Feeds one matcher, in the order given, and collects what it settles, by call id. */
+const makeFeed = () => {
+  const matcher = makeMediaMatcher();
+  const settled: Record<string, unknown> = {};
+  const take = (reads: ReadonlyArray<{ toolCallId: string; choice: MediaChoice | undefined }>) => {
+    for (const { toolCallId, choice } of reads) {
+      if (choice !== undefined) {
+        settled[toolCallId] = choice.kind === "media" ? choice.stepIndex : "withheld";
+      }
+    }
+  };
+  return {
+    settled,
+    prompt: (isSteer = false) => take(matcher.startPrompt(isSteer)),
+    acp: (updates: ReadonlyArray<SessionUpdate>) => {
+      for (const update of updates)
+        take([matcher.recordAcpUpdate(update)].filter((read) => read !== undefined));
+    },
+    lose: () => take(matcher.lose()),
+    steps: (steps: ReadonlyArray<AgyStep>) => {
+      for (const step of steps) take(matcher.recordStep(step));
+    },
+  };
+};
+
+/** Feeds a matcher the ACP updates, then the steps, and returns what was settled, by call id. */
+const match = (
+  updates: ReadonlyArray<SessionUpdate>,
+  steps: ReadonlyArray<AgyStep>,
+): Record<string, unknown> => {
+  const feed = makeFeed();
+  feed.acp(updates);
+  feed.steps(steps);
+  return feed.settled;
+};
+
+/** Writes `agy`'s copy of the image of `step`, and returns its path. */
+const writeMedia = (home: string, step: number, bytes: Uint8Array = PNG_BYTES): string => {
+  const path = join(mediaFolderOf(home), `step_${String(step)}_media_0.png`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, bytes);
+  return path;
+};
+
+describe("matching a read with its image", () => {
+  it("gives each image read of a batch the image of its own result, and gives a text read and a failed read nothing", () => {
+    expect(
+      match(
+        [
+          ...imageRead("blue", "/w/blue.png"),
+          ...textRead("notes", "/w/notes.txt"),
+          ...failedRead("missing", "/w/missing.png"),
+          ...imageRead("green", "/w/green.png"),
+        ],
+        [
+          planner(1, [
+            ["read_file", "/w/blue.png"],
+            ["read_file", "/w/notes.txt"],
+            ["read_file", "/w/missing.png"],
+            ["read_file", "/w/green.png"],
+          ]),
+          imageResult(HOME, 2),
+          result(3),
+          result(4, { status: "ERROR" }),
+          imageResult(HOME, 5),
+        ],
+      ),
+    ).toEqual({ blue: 2, green: 5 });
+  });
+
+  it("settles nothing until the batch has all its results, and gives two reads of one path the results in call order", () => {
+    const feed = makeFeed();
+    feed.acp([...imageRead("first", "/w/x.png"), ...imageRead("second", "/w/x.png")]);
+    feed.steps([
+      planner(1, [
+        ["read_file", "/w/x.png"],
+        ["read_file", "/w/x.png"],
+      ]),
+      imageResult(HOME, 2),
+    ]);
+    expect(feed.settled).toEqual({});
+    feed.steps([imageResult(HOME, 3)]);
+    expect(feed.settled).toEqual({ first: 2, second: 3 });
+  });
+
+  it("tells apart two reads of one path with a write between them, each in its own batch", () => {
+    // A model call lies between two replies, so a batch's steps are read before the next reply's calls come.
+    const feed = makeFeed();
+    feed.acp(imageRead("before", "/w/x.png"));
+    feed.steps([readX, imageResult(HOME, 2)]);
+    feed.acp(write("write", "/w/x.png"));
+    feed.steps([planner(3, [["write_to_file", "/w/x.png"]]), result(4)]);
+    feed.acp(imageRead("after", "/w/x.png"));
+    feed.steps([planner(5, [["read_file", "/w/x.png"]]), imageResult(HOME, 6)]);
+    expect(feed.settled).toEqual({ before: 2, after: 6 });
+  });
+
+  it("keeps the match of a read whose result came before ACP completed it", () => {
+    const feed = makeFeed();
+    const [started, ended] = imageRead("read", "/w/x.png");
+    feed.acp([started!]);
+    feed.steps([readX, imageResult(HOME, 2)]);
+    expect(feed.settled).toEqual({});
+    feed.acp([ended!]);
+    expect(feed.settled).toEqual({ read: 2 });
+  });
+
+  it("withholds the images of a batch whose results stopped coming, as after an interrupt", () => {
+    expect(
+      match(
+        [...imageRead("a", "/w/a.png"), ...acpCall("b", "read_file", "/w/b.png")],
+        [
+          planner(1, [
+            ["read_file", "/w/a.png"],
+            ["read_file", "/w/b.png"],
+          ]),
+          imageResult(HOME, 2),
+          userInput(3),
+        ],
+      ),
+    ).toEqual({ a: "withheld" });
+  });
+
+  it("withholds the rest of a prompt once a batch is not its oldest waiting calls", () => {
+    expect(
+      match(
+        [
+          ...acpCall("unseen", "run_command", "/w"),
+          ...imageRead("read", "/w/x.png"),
+          ...imageRead("later", "/w/y.png"),
+        ],
+        [
+          readX,
+          imageResult(HOME, 2),
+          planner(3, [["read_file", "/w/y.png"]]),
+          imageResult(HOME, 4),
+        ],
+      ),
+    ).toEqual({ read: "withheld", later: "withheld" });
+  });
+
+  it("never gives a later read of a path the image of an earlier one, once a batch could be two reads", () => {
+    const feed = makeFeed();
+    feed.prompt();
+    feed.acp([...imageRead("one", "/w/x.png"), ...imageRead("two", "/w/x.png")]);
+    feed.steps([userInput(0), readX, imageResult(HOME, 2)]);
+    expect(feed.settled).toEqual({ one: "withheld", two: "withheld" });
+    feed.acp(imageRead("three", "/w/x.png"));
+    feed.steps([planner(3, [["read_file", "/w/x.png"]]), imageResult(HOME, 4)]);
+    expect(feed.settled).toEqual({ one: "withheld", two: "withheld", three: "withheld" });
+  });
+
+  it("never gives a read the image of a later batch when its own batch came before it was announced", () => {
+    const feed = makeFeed();
+    feed.prompt();
+    feed.steps([userInput(0), readX, imageResult(HOME, 2)]);
+    feed.acp(imageRead("one", "/w/x.png"));
+    feed.steps([planner(3, [["read_file", "/w/x.png"]]), imageResult(HOME, 4)]);
+    expect(feed.settled).toEqual({ one: "withheld" });
+  });
+
+  it("never gives a read the image of a batch of an earlier prompt, however late its steps come", () => {
+    const feed = makeFeed();
+    feed.prompt();
+    feed.acp(imageRead("first", "/w/x.png"));
+    feed.prompt();
+    feed.prompt();
+    feed.acp(imageRead("third", "/w/x.png"));
+    feed.steps([userInput(0), readX, imageResult(HOME, 2)]);
+    expect(feed.settled).toEqual({ first: 2 });
+    feed.steps([userInput(3), userInput(4), planner(5, [["read_file", "/w/x.png"]])]);
+    feed.steps([imageResult(HOME, 6)]);
+    expect(feed.settled).toEqual({ first: 2, third: 6 });
+  });
+
+  it("does not match the batch of a prompt with a call of the prompt before it, while the newer call is not yet announced", () => {
+    const feed = makeFeed();
+    feed.prompt();
+    feed.acp(imageRead("older", "/w/x.png"));
+    feed.prompt();
+    feed.steps([userInput(0), userInput(1), planner(2, [["read_file", "/w/x.png"]])]);
+    feed.steps([imageResult(HOME, 3)]);
+    expect(feed.settled).toEqual({ older: "withheld" });
+  });
+
+  it("withholds the reads of the prompt before a steer and of the steer itself", () => {
+    const feed = makeFeed();
+    feed.prompt();
+    feed.acp(acpCall("before", "read_file", "/w/a.png"));
+    feed.prompt(true);
+    feed.acp([
+      ...acpCall("before", "read_file", "/w/a.png", { status: "completed", output: IMAGE_OUTPUT }),
+      ...imageRead("after", "/w/b.png"),
+    ]);
+    feed.steps([
+      userInput(0),
+      planner(1, [["read_file", "/w/a.png"]]),
+      imageResult(HOME, 2),
+      userInput(3),
+      planner(4, [["read_file", "/w/b.png"]]),
+      imageResult(HOME, 5),
+    ]);
+    expect(feed.settled).toEqual({ before: "withheld", after: "withheld" });
+  });
+
+  it("matches nothing more after a missed step, more prompts in the transcript than were written, or a prompt that may not have reached agy", () => {
+    const gap = makeFeed();
+    gap.prompt();
+    gap.acp(imageRead("read", "/w/x.png"));
+    gap.steps([userInput(0), planner(2, [["read_file", "/w/x.png"]]), imageResult(HOME, 3)]);
+    expect(gap.settled).toEqual({ read: "withheld" });
+
+    const extra = makeFeed();
+    extra.prompt();
+    extra.acp(imageRead("read", "/w/x.png"));
+    extra.steps([userInput(0), userInput(1), planner(2, [["read_file", "/w/x.png"]])]);
+    extra.steps([imageResult(HOME, 3)]);
+    expect(extra.settled).toEqual({ read: "withheld" });
+
+    const lost = makeFeed();
+    lost.prompt();
+    lost.acp(imageRead("waiting", "/w/x.png"));
+    lost.prompt();
+    lost.lose();
+    lost.acp(imageRead("read", "/w/y.png"));
+    lost.steps([userInput(0), planner(1, [["read_file", "/w/y.png"]]), imageResult(HOME, 2)]);
+    expect(lost.settled).toEqual({ waiting: "withheld", read: "withheld" });
+  });
+
+  it("withholds the image of a result that has no media, two media, a media of another type, or an error", () => {
+    const uri = mediaUri(HOME, 2);
+    for (const step of [
+      result(2),
+      result(2, { media: [] }),
+      result(2, {
+        media: [
+          { mimeType: "image/png", uri },
+          { mimeType: "image/png", uri },
+        ],
+      }),
+      result(2, { media: [{ mimeType: "application/pdf", uri }] }),
+      result(2, { media: [{ uri }] }),
+      result(2, { status: "ERROR", media: [{ mimeType: "image/png", uri }] }),
+    ]) {
+      expect(match(imageRead("read", "/w/x.png"), [readX, step])).toEqual({ read: "withheld" });
+    }
+  });
+
+  it("matches the next batch when a late update of a matched call comes", () => {
+    const feed = makeFeed();
+    feed.acp(imageRead("first", "/w/x.png"));
+    feed.steps([readX, imageResult(HOME, 2)]);
+    feed.acp([...imageRead("first", "/w/x.png"), ...imageRead("second", "/w/y.png")]);
+    feed.steps([planner(3, [["read_file", "/w/y.png"]]), imageResult(HOME, 4)]);
+    expect(feed.settled).toEqual({ first: 2, second: 4 });
+  });
+});
+
+describe("reading agy's copy of an image", () => {
+  const read = (home: string, stepIndex: number, uri: string) =>
+    readMediaFile({ home, conversationId: CONVERSATION, stepIndex, media: { uri } });
+
+  it("reads the media file of the step, also when agy names it under a link above the Harness Home", async () => {
+    const real = createScratchHome("agy-media");
+    writeMedia(real, 2);
+    expect(Buffer.from(await read(real, 2, mediaUri(real, 2)))).toEqual(PNG_BYTES);
+    // The runner's storage may sit under a link on purpose, and `agy` may name the file under either path.
+    const linked = `${createScratchHome("agy-media")}/home`;
+    symlinkSync(real, linked);
+    expect(Buffer.from(await read(linked, 2, mediaUri(linked, 2)))).toEqual(PNG_BYTES);
+    expect(Buffer.from(await read(linked, 2, mediaUri(real, 2)))).toEqual(PNG_BYTES);
+  });
+
+  it("refuses a file of another step, of another conversation, outside the media folder, an address that is no file, or a step that is no whole number", async () => {
+    const home = createScratchHome("agy-media");
+    writeMedia(home, 2);
+    const other = "11111111-2222-4333-8444-555555555555";
+    mkdirSync(mediaFolderOf(home, other), { recursive: true });
+    writeFileSync(join(mediaFolderOf(home, other), "step_2_media_0.png"), PNG_BYTES);
+    writeFileSync(join(home, "secret.png"), PNG_BYTES);
+
+    const outside = /not where Antigravity saves the media of this step/;
+    await expect(read(home, 3, mediaUri(home, 2))).rejects.toThrow(outside);
+    await expect(read(home, 2, mediaUri(home, 2, other))).rejects.toThrow(outside);
+    await expect(read(home, 2, pathToFileURL(join(home, "secret.png")).href)).rejects.toThrow(
+      outside,
+    );
+    await expect(
+      read(home, 2, `${pathToFileURL(mediaFolderOf(home)).href}/../../../../../../secret.png`),
+    ).rejects.toThrow(outside);
+    await expect(read(home, 2, "https://example.com/step_2_media_0.png")).rejects.toThrow(
+      "its address is not a file path",
+    );
+    // A step that is no whole number could otherwise reach another name.
+    for (const stepIndex of [2.5, -2, Number.NaN, 2 ** 60]) {
+      await expect(read(home, stepIndex, mediaUri(home, 2))).rejects.toThrow(
+        "its step is not a step number",
+      );
+    }
+  });
+
+  it("refuses a link in place of the file or of its folder", async () => {
+    const home = createScratchHome("agy-media");
+    mkdirSync(mediaFolderOf(home), { recursive: true });
+    writeFileSync(join(home, "secret.png"), PNG_BYTES);
+    symlinkSync(join(home, "secret.png"), join(mediaFolderOf(home), "step_2_media_0.png"));
+    await expect(read(home, 2, mediaUri(home, 2))).rejects.toThrow("it is a link");
+
+    const linked = createScratchHome("agy-media");
+    const real = join(linked, "elsewhere");
+    mkdirSync(real);
+    writeFileSync(join(real, "step_2_media_0.png"), PNG_BYTES);
+    mkdirSync(dirname(mediaFolderOf(linked)), { recursive: true });
+    symlinkSync(real, mediaFolderOf(linked));
+    await expect(read(linked, 2, mediaUri(linked, 2))).rejects.toThrow(
+      "its folder is a link, or is inside one",
+    );
+  });
+
+  it("refuses a file with a second name, which may be another conversation's file", async () => {
+    const home = createScratchHome("agy-media");
+    linkSync(writeMedia(home, 2), join(home, "kept.png"));
+    await expect(read(home, 2, mediaUri(home, 2))).rejects.toThrow(
+      "it has another name (a hard link)",
+    );
+  });
+
+  it("refuses a file larger than an Attachment may be, and one that is not an image", async () => {
+    const home = createScratchHome("agy-media");
+    truncateSync(writeMedia(home, 2), MAX_ATTACHMENT_BYTES + 1);
+    await expect(read(home, 2, mediaUri(home, 2))).rejects.toThrow(IMAGE_TOO_LARGE);
+
+    writeMedia(home, 4, Buffer.from("not an image"));
+    await expect(read(home, 4, mediaUri(home, 4))).rejects.toThrow("it is not an image");
+  });
+});
+
+describe("holding back the completion of an image read", () => {
+  const completed = (toolCallId: string): HarnessEvent => ({
+    _tag: "item.completed",
+    eventId: `event-${toolCallId}`,
+    sessionId: SESSION,
+    at: "2026-12-07T10:00:00.000Z",
+    harnessRefs: { nativeSessionId: CONVERSATION, toolCallId },
+    turnId: "turn-1",
+    itemId: `item-${toolCallId}`,
+    kind: "file_read",
+    status: "completed",
+    detail: { path: "/w/x.png" },
+  });
+
+  const turnCompleted: HarnessEvent = {
+    _tag: "turn.completed",
+    eventId: "event-turn",
+    sessionId: SESSION,
+    at: "2026-12-07T10:00:01.000Z",
+    turnId: "turn-1",
+    state: "completed",
+  };
+
+  const exited: HarnessEvent = {
+    _tag: "session.exited",
+    eventId: "event-exit",
+    sessionId: SESSION,
+    at: "2026-12-07T10:00:02.000Z",
+    reason: "stopped",
+  };
+
+  /** An uploader that keeps what it was given and returns a stored image. */
+  const makeUploader = () => {
+    const uploaded: Array<Uint8Array> = [];
+    const uploader: AttachmentUploader = {
+      upload: (_sessionId, bytes) =>
+        Effect.sync(() => {
+          uploaded.push(bytes);
+          return {
+            type: "image",
+            attachment: { id: "attachment-1", mimeType: "image/png", sizeBytes: bytes.length },
+          };
+        }),
+    };
+    return { uploader, uploaded };
+  };
+
+  /** An uploader that never answers, and records whether its upload was aborted. */
+  const makeStalledUploader = () => {
+    const signals: Array<AbortSignal> = [];
+    const uploader: AttachmentUploader = {
+      upload: (_sessionId, _bytes, signal) =>
+        Effect.suspend(() => {
+          signals.push(signal);
+          return Effect.never;
+        }),
+    };
+    return { uploader, signals };
+  };
+
+  /** Starts the owner in a scratch Harness Home; `readImage` and `giveStep` play ACP and the transcript of one read of `/w/x.png`. */
+  const start = (uploader: AttachmentUploader = makeUploader().uploader) =>
+    Effect.gen(function* () {
+      const home = createScratchHome("agy-media");
+      const emitted: Array<HarnessEvent> = [];
+      const images = yield* makeToolResultImages({
+        sessionId: SESSION,
+        home,
+        readConversationId: () => CONVERSATION,
+        uploader,
+        emit: (events) => emitted.push(...events),
+      });
+      const readImage = () => {
+        for (const update of imageRead("read", "/w/x.png")) images.recordAcpUpdate(update);
+      };
+      const giveStep = (step: AgyStep = imageResult(home, 2)) => {
+        images.recordRootStep(readX);
+        images.recordRootStep(step);
+      };
+      return { home, images, emitted, readImage, giveStep };
+    });
+
+  const run = (program: Effect.Effect<void, never, Scope.Scope | TestClock.TestClock>) =>
+    Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(TestClock.layer())));
+
+  const contentOf = (event: HarnessEvent | undefined): unknown =>
+    event?._tag === "item.completed" ? (event.detail as { content?: unknown }).content : undefined;
+
+  const unavailable = (reason: string) => [{ type: "image", unavailable: reason }];
+
+  const waitFor = (what: string, ready: () => boolean) =>
+    Effect.promise(() => waitUntil(what, ready));
+
+  const tagsOf = (events: ReadonlyArray<HarnessEvent>) => events.map((event) => event._tag);
+
+  it("holds back only an image read's completion, and publishes it with agy's copy once uploaded", () =>
+    run(
+      Effect.gen(function* () {
+        const { uploader, uploaded } = makeUploader();
+        const { home, images, emitted, readImage, giveStep } = yield* start(uploader);
+        writeMedia(home, 2);
+        readImage();
+        images.publish([completed("read"), turnCompleted]);
+        expect(tagsOf(emitted)).toEqual(["turn.completed"]);
+        expect(images.isHolding()).toBe(true);
+
+        giveStep();
+        yield* waitFor("showed the read", () => emitted.length === 2);
+
+        expect(tagsOf(emitted)).toEqual(["turn.completed", "item.completed"]);
+        expect(contentOf(emitted[1])).toEqual([
+          {
+            type: "image",
+            attachment: { id: "attachment-1", mimeType: "image/png", sizeBytes: PNG_BYTES.length },
+          },
+        ] satisfies ReadonlyArray<ToolResultImage>);
+        expect(uploaded.map((bytes) => Buffer.from(bytes))).toEqual([PNG_BYTES]);
+        expect(JSON.stringify(emitted)).not.toContain(PNG_BYTES.toString("base64"));
+        expect(images.isHolding()).toBe(false);
+      }),
+    ));
+
+  it("publishes events that are no image read at once", () =>
+    run(
+      Effect.gen(function* () {
+        const { images, emitted } = yield* start();
+        for (const update of textRead("read", "/w/notes.txt")) images.recordAcpUpdate(update);
+        images.publish([completed("read"), turnCompleted]);
+        expect(tagsOf(emitted)).toEqual(["item.completed", "turn.completed"]);
+        expect(contentOf(emitted[0])).toBeUndefined();
+      }),
+    ));
+
+  it("completes the read without its image after IMAGE_WAIT with no step for it", () =>
+    run(
+      Effect.gen(function* () {
+        const { images, emitted, readImage } = yield* start();
+        readImage();
+        images.publish([completed("read")]);
+
+        yield* TestClock.adjust(IMAGE_WAIT);
+        yield* waitFor("showed the read", () => emitted.length === 1);
+        expect(contentOf(emitted[0])).toEqual(unavailable(IMAGE_NOT_MATCHED));
+      }),
+    ));
+
+  it("completes the read without its image after IMAGE_WAIT when the upload stalls, and drops the upload", () =>
+    run(
+      Effect.gen(function* () {
+        const { uploader, signals } = makeStalledUploader();
+        const { home, images, emitted, readImage, giveStep } = yield* start(uploader);
+        writeMedia(home, 2);
+        readImage();
+        images.publish([completed("read")]);
+        giveStep();
+        yield* waitFor("started the upload", () => signals.length === 1);
+
+        yield* TestClock.adjust(IMAGE_WAIT);
+        yield* waitFor("showed the read", () => emitted.length === 1);
+        expect(contentOf(emitted[0])).toEqual(unavailable(IMAGE_NOT_READY));
+        expect(signals[0]?.aborted).toBe(true);
+        expect(images.isHolding()).toBe(false);
+      }),
+    ));
+
+  // Every way a Turn is interrupted (the interrupt itself, the answer `cancel` to an approval) ends in this event.
+  it("completes a waiting read before the Turn's interrupted end, without its image, drops its upload, and never completes it again", () =>
+    run(
+      Effect.gen(function* () {
+        const { uploader, signals } = makeStalledUploader();
+        const { home, images, emitted, readImage, giveStep } = yield* start(uploader);
+        writeMedia(home, 2);
+        readImage();
+        images.publish([completed("read")]);
+        giveStep();
+        yield* waitFor("started the upload", () => signals.length === 1);
+
+        images.publish([{ ...turnCompleted, state: "interrupted" }]);
+        expect(tagsOf(emitted)).toEqual(["item.completed", "turn.completed"]);
+        expect(contentOf(emitted[0])).toEqual(unavailable(IMAGE_INTERRUPTED));
+        expect(images.isHolding()).toBe(false);
+        yield* waitFor("dropped the upload", () => signals[0]?.aborted === true);
+
+        yield* TestClock.adjust(IMAGE_WAIT);
+        expect(emitted).toHaveLength(2);
+      }),
+    ));
+
+  it("keeps a held read when its call is replayed after the matcher forgot it", () =>
+    run(
+      Effect.gen(function* () {
+        const { uploader, signals } = makeStalledUploader();
+        const { home, images, emitted, readImage, giveStep } = yield* start(uploader);
+        writeMedia(home, 2);
+        readImage();
+        images.publish([completed("read")]);
+        giveStep();
+        yield* waitFor("started the upload", () => signals.length === 1);
+        // Two prompts later the matcher no longer knows the call, so a replay looks like a new one.
+        images.startPrompt(false);
+        images.startPrompt(false);
+        images.recordRootStep(userInput(3));
+        images.recordRootStep(userInput(4));
+        readImage();
+
+        images.publish([{ ...turnCompleted, state: "interrupted" }]);
+        expect(tagsOf(emitted)).toEqual(["item.completed", "turn.completed"]);
+        expect(contentOf(emitted[0])).toEqual(unavailable(IMAGE_INTERRUPTED));
+      }),
+    ));
+
+  it("completes the reads still waiting before the session's exit", () =>
+    run(
+      Effect.gen(function* () {
+        const { images, emitted, readImage } = yield* start();
+        readImage();
+        images.publish([completed("read"), turnCompleted]);
+        images.publish([exited]);
+
+        expect(tagsOf(emitted)).toEqual(["turn.completed", "item.completed", "session.exited"]);
+        expect(contentOf(emitted[1])).toEqual(unavailable(SESSION_STOPPED));
+        expect(images.isHolding()).toBe(false);
+      }),
+    ));
+
+  it("completes at once a read whose image was withheld before its completion was published", () =>
+    run(
+      Effect.gen(function* () {
+        const { images, emitted, giveStep } = yield* start();
+        const [started, ended] = imageRead("read", "/w/x.png");
+        images.recordAcpUpdate(started!);
+        giveStep(result(2));
+        images.recordAcpUpdate(ended!);
+        images.publish([completed("read")]);
+
+        yield* waitFor("showed the read", () => emitted.length === 1);
+        expect(contentOf(emitted[0])).toEqual(unavailable(IMAGE_NOT_MATCHED));
+        expect(images.isHolding()).toBe(false);
+      }),
+    ));
+
+  it("says why when agy's copy is too large to keep", () =>
+    run(
+      Effect.gen(function* () {
+        const { home, images, emitted, readImage, giveStep } = yield* start();
+        truncateSync(writeMedia(home, 2), MAX_ATTACHMENT_BYTES + 1);
+        readImage();
+        images.publish([completed("read")]);
+        giveStep();
+        yield* waitFor("showed the read", () => emitted.length === 1);
+        expect(contentOf(emitted[0])).toEqual(unavailable(IMAGE_TOO_LARGE));
+      }),
+    ));
+});

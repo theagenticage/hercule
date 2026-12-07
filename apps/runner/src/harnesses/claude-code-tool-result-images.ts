@@ -33,7 +33,7 @@
 import * as Effect from "effect/Effect";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { detectImageMimeType, MAX_ATTACHMENT_BYTES, type ToolResultImage } from "@hercule/protocol";
-import type { AttachmentUploader } from "../attachments";
+import { IMAGE_TOO_LARGE, SESSION_STOPPED, type AttachmentUploader } from "../attachments";
 
 /**
  * The most images of one message that upload at once. Each upload holds its
@@ -41,12 +41,6 @@ import type { AttachmentUploader } from "../attachments";
  * so a tool that returns dozens of images must not decode them all together.
  */
 const MAX_PARALLEL_UPLOADS = 4;
-
-/** The reason an image too large for the controller is not kept. */
-const IMAGE_TOO_LARGE = `The image is larger than ${String(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB, so it was not kept.`;
-
-/** The reason an image whose upload had not started when the session stopped is not kept. */
-const SESSION_STOPPED = "The session stopped before the image was kept.";
 
 /**
  * Matches each data URL that holds a base64 image, anywhere in text, with

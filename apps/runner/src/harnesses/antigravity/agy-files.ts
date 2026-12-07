@@ -100,6 +100,12 @@ export interface AgyStep {
     readonly args: Record<string, unknown>;
   }>;
   readonly model?: string;
+  /**
+   * The media `agy` gave the model with this step's result, such as the image
+   * a `read_file` of a picture showed it. Empty when the field is there but not
+   * a list of `{ mime_type, uri }`, so a damaged field never names a file.
+   */
+  readonly media?: ReadonlyArray<AgyStepMedia>;
   readonly usage?: {
     readonly inputTokens: number;
     readonly cacheReadTokens: number;
@@ -111,6 +117,13 @@ export interface AgyStep {
    * its conversation is then known to be incomplete.
    */
   readonly hasInvalidUsage?: true;
+}
+
+/** One media file of a step: `agy`'s own copy of what it gave the model. */
+export interface AgyStepMedia {
+  readonly mimeType?: string;
+  /** A `file://` URL, as `agy` wrote it. Untrusted until a reader checks where it points. */
+  readonly uri: string;
 }
 
 /** A subagent of the session, as its files link it to the tool call that started it. */
@@ -180,12 +193,29 @@ const TranscriptLine = Schema.Struct({
   error: Schema.optionalKey(Schema.Unknown),
   tool_calls: optionalOrNull(Schema.Array(ToolCall)),
   model: optionalOrNull(Schema.String),
+  // Read as any value, like the counts: media of another shape must not make the whole line unreadable.
+  media: Schema.optionalKey(Schema.Unknown),
   // Read as any value: a count that is not a non-negative integer must not make the whole line unreadable.
   input_tokens: Schema.optionalKey(Schema.Unknown),
   cache_read_tokens: Schema.optionalKey(Schema.Unknown),
   output_tokens: Schema.optionalKey(Schema.Unknown),
 });
 const decodeTranscriptLine = Schema.decodeUnknownResult(TranscriptLine);
+
+const decodeStepMedia = Schema.decodeUnknownResult(
+  Schema.Array(Schema.Struct({ mime_type: optionalOrNull(Schema.String), uri: Schema.String })),
+);
+
+/** Returns the media of a transcript line's `media` field: none when it is absent, and an empty list when it is not a list of media. */
+const readStepMedia = (value: unknown): ReadonlyArray<AgyStepMedia> | undefined => {
+  if (value === undefined || value === null) return undefined;
+  const decoded = decodeStepMedia(value);
+  if (decoded._tag === "Failure") return [];
+  return decoded.success.map((media) => ({
+    ...(media.mime_type == null ? {} : { mimeType: media.mime_type }),
+    uri: media.uri,
+  }));
+};
 
 const SubagentFile = Schema.Struct({
   subagentDescriptor: optionalOrNull(
@@ -312,6 +342,7 @@ const buildStep = (line: Schema.Schema.Type<typeof TranscriptLine>): AgyStep => 
   const outputTokens = readTokenCount(line.output_tokens);
   const hasUsage =
     inputTokens !== undefined && cacheReadTokens !== undefined && outputTokens !== undefined;
+  const media = readStepMedia(line.media);
   return {
     index: line.step_index,
     type: line.type,
@@ -332,6 +363,7 @@ const buildStep = (line: Schema.Schema.Type<typeof TranscriptLine>): AgyStep => 
       ),
     })),
     ...(line.model == null ? {} : { model: line.model }),
+    ...(media === undefined ? {} : { media }),
     // A step with a count that is missing or not valid has no usage: such a count is not taken to be zero.
     ...(hasUsage ? { usage: { inputTokens, cacheReadTokens, outputTokens } } : {}),
     ...(!hasUsage && line.type === "PLANNER_RESPONSE" ? { hasInvalidUsage: true as const } : {}),

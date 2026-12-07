@@ -113,12 +113,18 @@ fun buildMessage(position: Long, text: String, role: ConversationSenderRole = Co
 fun buildTranscript(vararg events: HarnessEvent): List<TranscriptRow> =
     events.mapIndexed { index, event -> TranscriptRow(index.toLong(), AT.toString(), event) }
 
-fun turnStarted(subagentId: String? = null) = HarnessEvent.TurnStarted(subagentId = subagentId, turnId = "turn-1")
+fun turnStarted(subagentId: String? = null, turnId: String = "turn-1") =
+    HarnessEvent.TurnStarted(subagentId = subagentId, turnId = turnId)
 
 fun itemStarted(id: String, kind: ItemKind, detail: Map<String, String> = emptyMap(), subagentId: String? = null) =
     HarnessEvent.ItemStarted(subagentId, "turn-1", id, kind, buildDetail(detail))
 
-fun itemCompleted(id: String, kind: ItemKind, detail: Map<String, String> = emptyMap(), subagentId: String? = null) =
-    HarnessEvent.ItemCompleted(subagentId, "turn-1", id, kind, buildDetail(detail), ItemStatus.Completed)
+fun itemCompleted(
+    id: String,
+    kind: ItemKind,
+    detail: Map<String, String> = emptyMap(),
+    subagentId: String? = null,
+    turnId: String = "turn-1",
+) = HarnessEvent.ItemCompleted(subagentId, turnId, id, kind, buildDetail(detail), ItemStatus.Completed)
 
 private fun buildDetail(detail: Map<String, String>) = JsonObject(detail.mapValues { JsonPrimitive(it.value) })

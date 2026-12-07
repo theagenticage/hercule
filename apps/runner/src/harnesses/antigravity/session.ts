@@ -88,6 +88,7 @@ import {
 import type { NormalizerState } from "./normalize";
 import { buildQuestionNotOpen, CANCELLED_APPROVAL, CANCELLED_QUESTION } from "./requests";
 import { watchAgyFiles } from "./agy-files-watch";
+import { makeToolResultImages } from "./tool-result-images";
 import type { AgyFilesWatch } from "./agy-files-watch";
 import { cancelOrphanApproval, cancelOrphanQuestion, startTurn } from "./turn";
 import type { InterruptResult, Turn } from "./turn";
@@ -339,6 +340,46 @@ export const startAgySession = (
     // Turn, which lives in the session's scope, still reports its end.
     const processScope = yield* Scope.fork(scope, "sequential");
     const services = yield* Effect.context<never>();
+    // In the session's scope, so it outlives the process and releases what it holds at `session.exited`.
+    const images = yield* makeToolResultImages({
+      sessionId,
+      home: ctx.home,
+      readConversationId: () => nativeSessionId,
+      uploader: ctx.attachmentUploader,
+      emit,
+    });
+    /** Prompts written to `agy` whose reply has not come. */
+    let unansweredPrompts = 0;
+    /**
+     * Returns `connection` with every prompt it writes (a first, a steer or a
+     * follow-up) counted for the images of reads (`tool-result-images.ts`). A
+     * prompt written while another waits for its reply is a steer. After a
+     * prompt that failed, which may or may not be in the transcript, no read
+     * is matched.
+     */
+    const countPrompts = (
+      connection: Pick<AcpConnection, "sendPrompt" | "cancel">,
+    ): Pick<AcpConnection, "sendPrompt" | "cancel"> => ({
+      cancel: connection.cancel,
+      sendPrompt: (id, content) =>
+        Effect.suspend(() => {
+          images.startPrompt(unansweredPrompts > 0);
+          unansweredPrompts += 1;
+          const answered = Effect.sync(() => {
+            unansweredPrompts -= 1;
+          });
+          const lose = Effect.sync(() => images.losePrompt());
+          return connection.sendPrompt(id, content).pipe(
+            Effect.tapCause(() => Effect.andThen(lose, answered)),
+            Effect.map((reply) =>
+              reply.pipe(
+                Effect.tapCause(() => lose),
+                Effect.ensuring(answered),
+              ),
+            ),
+          );
+        }),
+    });
     /** Runs `effect` from a callback of the connection, which is not in a fiber. */
     const runDetached = (effect: Effect.Effect<void>): void => {
       void Effect.runForkWith(services)(Effect.annotateLogs(effect, { sessionId }));
@@ -415,7 +456,8 @@ export const startAgySession = (
 
     /**
      * Publishes events with the session token hidden, and nothing when there
-     * are none. It does not touch the quiet wait of a synthetic turn: only
+     * are none. The completion of a read of an image waits for the image
+     * (`tool-result-images.ts`); what follows it does not. It does not touch the quiet wait of a synthetic turn: only
      * output from `agy` over ACP keeps that turn open, and what the files show
      * is a subagent's work, which never changes the session's own state.
      */
@@ -424,7 +466,7 @@ export const startAgySession = (
       if (!isStarted || hasPublishedExit) return;
       const hidden = hideEventSecret(events);
       if (hidden.length === 0) return;
-      emit(hidden);
+      images.publish(hidden);
       if (hidden.some((event) => event._tag === "session.exited")) hasPublishedExit = true;
     };
 
@@ -572,6 +614,7 @@ export const startAgySession = (
           // it would stop a healthy session. The reply to our own config call is reliable.
           config?.observe(notification.update.configOptions);
         }
+        images.recordAcpUpdate(notification.update);
         emitEvents(normalizeUpdate(normalizing, notification));
         // An error notice is held by the normalizer for one step, and is `agy` failing, not working.
         if (normalizing.errorNotice === undefined) readRunningTurn()?.recordAgyProgress();
@@ -695,9 +738,12 @@ export const startAgySession = (
         known: spec.continue?.subagents ?? [],
         normalizer: state,
         isSessionWorkOpen: () =>
-          readRunningTurn() !== undefined || readSyntheticTurnId(state) !== undefined,
+          readRunningTurn() !== undefined ||
+          readSyntheticTurnId(state) !== undefined ||
+          images.isHolding(),
         publish: publishEvents,
         recordRootConversationFact: (fact) => readRunningTurn()?.recordRootConversationFact(fact),
+        recordRootStep: images.recordRootStep,
       }).pipe(Scope.provide(processScope));
       filesWatch = watch;
 
@@ -956,7 +1002,7 @@ export const startAgySession = (
               {
                 sessionId,
                 nativeSessionId: nativeId,
-                connection,
+                connection: countPrompts(connection),
                 normalizing: state,
                 emit: emitEvents,
                 onDeliveryUnknown: endForUnknownDelivery,

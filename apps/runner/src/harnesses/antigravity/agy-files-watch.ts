@@ -14,8 +14,9 @@
  *   While nothing is open it waits, so an idle session costs nothing.
  * - It keeps reading while the reader holds the steps of a subagent that waits
  *   for its link, because that wait ends by itself.
- * - It shows the session's own transcript to the running Turn (as facts), and a
- *   subagent's to `subagents.ts`.
+ * - It shows the session's own transcript to the running Turn (as facts) and
+ *   to the session (as steps, which name the images a read showed the model),
+ *   and a subagent's to `subagents.ts`.
  * - It closes the reader when the session's own files cannot be read, or when a
  *   Turn replied and `agy` wrote no transcript.
  *
@@ -38,7 +39,7 @@ import { escapeControlCharacters } from "../../report";
 import { buildEnvelope } from "../normalize";
 import { truncateFact, truncateMessage } from "../text";
 import { openAgyFiles, readRootConversationFact } from "./agy-files";
-import type { AgyFileObservation, AgyFiles, RootConversationFact } from "./agy-files";
+import type { AgyFileObservation, AgyFiles, AgyStep, RootConversationFact } from "./agy-files";
 import { findLaunchItem } from "./normalize";
 import type { NormalizerState } from "./normalize";
 import {
@@ -115,6 +116,8 @@ export interface AgyFilesWatch {
  * - `publish` shows events, with the session token already hidden.
  * - `recordRootConversationFact` gives the running Turn a fact of the session's
  *   own transcript. It does nothing when no Turn runs.
+ * - `recordRootStep` is given every step of the session's own transcript, in
+ *   order, before its fact.
  *
  * Never fails.
  */
@@ -126,6 +129,7 @@ export const watchAgyFiles = (input: {
   readonly isSessionWorkOpen: () => boolean;
   readonly publish: (events: ReadonlyArray<HarnessEvent>) => void;
   readonly recordRootConversationFact: (fact: RootConversationFact) => void;
+  readonly recordRootStep: (step: AgyStep) => void;
 }): Effect.Effect<AgyFilesWatch, never, Scope.Scope> =>
   Effect.gen(function* () {
     const { normalizer, publish } = input;
@@ -200,6 +204,7 @@ export const watchAgyFiles = (input: {
             return normalizeSubagentStep(subagents, observation.conversationId, observation.step);
           }
           hasSeenOwnStep = true;
+          input.recordRootStep(observation.step);
           const fact = readRootConversationFact(observation.step);
           if (fact !== undefined) input.recordRootConversationFact(fact);
           return [];
