@@ -30,6 +30,7 @@ import {
   PROTOCOL_VERSION,
   REPOSITORY_SKILLS_CAPABILITY,
   BRANCH_LIST_CAPABILITY,
+  buildForkCapability,
   TEXT_GENERATION_CAPABILITY,
   SKILLS_CAPABILITY,
   type ControllerToRunner as ControllerMessage,
@@ -238,14 +239,19 @@ const decodeFrame = (raw: unknown): ControllerMessage =>
 /**
  * Opens the socket with a runner credential, sends the hello with
  * `capabilities`, and answers every probe with a signed-in report, so the
- * controller can place sessions on this runner.
+ * controller can place sessions on this runner. Without `capabilities` it
+ * lists those of a runner of this build: `CURRENT_CAPABILITIES`, and the fork
+ * capability of each adapter in `facts`, as every adapter of this build forks.
  */
 const dial = (
   base: string,
   credential: string,
   facts: RunnerFacts,
   models: ReadonlyArray<ModelDescriptor>,
-  capabilities: ReadonlyArray<string> = CURRENT_CAPABILITIES,
+  capabilities: ReadonlyArray<string> = [
+    ...CURRENT_CAPABILITIES,
+    ...facts.adapters.map(buildForkCapability),
+  ],
 ): Promise<Wire> =>
   new Promise((resolve, reject) => {
     const socket = new WebSocket(buildRunnerSocketUrl(base), {

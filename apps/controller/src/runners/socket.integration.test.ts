@@ -38,6 +38,7 @@ import { Duration, Effect, Fiber, Option, Redacted, Stream } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
   FILES_EDITED_CAPABILITY,
+  buildForkCapability,
   buildMcpServersCapability,
   GITHUB_TOKEN_CAPABILITY,
   LOGIN_ENDED_CAPABILITY,
@@ -2887,7 +2888,7 @@ describe("signing a runner in to a provider account", () => {
     });
   });
 
-  it("offers the MCP Servers capability of each registered harness at hello", async () => {
+  it("offers the MCP Servers and fork capabilities of each registered harness at hello", async () => {
     await withRegistry(async (harness) => {
       const joined = await enlist(harness);
       const { wire, answer } = await greet(harness.base, joined.credential);
@@ -2899,6 +2900,12 @@ describe("signing a runner in to a provider account", () => {
         );
         // The retired plain form stays, for a runner of the first MCP Gateway build.
         expect(answer.capabilities).toContain("mcpServers");
+        // And the fork capability of each, so a fork goes only to a runner that forks.
+        expect(answer.capabilities).toEqual(
+          expect.arrayContaining(
+            ["claude-code/claude-code", "codex/codex", "pi/pi"].map(buildForkCapability),
+          ),
+        );
       } finally {
         wire.close();
       }

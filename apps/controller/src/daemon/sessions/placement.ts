@@ -16,6 +16,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import {
   lintOutputSchema,
   OutputSchema,
+  readForkHarnessIds,
   type AccessMode,
   type ModelSelection,
   type SessionSpec,
@@ -1904,6 +1905,23 @@ const make = Effect.gen(function* () {
             return yield* Effect.fail(
               createInvalidStateError(
                 `${parentHarness.displayName} cannot fork a thread. Start a new thread and tell it what to build on.`,
+              ),
+            );
+          }
+          // The fork runs on the parent's runner, where the native state is.
+          // A runner of an older build may not fork this harness and would
+          // fail the start, so it is refused here, with what to do.
+          const runner = yield* runners.read(parent.runnerId);
+          if (
+            parentHarness !== undefined &&
+            Option.isSome(runner) &&
+            !readForkHarnessIds(runner.value.negotiatedCapabilities ?? []).includes(
+              parentHarness.id,
+            )
+          ) {
+            return yield* Effect.fail(
+              createInvalidStateError(
+                `The runner ${runner.value.name} runs a Hercule too old to fork a ${parentHarness.displayName} thread. Upgrade Hercule on it, then fork again.`,
               ),
             );
           }
