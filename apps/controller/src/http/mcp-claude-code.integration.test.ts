@@ -551,11 +551,21 @@ describe.skipIf(claude === undefined)("the real Claude Code on the MCP Gateway",
         expect(retried.status).toBe(200);
         expect(newSessions).toContain(retried.sessionId);
 
-        // It sends the call before it lists, and the gateway has offered no name to the new MCP
+        // When it sends the call before it lists, the gateway has offered no name to the new MCP
         // session, so the model sees one refusal that asks it to list again. This is the accepted
-        // cost of keeping the names offered per MCP session (spec 21 section 3.4).
-        expect(result.isError).toBe(true);
-        expect(result.text).toContain("List the tools again");
+        // cost of keeping the names offered per MCP session (spec 21 section 3.4). The CLI does
+        // not always keep that order: on a busy machine it has listed first, and then the call
+        // runs at once.
+        const sinceRestart = rig.proxy.seen.slice(afterRestart);
+        const listedBeforeCall = sinceRestart
+          .slice(0, sinceRestart.indexOf(retried))
+          .some((one) => one.rpcMethod === "tools/list" && newSessions.includes(one.sessionId));
+        if (listedBeforeCall) {
+          expect(result.isError).toBe(false);
+        } else {
+          expect(result.isError).toBe(true);
+          expect(result.text).toContain("List the tools again");
+        }
 
         // The refusal sent list_changed, the CLI lists again on its new session, and then the call runs.
         expect(

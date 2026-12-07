@@ -51,6 +51,7 @@ import {
   RunnerFactsRequest,
   RunnerToController,
   LOGIN_ENDED_CAPABILITY,
+  buildForkCapability,
   buildMcpServersCapability,
   buildWorkspaceActionCapability,
   encodeChallengeBytes,
@@ -151,6 +152,11 @@ const RETIRED = "this runner was retired; run `hercule runner join` to join the 
  *   connection, from the harnesses registered at that time.
  * - `MCP_SERVERS_CAPABILITY`, the retired plain form, which a runner of the
  *   first MCP Gateway build negotiates (see `readMcpServersHarnessIds`).
+ * - one fork capability for each harness a plugin registered
+ *   (`buildForkCapability`): this controller places a fork of a session of
+ *   that harness only on a runner that negotiated it (see
+ *   `readForkHarnessIds`), and refuses it with an upgrade message otherwise.
+ *   Built per connection, like the MCP Servers capabilities.
  */
 const FIXED_CAPABILITIES: ReadonlyArray<string> = [
   ...[...WORKSPACE_ACTION_IDS].map(buildWorkspaceActionCapability),
@@ -293,7 +299,10 @@ const holdConnection = (runnerId: string, socket: Socket.Socket) =>
           const capabilities = [
             ...FIXED_CAPABILITIES,
             MCP_SERVERS_CAPABILITY,
-            ...(yield* host.harnesses()).map((harness) => buildMcpServersCapability(harness.id)),
+            ...(yield* host.harnesses()).flatMap((harness) => [
+              buildMcpServersCapability(harness.id),
+              buildForkCapability(harness.id),
+            ]),
           ];
           const signature = yield* identity.sign(encodeChallengeBytes(runnerId, hello.nonce));
           const answer: ControllerHello = {

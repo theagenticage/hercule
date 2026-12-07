@@ -728,6 +728,14 @@ describe("which controller a runner accepts", () => {
       "mcpServers:pi/pi",
       "mcpServers:antigravity/antigravity",
     ]);
+    // One fork capability for each adapter, so the controller places a fork
+    // of an Antigravity thread only on a runner of a build that forks it.
+    expect(hello.capabilities.filter((capability) => capability.startsWith("fork:"))).toEqual([
+      "fork:claude-code/claude-code",
+      "fork:codex/codex",
+      "fork:pi/pi",
+      "fork:antigravity/antigravity",
+    ]);
 
     stub.hangUp();
     await pending;

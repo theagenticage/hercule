@@ -11,6 +11,8 @@ import {
   MAX_ANSWERS_LENGTH,
   isAsyncQuestion,
   splitGatewayToolName,
+  buildForkCapability,
+  readForkHarnessIds,
   ContextCompactionDetail,
   HarnessEvent,
   parseStoredEvent,
@@ -1251,4 +1253,24 @@ describe("splitGatewayToolName", () => {
       expect(splitGatewayToolName(name)).toBeUndefined();
     },
   );
+});
+
+describe("readForkHarnessIds", () => {
+  it("reads the harnesses a runner forks from its fork capabilities", () => {
+    expect(
+      readForkHarnessIds([
+        "attachments",
+        buildForkCapability("antigravity/antigravity"),
+        buildForkCapability("codex/codex"),
+      ]),
+    ).toEqual(["antigravity/antigravity", "codex/codex"]);
+  });
+
+  it("gives a runner of a build from before fork capabilities the harnesses that build forks, without Antigravity", () => {
+    expect(readForkHarnessIds(["attachments"])).toEqual([
+      "claude-code/claude-code",
+      "codex/codex",
+      "pi/pi",
+    ]);
+  });
 });

@@ -686,6 +686,33 @@ describe.skipIf(skipReason !== undefined)(
     );
 
     it(
+      "forks a stopped conversation in a new process whose commands ask for approval, not the subagent's denial (spec 06 section 2)",
+      async () => {
+        const parent = await startLiveSession({ accessMode: "full-access" });
+        await runTurn(parent, "Reply with the single word OK.");
+        await stopLiveSession(parent, "stopped");
+
+        const fork = await startLiveSession({
+          accessMode: "approval-required",
+          cwd: parent.cwd,
+          continue: { nativeSessionId: parent.nativeSessionId, mode: "fork" },
+        });
+        expect(fork.nativeSessionId, dumpEvents(fork.id)).not.toBe(parent.nativeSessionId);
+        // The hook tells the session's own calls from a subagent's by the
+        // conversation id, so a command of the fork must reach the approval.
+        const command = await runTurn(
+          fork,
+          "Run the command `touch forked.txt` once. Do nothing else.",
+        );
+        const why = dumpEvents(fork.id);
+        expect(findOpenedRequest(command.events, "command_approval"), why).toBeDefined();
+        expect(existsSync(join(parent.cwd, "forked.txt")), why).toBe(true);
+        await stopLiveSession(fork, "stopped");
+      },
+      TEST_MS * 2,
+    );
+
+    it(
       "applies the instructions in spec.systemPrompt, applies the ones given on a resume instead, and keeps the conversation without replaying the old events (spec 06 sections 9.2 and 10.5)",
       async () => {
         const systemPrompt =

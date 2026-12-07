@@ -13,6 +13,7 @@ import type { Session, TranscriptRow } from "@hercule/contract";
 import type { Plugin, HarnessDefinition } from "@hercule/plugin-host";
 import {
   MAX_OUTPUT_SCHEMA_LENGTH,
+  buildForkCapability,
   type ModelDescriptor,
   type RunnerFacts,
   type SessionStart,
@@ -47,6 +48,7 @@ import {
   at,
   WAIT_DEADLINE_MS,
   withFleet as sharedWithFleet,
+  CURRENT_CAPABILITIES,
   type Arranged,
 } from "../../sessions/testing";
 import {
@@ -72,7 +74,7 @@ const GAMMA: HarnessDefinition = buildHarnessDefinition("gamma", [], {
   disallowedTools: "unsupported",
 });
 
-/** A harness that cannot fork a thread, like Antigravity. */
+/** A harness that cannot fork a thread. */
 const UNFORKABLE: HarnessDefinition = buildHarnessDefinition("unforkable", [], {
   fork: "unsupported",
 });
@@ -2168,6 +2170,34 @@ describe("placing a session on a harness that lacks a capability", () => {
       );
       expect(await listSessionIds(arranged)).toEqual([parent.id]);
     });
+  });
+
+  it("refuses a fork on a runner whose build cannot fork the parent's harness, and writes no session", async () => {
+    // The runner forks every harness but the one the parent runs in, as a
+    // runner of an older build would.
+    const capabilities = [
+      ...CURRENT_CAPABILITIES,
+      ...FACTS.adapters.filter((adapter) => adapter !== "harnesses/alpha").map(buildForkCapability),
+    ];
+    await sharedWithFleet(
+      async (arranged) => {
+        const parent = await spawnAndEnd(arranged, {
+          prompt: "start the work",
+          providerAccountId: findProviderAccountId(arranged, "harnesses/alpha"),
+        });
+
+        const response = await fork(arranged, parent.id, "now do the tests");
+
+        expect(response.status).toBe(409);
+        const refused = await parseRefusal(response);
+        expect(refused.code).toBe("invalid_state");
+        expect(refused.text).toMatch(
+          /The runner [^"]+ runs a Hercule too old to fork a Harness alpha thread\. Upgrade Hercule on it, then fork again\./,
+        );
+        expect(await listSessionIds(arranged)).toEqual([parent.id]);
+      },
+      { plugins: buildPlugins(), facts: FACTS, models: MODELS, capabilities },
+    );
   });
 
   it("still accepts input for an exited session on that harness, because a resume is not a fork", async () => {

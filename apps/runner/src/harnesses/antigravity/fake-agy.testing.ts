@@ -213,6 +213,23 @@ export const answerResume =
   };
 
 /**
+ * Returns a script for `session/fork`. Like `agy` 1.5.25, it creates the
+ * files of a new conversation `childId` and answers with the recording's
+ * models when the parent's files exist in `home`, and otherwise refuses with
+ * the error `agy` gives for an id it does not know.
+ */
+export const answerFork =
+  (home: string, childId: string, name: RecordingName = "cancel"): HarnessScript =>
+  (call, harness) => {
+    const parentId = (call.params as { sessionId: string }).sessionId;
+    if (!existsSync(join(home, APP_DATA_DIR, "conversations", `${parentId}.db`))) {
+      return refuse(-32002, `Session not found: ${parentId}`)(call, harness);
+    }
+    createConversationFiles(home, childId);
+    return answerWith(buildNewSessionReply(name, childId))(call, harness);
+  };
+
+/**
  * Returns a script for `session/new` that creates the conversation's files in
  * `home` first, as `agy` does, and then answers with the recording's models.
  */
@@ -257,7 +274,11 @@ export interface FakeAgy {
 }
 
 /** The calls that make `agy` start a worker process, which writes a log. */
-export type WorkerStartingMethod = "authenticate" | "session/new" | "session/resume";
+export type WorkerStartingMethod =
+  | "authenticate"
+  | "session/new"
+  | "session/resume"
+  | "session/fork";
 
 export interface FakeAgyOptions {
   /** Scripts for methods of the process. They win over the defaults. */
@@ -303,12 +324,22 @@ export interface FakeAgyOptions {
   readonly withoutAdditionalDirectoriesCapability?: boolean;
   /** Sets `mcpCapabilities.http` to false in the reply to `initialize`, as an `agy` that takes no MCP server over HTTP does. */
   readonly withoutHttpMcpCapability?: boolean;
+  /**
+   * Adds `sessionCapabilities.fork` to the reply to `initialize`, as `agy`
+   * 1.5.23 and later announce it (the recordings are older), and answers
+   * `session/fork` with `answerFork` and the conversation `FORKED_CONVERSATION`.
+   */
+  readonly withForkCapability?: boolean;
 }
+
+/** The id of the conversation the fake makes for a fork. */
+export const FORKED_CONVERSATION = "f0f0f0f0-0000-4000-8000-000000000001";
 
 /**
  * Returns the recording without the capabilities the options name, in the
  * reply to `initialize`: `antigravity.systemPrompt`,
- * `sessionCapabilities.additionalDirectories` and `mcpCapabilities.http`.
+ * `sessionCapabilities.additionalDirectories` and `mcpCapabilities.http`, and
+ * with `sessionCapabilities.fork` when the options ask for it.
  */
 const removeCapabilities = (
   recording: ReadonlyArray<RecordedMessage>,
@@ -317,6 +348,7 @@ const removeCapabilities = (
     | "withoutSystemPromptCapability"
     | "withoutAdditionalDirectoriesCapability"
     | "withoutHttpMcpCapability"
+    | "withForkCapability"
   >,
 ): ReadonlyArray<RecordedMessage> =>
   recording.map((entry) => {
@@ -347,6 +379,9 @@ const removeCapabilities = (
       kept.sessionCapabilities = withoutDirectories;
     }
     if (options.withoutHttpMcpCapability === true) kept.mcpCapabilities = { http: false };
+    if (options.withForkCapability === true) {
+      kept.sessionCapabilities = { ...kept.sessionCapabilities, fork: {} };
+    }
     return {
       ...entry,
       message: { ...entry.message, result: { ...result, agentCapabilities: kept } },
@@ -357,7 +392,7 @@ const removeCapabilities = (
  * Builds a fake `agy` for the Harness Home `home`. Its process answers from
  * the recording, with `session/new`, `session/resume` and `session/close`
  * answered as `agy` does unless `scripts` says otherwise. A call that starts a
- * worker (`authenticate`, `session/new`, `session/resume`) writes the worker's
+ * worker (`authenticate`, `session/new`, `session/resume`, `session/fork`) writes the worker's
  * log next to the path of `--log-file` before it answers, as `agy` does, so
  * no test writes a log by hand.
  */
@@ -372,6 +407,9 @@ export const buildFakeAgy = (home: string, options: FakeAgyOptions = {}): FakeAg
     authenticate: answerWith(readRecordedResult("authenticate")),
     "session/new": answerNewSession(home, conversation, recordingName),
     "session/resume": answerResume(home, recordingName),
+    ...(options.withForkCapability === true
+      ? { "session/fork": answerFork(home, FORKED_CONVERSATION, recordingName) }
+      : {}),
     "session/close": answerWith({}),
     "session/set_config_option": answerConfigChange(recordingName),
     "session/set_mode": answerWith({}),
@@ -385,8 +423,14 @@ export const buildFakeAgy = (home: string, options: FakeAgyOptions = {}): FakeAg
     writeFileSync(logFile, frontLog);
     let nextPid = 4000;
     const harnessScripts: Record<string, HarnessScript> = { ...scripts };
-    for (const method of ["authenticate", "session/new", "session/resume"] as const) {
-      const answer = scripts[method]!;
+    for (const method of [
+      "authenticate",
+      "session/new",
+      "session/resume",
+      "session/fork",
+    ] as const) {
+      const answer = scripts[method];
+      if (answer === undefined) continue;
       const texts = options.workerLogs?.[method] ?? FILE_STORAGE_LINE;
       harnessScripts[method] = (call, harness) => {
         for (const text of typeof texts === "string" ? [texts] : texts) {

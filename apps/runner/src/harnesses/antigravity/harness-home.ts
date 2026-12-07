@@ -351,6 +351,15 @@ const buildFilesToWrite = (hooksFile: string): ReadonlyArray<FileToWrite> => [
 ];
 
 /**
+ * The file below the Harness Home that `agy` writes itself and that Hercule
+ * only guards: `config/config.json`. It switches each installed plugin on or
+ * off (measured on `agy` 1.5.22 and 1.5.25: a custom plugin's command is
+ * offered only while it is on). Hercule leaves it in place, because `agy`
+ * seeds and rewrites it, and no plugin survives the reset of `config/plugins`.
+ */
+const SHARED_CONFIG_PATH = join("config", "config.json");
+
+/**
  * Returns the absolute path of every file and folder in the Harness Home
  * `home` that the agent may not change: the ones Hercule owns, and the ones
  * Hercule reads from. The pre-tool hook denies every change to them. A
@@ -366,6 +375,7 @@ export const listGuardedHomePaths = (home: string): ReadonlyArray<string> =>
   [
     ...PATHS_TO_REMOVE,
     ...buildFilesToWrite("").map((file) => file.path),
+    SHARED_CONFIG_PATH,
     join(APP_DATA_DIR, "brain", "*", ".system_generated"),
   ].map((path) => join(home, path));
 

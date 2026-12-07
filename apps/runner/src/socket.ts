@@ -53,6 +53,7 @@ import {
   LOGIN_ENDED_CAPABILITY,
   GITHUB_TOKEN_CAPABILITY,
   MCP_SERVERS_CAPABILITY,
+  buildForkCapability,
   buildMcpServersCapability,
   buildWorkspaceActionCapability,
   encodeChallengeBytes,
@@ -155,6 +156,10 @@ const NONCE_BYTES = 16;
  *   frame (`SessionSpec.mcpServers`) to its harness.
  * - `MCP_SERVERS_CAPABILITY`, the retired plain form, so a controller of the
  *   first MCP Gateway build still gives Claude Code the entry.
+ * - one for each harness it carries, saying it can fork that harness's
+ *   sessions (`buildForkCapability`). Every adapter of this build forks a
+ *   harness whose plugin declares fork, and the controller refuses a fork of
+ *   any other before it asks a runner.
  */
 const CAPABILITIES: ReadonlyArray<string> = [
   ...WORKSPACE_ACTION_IDS.map(buildWorkspaceActionCapability),
@@ -175,6 +180,7 @@ const CAPABILITIES: ReadonlyArray<string> = [
   ...adapters
     .filter((adapter) => adapter.mapsMcpServers === true)
     .map((adapter) => buildMcpServersCapability(adapter.harnessId)),
+  ...adapters.map((adapter) => buildForkCapability(adapter.harnessId)),
 ];
 
 const ED25519 = { name: "Ed25519" } as const;

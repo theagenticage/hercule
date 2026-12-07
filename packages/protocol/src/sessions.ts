@@ -1686,6 +1686,38 @@ export const readMcpServersHarnessIds = (
     : harnessIds;
 };
 
+const FORK_CAPABILITY_PREFIX = "fork:";
+
+/**
+ * Returns the hello capability that says a runner can fork the sessions of
+ * one harness, such as `fork:antigravity/antigravity`. A runner lists one for
+ * each harness whose adapter forks; the controller lists one for each harness
+ * it has registered. The controller places a fork only on a runner whose
+ * negotiated list holds the capability of the parent's harness
+ * (`readForkHarnessIds`), and refuses it with an upgrade message otherwise,
+ * because a runner whose adapter cannot fork would fail the start.
+ */
+export const buildForkCapability = (harnessId: string): string =>
+  `${FORK_CAPABILITY_PREFIX}${harnessId}`;
+
+/**
+ * Returns the qualified ids of the harnesses a runner can fork the sessions
+ * of, read from the negotiated capabilities.
+ *
+ * A runner of a build from before these capabilities lists none of them, and
+ * its adapters fork Claude Code, Codex and pi, but not Antigravity. When the
+ * list holds no fork capability, this returns those three. This is the one
+ * place that names them.
+ */
+export const readForkHarnessIds = (
+  negotiatedCapabilities: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const harnessIds = negotiatedCapabilities
+    .filter((capability) => capability.startsWith(FORK_CAPABILITY_PREFIX))
+    .map((capability) => capability.slice(FORK_CAPABILITY_PREFIX.length));
+  return harnessIds.length === 0 ? ["claude-code/claude-code", "codex/codex", "pi/pi"] : harnessIds;
+};
+
 /**
  * Sent by the runner when a session's `gh` command needs a GitHub token and
  * the runner's in-memory copy of its Connection's token has gone stale: too

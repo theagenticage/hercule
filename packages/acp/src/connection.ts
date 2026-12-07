@@ -46,6 +46,7 @@ import type {
   AcpHandlers,
   AcpPipes,
   HarnessDescription,
+  NewSessionReply,
   NewSessionRequest,
   SessionSettings,
   SessionUpdate,
@@ -192,6 +193,7 @@ const readHarnessDescription = (reply: Compat.InitializeResponse): HarnessDescri
     acceptsHttpMcpServers: capabilities?.mcpCapabilities?.http === true,
     // The harness announces support with an object, which may be empty (`{}`).
     acceptsAdditionalDirectories: capabilities?.sessionCapabilities?.additionalDirectories != null,
+    acceptsFork: capabilities?.sessionCapabilities?.fork != null,
     ...(capabilities?._meta == null ? {} : { meta: capabilities._meta }),
   };
 };
@@ -202,6 +204,11 @@ const readSessionSettings = (reply: Compat.LoadSessionResponse): SessionSettings
   ...(reply.models == null ? {} : { models: reply.models }),
   configOptions: reply.configOptions ?? [],
 });
+
+/** Returns the id and settings of a session that `session/new` or `session/fork` started. */
+const readNewSession = (
+  reply: Compat.LoadSessionResponse & { readonly sessionId: string },
+): NewSessionReply => ({ nativeSessionId: reply.sessionId, ...readSessionSettings(reply) });
 
 /**
  * Returns `update` in our types. A kind this client does not use becomes
@@ -956,12 +963,7 @@ export const openAcpConnection = (options: {
           "session/new",
           request,
           client.agent.createSession(buildSessionParams(request)),
-        ).pipe(
-          Effect.map((reply) => ({
-            nativeSessionId: reply.sessionId,
-            ...readSessionSettings(reply),
-          })),
-        ),
+        ).pipe(Effect.map(readNewSession)),
       resumeSession: (request) =>
         callWithSecrets(
           "session/resume",
@@ -971,6 +973,15 @@ export const openAcpConnection = (options: {
             ...buildSessionParams(request),
           }),
         ).pipe(Effect.map(readSessionSettings)),
+      forkSession: (request) =>
+        callWithSecrets(
+          "session/fork",
+          request,
+          client.agent.forkSession({
+            sessionId: request.nativeSessionId,
+            ...buildSessionParams(request),
+          }),
+        ).pipe(Effect.map(readNewSession)),
       closeSession: (nativeSessionId) =>
         callHarness(
           "session/close",

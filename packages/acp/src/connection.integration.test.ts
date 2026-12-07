@@ -130,7 +130,10 @@ interface RecordedInitializeResult {
   readonly agentCapabilities: {
     readonly promptCapabilities: { readonly image: boolean };
     readonly mcpCapabilities: { readonly http: boolean };
-    readonly sessionCapabilities: { readonly additionalDirectories?: object };
+    readonly sessionCapabilities: {
+      readonly additionalDirectories?: object;
+      readonly fork?: object;
+    };
     readonly _meta: unknown;
   };
 }
@@ -537,6 +540,7 @@ it.live.each(
       acceptsAdditionalDirectories:
         recordedInitialize.agentCapabilities.sessionCapabilities.additionalDirectories !==
         undefined,
+      acceptsFork: recordedInitialize.agentCapabilities.sessionCapabilities.fork !== undefined,
       meta: recordedInitialize.agentCapabilities._meta,
     });
     for (const { reply, recordedReply } of played.authentications) {

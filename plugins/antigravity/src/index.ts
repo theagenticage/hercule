@@ -24,8 +24,9 @@ const definition: HarnessDefinition = {
     // a permission request or a question is open is refused at once, and the
     // controller keeps that message queued until the turn ends.
     steering: "native",
-    // `agy` speaks ACP, which has no fork.
-    fork: "unsupported",
+    // `session/fork` (since agy 1.5.23) copies the parent's conversation into
+    // a new one, from a process that never opened the parent.
+    fork: "native",
     modelSwitch: "in-session",
     accessModes: {
       "approval-required": "native",

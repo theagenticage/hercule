@@ -188,6 +188,21 @@ const classifyTool = (name: string): ToolKind | undefined =>
 const HOOK_MATCHER = [...TOOLS.keys(), `${MCP_TOOL_PREFIX}.*`].join("|");
 
 /**
+ * How long `agy` lets the hook run, in seconds: its own default, written out
+ * so the deadline below cannot drift from it. Since 1.5.25 `agy` lets the tool
+ * run when the hook times out (spec 06 section 8.1), so the hook must answer
+ * well before this.
+ */
+const HOOK_TIMEOUT_SECONDS = 30;
+
+/**
+ * How long the hook waits for `agy` to finish writing the call, in
+ * milliseconds. Past it, the call counts as unreadable and is denied, which
+ * leaves the rest of `HOOK_TIMEOUT_SECONDS` to answer in.
+ */
+export const INPUT_DEADLINE_MS = 5_000;
+
+/**
  * Returns the hooks file of the Harness Home: one `PreToolUse` hook, for the
  * tools in the table above, that runs the hook with the verb after `launcher`.
  * `launcher` is the shell command that starts the `hercule` binary (each of
@@ -199,7 +214,13 @@ export const buildHooksFile = (launcher: string): string =>
       PreToolUse: [
         {
           matcher: HOOK_MATCHER,
-          hooks: [{ type: "command", command: `${launcher} ${PRE_TOOL_HOOK_VERB}` }],
+          hooks: [
+            {
+              type: "command",
+              command: `${launcher} ${PRE_TOOL_HOOK_VERB}`,
+              timeout: HOOK_TIMEOUT_SECONDS,
+            },
+          ],
         },
       ],
     },
@@ -847,9 +868,9 @@ const decide = (
  * edit-watch mark as a side effect. `input` is undefined when stdin could not
  * be read, and `INPUT_TOO_LARGE` when it held more than the hook reads.
  *
- * `agy` stops the tool when the hook fails, so any unexpected error still ends
- * in a valid answer: a denial that says the check failed, unless the rules
- * say Full access.
+ * `agy` lets the tool run when the hook fails (since 1.5.25, spec 06 section
+ * 8.1), so any unexpected error still ends in a valid answer: a denial that
+ * says the check failed, unless the rules say Full access.
  */
 export const answerPreToolCall = (
   input: RawInput,
@@ -879,8 +900,8 @@ const formatAnswer = (denial: HookDenial | undefined): string =>
  * holds more than `MAX_INPUT_BYTES`. Always reads to the end, also past the
  * bound (the excess is discarded, not kept): `agy` writes the call and waits
  * for the answer, and a hook that closes stdin early makes that write fail
- * with a broken pipe, which `agy` may count as a failing hook and stop the
- * tool for, in every mode.
+ * with a broken pipe, which `agy` counts as a failing hook and then lets the
+ * tool run, in every mode.
  */
 const readBoundedStdin = async (): Promise<string | typeof INPUT_TOO_LARGE> => {
   const chunks: Array<Buffer> = [];
@@ -893,11 +914,26 @@ const readBoundedStdin = async (): Promise<string | typeof INPUT_TOO_LARGE> => {
 };
 
 /**
+ * Resolves to undefined after `INPUT_DEADLINE_MS`. The timer does not keep
+ * the process alive.
+ */
+const waitForInputDeadline = (): Promise<undefined> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, INPUT_DEADLINE_MS).unref();
+  });
+
+/**
  * Runs the hook: reads the call from stdin, prints the answer on stdout, and
- * exits 0. It never throws: a stdin that cannot be read counts as unreadable
- * input, which `answerPreToolCall` answers like any other.
+ * exits 0. It never throws: a stdin that cannot be read, or is not read to its
+ * end before `INPUT_DEADLINE_MS`, counts as unreadable input, which
+ * `answerPreToolCall` answers like any other. It exits once the answer is
+ * written, because a stdin still open would keep it running into `agy`'s
+ * timeout, and `agy` lets the tool run when a hook times out.
  */
 export const runPreToolHook = async (): Promise<void> => {
-  const input = await readBoundedStdin().catch(() => undefined);
-  process.stdout.write(answerPreToolCall(input, process.env));
+  const input = await Promise.race([
+    readBoundedStdin().catch(() => undefined),
+    waitForInputDeadline(),
+  ]);
+  process.stdout.write(answerPreToolCall(input, process.env), () => process.exit(0));
 };

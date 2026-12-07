@@ -18,6 +18,7 @@ import type {
   AcpConnection,
   AcpError,
   AcpHandlers,
+  NewSessionReply,
   NewSessionRequest,
   SessionSettings,
 } from "@hercule/acp";
@@ -175,6 +176,18 @@ export interface SignedInAgy {
    */
   readonly resumeConversation: (
     nativeSessionId: string,
+    onReply?: (id: string) => Effect.Effect<void, AdapterError>,
+  ) => Effect.Effect<OpenedConversation, AcpError | AdapterError>;
+  /**
+   * Opens a new conversation that continues from a copy of the conversation
+   * `parentId`, with the same request as `newConversation`. The parent stays
+   * as it was. Fails like `newConversation`, with `ResumeTranscriptMissing`
+   * when `agy` has no such conversation (`isForkParentMissing`), and with an
+   * `AdapterFailed` when `agy` does not announce fork. `onReply` works as for
+   * `newConversation`, with the id of the new conversation.
+   */
+  readonly forkConversation: (
+    parentId: string,
     onReply?: (id: string) => Effect.Effect<void, AdapterError>,
   ) => Effect.Effect<OpenedConversation, AcpError | AdapterError>;
 }
@@ -670,6 +683,16 @@ const isConversationMissing = (error: AcpError): boolean =>
   (error.harnessMessage ?? "").includes("Failed to read session");
 
 /**
+ * Checks whether `session/fork` was refused because `agy` has no such
+ * conversation: the error -32002 with text that starts "Session not found"
+ * (measured on `agy` 1.5.25). This is a dependency on the wording of `agy`.
+ */
+const isForkParentMissing = (error: AcpError): boolean =>
+  error.reason === "refused" &&
+  error.code === -32002 &&
+  (error.harnessMessage ?? "").includes("Session not found");
+
+/**
  * Messages for an account that lists models but has no plan. Google holds an
  * account for verification when its reply says so (`HELD_BY_GOOGLE_PHRASE`).
  * Then `authenticate` gives no plan, `agy` lists the free models, and every
@@ -1068,37 +1091,6 @@ export const openSignedInAgy = (
     yield* requireFreshOwnLogin(new Set());
 
     /**
-     * Runs the call that opens a conversation, and requires proof for the
-     * worker it started: a worker log that was not there before the call. The
-     * logs are read before each call, not after the last success, because a
-     * refused call leaves a worker log too (measured on `agy` 1.5.15: a
-     * refused `session/resume` starts a worker, and its log shows file
-     * storage). Without that, the log of a refused call would pass for the
-     * worker of the next one. `afterReply` runs when the call has answered, in
-     * the same step that cannot be interrupted, before the check. Returns the
-     * call's reply with whether Google holds the account.
-     */
-    const openConversation = <A>(
-      call: Effect.Effect<A, AcpError>,
-      afterReply: (reply: A) => Effect.Effect<void, AdapterError>,
-    ): Effect.Effect<readonly [A, boolean], AcpError | AdapterError> =>
-      Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const workersBefore = new Set((yield* restore(readWorkerLogSignals(folder))).workers);
-          const answer = yield* restore(call).pipe(
-            Effect.catch((error) =>
-              Effect.fail(
-                isSignInRequired(error) ? buildHarnessLoginMissing(ANTIGRAVITY_NAME) : error,
-              ),
-            ),
-          );
-          yield* afterReply(answer);
-          const isHeldByGoogle = yield* restore(requireFreshOwnLogin(workersBefore));
-          return [answer, isHeldByGoogle] as const;
-        }),
-      );
-
-    /**
      * Writes the session's own conversation id where the pre-tool hook reads
      * it, so the hook can tell a subagent's call from the session's. Runs
      * when the call has answered, before the first prompt. The write is
@@ -1119,46 +1111,80 @@ export const openSignedInAgy = (
               ),
           });
 
+    /**
+     * Runs the call that opens a conversation, and requires proof for the
+     * worker it started: a worker log that was not there before the call. The
+     * logs are read before each call, not after the last success, because a
+     * refused call leaves a worker log too (measured on `agy` 1.5.15: a
+     * refused `session/resume` starts a worker, and its log shows file
+     * storage). Without that, the log of a refused call would pass for the
+     * worker of the next one. When the call has answered, in the same step
+     * that cannot be interrupted and before the check, it records the
+     * conversation id and runs `onReply`, as `SignedInAgy` promises.
+     */
+    const openConversation = (
+      call: Effect.Effect<NewSessionReply, AcpError>,
+      onReply: ((id: string) => Effect.Effect<void, AdapterError>) | undefined,
+    ): Effect.Effect<OpenedConversation, AcpError | AdapterError> =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const workersBefore = new Set((yield* restore(readWorkerLogSignals(folder))).workers);
+          const opened = yield* restore(call).pipe(
+            Effect.catch((error) =>
+              Effect.fail(
+                isSignInRequired(error) ? buildHarnessLoginMissing(ANTIGRAVITY_NAME) : error,
+              ),
+            ),
+          );
+          yield* recordConversationId(opened.nativeSessionId);
+          if (onReply !== undefined) yield* onReply(opened.nativeSessionId);
+          const isHeldByGoogle = yield* restore(requireFreshOwnLogin(workersBefore));
+          return { id: opened.nativeSessionId, settings: opened, isHeldByGoogle };
+        }),
+      );
+
+    /** Fails `opening` with `ResumeTranscriptMissing` and `message` for the `AcpError` that `isMissing` recognizes. */
+    const failWhenMissing = (
+      opening: Effect.Effect<OpenedConversation, AcpError | AdapterError>,
+      isMissing: (error: AcpError) => boolean,
+      message: string,
+    ) =>
+      Effect.catchIf(
+        opening,
+        (error) => error._tag === "AcpError" && isMissing(error),
+        () => Effect.fail(new ResumeTranscriptMissing({ message })),
+      );
+
     return {
       connection,
       planLabel: readPlanLabel(reply.meta),
-      newConversation: (onReply) =>
-        Effect.map(
-          openConversation(connection.newSession(request), (opened) =>
-            Effect.andThen(
-              recordConversationId(opened.nativeSessionId),
-              onReply === undefined ? Effect.void : onReply(opened.nativeSessionId),
-            ),
-          ),
-          ([opened, isHeldByGoogle]) => ({
-            id: opened.nativeSessionId,
-            settings: opened,
-            isHeldByGoogle,
-          }),
-        ),
+      newConversation: (onReply) => openConversation(connection.newSession(request), onReply),
       resumeConversation: (nativeSessionId, onReply) =>
-        Effect.map(
-          openConversation(connection.resumeSession({ ...request, nativeSessionId }), () =>
-            Effect.andThen(
-              recordConversationId(nativeSessionId),
-              onReply === undefined ? Effect.void : onReply(nativeSessionId),
-            ),
-          ).pipe(
-            Effect.catch((error) =>
-              error._tag === "AcpError" && isConversationMissing(error)
-                ? Effect.fail(
-                    new ResumeTranscriptMissing({
-                      message: `The conversation of this session is gone from this runner, so ${ANTIGRAVITY_NAME} cannot resume it. Start a new thread to continue the work.`,
-                    }),
-                  )
-                : Effect.fail(error),
-            ),
+        failWhenMissing(
+          openConversation(
+            Effect.map(connection.resumeSession({ ...request, nativeSessionId }), (settings) => ({
+              ...settings,
+              nativeSessionId,
+            })),
+            onReply,
           ),
-          ([settings, isHeldByGoogle]) => ({
-            id: nativeSessionId,
-            settings,
-            isHeldByGoogle,
-          }),
+          isConversationMissing,
+          `The conversation of this session is gone from this runner, so ${ANTIGRAVITY_NAME} cannot resume it. Start a new thread to continue the work.`,
         ),
+      forkConversation: (parentId, onReply) =>
+        connection.harness.acceptsFork
+          ? failWhenMissing(
+              openConversation(
+                connection.forkSession({ ...request, nativeSessionId: parentId }),
+                onReply,
+              ),
+              isForkParentMissing,
+              `The conversation of the thread this one forks is gone from this runner, so ${ANTIGRAVITY_NAME} cannot fork it. Start a new thread to continue the work.`,
+            )
+          : Effect.fail(
+              buildAdapterFailed(
+                `${ANTIGRAVITY_NAME} did not announce that it can fork a conversation, so Hercule cannot fork this thread. This build was tested with agy ${ANTIGRAVITY_VERSION}: if another version is installed, install the tested one on this runner.`,
+              ),
+            ),
     };
   });

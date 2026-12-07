@@ -134,6 +134,7 @@ const DEFAULT_SCRIPTS: Readonly<Record<string, HarnessScript>> = {
   authenticate: answerWith({}),
   "session/new": answerWith(findRecordedResult("session/new")),
   "session/resume": answerWith({}),
+  "session/fork": answerWith({ sessionId: "fork-1" }),
   "session/close": answerWith({}),
   "session/set_mode": answerWith({}),
   "session/set_config_option": answerWith({ configOptions: [] }),
