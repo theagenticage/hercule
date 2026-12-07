@@ -1,60 +1,28 @@
 /**
- * Shows the image a `read_file` of a picture showed the model (spec 06,
- * images in tool results). ACP carries no image: a read of a PNG completes
- * with the text `Showing binary file of type image/png` and nothing more. The
- * bytes are only in `agy`'s own copy of what it sent the model,
+ * Shows the image a `read_file` of a picture showed the model (spec 06
+ * §10.5). ACP carries no bytes, so the image is `agy`'s own copy, which the
+ * transcript's `GENERIC` result step names in `media`.
  *
- *   <home>/antigravity-acp/brain/<conversation>/.system_generated/logs/media/step_<n>_media_<k>.<ext>
+ * The transcript has no tool call id. So ACP calls and transcript batches (a
+ * `PLANNER_RESPONSE` and its results, in call order) are paired by prompt,
+ * counting each prompt written and each `USER_INPUT` step, and by order
+ * within a prompt. Wherever that pairing is not sure, the read gets no image:
+ * a missing image is acceptable, a wrong one never is.
  *
- * which the transcript's `GENERIC` step of that result names in `media`. The
- * file at the read's own path is never read: it may have changed since.
+ * A batch can be read before or after ACP completes its call, so a match is
+ * kept until both happened. Only the read's `item.completed` waits, at most
+ * `IMAGE_WAIT`; an interrupted Turn end and `session.exited` first complete
+ * what still waits, without its image.
  *
- * Only reads of the session's own agent get an image; a subagent's do not.
- *
- * How a read finds its image:
- *
- * - The transcript has no tool call id. A `PLANNER_RESPONSE` lists the calls
- *   of one model reply, and its results follow as `GENERIC` steps in call
- *   order. That batch is the unit that is matched.
- * - Both sides are fenced by prompt. Each prompt written to `agy` (a first,
- *   a steer or a follow-up) is counted, and so is each `USER_INPUT` step of
- *   the transcript; a batch belongs to the `USER_INPUT` before it and is
- *   matched only with ACP calls that followed the same prompt. A synthetic
- *   turn has neither, so its calls and steps stay with the prompt before.
- * - Within its prompt, the batches come in the order the calls were
- *   announced, so a batch is the prompt's oldest calls not yet matched, and
- *   must have their names and `Path`s, and no later run of waiting calls may
- *   look the same. When it does not, the pairing is lost for that prompt,
- *   and none of its reads gets an image from then on.
- * - A matched batch gives each of its calls the one image of its result,
- *   kept until ACP completes the call, whichever comes first. A batch whose
- *   results did not all come (an interrupt, or a step of another kind came
- *   first) gives none. The calls of earlier prompts, once a later
- *   `USER_INPUT` came, will never match, so they go without an image.
- * - Where the pairing is not sure, nothing matches: the rest of a prompt
- *   whose batch did not align, the prompt before a steer and the steer itself (where a steer lands in the transcript is not seen
- *   over ACP), and, for the rest of the session, after a gap in the step
- *   numbers, more `USER_INPUT` steps than prompts, or a prompt that failed.
- *
- * Whatever does not match surely gets no image: the read shows why instead.
- *
- * How the image reaches the read's item: the transcript lags ACP by about
- * 100 ms, so `publish` holds back the `item.completed` of an image read alone,
- * and publishes it once the image is matched and uploaded, or after
- * `IMAGE_WAIT` without it. Every other event goes on meanwhile: every consumer
- * finds an item by its id, and a tool result may complete its item after its
- * Turn ended (spec 06 §6.3). The interrupted end of a Turn, however it was
- * interrupted, and `session.exited` publish the reads still waiting first,
- * without their image.
+ * The media file's checks catch a stale or misplaced file, not a process of
+ * the same user that swaps paths during the read.
  */
-import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import type * as Scope from "effect/Scope";
 import type { SessionUpdate } from "@hercule/acp";
@@ -70,13 +38,7 @@ import { truncateFact } from "../text";
 import type { AgyStep, AgyStepMedia } from "./agy-files";
 import { APP_DATA_DIR, readRegularFileBytes } from "./harness-home";
 
-/**
- * How long an image read's completion waits for its image, all of it: the
- * transcript step, the file read and the upload. The step lands about 100 ms
- * after ACP, the files are read every 500 ms, and the upload of a local file
- * takes little, so an image is in well under this. Past it the read completes
- * without its image, and a late upload is dropped.
- */
+/** How long an image read's completion waits for the step, the file read and the upload together. */
 export const IMAGE_WAIT = Duration.seconds(5);
 
 /** The reason a read shows no image when its image could not surely be found. */
@@ -232,12 +194,11 @@ export const makeMediaMatcher = () => {
     lose,
     /**
      * Records a `tool_call` or `tool_call_update`. When it completed a read
-     * that showed an image, returns that read's choice: undefined while the
-     * transcript has not settled it.
+     * that showed an image, returns that read, with its choice once settled.
      */
     recordAcpUpdate: (
       update: SessionUpdate,
-    ): { readonly choice: MediaChoice | undefined } | undefined => {
+    ): { readonly toolCallId: string; readonly choice: MediaChoice | undefined } | undefined => {
       if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
         return undefined;
       }
@@ -267,7 +228,7 @@ export const makeMediaMatcher = () => {
         return undefined;
       }
       call.isImageRead = true;
-      return { choice: call.choice };
+      return { toolCallId: call.toolCallId, choice: call.choice };
     },
     /** Records a step of the session's own transcript, and returns the image reads it settles. */
     recordStep: (step: AgyStep): Array<SettledRead> => {
@@ -300,23 +261,14 @@ export const makeMediaMatcher = () => {
   };
 };
 
-/** The name `agy` gives a media file: `step_<n>_media_<k>.<ext>`. The step is compared as text, never put in a pattern. */
+/** The name `agy` gives a media file. The step is compared as text, never put in a pattern. */
 const MEDIA_FILE_NAME = /^step_(\d{1,9})_media_\d{1,4}\.[A-Za-z0-9]{1,10}$/;
 
-const isSameFile = (a: BigIntStats, b: BigIntStats): boolean => a.dev === b.dev && a.ino === b.ino;
-
 /**
- * Reads `agy`'s copy of an image, after checking that it is the media of step
- * `stepIndex` of the conversation, in its media folder, and that no link leads
- * there. Fails with the reason it cannot be read; `IMAGE_TOO_LARGE` when it is
- * larger than `MAX_ATTACHMENT_BYTES`.
- *
- * The Harness Home may sit under a link on purpose (`/home` to `/data/home`),
- * so it is resolved first; below it, nothing may be a link. Node cannot open a
- * file relative to an open folder, so the folder is held open and must still
- * be the same folder after the file is opened, and the file opened must be the
- * one at the expected path. A file with a second name (a hard link) is
- * refused: it may be any file of the user's.
+ * Reads `agy`'s copy of the image of step `stepIndex`, after checking that it
+ * is that step's media file, in the conversation's media folder, with no link
+ * below the Harness Home and no second name. Fails with the reason;
+ * `IMAGE_TOO_LARGE` past the cap.
  */
 export const readMediaFile = async (input: {
   readonly home: string;
@@ -337,6 +289,7 @@ export const readMediaFile = async (input: {
     throw new Error("its address is not a file path");
   }
   const below = [APP_DATA_DIR, "brain", input.conversationId, ".system_generated", "logs", "media"];
+  // The Harness Home may sit under a link on purpose; below it, nothing may be one.
   const folder = join(await realpath(input.home), ...below);
   // `agy` names the file under the Home it was given, which may be the unresolved one.
   const isInFolder = dirname(path) === folder || dirname(path) === join(input.home, ...below);
@@ -344,28 +297,17 @@ export const readMediaFile = async (input: {
   if (!isInFolder || MEDIA_FILE_NAME.exec(name)?.[1] !== String(input.stepIndex)) {
     throw new Error("it is not where Antigravity saves the media of this step");
   }
-  const isFolderUnlinked = async (): Promise<boolean> => (await realpath(folder)) === folder;
-  if (!(await isFolderUnlinked())) throw new Error("its folder is a link, or is inside one");
-  const openFolder = await open(
-    folder,
-    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  if ((await realpath(folder)) !== folder)
+    throw new Error("its folder is a link, or is inside one");
+  const { bytes, isTruncated, stat } = await readRegularFileBytes(
+    join(folder, name),
+    MAX_ATTACHMENT_BYTES,
   );
-  try {
-    const folderStat = await openFolder.stat({ bigint: true });
-    const file = join(folder, name);
-    const { bytes, isTruncated, stat } = await readRegularFileBytes(file, MAX_ATTACHMENT_BYTES);
-    const isSameFolder =
-      isSameFile(folderStat, await lstat(folder, { bigint: true })) && (await isFolderUnlinked());
-    if (!isSameFolder || !isSameFile(stat, await lstat(file, { bigint: true }))) {
-      throw new Error("its folder changed while it was read");
-    }
-    if (stat.nlink !== 1n) throw new Error("it has another name (a hard link)");
-    if (isTruncated) throw new Error(IMAGE_TOO_LARGE);
-    if (detectImageMimeType(bytes) === undefined) throw new Error("it is not an image");
-    return bytes;
-  } finally {
-    await openFolder.close();
-  }
+  // A second name, such as one a restore left, may be another conversation's file.
+  if (stat.nlink !== 1n) throw new Error("it has another name (a hard link)");
+  if (isTruncated) throw new Error(IMAGE_TOO_LARGE);
+  if (detectImageMimeType(bytes) === undefined) throw new Error("it is not an image");
+  return bytes;
 };
 
 /** What the session gives `makeToolResultImages`. */
@@ -408,50 +350,46 @@ const withImage = (event: ItemCompleted, image: ToolResultImage): ItemCompleted 
 
 const unavailable = (reason: string): ToolResultImage => ({ type: "image", unavailable: reason });
 
-/** A read whose completion waits for its image. Its fiber is set right after the read is registered. */
-interface WaitingRead {
-  readonly event: ItemCompleted;
-  fiber: Fiber.Fiber<void> | undefined;
+/** An image read ACP completed, whose completion is not published yet. */
+interface ImageRead {
+  readonly choice: Deferred.Deferred<MediaChoice>;
+  /** Its completion, once held back for the image. */
+  held: ItemCompleted | undefined;
 }
 
 /**
  * Returns what shows the images of the session's image reads. The work of
- * each waiting read runs in a fiber of the provided scope. Never fails.
+ * each held read runs in a fiber of the provided scope. Never fails.
  */
 export const makeToolResultImages = (
   input: ToolResultImagesInput,
 ): Effect.Effect<ToolResultImages, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const run = yield* FiberSet.makeRuntime<never>();
+    const work = yield* FiberSet.make<void>();
+    const run = yield* FiberSet.runtime(work)<never>();
     const matcher = makeMediaMatcher();
-    /** The choice of each image read ACP completed whose completion has not been published. */
-    const choices = new Map<string, Deferred.Deferred<MediaChoice>>();
-    /** The image reads whose completion waits, by tool call id. */
-    const waiting = new Map<string, WaitingRead>();
+    const reads = new Map<string, ImageRead>();
     let hasExited = false;
 
     const settle = (settled: ReadonlyArray<SettledRead>): void => {
       for (const { toolCallId, choice } of settled) {
-        const deferred = choices.get(toolCallId);
-        if (deferred !== undefined) Deferred.doneUnsafe(deferred, Effect.succeed(choice));
+        const read = reads.get(toolCallId);
+        if (read !== undefined) Deferred.doneUnsafe(read.choice, Effect.succeed(choice));
       }
     };
 
-    /** Publishes a waiting read's completion with `image`, once: the first of its work, the deadline, an interrupt or the exit wins. */
+    /** Publishes a held completion with `image`, once: the first of its work, the deadline, an interrupt or the exit wins. */
     const finish = (toolCallId: string, image: ToolResultImage): void => {
-      const read = waiting.get(toolCallId);
-      if (read === undefined) return;
-      waiting.delete(toolCallId);
-      choices.delete(toolCallId);
-      input.emit([withImage(read.event, image)]);
+      const held = reads.get(toolCallId)?.held;
+      if (held === undefined) return;
+      reads.delete(toolCallId);
+      input.emit([withImage(held, image)]);
     };
 
-    /** Finishes every waiting read with `reason`, and drops the work still under way for them. */
+    /** Finishes every held read with `reason`, and drops the work still under way. */
     const finishAll = (reason: string): void => {
-      for (const [toolCallId, read] of [...waiting]) {
-        finish(toolCallId, unavailable(reason));
-        if (read.fiber !== undefined) run(Fiber.interrupt(read.fiber));
-      }
+      for (const toolCallId of [...reads.keys()]) finish(toolCallId, unavailable(reason));
+      Effect.runFork(FiberSet.clear(work));
     };
 
     /** Reads the chosen file and uploads it; interrupting it drops a late upload. */
@@ -490,48 +428,44 @@ export const makeToolResultImages = (
       });
     };
 
-    /** Returns the choice of an event that is the completion of an image read of the session's own agent. */
-    const readChoice = (event: HarnessEvent) => {
-      if (event._tag !== "item.completed" || event.status !== "completed") return undefined;
-      if (event.subagentId !== undefined) return undefined;
+    /** Holds back the completion of an image read of the session's own agent until its image is in. Returns false for any other event. */
+    const hold = (event: HarnessEvent): boolean => {
+      if (event._tag !== "item.completed" || event.status !== "completed") return false;
       const toolCallId = event.harnessRefs?.toolCallId;
-      if (toolCallId === undefined || waiting.has(toolCallId)) return undefined;
-      const choice = choices.get(toolCallId);
-      return choice === undefined ? undefined : { event, toolCallId, choice };
-    };
-
-    /** Registers the read as waiting, then starts its work, which may finish it at once. */
-    const hold = (read: NonNullable<ReturnType<typeof readChoice>>): void => {
-      const { toolCallId, choice } = read;
-      const entry: WaitingRead = { event: read.event, fiber: undefined };
-      waiting.set(toolCallId, entry);
-      const work = Deferred.await(choice).pipe(
-        Effect.flatMap(keepImage),
-        Effect.timeoutOrElse({
-          duration: IMAGE_WAIT,
-          orElse: () =>
-            Effect.sync(() =>
-              unavailable(Deferred.isDoneUnsafe(choice) ? IMAGE_NOT_READY : IMAGE_NOT_MATCHED),
-            ),
-        }),
-        Effect.flatMap((image) => Effect.sync(() => finish(toolCallId, image))),
+      if (toolCallId === undefined || event.subagentId !== undefined) return false;
+      const read = reads.get(toolCallId);
+      if (read === undefined || read.held !== undefined) return false;
+      // Registered before its work starts, which may finish it at once.
+      read.held = event;
+      run(
+        Deferred.await(read.choice).pipe(
+          Effect.flatMap(keepImage),
+          Effect.timeoutOrElse({
+            duration: IMAGE_WAIT,
+            orElse: () =>
+              Effect.sync(() =>
+                unavailable(
+                  Deferred.isDoneUnsafe(read.choice) ? IMAGE_NOT_READY : IMAGE_NOT_MATCHED,
+                ),
+              ),
+          }),
+          Effect.flatMap((image) => Effect.sync(() => finish(toolCallId, image))),
+        ),
       );
-      const fiber = run(work);
-      if (waiting.get(toolCallId) === entry) entry.fiber = fiber;
+      return true;
     };
 
     return {
       startPrompt: (isSteer) => settle(matcher.startPrompt(isSteer)),
       losePrompt: () => settle(matcher.lose()),
       recordAcpUpdate: (update) => {
-        const read = hasExited ? undefined : matcher.recordAcpUpdate(update);
-        if (read === undefined) return;
-        if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
-          return;
-        }
+        const completed = hasExited ? undefined : matcher.recordAcpUpdate(update);
+        // A replay of a call the matcher forgot must not replace the read it already has.
+        if (completed === undefined || reads.has(completed.toolCallId)) return;
         const choice = Deferred.makeUnsafe<MediaChoice>();
-        if (read.choice !== undefined) Deferred.doneUnsafe(choice, Effect.succeed(read.choice));
-        choices.set(update.toolCallId, choice);
+        if (completed.choice !== undefined)
+          Deferred.doneUnsafe(choice, Effect.succeed(completed.choice));
+        reads.set(completed.toolCallId, { choice, held: undefined });
       },
       recordRootStep: (step) => settle(matcher.recordStep(step)),
       publish: (events) => {
@@ -556,16 +490,12 @@ export const makeToolResultImages = (
             shown.push(event);
             continue;
           }
-          const read = readChoice(event);
-          if (read === undefined) {
-            shown.push(event);
-            continue;
-          }
-          flush();
-          hold(read);
+          // What came before goes out first: a held read's work may finish it at once.
+          if (event._tag === "item.completed") flush();
+          if (!hold(event)) shown.push(event);
         }
         flush();
       },
-      isHolding: () => waiting.size > 0,
+      isHolding: () => [...reads.values()].some((read) => read.held !== undefined),
     } satisfies ToolResultImages;
   });

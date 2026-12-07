@@ -77,7 +77,7 @@ export interface LoginFileInfo {
  * checked on the open descriptor, which cannot change under the check. The
  * read stops one byte after the limit, so a file that grows or lies about its
  * size cannot make it read more. `stat` is the open file's, for a caller that
- * checks which file it read.
+ * checks its number of names.
  */
 export const readRegularFileBytes = async (
   path: string,
