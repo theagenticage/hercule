@@ -344,12 +344,9 @@ describe("the Work screen's details pane", () => {
     );
 
     expect(await screen.findByText("This Task no longer exists.")).toBeTruthy();
-    await waitFor(
-      () => {
-        expect(router.state.location.search).toEqual({});
-      },
-      { timeout: 4_000 },
-    );
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
   });
 
   it("says a Task is gone, offers nothing to do to it, and closes when a read after the first finds it deleted", async () => {
@@ -377,12 +374,9 @@ describe("the Work screen's details pane", () => {
     expect(await screen.findByText("This Task no longer exists.")).toBeTruthy();
     expect(within(pane).queryByRole("button", { name: /^Done/ })).toBeNull();
     expect(within(pane).getByRole("button", { name: "Building" })).toHaveProperty("disabled", true);
-    await waitFor(
-      () => {
-        expect(router.state.location.search).toEqual({});
-      },
-      { timeout: 4_000 },
-    );
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
   });
 
   it("keeps the sheet when the read fails, and reads again from its button", async () => {

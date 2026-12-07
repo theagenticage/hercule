@@ -37,15 +37,6 @@ import {
 
 type LiveStub = Awaited<ReturnType<typeof renderApp>>["live"];
 
-/**
- * How long a test waits for the run graph. The first page that draws a graph
- * also loads the graph library, which can take a few seconds under jsdom.
- */
-const GRAPH_LOAD_TIMEOUT_MS = 5_000;
-
-/** The timeout of a test that draws the run graph, including the first load. */
-const GRAPH_TEST_TIMEOUT_MS = 20_000;
-
 /** Every status a step record can have, as the contract spells it. */
 const STEP_STATUSES: readonly StepStatus[] = [
   "pending",
@@ -545,8 +536,7 @@ const findPageHeader = async (): Promise<HTMLElement> => {
 };
 
 /** Waits for the run graph region. */
-const findRunGraph = (): Promise<HTMLElement> =>
-  screen.findByRole("region", { name: "Run graph" }, { timeout: GRAPH_LOAD_TIMEOUT_MS });
+const findRunGraph = (): Promise<HTMLElement> => screen.findByRole("region", { name: "Run graph" });
 
 /** Returns the height in pixels of the graph's pane: the region's child that holds the drawing. */
 const readGraphPaneHeight = (graph: HTMLElement): number => {
@@ -725,7 +715,7 @@ describe("A run's page > the header", () => {
   });
 });
 
-describe("A run's page > the steps", { timeout: GRAPH_TEST_TIMEOUT_MS }, () => {
+describe("A run's page > the steps", () => {
   it("shows the steps as a list by default, one row per step record with its status, duration and error", async () => {
     await openRunPage(FAILED_RUN);
     await findPageHeader();
@@ -820,7 +810,7 @@ describe("A run's page > the steps", { timeout: GRAPH_TEST_TIMEOUT_MS }, () => {
 /* The run graph shows where the run is.                                    */
 /* ------------------------------------------------------------------------ */
 
-describe("A run's page > the run graph", { timeout: GRAPH_TEST_TIMEOUT_MS }, () => {
+describe("A run's page > the run graph", () => {
   it.each([
     {
       run: RUNNING_RUN,
@@ -869,7 +859,7 @@ describe("A run's page > the run graph", { timeout: GRAPH_TEST_TIMEOUT_MS }, () 
 /* Routing: loops, skipped steps, the failed edge and the run's output.     */
 /* ------------------------------------------------------------------------ */
 
-describe("A run's page > routing on the graph", { timeout: GRAPH_TEST_TIMEOUT_MS }, () => {
+describe("A run's page > routing on the graph", () => {
   it("shows ×n on the card of a step that ran more than once, and nothing on a step that ran once", async () => {
     await openRunPage(ROUTING_COMPLETED_RUN);
 
@@ -943,7 +933,7 @@ describe("A run's page > routing in the header", () => {
   });
 });
 
-describe("A run's page > routing in the steps", { timeout: GRAPH_TEST_TIMEOUT_MS }, () => {
+describe("A run's page > routing in the steps", () => {
   it("numbers the rows of a step that ran more than once, and not the rows of a step that ran once", async () => {
     await openRunPage(ROUTING_COMPLETED_RUN);
     await findPageHeader();
@@ -979,7 +969,7 @@ describe("A run's page > routing in the steps", { timeout: GRAPH_TEST_TIMEOUT_MS
 /* Agent steps and signal triggers.                                         */
 /* ------------------------------------------------------------------------ */
 
-describe("A run's page > agent steps and signals", { timeout: GRAPH_TEST_TIMEOUT_MS }, () => {
+describe("A run's page > agent steps and signals", () => {
   /** Returns the links to a session's thread inside `element`. */
   const listSessionLinks = (element: HTMLElement): readonly HTMLElement[] =>
     within(element)

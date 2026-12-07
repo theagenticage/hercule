@@ -4237,12 +4237,9 @@ describe("Thread: answering the agent's questions", () => {
       expect(screen.getByRole("button", { name: "Send" })).toBeDefined();
 
       fireEvent.compositionEnd(readComposerField());
-      await waitFor(
-        () => {
-          expect(readComposerField().placeholder).toBe("Or type your own answer");
-        },
-        { timeout: 3000 },
-      );
+      await waitFor(() => {
+        expect(readComposerField().placeholder).toBe("Or type your own answer");
+      });
     });
   });
 

@@ -35,6 +35,7 @@ import {
   holdAnswer,
   SIDEBAR_FIXTURE,
   THREAD_FIXTURES,
+  stopRequestTimeLimit,
   stubElementSize,
   type Call,
   type Handler,
@@ -929,8 +930,14 @@ describe("Review mode's Review Threads", () => {
   });
 });
 
-/** Returns a gate a stubbed answer waits behind, and the function that opens it inside `act`. */
+/**
+ * Returns a gate a stubbed answer waits behind, and the function that opens it
+ * inside `act`. The request stays pending while the test clicks and types,
+ * which on a busy machine can outlast the app's request time limit and fail
+ * the request, so the limit is stopped (`stopRequestTimeLimit`).
+ */
 const buildGate = (): { readonly passed: Promise<void>; readonly open: () => Promise<void> } => {
+  stopRequestTimeLimit();
   let open!: () => void;
   const passed = new Promise<void>((resolve) => {
     open = resolve;
