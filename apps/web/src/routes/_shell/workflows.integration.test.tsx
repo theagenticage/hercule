@@ -41,18 +41,6 @@ import {
 type User = ReturnType<typeof userEvent.setup>;
 type AppRouter = Awaited<ReturnType<typeof renderApp>>["router"];
 
-/**
- * How long a test waits for the editor to appear. The first editor page also
- * loads the editor's libraries, which can take a few seconds under jsdom.
- */
-const EDITOR_LOAD_TIMEOUT_MS = 5_000;
-
-/** The timeout of a test that opens the editor, including the first editor load. */
-const EDITOR_TEST_TIMEOUT_MS = 20_000;
-
-/** How long a test waits for the validation result. Validation starts only after typing stops. */
-const VALIDATION_TIMEOUT_MS = 3_000;
-
 const MINUTE_MS = 60_000;
 const HOUR_MINUTES = 60;
 const DAY_MINUTES = 24 * HOUR_MINUTES;
@@ -494,7 +482,7 @@ const listWorkflowReads = (api: { readonly calls: readonly Call[] }, id: string)
 
 /** Waits for the editor to appear and returns it. */
 const findEditor = (): Promise<HTMLElement> =>
-  screen.findByRole("textbox", { name: "Workflow source" }, { timeout: EDITOR_LOAD_TIMEOUT_MS });
+  screen.findByRole("textbox", { name: "Workflow source" });
 
 /** Replaces all of the editor's text with `source`, by selecting all and pasting. */
 const replaceEditorSource = async (user: User, source: string): Promise<void> => {
@@ -529,13 +517,9 @@ const findProblemsPanel = (): Promise<HTMLElement> =>
 
 /** Waits for the problems panel entry at `line` with `message`, and returns it. */
 const findProblem = (panel: HTMLElement, line: number, message: string): Promise<HTMLElement> =>
-  within(panel).findByRole(
-    "button",
-    {
-      name: (name) => new RegExp(`\\bLine ${String(line)}\\b`).test(name) && name.includes(message),
-    },
-    { timeout: VALIDATION_TIMEOUT_MS },
-  );
+  within(panel).findByRole("button", {
+    name: (name) => new RegExp(`\\bLine ${String(line)}\\b`).test(name) && name.includes(message),
+  });
 
 /** Returns a sidebar link, which is how a user moves to another screen. */
 const getNavLink = (name: string): HTMLElement =>
@@ -750,7 +734,7 @@ describe("Workflows > the list", () => {
     ]);
   });
 
-  it("opens a workflow when its name is clicked", { timeout: EDITOR_TEST_TIMEOUT_MS }, async () => {
+  it("opens a workflow when its name is clicked", async () => {
     const user = userEvent.setup();
     const { router } = await openApp({ path: "/workflows" });
 
@@ -762,23 +746,19 @@ describe("Workflows > the list", () => {
     await findEditor();
   });
 
-  it(
-    "offers New workflow, which opens the editor on /workflows/new",
-    { timeout: EDITOR_TEST_TIMEOUT_MS },
-    async () => {
-      const user = userEvent.setup();
-      const { router } = await openApp({ path: "/workflows" });
+  it("offers New workflow, which opens the editor on /workflows/new", async () => {
+    const user = userEvent.setup();
+    const { router } = await openApp({ path: "/workflows" });
 
-      const create = await screen.findByRole("link", { name: "New workflow" });
-      expect(create.getAttribute("href")).toBe("/workflows/new");
-      await user.click(create);
+    const create = await screen.findByRole("link", { name: "New workflow" });
+    expect(create.getAttribute("href")).toBe("/workflows/new");
+    await user.click(create);
 
-      await waitFor(() => {
-        expect(router.state.location.pathname).toBe("/workflows/new");
-      });
-      await findEditor();
-    },
-  );
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/workflows/new");
+    });
+    await findEditor();
+  });
 
   it("shows an empty state with New workflow when there are no workflows", async () => {
     await openApp({ path: "/workflows", workflows: [] });
@@ -790,7 +770,7 @@ describe("Workflows > the list", () => {
   });
 });
 
-describe("Workflows > a new workflow", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+describe("Workflows > a new workflow", () => {
   it("opens the editor on a starter source that starts with a comment and parses as a workflow", async () => {
     const user = userEvent.setup();
     await openApp({ path: "/workflows/new" });
@@ -846,7 +826,7 @@ describe("Workflows > a new workflow", { timeout: EDITOR_TEST_TIMEOUT_MS }, () =
   });
 });
 
-describe("Workflows > a stored workflow", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+describe("Workflows > a stored workflow", () => {
   it("opens the editor on the source exactly as it is stored", async () => {
     const user = userEvent.setup();
     await openApp({ path: `/workflows/${TRIAGE.id}` });
@@ -946,7 +926,7 @@ describe("Workflows > a stored workflow", { timeout: EDITOR_TEST_TIMEOUT_MS }, (
   });
 });
 
-describe("Workflows > leaving with unsaved changes", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+describe("Workflows > leaving with unsaved changes", () => {
   it("asks for confirmation on the page before leaving, and Stay keeps the page and the text", async () => {
     const user = userEvent.setup();
     const browserDialog = vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -1070,7 +1050,7 @@ describe("Workflows > leaving with unsaved changes", { timeout: EDITOR_TEST_TIME
   });
 });
 
-describe("Workflows > the problems panel", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+describe("Workflows > the problems panel", () => {
   /** Two errors and one warning. The warning is on a line above one of the errors. */
   const PROBLEM_SOURCE_ISSUES: WorkflowIssues = {
     errors: [UNKNOWN_KIND, UNKNOWN_ACTION],
@@ -1119,12 +1099,9 @@ describe("Workflows > the problems panel", { timeout: EDITOR_TEST_TIMEOUT_MS }, 
 
     // Until the validation returns, the panel may show "Checking…". "No
     // problems." appears only after the result arrives.
-    await waitFor(
-      () => {
-        expect(readPageText(panel)).toContain("No problems.");
-      },
-      { timeout: VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(readPageText(panel)).toContain("No problems.");
+    });
     expect(readPageText(panel)).not.toMatch(/\d+ problems?/);
     expect(within(panel).queryAllByRole("button", { name: /\bLine \d+/ })).toEqual([]);
   });
@@ -1184,7 +1161,7 @@ describe("Workflows > the problems panel", { timeout: EDITOR_TEST_TIMEOUT_MS }, 
   });
 });
 
-describe("Workflows > the view control", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+describe("Workflows > the view control", () => {
   it("shows the text and the graph side by side when the URL has no view", async () => {
     await openApp({ path: `/workflows/${TRIAGE.id}` });
 
@@ -1207,11 +1184,7 @@ describe("Workflows > the view control", { timeout: EDITOR_TEST_TIMEOUT_MS }, ()
       // before the test checks what the view hides.
       if (showsText) await findEditor();
       if (showsGraph) {
-        await screen.findByRole(
-          "region",
-          { name: "Workflow graph" },
-          { timeout: EDITOR_LOAD_TIMEOUT_MS },
-        );
+        await screen.findByRole("region", { name: "Workflow graph" });
       }
       if (!showsText) {
         expect(screen.queryByRole("textbox", { name: "Workflow source" })).toBeNull();
@@ -1259,13 +1232,7 @@ describe("Workflows > the view control", { timeout: EDITOR_TEST_TIMEOUT_MS }, ()
     unmount();
     await openApp({ path: address });
 
-    expect(
-      await screen.findByRole(
-        "region",
-        { name: "Workflow graph" },
-        { timeout: EDITOR_LOAD_TIMEOUT_MS },
-      ),
-    ).toBeDefined();
+    expect(await screen.findByRole("region", { name: "Workflow graph" })).toBeDefined();
     expect(screen.queryByRole("textbox", { name: "Workflow source" })).toBeNull();
     expect(getViewOption("Graph").getAttribute("aria-checked")).toBe("true");
   });
@@ -1324,7 +1291,7 @@ describe("Workflows > the switch in the list", () => {
   });
 });
 
-describe("Workflows > the page header", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+describe("Workflows > the page header", () => {
   it("says that a stored workflow is invalid, why, and what fixes it", async () => {
     await openApp({
       path: `/workflows/${TRIAGE.id}`,
@@ -1512,28 +1479,22 @@ describe("Workflows > the page header", { timeout: EDITOR_TEST_TIMEOUT_MS }, () 
 
     held.release();
 
-    await waitFor(
-      () => {
-        expect(readPageText(panel)).toContain("Not checked: The validation timed out.");
-      },
-      { timeout: VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(readPageText(panel)).toContain("Not checked: The validation timed out.");
+    });
     expect(readPageText(panel)).not.toContain("Checking…");
     expect(readPageText(panel)).not.toContain("No problems.");
   });
 });
 
-describe("Workflows > the validation of the source", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+describe("Workflows > the validation of the source", () => {
   it("validates the source about 400 ms after it stops changing", async () => {
     const { api } = await openApp({ path: `/workflows/${TRIAGE.id}` });
     const editor = await findEditor();
     // The stored source is validated as the page opens.
-    await waitFor(
-      () => {
-        expect(listValidatedSources(api)).toEqual([TRIAGE_SOURCE]);
-      },
-      { timeout: VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(listValidatedSources(api)).toEqual([TRIAGE_SOURCE]);
+    });
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -1569,20 +1530,14 @@ describe("Workflows > the validation of the source", { timeout: EDITOR_TEST_TIME
     });
 
     await replaceEditorSource(user, PROBLEM_SOURCE);
-    await waitFor(
-      () => {
-        expect(listValidatedSources(api)).toContain(PROBLEM_SOURCE);
-      },
-      { timeout: VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(listValidatedSources(api)).toContain(PROBLEM_SOURCE);
+    });
     await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
     const panel = await findProblemsPanel();
-    await waitFor(
-      () => {
-        expect(readPageText(panel)).toContain("No problems.");
-      },
-      { timeout: VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(readPageText(panel)).toContain("No problems.");
+    });
     held.release();
     await waitForIdleRequests(queryClient);
 
@@ -1602,12 +1557,9 @@ describe("Workflows > the validation of the source", { timeout: EDITOR_TEST_TIME
     await user.click(screen.getByRole("button", { name: "Save" }));
     await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
     const panel = await findProblemsPanel();
-    await waitFor(
-      () => {
-        expect(readPageText(panel)).toContain("No problems.");
-      },
-      { timeout: VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(readPageText(panel)).toContain("No problems.");
+    });
     held.release();
     await waitForIdleRequests(queryClient);
 
@@ -1636,12 +1588,9 @@ describe("Workflows > the validation of the source", { timeout: EDITOR_TEST_TIME
     await findProblem(await findProblemsPanel(), UNKNOWN_ACTION_LINE, UNKNOWN_ACTION.message);
     await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
     const panel = await findProblemsPanel();
-    await waitFor(
-      () => {
-        expect(readPageText(panel)).toContain("No problems.");
-      },
-      { timeout: VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(readPageText(panel)).toContain("No problems.");
+    });
 
     // From here on the controller never responds for this source, so the
     // result can only come from the cache.
@@ -1671,12 +1620,9 @@ describe("Workflows > the validation of the source", { timeout: EDITOR_TEST_TIME
     const panel = await findProblemsPanel();
     await waitForWorkflowSubscription(live);
     await waitForIdleRequests(queryClient);
-    await waitFor(
-      () => {
-        expect(readPageText(panel)).toContain("Not checked: The controller is restarting.");
-      },
-      { timeout: VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(readPageText(panel)).toContain("Not checked: The controller is restarting.");
+    });
 
     isReachable = true;
     act(() => {
@@ -1684,32 +1630,23 @@ describe("Workflows > the validation of the source", { timeout: EDITOR_TEST_TIME
     });
 
     // The live connection waits about a second before it reconnects.
-    await waitFor(
-      () => {
-        expect(readPageText(panel)).toContain("Checking…");
-      },
-      { timeout: 3 * VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(readPageText(panel)).toContain("Checking…");
+    });
     expect(readPageText(panel)).not.toContain("Not checked");
     held.release();
-    await waitFor(
-      () => {
-        expect(readPageText(panel)).toContain("No problems.");
-      },
-      { timeout: VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(readPageText(panel)).toContain("No problems.");
+    });
     const validationCount = listValidatedSources(api).length;
 
     act(() => {
       live.drop();
     });
-    await waitFor(
-      () => {
-        expect(live.connected()).toBe(true);
-        expect(live.topics()).toContain("workflow");
-      },
-      { timeout: 3 * VALIDATION_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(live.connected()).toBe(true);
+      expect(live.topics()).toContain("workflow");
+    });
     await waitForIdleRequests(queryClient);
 
     expect(listValidatedSources(api)).toHaveLength(validationCount);
@@ -1717,190 +1654,184 @@ describe("Workflows > the validation of the source", { timeout: EDITOR_TEST_TIME
   });
 });
 
-describe(
-  "Workflows > a workflow that changes elsewhere",
-  { timeout: EDITOR_TEST_TIMEOUT_MS },
-  () => {
-    const CHANGED_ELSEWHERE_SOURCE = TRIAGE_SOURCE.replace(
-      "Filed by a workflow.",
-      "Filed by a workflow that another client changed.",
-    );
+describe("Workflows > a workflow that changes elsewhere", () => {
+  const CHANGED_ELSEWHERE_SOURCE = TRIAGE_SOURCE.replace(
+    "Filed by a workflow.",
+    "Filed by a workflow that another client changed.",
+  );
 
-    it("shows the new stored text when the page has no changes", async () => {
-      const user = userEvent.setup();
-      const { live, changeElsewhere } = await openApp({ path: `/workflows/${TRIAGE.id}` });
-      const editor = await findEditor();
-      await waitForWorkflowSubscription(live);
+  it("shows the new stored text when the page has no changes", async () => {
+    const user = userEvent.setup();
+    const { live, changeElsewhere } = await openApp({ path: `/workflows/${TRIAGE.id}` });
+    const editor = await findEditor();
+    await waitForWorkflowSubscription(live);
 
-      changeElsewhere(TRIAGE.id, CHANGED_ELSEWHERE_SOURCE);
-      pushWorkflowChange(live, TRIAGE.id, "updated");
+    changeElsewhere(TRIAGE.id, CHANGED_ELSEWHERE_SOURCE);
+    pushWorkflowChange(live, TRIAGE.id, "updated");
 
-      await waitFor(() => {
-        expect(readPageText(editor)).toContain("another client changed");
-      });
-      expect(await readEditorSource(user)).toBe(CHANGED_ELSEWHERE_SOURCE);
-      expect(screen.getByRole("button", { name: "Save" }).getAttribute("aria-disabled")).toBe(
-        "true",
+    await waitFor(() => {
+      expect(readPageText(editor)).toContain("another client changed");
+    });
+    expect(await readEditorSource(user)).toBe(CHANGED_ELSEWHERE_SOURCE);
+    expect(screen.getByRole("button", { name: "Save" }).getAttribute("aria-disabled")).toBe("true");
+    expect(readHeaderStatus()).toBeUndefined();
+  });
+
+  it("keeps the user's changes, warns beside Save that saving replaces the other change, and saves them", async () => {
+    const user = userEvent.setup();
+    const { api, live, changeElsewhere } = await openApp({ path: `/workflows/${TRIAGE.id}` });
+    await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
+    await waitForWorkflowSubscription(live);
+
+    changeElsewhere(TRIAGE.id, CHANGED_ELSEWHERE_SOURCE);
+    pushWorkflowChange(live, TRIAGE.id, "updated");
+
+    await waitFor(() => {
+      expect(readHeaderStatus()).toBe("Changed elsewhere. Saving replaces that change.");
+    });
+    expect(await readEditorSource(user)).toBe(EDITED_TRIAGE_SOURCE);
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(readHeaderStatus()).toBe("Saved.");
+    });
+    expect(listWrites(api).map(describeWrite)).toEqual([
+      [`PATCH /api/v1/workflows/${TRIAGE.id}`, { source: EDITED_TRIAGE_SOURCE }],
+    ]);
+  });
+
+  it("shows that the workflow was deleted elsewhere, keeps the text, and creates a new workflow on Save", async () => {
+    const user = userEvent.setup();
+    const { api, live, router, deleteElsewhere } = await openApp({
+      path: `/workflows/${TRIAGE.id}`,
+    });
+    await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
+    await waitForWorkflowSubscription(live);
+
+    deleteElsewhere(TRIAGE.id);
+    pushWorkflowChange(live, TRIAGE.id, "deleted");
+
+    await waitFor(() => {
+      expect(readHeaderStatus()).toBe(
+        "Deleted elsewhere. Saving creates a new workflow, turned off.",
       );
-      expect(readHeaderStatus()).toBeUndefined();
     });
+    // There is nothing left to delete.
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(await readEditorSource(user)).toBe(EDITED_TRIAGE_SOURCE);
 
-    it("keeps the user's changes, warns beside Save that saving replaces the other change, and saves them", async () => {
-      const user = userEvent.setup();
-      const { api, live, changeElsewhere } = await openApp({ path: `/workflows/${TRIAGE.id}` });
-      await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
-      await waitForWorkflowSubscription(live);
+    await user.click(screen.getByRole("button", { name: "Save" }));
 
-      changeElsewhere(TRIAGE.id, CHANGED_ELSEWHERE_SOURCE);
-      pushWorkflowChange(live, TRIAGE.id, "updated");
-
-      await waitFor(() => {
-        expect(readHeaderStatus()).toBe("Changed elsewhere. Saving replaces that change.");
-      });
-      expect(await readEditorSource(user)).toBe(EDITED_TRIAGE_SOURCE);
-
-      await user.click(screen.getByRole("button", { name: "Save" }));
-      await waitFor(() => {
-        expect(readHeaderStatus()).toBe("Saved.");
-      });
-      expect(listWrites(api).map(describeWrite)).toEqual([
-        [`PATCH /api/v1/workflows/${TRIAGE.id}`, { source: EDITED_TRIAGE_SOURCE }],
-      ]);
-    });
-
-    it("shows that the workflow was deleted elsewhere, keeps the text, and creates a new workflow on Save", async () => {
-      const user = userEvent.setup();
-      const { api, live, router, deleteElsewhere } = await openApp({
-        path: `/workflows/${TRIAGE.id}`,
-      });
-      await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
-      await waitForWorkflowSubscription(live);
-
-      deleteElsewhere(TRIAGE.id);
-      pushWorkflowChange(live, TRIAGE.id, "deleted");
-
-      await waitFor(() => {
-        expect(readHeaderStatus()).toBe(
-          "Deleted elsewhere. Saving creates a new workflow, turned off.",
-        );
-      });
-      // There is nothing left to delete.
-      expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
-      expect(await readEditorSource(user)).toBe(EDITED_TRIAGE_SOURCE);
-
-      await user.click(screen.getByRole("button", { name: "Save" }));
-
-      await waitFor(() => {
-        expect(router.state.location.pathname).toBe(`/workflows/${CREATED_ID}`);
-      });
-      expect(listWrites(api).map(describeWrite)).toEqual([
-        ["POST /api/v1/workflows", { source: EDITED_TRIAGE_SOURCE }],
-      ]);
-    });
-
-    // The new workflow gets a new id. The deleted workflow's page would offer
-    // to create the workflow again, so Back must not return to that page.
-    it("replaces the deleted workflow's page in the history, and shows that the new one was created", async () => {
-      const user = userEvent.setup();
-      const { live, router, queryClient, deleteElsewhere } = await openApp({ path: "/workflows" });
-      await user.click(await screen.findByRole("link", { name: TRIAGE_NAME }));
-      await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
-      await waitForWorkflowSubscription(live);
-      deleteElsewhere(TRIAGE.id);
-      pushWorkflowChange(live, TRIAGE.id, "deleted");
-      await waitFor(() => {
-        expect(readHeaderStatus()).toBe(
-          "Deleted elsewhere. Saving creates a new workflow, turned off.",
-        );
-      });
-
-      await user.click(screen.getByRole("button", { name: "Save" }));
-
-      await waitFor(() => {
-        expect(readHeaderStatus()).toBe("Created, turned off.");
-      });
+    await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/workflows/${CREATED_ID}`);
-      await waitFor(() => {
-        expect(queryClient.getQueryState(queryKeys.workflow(TRIAGE.id))).toBeUndefined();
-      });
+    });
+    expect(listWrites(api).map(describeWrite)).toEqual([
+      ["POST /api/v1/workflows", { source: EDITED_TRIAGE_SOURCE }],
+    ]);
+  });
 
-      act(() => {
-        router.history.back();
-      });
-      await waitFor(() => {
-        expect(router.state.location.pathname).toBe("/workflows");
-      });
+  // The new workflow gets a new id. The deleted workflow's page would offer
+  // to create the workflow again, so Back must not return to that page.
+  it("replaces the deleted workflow's page in the history, and shows that the new one was created", async () => {
+    const user = userEvent.setup();
+    const { live, router, queryClient, deleteElsewhere } = await openApp({ path: "/workflows" });
+    await user.click(await screen.findByRole("link", { name: TRIAGE_NAME }));
+    await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
+    await waitForWorkflowSubscription(live);
+    deleteElsewhere(TRIAGE.id);
+    pushWorkflowChange(live, TRIAGE.id, "deleted");
+    await waitFor(() => {
+      expect(readHeaderStatus()).toBe(
+        "Deleted elsewhere. Saving creates a new workflow, turned off.",
+      );
     });
 
-    // The source of a workflow deleted elsewhere exists only on this page.
-    it("asks before leaving a workflow deleted elsewhere, even without changes", async () => {
-      const user = userEvent.setup();
-      const { live, router, deleteElsewhere } = await openApp({ path: `/workflows/${TRIAGE.id}` });
-      await findEditor();
-      await waitForWorkflowSubscription(live);
-      deleteElsewhere(TRIAGE.id);
-      pushWorkflowChange(live, TRIAGE.id, "deleted");
-      await waitFor(() => {
-        expect(readHeaderStatus()).toBe(
-          "Deleted elsewhere. Saving creates a new workflow, turned off.",
-        );
-      });
+    await user.click(screen.getByRole("button", { name: "Save" }));
 
-      await user.click(getNavLink("Runs"));
-
-      expect(await screen.findByText(/Leave without saving\?/)).toBeDefined();
-      expect(router.state.location.pathname).toBe(`/workflows/${TRIAGE.id}`);
+    await waitFor(() => {
+      expect(readHeaderStatus()).toBe("Created, turned off.");
+    });
+    expect(router.state.location.pathname).toBe(`/workflows/${CREATED_ID}`);
+    await waitFor(() => {
+      expect(queryClient.getQueryState(queryKeys.workflow(TRIAGE.id))).toBeUndefined();
     });
 
-    // The live push that the workflow is gone arrives before the delete
-    // request returns.
-    it("does not report its own delete as a delete made elsewhere", async () => {
-      const user = userEvent.setup();
-      const held = holdAnswer(() => ({ body: {} }));
-      const { api, live, router, queryClient, deleteElsewhere } = await openApp({
-        path: `/workflows/${TRIAGE.id}`,
-        overrides: { [`DELETE /api/v1/workflows/${TRIAGE.id}`]: held.handler },
-      });
-      await findEditor();
-      await waitForWorkflowSubscription(live);
+    act(() => {
+      router.history.back();
+    });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/workflows");
+    });
+  });
 
-      await user.click(screen.getByRole("button", { name: "Delete" }));
-      await user.click(screen.getByRole("button", { name: "Confirm" }));
-      deleteElsewhere(TRIAGE.id);
-      pushWorkflowChange(live, TRIAGE.id, "deleted");
-      await waitFor(() => {
-        expect(listWorkflowReads(api, TRIAGE.id)).toHaveLength(2);
-      });
-      await waitFor(() => {
-        expect(queryClient.isFetching()).toBe(0);
-      });
-      expect(readHeaderStatus()).toBeUndefined();
-
-      held.release();
-      await waitFor(() => {
-        expect(router.state.location.pathname).toBe("/workflows");
-      });
+  // The source of a workflow deleted elsewhere exists only on this page.
+  it("asks before leaving a workflow deleted elsewhere, even without changes", async () => {
+    const user = userEvent.setup();
+    const { live, router, deleteElsewhere } = await openApp({ path: `/workflows/${TRIAGE.id}` });
+    await findEditor();
+    await waitForWorkflowSubscription(live);
+    deleteElsewhere(TRIAGE.id);
+    pushWorkflowChange(live, TRIAGE.id, "deleted");
+    await waitFor(() => {
+      expect(readHeaderStatus()).toBe(
+        "Deleted elsewhere. Saving creates a new workflow, turned off.",
+      );
     });
 
-    it("shows that the workflow is gone when a save finds it deleted before any live push", async () => {
-      const user = userEvent.setup();
-      const { deleteElsewhere } = await openApp({ path: `/workflows/${TRIAGE.id}` });
-      await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
+    await user.click(getNavLink("Runs"));
 
-      deleteElsewhere(TRIAGE.id);
-      await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/Leave without saving\?/)).toBeDefined();
+    expect(router.state.location.pathname).toBe(`/workflows/${TRIAGE.id}`);
+  });
 
-      await waitFor(() => {
-        expect(readHeaderStatus()).toBe(
-          "Deleted elsewhere. Saving creates a new workflow, turned off.",
-        );
-      });
-      expect(await readEditorSource(user)).toBe(EDITED_TRIAGE_SOURCE);
+  // The live push that the workflow is gone arrives before the delete
+  // request returns.
+  it("does not report its own delete as a delete made elsewhere", async () => {
+    const user = userEvent.setup();
+    const held = holdAnswer(() => ({ body: {} }));
+    const { api, live, router, queryClient, deleteElsewhere } = await openApp({
+      path: `/workflows/${TRIAGE.id}`,
+      overrides: { [`DELETE /api/v1/workflows/${TRIAGE.id}`]: held.handler },
     });
-  },
-);
+    await findEditor();
+    await waitForWorkflowSubscription(live);
 
-describe("Workflows > a create or a delete", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+    deleteElsewhere(TRIAGE.id);
+    pushWorkflowChange(live, TRIAGE.id, "deleted");
+    await waitFor(() => {
+      expect(listWorkflowReads(api, TRIAGE.id)).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(readHeaderStatus()).toBeUndefined();
+
+    held.release();
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/workflows");
+    });
+  });
+
+  it("shows that the workflow is gone when a save finds it deleted before any live push", async () => {
+    const user = userEvent.setup();
+    const { deleteElsewhere } = await openApp({ path: `/workflows/${TRIAGE.id}` });
+    await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
+
+    deleteElsewhere(TRIAGE.id);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(readHeaderStatus()).toBe(
+        "Deleted elsewhere. Saving creates a new workflow, turned off.",
+      );
+    });
+    expect(await readEditorSource(user)).toBe(EDITED_TRIAGE_SOURCE);
+  });
+});
+
+describe("Workflows > a create or a delete", () => {
   it("keeps the view when it navigates to the new workflow's page", async () => {
     const user = userEvent.setup();
     const { router } = await openApp({ path: "/workflows/new?view=yaml" });
@@ -2055,67 +1986,59 @@ describe("Workflows > a create or a delete", { timeout: EDITOR_TEST_TIMEOUT_MS }
   });
 });
 
-describe(
-  "Workflows > the confirmation questions in the header",
-  { timeout: EDITOR_TEST_TIMEOUT_MS },
-  () => {
-    it("puts the focus on Cancel when it asks to delete, and back on Delete after Cancel", async () => {
-      const user = userEvent.setup();
-      await openApp({ path: `/workflows/${TRIAGE.id}` });
-      await findEditor();
+describe("Workflows > the confirmation questions in the header", () => {
+  it("puts the focus on Cancel when it asks to delete, and back on Delete after Cancel", async () => {
+    const user = userEvent.setup();
+    await openApp({ path: `/workflows/${TRIAGE.id}` });
+    await findEditor();
 
-      await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(screen.getByRole("button", { name: "Delete" }));
 
-      const cancel = screen.getByRole("button", { name: "Cancel" });
-      expect(document.activeElement).toBe(cancel);
-      // Cancel comes before Confirm.
-      expectInDocumentOrder([cancel, screen.getByRole("button", { name: "Confirm" })]);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancel);
+    // Cancel comes before Confirm.
+    expectInDocumentOrder([cancel, screen.getByRole("button", { name: "Confirm" })]);
 
-      await user.click(cancel);
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete" }));
-    });
+    await user.click(cancel);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete" }));
+  });
 
-    it("puts the focus on Stay when it asks to leave, and back on the clicked link after Stay", async () => {
-      const user = userEvent.setup();
-      await openApp({ path: `/workflows/${TRIAGE.id}` });
-      await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
+  it("puts the focus on Stay when it asks to leave, and back on the clicked link after Stay", async () => {
+    const user = userEvent.setup();
+    await openApp({ path: `/workflows/${TRIAGE.id}` });
+    await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
 
-      await user.click(getNavLink("Runs"));
+    await user.click(getNavLink("Runs"));
 
-      const stay = await screen.findByRole("button", { name: "Stay" });
-      expect(document.activeElement).toBe(stay);
-      expectInDocumentOrder([stay, screen.getByRole("button", { name: "Leave" })]);
+    const stay = await screen.findByRole("button", { name: "Stay" });
+    expect(document.activeElement).toBe(stay);
+    expectInDocumentOrder([stay, screen.getByRole("button", { name: "Leave" })]);
 
-      await user.click(stay);
-      expect(document.activeElement).toBe(getNavLink("Runs"));
-    });
-  },
-);
+    await user.click(stay);
+    expect(document.activeElement).toBe(getNavLink("Runs"));
+  });
+});
 
-describe(
-  "Workflows > one confirmation question at a time",
-  { timeout: EDITOR_TEST_TIMEOUT_MS },
-  () => {
-    it("closes the delete question when the leave question opens, and does not reopen it after Stay", async () => {
-      const user = userEvent.setup();
-      await openApp({ path: `/workflows/${TRIAGE.id}` });
-      await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
-      await user.click(screen.getByRole("button", { name: "Delete" }));
-      await screen.findByText(/Delete this workflow\?/);
+describe("Workflows > one confirmation question at a time", () => {
+  it("closes the delete question when the leave question opens, and does not reopen it after Stay", async () => {
+    const user = userEvent.setup();
+    await openApp({ path: `/workflows/${TRIAGE.id}` });
+    await replaceEditorSource(user, EDITED_TRIAGE_SOURCE);
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await screen.findByText(/Delete this workflow\?/);
 
-      await user.click(getNavLink("Runs"));
+    await user.click(getNavLink("Runs"));
 
-      const stay = await screen.findByRole("button", { name: "Stay" });
-      expect(screen.queryByText(/Delete this workflow\?/)).toBeNull();
-      expect(document.activeElement).toBe(stay);
+    const stay = await screen.findByRole("button", { name: "Stay" });
+    expect(screen.queryByText(/Delete this workflow\?/)).toBeNull();
+    expect(document.activeElement).toBe(stay);
 
-      await user.click(stay);
-      expect(screen.queryByText(/Leave without saving\?/)).toBeNull();
-      expect(screen.queryByText(/Delete this workflow\?/)).toBeNull();
-      expect(document.activeElement).toBe(getNavLink("Runs"));
-    });
-  },
-);
+    await user.click(stay);
+    expect(screen.queryByText(/Leave without saving\?/)).toBeNull();
+    expect(screen.queryByText(/Delete this workflow\?/)).toBeNull();
+    expect(document.activeElement).toBe(getNavLink("Runs"));
+  });
+});
 
 describe("Workflows > a link to a workflow that was deleted", () => {
   it("shows that the workflow was deleted, with a link to the list", async () => {
@@ -2132,7 +2055,7 @@ describe("Workflows > a link to a workflow that was deleted", () => {
   });
 });
 
-describe("Workflows > an unknown view", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+describe("Workflows > an unknown view", () => {
   it("opens the text and the graph side by side, with Split chosen", async () => {
     await openApp({ path: `/workflows/${TRIAGE.id}?view=sideways` });
 
@@ -2145,7 +2068,7 @@ describe("Workflows > an unknown view", { timeout: EDITOR_TEST_TIMEOUT_MS }, () 
   });
 });
 
-describe("Workflows > the triggers panel", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+describe("Workflows > the triggers panel", () => {
   const CONNECTION_ID = "0199c0ff-2222-7000-8000-00000000c0de";
 
   const ON_LABEL: Trigger = {

@@ -1,3 +1,15 @@
+import { configure } from "@testing-library/dom";
+
+/**
+ * Lets `waitFor`, `findBy*` and `waitForElementToBeRemoved` wait up to 30
+ * seconds, in place of Testing Library's 1 second, as the desktop renderer's
+ * tests do. The wait ends as soon as its condition holds, so a passing test is
+ * not slower. The limit catches a hang, not a slow machine: with every core
+ * busy, a screen that renders in 100 ms alone takes more than a second, and a
+ * test that is correct fails.
+ */
+configure({ asyncUtilTimeout: 30_000 });
+
 /**
  * jsdom implements neither the pointer-capture API nor scrollIntoView, and has
  * no ResizeObserver, so the primitives built on Radix cannot open without these.

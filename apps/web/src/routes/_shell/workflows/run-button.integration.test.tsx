@@ -14,15 +14,6 @@ import { renderApp, stubApi, type Call } from "../../../app/testing";
 
 type User = ReturnType<typeof userEvent.setup>;
 
-/**
- * How long a test waits for the editor to appear. The first editor page also
- * loads the editor's libraries, which can take a few seconds under jsdom.
- */
-const EDITOR_LOAD_TIMEOUT_MS = 5_000;
-
-/** The timeout of a test that opens the editor, including the first editor load. */
-const EDITOR_TEST_TIMEOUT_MS = 20_000;
-
 const NIGHTLY_NAME = "Nightly sweep";
 
 /** A workflow that declares no inputs. */
@@ -112,7 +103,7 @@ const openWorkflowPage = async () => {
 
 /** Waits for the editor to appear and returns it. */
 const findEditor = (): Promise<HTMLElement> =>
-  screen.findByRole("textbox", { name: "Workflow source" }, { timeout: EDITOR_LOAD_TIMEOUT_MS });
+  screen.findByRole("textbox", { name: "Workflow source" });
 
 /** Replaces all of the editor's text with `source`, by selecting all and pasting. */
 const replaceEditorSource = async (user: User, source: string): Promise<void> => {
@@ -136,7 +127,7 @@ const isUnpressable = (button: HTMLElement): boolean =>
 const listRunStarts = (api: { readonly calls: readonly Call[] }): readonly Call[] =>
   api.calls.filter((call) => call.method === "POST" && call.path === "/api/v1/runs/start");
 
-describe("Workflows > the Run button", { timeout: EDITOR_TEST_TIMEOUT_MS }, () => {
+describe("Workflows > the Run button", () => {
   it("opens the run form, which for a workflow with no inputs holds only Start, and starts the run", async () => {
     const user = userEvent.setup();
     const { api, router } = await openWorkflowPage();
