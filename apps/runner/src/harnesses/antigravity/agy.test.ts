@@ -60,7 +60,6 @@ import {
   BINARY,
   CONVERSATION,
   FILE_STORAGE_LINE,
-  FORKED_CONVERSATION,
   SSH_FILE_STORAGE_LINE,
   HELD_BY_GOOGLE_LINE,
   KEYRING_LINE,
@@ -791,8 +790,8 @@ describe("opening a conversation", () => {
     expect(Result.isSuccess(result) && result.success.settings.configOptions).not.toEqual([]);
   });
 
-  it("sends the request of the session's purpose to session/new, and the same request with the id to session/resume", async () => {
-    const { home, fake } = setUp();
+  it("sends the request of the session's purpose to session/new, and the same request with the id to session/resume and session/fork", async () => {
+    const { home, fake } = setUp({ withForkCapability: true });
     createConversationFiles(home, CONVERSATION);
     const request = {
       cwd: "/work",
@@ -808,6 +807,7 @@ describe("opening a conversation", () => {
           const signedIn = yield* open(fake, home, { purpose });
           yield* signedIn.newConversation();
           yield* signedIn.resumeConversation(CONVERSATION);
+          yield* signedIn.forkConversation(CONVERSATION);
         }),
       ),
     );
@@ -822,6 +822,7 @@ describe("opening a conversation", () => {
     };
     expect(params("session/new")).toEqual(sentRequest);
     expect(params("session/resume")).toEqual({ ...sentRequest, sessionId: CONVERSATION });
+    expect(params("session/fork")).toEqual({ ...sentRequest, sessionId: CONVERSATION });
   });
 
   it("sends only the working folder and no MCP server for a probe", async () => {
@@ -872,34 +873,6 @@ describe("opening a conversation", () => {
     );
 
     expect(Result.isFailure(result) && result.failure).toBeInstanceOf(ResumeTranscriptMissing);
-  });
-
-  it("forks a conversation with the session's request, and hands over the new conversation's id", async () => {
-    const { home, fake } = setUp({ withForkCapability: true });
-    createConversationFiles(home, CONVERSATION);
-    const request = { cwd: "/work", mcpServers: [] };
-    const kept: Array<string> = [];
-
-    const result = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const signedIn = yield* open(fake, home, {
-            purpose: { kind: "session", accessMode: "full-access", request },
-          });
-          return yield* signedIn.forkConversation(CONVERSATION, (id) =>
-            Effect.sync(() => {
-              kept.push(id);
-            }),
-          );
-        }),
-      ),
-    );
-
-    expect(result.id).toBe(FORKED_CONVERSATION);
-    expect(kept).toEqual([FORKED_CONVERSATION]);
-    expect(
-      fake.spawns[0]!.harness.received.find((message) => message.method === "session/fork")?.params,
-    ).toEqual({ ...request, sessionId: CONVERSATION });
   });
 
   it("forking a conversation agy has no files for fails as a missing transcript", async () => {

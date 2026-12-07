@@ -157,6 +157,14 @@ it.effect("describes a harness from its reply to initialize, and one that announ
     const bare = yield* createTestHarness({
       scripts: { initialize: answerWith({ protocolVersion: 1 }) },
     }).open;
+    const forking = yield* createTestHarness({
+      scripts: {
+        initialize: answerWith({
+          protocolVersion: 1,
+          agentCapabilities: { sessionCapabilities: { fork: {} } },
+        }),
+      },
+    }).open;
 
     expect(full.harness).toMatchObject({
       version: "1.5.15",
@@ -172,45 +180,36 @@ it.effect("describes a harness from its reply to initialize, and one that announ
       acceptsAdditionalDirectories: false,
       acceptsFork: false,
     });
+    expect(forking.harness.acceptsFork).toBe(true);
   }),
 );
 
 it.effect(
-  "reads a harness that announces fork, and returns the new session's id and settings",
+  "returns the modes, models and config options of a resumed session, and the id and settings of a fork",
   () =>
     Effect.gen(function* () {
+      const models = { currentModelId: "m1", availableModels: [{ modelId: "m1", name: "One" }] };
       const modes = { currentModeId: "ask", availableModes: [{ id: "ask", name: "Ask" }] };
       const harness = createTestHarness({
         scripts: {
-          initialize: answerWith({
-            protocolVersion: 1,
-            agentCapabilities: { sessionCapabilities: { fork: {} } },
-          }),
+          "session/resume": answerWith({ models, modes }),
           "session/fork": answerWith({ sessionId: "child", modes }),
         },
       });
       const connection = yield* harness.open;
+      const request = { nativeSessionId: SESSION, cwd: "/work", mcpServers: [] };
 
-      expect(connection.harness.acceptsFork).toBe(true);
-      expect(
-        yield* connection.forkSession({ nativeSessionId: SESSION, cwd: "/work", mcpServers: [] }),
-      ).toEqual({ nativeSessionId: "child", modes, configOptions: [] });
+      expect(yield* connection.resumeSession(request)).toEqual({
+        models,
+        modes,
+        configOptions: [],
+      });
+      expect(yield* connection.forkSession(request)).toEqual({
+        nativeSessionId: "child",
+        modes,
+        configOptions: [],
+      });
     }),
-);
-
-it.effect("returns the modes, models and config options of a resumed session", () =>
-  Effect.gen(function* () {
-    const models = { currentModelId: "m1", availableModels: [{ modelId: "m1", name: "One" }] };
-    const modes = { currentModeId: "ask", availableModes: [{ id: "ask", name: "Ask" }] };
-    const harness = createTestHarness({
-      scripts: { "session/resume": answerWith({ models, modes }) },
-    });
-    const connection = yield* harness.open;
-
-    expect(
-      yield* connection.resumeSession({ nativeSessionId: SESSION, cwd: "/work", mcpServers: [] }),
-    ).toEqual({ models, modes, configOptions: [] });
-  }),
 );
 
 it.effect("returns every config option with its new value after a change", () =>
