@@ -1,6 +1,6 @@
 /** Path checks shared by the removal of a workspace and the removal of its checkouts. */
-import { lstatSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { chmodSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import * as Effect from "effect/Effect";
 import type { Substrate } from "./substrate";
 
@@ -48,3 +48,26 @@ export const validateManagedPath = (
     },
     catch: normalizeError,
   });
+
+/**
+ * Gives the owner read, write and search permission on `root` and every
+ * directory under it that lacks them, so that what they hold can be deleted.
+ * Follows no symbolic link. A directory whose mode cannot be changed, such as
+ * one another user owns, is left as it is, and so is everything under it.
+ */
+export const makeDirectoriesWritable = (root: string): void => {
+  const visit = (directory: string, mode: number): void => {
+    try {
+      if ((mode & 0o700) !== 0o700) chmodSync(directory, mode | 0o700);
+      for (const child of readdirSync(directory, { withFileTypes: true }))
+        if (child.isDirectory()) {
+          const path = join(directory, child.name);
+          visit(path, lstatSync(path).mode);
+        }
+    } catch {
+      // Whatever stays undeletable is reported by the deletion that follows.
+    }
+  };
+  const stat = lstatSync(root, { throwIfNoEntry: false });
+  if (stat?.isDirectory() === true) visit(root, stat.mode);
+};

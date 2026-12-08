@@ -170,9 +170,19 @@
   color: var(--faint);
   font-size: var(--t-12);
 }
-.cleanup-name .is-refusal {
+/* A refusal stays on one line, so the row keeps its 44px; the whole reason is
+   in the line's tooltip. */
+.cleanup-name .cleanup-refusal {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   color: var(--fail-ink);
-  white-space: normal;
+}
+.cleanup-refusal svg {
+  flex: none;
+}
+.cleanup-refusal span {
+  min-width: 0;
 }
 
 /* Two rows: the line on what removing does, which takes the dialog's whole

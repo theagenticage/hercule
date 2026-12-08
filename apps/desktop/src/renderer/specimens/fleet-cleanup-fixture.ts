@@ -48,6 +48,13 @@ const readJson = <Body>(init: RequestInit | undefined): Promise<Body> =>
   new Response(init?.body).json() as Promise<Body>;
 
 /**
+ * The reason row 2 is refused with: as long as a real one, so the specimen
+ * shows it cut to one line.
+ */
+const REFUSAL =
+  "Cannot delete /home/me/.local/share/hercule/runner/9f6dd658/workspaces/01a1fac0/.cache/go-build/00: permission denied. It may belong to another user, such as root after a container wrote it. Delete it by hand, then try again. The workspace is retained. Automatic cleanup will not retry this removal. Inspect it, resolve the refusal, and explicitly retry removal.";
+
+/**
  * Plays the controller's end of a cleanup of studio for the specimen's fetch:
  * the Threads read, the archive, the removal request and the workspaces read
  * that follows it. `answer` returns `undefined` for a request that is not part
@@ -91,7 +98,7 @@ export const createCleanupSession = (cleanup: CleanupAnswers) => {
         if (cleanup.removal === "pending") return NOT_ANSWERED;
         const removed = STUDIO_WORKSPACES.map((workspace) =>
           workspace.id === second!.id
-            ? { ...workspace, message: "A process still has a file open." }
+            ? { ...workspace, message: REFUSAL }
             : { ...workspace, status: "deleted" as const },
         );
         return answerJson({ items: removed });

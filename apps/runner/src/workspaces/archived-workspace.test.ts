@@ -5,11 +5,15 @@
  * - every file goes, including dependencies, uncommitted work and the files of
  *   a multi-repo root, and every worktree is unregistered from its repository,
  * - a removal that does not discard changes still refuses on those files,
+ * - no Git check refuses a removal that discards changes: a checkout whose
+ *   repository is unknown or whose binding changed is only warned about, and
+ *   a locked worktree or a read-only folder is removed all the same,
  * - the harness files of the archived sessions the removal lists are deleted
  *   afterwards, and a file that stays becomes a warning that a replay repeats.
  */
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -157,8 +161,8 @@ describe("removing a workspace whose repository is gone", () => {
 });
 
 describe("removing a workspace whose repository cannot be determined", () => {
-  it("refuses even when changes are discarded, because the repository may still exist", async () => {
-    const { storageDir, workspaces, workspaceId, root } = await provisionUsedWorkspace(1);
+  /** Breaks the one checkout so that Git cannot say where its repository is. */
+  const breakCheckout = (storageDir: string, root: string): void => {
     // An older registry entry has no recorded repository path, so Git must say
     // where it is, and a broken checkout cannot.
     const registryPath = join(storageDir, "workspaces.json");
@@ -172,9 +176,29 @@ describe("removing a workspace whose repository cannot be determined", () => {
       }
     writeFileSync(registryPath, JSON.stringify(registry));
     writeFileSync(join(root, ".git"), "gitdir: /nonexistent\n");
+  };
+
+  it("deletes the folder and warns when changes are discarded", async () => {
+    const { storageDir, workspaces, workspaceId, root } = await provisionUsedWorkspace(1);
+    breakCheckout(storageDir, root);
 
     const report = await Effect.runPromise(
       workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
+    );
+
+    expect(report.status).toBe("deleted");
+    expect(existsSync(root)).toBe(false);
+    expect(report.warnings).toEqual([
+      expect.stringMatching(/repository of the checkout at .* could not be determined/),
+    ]);
+  });
+
+  it("refuses when changes are not discarded, and keeps the folder", async () => {
+    const { storageDir, workspaces, workspaceId, root } = await provisionUsedWorkspace(1);
+    breakCheckout(storageDir, root);
+
+    const report = await Effect.runPromise(
+      workspaces.dispose({ _tag: "workspaceDispose", workspaceId }),
     );
 
     expect(report.status).toBe("failed");
@@ -183,8 +207,41 @@ describe("removing a workspace whose repository cannot be determined", () => {
   });
 });
 
-describe("removing a workspace whose repository refuses", () => {
-  it("keeps the folder and says why, even when changes are discarded", async () => {
+describe("removing a workspace whose checkout no longer matches its record", () => {
+  it("deletes the folder and warns when changes are discarded", async () => {
+    const { workspaces, workspaceId, root, caches } = await provisionUsedWorkspace(1);
+    runGitOrThrow(root, "remote", "set-url", "origin", makeRemote().url);
+
+    const report = await Effect.runPromise(
+      workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
+    );
+
+    expect(report.status).toBe("deleted");
+    expect(existsSync(root)).toBe(false);
+    expect(report.warnings).toEqual([
+      expect.stringMatching(/checkout at .* no longer matches its recorded Git repository/),
+    ]);
+    // Its repository is never asked to remove a checkout it may not own.
+    runGitOrThrow(caches[0]!, "worktree", "prune");
+    expect(runGitOrThrow(caches[0]!, "worktree", "list")).not.toContain(root);
+  });
+
+  it("refuses when changes are not discarded, and keeps the folder", async () => {
+    const { workspaces, workspaceId, root } = await provisionUsedWorkspace(1);
+    runGitOrThrow(root, "remote", "set-url", "origin", makeRemote().url);
+
+    const report = await Effect.runPromise(
+      workspaces.dispose({ _tag: "workspaceDispose", workspaceId }),
+    );
+
+    expect(report.status).toBe("failed");
+    expect(report.message).toMatch(/Git binding changed/);
+    expect(existsSync(root)).toBe(true);
+  });
+});
+
+describe("removing a workspace that Git or the file system resists", () => {
+  it("removes a locked worktree when changes are discarded", async () => {
     const { workspaces, workspaceId, root, checkoutDirs, caches } = await provisionUsedWorkspace(1);
     runGitOrThrow(caches[0]!, "worktree", "lock", checkoutDirs[0]!);
 
@@ -192,11 +249,36 @@ describe("removing a workspace whose repository refuses", () => {
       workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
     );
 
-    expect(report.status).toBe("failed");
-    expect(report.message).toMatch(/locked/);
-    expect(existsSync(join(root, "node_modules"))).toBe(true);
-    expect(runGitOrThrow(caches[0]!, "worktree", "list")).toContain(checkoutDirs[0]!);
+    expect(report.status).toBe("deleted");
+    expect(report.warnings).toBeUndefined();
+    expect(existsSync(root)).toBe(false);
+    expect(runGitOrThrow(caches[0]!, "worktree", "list")).not.toContain(checkoutDirs[0]!);
   });
+
+  it.each([1, 2])(
+    "removes read-only folders, such as a Go module cache, from a workspace with %i checkouts",
+    async (count) => {
+      const { workspaces, workspaceId, root, checkoutDirs, caches } =
+        await provisionUsedWorkspace(count);
+      // Read-only folders inside a checkout, and, with several checkouts, at the root.
+      const readOnly = [join(checkoutDirs[0]!, "node_modules"), join(root, "gomod", "pkg")];
+      mkdirSync(readOnly[1]!, { recursive: true });
+      writeFileSync(join(readOnly[1]!, "mod.go"), "package mod\n");
+      for (const folder of [readOnly[0]!, join(readOnly[0]!, "left-pad"), ...readOnly.slice(1)])
+        chmodSync(folder, 0o555);
+
+      const report = await Effect.runPromise(
+        workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
+      );
+
+      expect(report.status, report.message).toBe("deleted");
+      expect(report.warnings).toBeUndefined();
+      expect(existsSync(root)).toBe(false);
+      caches.forEach((cache, at) => {
+        expect(runGitOrThrow(cache, "worktree", "list")).not.toContain(checkoutDirs[at]!);
+      });
+    },
+  );
 });
 
 describe("deleting the harness files of archived sessions", () => {

@@ -11,7 +11,12 @@ import {
 } from "@hercule/protocol";
 import * as Effect from "effect/Effect";
 import { observeCheckoutsAfterFailedRemoval, planCheckoutRemovals } from "./checkout-removal";
-import { isInsideDirectory, normalizeError, validateManagedPath } from "./managed-paths";
+import {
+  isInsideDirectory,
+  makeDirectoriesWritable,
+  normalizeError,
+  validateManagedPath,
+} from "./managed-paths";
 import type { Removal, RegisteredCheckout, RegisteredWorkspace } from "./registry";
 import { isRootBoundary, removeRootBoundary } from "./root-boundary";
 import type { Substrate } from "./substrate";
@@ -81,11 +86,47 @@ const removeEmptyDirectories = (root: string): void => {
   rmdirSync(root);
 };
 
+/** Whether `error` is the file system refusing for want of permission. */
+const isPermissionError = (error: unknown): error is NodeJS.ErrnoException => {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "EACCES" || code === "EPERM";
+};
+
+/**
+ * Deletes `root` and everything in it. When a read-only folder keeps its
+ * entries, it makes the folders writable and tries once more. Fails with one
+ * sentence that names the path still refused, which is then most likely
+ * another user's, such as a file a container wrote as root.
+ */
+const deleteWholeFolder = (root: string): Effect.Effect<void, Error> => {
+  const remove = Effect.try({
+    try: () => rmSync(root, { recursive: true, force: true }),
+    catch: (error) => error,
+  });
+  return remove.pipe(
+    Effect.catchIf(isPermissionError, () =>
+      Effect.andThen(
+        Effect.sync(() => makeDirectoriesWritable(root)),
+        remove,
+      ),
+    ),
+    Effect.catchIf(isPermissionError, (error) =>
+      Effect.fail(
+        new Error(
+          `Cannot delete ${error.path ?? root}: permission denied. It may belong to another user, such as root after a container wrote it. Delete it by hand, then try again.`,
+          { cause: error },
+        ),
+      ),
+    ),
+    Effect.mapError(normalizeError),
+  );
+};
+
 /**
  * Removes a managed workspace: first each of its checkouts, then the folder
  * with whatever is still in it. Unless changes are discarded, nothing is
  * removed before every checkout and every root file passes preflight.
- * Returns a warning for each checkout whose Git repository cannot be found,
+ * Returns a warning for each checkout whose worktree was not unregistered,
  * which only happens when changes are discarded.
  */
 const removeManagedWorkspace = (
@@ -127,30 +168,33 @@ const removeManagedWorkspace = (
     yield* checkouts.coordinate(
       Effect.gen(function* () {
         yield* checkouts.preflight;
-        const remaining = yield* findRemainingRootFiles(entry.root, entry.checkouts);
-        if (!discardChanges && remaining.length > 0)
-          return yield* Effect.fail(
-            new Error(
-              `Workspace root files remain outside its checkouts: ${remaining.join(", ")}. Preserve those files or explicitly choose discard changes.`,
-            ),
-          );
+        if (!discardChanges) {
+          const remaining = yield* findRemainingRootFiles(entry.root, entry.checkouts);
+          if (remaining.length > 0)
+            return yield* Effect.fail(
+              new Error(
+                `Workspace root files remain outside its checkouts: ${remaining.join(", ")}. Preserve those files or explicitly choose discard changes.`,
+              ),
+            );
+        }
         yield* Effect.gen(function* () {
           yield* checkouts.removeAll((path) => removed.push(path));
           yield* validateManagedPath(substrate, entry.root);
-          yield* Effect.try({
-            try: () => {
-              if (discardChanges) rmSync(entry.root, { recursive: true, force: true });
-              else {
-                removeRootBoundary(entry.root);
-                removeEmptyDirectories(entry.root);
-              }
-            },
-            catch: normalizeError,
-          });
+          yield* discardChanges
+            ? deleteWholeFolder(entry.root)
+            : Effect.try({
+                try: () => {
+                  removeRootBoundary(entry.root);
+                  removeEmptyDirectories(entry.root);
+                },
+                catch: normalizeError,
+              });
         }).pipe(
           Effect.catch((error) =>
             Effect.gen(function* () {
-              if (removed.length > 0)
+              // Discarded, the folder was being deleted whole: no file was
+              // preserved, and the reason alone says what is left.
+              if (removed.length > 0 && !discardChanges)
                 return yield* Effect.fail(
                   new Error(
                     `Removal was partial; these checkouts were removed: ${removed.join(", ")}. Remaining files were preserved. ${error.message}`,
