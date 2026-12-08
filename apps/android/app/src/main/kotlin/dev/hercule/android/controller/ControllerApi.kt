@@ -24,7 +24,10 @@ import dev.hercule.android.wire.SessionInputPayload
 import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRespondToApprovalRequestInput
 import dev.hercule.android.wire.SessionRespondToQuestionInput
+import dev.hercule.android.wire.SettingsPatch
+import dev.hercule.android.wire.SettingsState
 import dev.hercule.android.wire.TranscriptRow
+import dev.hercule.android.wire.UserSettings
 import dev.hercule.android.wire.WireJson
 import dev.hercule.android.wire.WsTicket
 import java.io.IOException
@@ -242,6 +245,15 @@ class ControllerApi(
             encode(ConversationSendInput(text)),
             ConversationMessage.serializer(),
         )
+
+    /** Reads the user's settings (`settings.read`): the ones the phone uses, each null while unset. */
+    suspend fun readUserSettings(): UserSettings =
+        send("GET", buildUrl("settings"), null, SettingsState.serializer()).user
+
+    /** Writes the user settings in [user] that are not null (`settings.update`), leaving the rest as they are. */
+    suspend fun updateUserSettings(user: UserSettings) {
+        send("PATCH", buildUrl("settings"), encode(SettingsPatch(user)), JsonObject.serializer())
+    }
 
     /**
      * Reads every page of a list operation and returns their items in order. [buildPageUrl]

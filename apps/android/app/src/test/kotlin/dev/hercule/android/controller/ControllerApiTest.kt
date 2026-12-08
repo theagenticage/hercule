@@ -2,6 +2,9 @@ package dev.hercule.android.controller
 
 import dev.hercule.android.wire.ApiErrorCode
 import dev.hercule.android.wire.AttentionTarget
+import dev.hercule.android.wire.SidebarGrouping
+import dev.hercule.android.wire.SidebarShow
+import dev.hercule.android.wire.UserSettings
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -104,6 +107,43 @@ class ControllerApiTest {
         assertEquals("/api/v1/external-entities/attention", request.target)
         assertEquals("Bearer key-1", request.headers["Authorization"])
         assertEquals("""{"target":{"kind":"thread","id":"s1"}}""", request.body?.utf8())
+    }
+
+    @Test
+    fun `readUserSettings reads the sidebar choices from the user scope`() = runTest {
+        enqueueJson(
+            """{"controller":{"retention.events":30},"user":{"timezone":"Europe/Amsterdam",""" +
+                """"ui.sidebar.grouping":"project","ui.sidebar.show":"needsMe","ui.sidebar.snoozedOpen":true}}""",
+        )
+
+        val user = buildApi().readUserSettings()
+
+        assertEquals(
+            UserSettings(sidebarGrouping = SidebarGrouping.Project, sidebarShow = SidebarShow.NeedsMe, sidebarSnoozedOpen = true),
+            user,
+        )
+        val request = takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals("/api/v1/settings", request.target)
+    }
+
+    @Test
+    fun `readUserSettings reads unset keys as null and a value it does not know as itself`() = runTest {
+        enqueueJson("""{"controller":{},"user":{"ui.sidebar.show":"starred"}}""")
+
+        assertEquals(UserSettings(sidebarShow = SidebarShow("starred")), buildApi().readUserSettings())
+    }
+
+    @Test
+    fun `updateUserSettings patches only the user setting it is given`() = runTest {
+        enqueueJson("""{"controller":{},"user":{"ui.sidebar.grouping":"project"}}""")
+
+        buildApi().updateUserSettings(UserSettings(sidebarGrouping = SidebarGrouping.Project))
+
+        val request = takeRequest()
+        assertEquals("PATCH", request.method)
+        assertEquals("/api/v1/settings", request.target)
+        assertEquals("""{"user":{"ui.sidebar.grouping":"project"}}""", request.body?.utf8())
     }
 
     @Test
