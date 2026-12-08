@@ -25,7 +25,7 @@ class DoneShelfTest {
 
     @Test
     fun `counts every done thread, and shows none while closed`() {
-        assertEquals(DoneShelf(count = 14, threads = emptyList(), hiddenCount = 0), buildDoneShelf(threads, limit = null))
+        assertEquals(ThreadListDoneShelf(count = 14, threads = emptyList(), hiddenCount = 0), buildDoneShelf(threads, limit = null))
     }
 
     @Test

@@ -23,7 +23,7 @@ import kotlin.time.Instant
  */
 data class ThreadList(
     val waiting: List<ThreadRow>,
-    val projects: List<ProjectSection>,
+    val projects: List<ThreadListProjectSection>,
     val doneCount: Int,
     val doneRows: List<ThreadRow>,
     val hiddenDoneCount: Int,
@@ -36,7 +36,7 @@ data class ThreadList(
  * One project's section: its [project], or null for the threads in no project, its rows, and
  * [waitingCount], how many of them wait on the user.
  */
-data class ProjectSection(val project: Project?, val rows: List<ThreadRow>, val waitingCount: Int)
+data class ThreadListProjectSection(val project: Project?, val rows: List<ThreadRow>, val waitingCount: Int)
 
 /**
  * One row of the Threads list.
@@ -106,7 +106,7 @@ fun buildThreadList(
     }
     val sections = groupThreadsByProject(threads.filterNot(::isMarkedDone), projects).map { group ->
         val rows = group.threads.map { buildRow(it, decideThreadRowStatus(it, runnersById[it.runnerId]), it.lastActivityAt) }
-        ProjectSection(projectsById[group.projectId], rows, rows.count { it.face.pose == Pose.Waiting })
+        ThreadListProjectSection(projectsById[group.projectId], rows, rows.count { it.face.pose == Pose.Waiting })
     }
     val shelf = buildDoneShelf(threads, doneLimit)
     return ThreadList(

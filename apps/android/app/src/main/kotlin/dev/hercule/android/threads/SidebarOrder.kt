@@ -45,3 +45,50 @@ fun readSidebarPreferences(user: UserSettings): SidebarPreferences = SidebarPref
     workingOpen = user.sidebarWorkingOpen ?: DEFAULT_SIDEBAR_PREFERENCES.workingOpen,
     snoozedOpen = user.sidebarSnoozedOpen ?: DEFAULT_SIDEBAR_PREFERENCES.snoozedOpen,
 )
+
+/**
+ * Returns [rows] in the order a project's section picks and draws them: by tier, then newest
+ * first, then by key. Unread rows go by their newest unseen turn end, every other tier by
+ * `recencyAt`. Picking the first few rows and drawing all of them use this one order, so a row
+ * that is drawn first is never dropped by the pick. The tiers rank in [AttentionTier]'s order.
+ *
+ * Ported from `orderByTier` in packages/client-core/src/threads/sidebar-order.ts.
+ */
+fun orderByTier(rows: List<GroupRow>): List<GroupRow> =
+    rows.sortedWith(
+        compareBy<GroupRow> { it.attention.tier }
+            .thenByDescending {
+                val (tier, recencyAt, unreadAt) = it.attention
+                if (tier == AttentionTier.Unread) unreadAt ?: recencyAt else recencyAt
+            }
+            .thenBy { it.key },
+    )
+
+/**
+ * Returns [rows] in the order of the By state grouping's Threads list: the unread rows first,
+ * newest unseen turn end first, then every other row, the waiting ones among them, newest
+ * `recencyAt` first, and ties by key. A row that waits and is also unread counts as unread.
+ *
+ * Ported from `orderUnreadFirst` in packages/client-core/src/threads/sidebar-order.ts.
+ */
+fun orderUnreadFirst(rows: List<GroupRow>): List<GroupRow> =
+    rows.sortedWith(
+        compareBy<GroupRow> { it.attention.unreadAt == null }
+            .thenByDescending { it.attention.unreadAt ?: it.attention.recencyAt }
+            .thenBy { it.key },
+    )
+
+/**
+ * Returns the rows [show] keeps, in their order. [SidebarShow.HideWorking] drops the rows in the
+ * working tier, so a working row that waits or is unread stays. [SidebarShow.NeedsMe] keeps only
+ * the waiting and unread tiers. Any other value keeps every row, as [SidebarShow.All] does: a
+ * value this build does not know acts as the default.
+ *
+ * Ported from `filterRowsByShow` in packages/client-core/src/threads/sidebar-order.ts, without
+ * its `openKey`: the phone's Threads tab has no open row.
+ */
+fun filterRowsByShow(rows: List<GroupRow>, show: SidebarShow): List<GroupRow> = when (show) {
+    SidebarShow.HideWorking -> rows.filter { it.attention.tier != AttentionTier.Working }
+    SidebarShow.NeedsMe -> rows.filter { it.attention.tier == AttentionTier.Waiting || it.attention.tier == AttentionTier.Unread }
+    else -> rows
+}

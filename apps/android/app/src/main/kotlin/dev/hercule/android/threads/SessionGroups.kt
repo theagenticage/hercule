@@ -86,3 +86,19 @@ fun buildSessionGroups(sessions: List<Session>): List<SessionGroup> =
             SessionGroup(key, lead, ordered, lastStartedAt, if (allDone) doneTimes.max() else null)
         }
         .sortedWith(compareByDescending<SessionGroup> { it.lastStartedAt }.thenBy { it.key })
+
+/**
+ * Returns the distinct project ids of [rows], in the order the Threads tab lists its projects:
+ * by when the project's newest group started ([GroupRow.lastStartedAt]), newest first, and
+ * projects that tie by project id. null stands for a row in no project.
+ *
+ * Ported from `orderGroupProjectIds` in packages/client-core/src/threads/session-groups.ts. Its
+ * only caller passes group rows, so it takes those. Strings compare by UTF-16 code unit, as
+ * client-core's `compareText` does.
+ */
+fun orderGroupProjectIds(rows: List<GroupRow>): List<String?> =
+    rows.groupBy { it.projectId }
+        .mapValues { (_, held) -> held.maxOf { it.lastStartedAt } }
+        .entries
+        .sortedWith(compareByDescending<Map.Entry<String?, Instant>> { it.value }.thenBy { it.key.orEmpty() })
+        .map { it.key }
