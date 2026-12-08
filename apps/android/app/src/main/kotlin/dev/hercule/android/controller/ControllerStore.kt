@@ -1,6 +1,8 @@
 package dev.hercule.android.controller
 
 import dev.hercule.android.markdown.DocumentCache
+import dev.hercule.android.threads.SessionPresentation
+import dev.hercule.android.threads.prepareSessionPresentation
 import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.ConversationMessage
 import dev.hercule.android.wire.Invalidate
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.stateIn
@@ -101,6 +104,27 @@ class ControllerStore(
 
     /** Every project. */
     val projects: StateFlow<List<Project>?> = mutableProjects.asStateFlow()
+
+    /**
+     * The presentation of [sessions] ([prepareSessionPresentation]), the one result the Threads
+     * tab and the Office are to read, so they agree on what exists and what each session is doing. It
+     * is null until [sessions], [projects] and [runners] have all been read.
+     *
+     * It is prepared from those three lists alone because the presentation depends on nothing
+     * else: not on the assistants, nor on a session's streamed text. Each list is a
+     * [StateFlow], which emits nothing when a re-read stores a list equal to the one it holds,
+     * so while this flow is collected it is prepared again only when one of the three changes.
+     *
+     * The preparation runs in this store's scope, which [dev.hercule.android.app.ControllerClient]
+     * puts on `Dispatchers.Default`, never on a collector's thread: [stateIn] runs the upstream
+     * in the scope it is given. It is shared like the store's other flows, while collected and
+     * for 5 s after, so a screen that comes back quickly finds it prepared; a collector after
+     * that prepares it once again.
+     */
+    val presentation: StateFlow<SessionPresentation?> =
+        combine(sessions, projects, runners) { sessions, projects, runners ->
+            if (sessions == null || projects == null || runners == null) null else prepareSessionPresentation(sessions, projects, runners)
+        }.stateIn(scope, SharingStarted.WhileSubscribed(KEEP_ALIVE_MILLIS), null)
 
     /**
      * The sessions [readSenderSession] read, by session id: null for one that could not be
