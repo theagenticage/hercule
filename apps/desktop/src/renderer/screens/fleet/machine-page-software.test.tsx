@@ -17,6 +17,9 @@ const renderSoftware = (tools: MachineTools, isAway = false): HTMLElement => {
       accounts={[]}
       tools={tools}
       isAway={isAway}
+      isChecking={false}
+      checkError={null}
+      onCheck={() => undefined}
       onSignIn={() => undefined}
     />,
   );

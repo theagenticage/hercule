@@ -3340,7 +3340,7 @@ export const CLI = {
   },
   "runner.refreshFacts": {
     command: "runner refresh-facts",
-    help: "Re-probes a runner's facts now instead of waiting for the hourly refresh. The facts are its OS, architecture, RAM, toolchains and which harness CLIs are on its PATH. Returns the runner with the facts it just reported.",
+    help: "Re-probes a runner's facts now instead of waiting for the hourly refresh. The facts are its OS, architecture, RAM, toolchains and which harness CLIs are on its PATH. Returns the runner with the facts it just reported. It then probes the runner's Provider Accounts again without waiting, because the version of each harness and who is signed in come from those probes: run `hercule harness list` a few seconds later to see a harness updated outside Hercule.",
     examples: [{ args: ["1f3a9c2e"] }],
     fields: {
       id: {

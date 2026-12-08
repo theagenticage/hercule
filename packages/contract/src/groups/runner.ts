@@ -9,7 +9,7 @@
  * The reported fields are nullable rather than absent, so a client renders one
  * shape whichever runner it is looking at.
  */
-import { Effect, Schema } from "effect";
+import { Duration, Effect, Schema } from "effect";
 import {
   Capabilities,
   Fact,
@@ -69,6 +69,23 @@ export const MAX_RUNNER_LABEL_LENGTH = 64;
 
 /** Labels are placement filters, replaced whole, so one generous bound is enough. */
 export const MAX_RUNNER_LABELS = 64;
+
+/**
+ * The longest the controller waits for a runner to report its facts
+ * (`runner.refreshFacts`): long enough for a runner to collect them, short
+ * enough to answer a button click. A client sets its own request time limit
+ * above this, so it never gives up before the controller answers.
+ */
+export const RUNNER_FACTS_WAIT: Duration.Duration = Duration.seconds(10);
+
+/**
+ * The longest the controller waits for a runner to install a harness
+ * (`runner.installHarness`): the runner's own 5 minute installer limit plus the
+ * round trip, so a runner that is still installing is not cut off. A client
+ * sets its own request time limit above this, so it never reports a failure
+ * for an install that is still running.
+ */
+export const HARNESS_INSTALL_WAIT: Duration.Duration = Duration.minutes(6);
 
 /**
  * Whether the controller can reach the machine. Only the runner's connection

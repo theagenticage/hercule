@@ -11,7 +11,9 @@
 import {
   api,
   BRANCH_LIST_WAIT,
+  HARNESS_INSTALL_WAIT,
   MAX_INPUT_ANSWER_WAIT,
+  RUNNER_FACTS_WAIT,
   type Attachment,
   type OperationId,
 } from "@hercule/contract";
@@ -42,6 +44,18 @@ export const MAX_INPUT_ANSWER_WAIT_MS = Duration.toMillis(MAX_INPUT_ANSWER_WAIT)
  * milliseconds: the contract's `BRANCH_LIST_WAIT` as a plain number.
  */
 export const BRANCH_LIST_WAIT_MS = Duration.toMillis(BRANCH_LIST_WAIT);
+
+/**
+ * The longest the controller takes to answer `runner.installHarness`, in
+ * milliseconds: the contract's `HARNESS_INSTALL_WAIT` as a plain number.
+ */
+export const HARNESS_INSTALL_WAIT_MS = Duration.toMillis(HARNESS_INSTALL_WAIT);
+
+/**
+ * The longest the controller takes to answer `runner.refreshFacts`, in
+ * milliseconds: the contract's `RUNNER_FACTS_WAIT` as a plain number.
+ */
+export const RUNNER_FACTS_WAIT_MS = Duration.toMillis(RUNNER_FACTS_WAIT);
 
 /**
  * The decoded value of a call. A derived method is generic in its response

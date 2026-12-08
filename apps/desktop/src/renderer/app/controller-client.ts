@@ -11,7 +11,9 @@
 import {
   BRANCH_LIST_WAIT_MS,
   createClient,
+  HARNESS_INSTALL_WAIT_MS,
   MAX_INPUT_ANSWER_WAIT_MS,
+  RUNNER_FACTS_WAIT_MS,
   type FetchLike,
   type HerculeClient,
   type TokenStore,
@@ -82,6 +84,23 @@ const CHANGES_READ_HEADER_WAIT_MS = CHANGES_READ_RUNNER_WAIT_MS + 5000;
 const BRANCH_LIST_HEADER_WAIT_MS = BRANCH_LIST_WAIT_MS + 5000;
 
 /**
+ * How long a harness install (`runner.installHarness`) waits for the
+ * controller to start its answer: the controller's wait for the runner's
+ * installer, plus 5 seconds for the answer to travel. The controller answers
+ * only once the install has ended, which takes a download and can take
+ * minutes, so the usual HEADER_WAIT_MS would report a failure for an install
+ * that is still running.
+ */
+const HARNESS_INSTALL_HEADER_WAIT_MS = HARNESS_INSTALL_WAIT_MS + 5000;
+
+/**
+ * How long a facts refresh (`runner.refreshFacts`) waits for the controller
+ * to start its answer: the controller's wait for the runner's report, plus 5
+ * seconds for the answer to travel.
+ */
+const RUNNER_FACTS_HEADER_WAIT_MS = RUNNER_FACTS_WAIT_MS + 5000;
+
+/**
  * The operations whose answer waits on the runner: sending a message to a
  * session, and steering a queued input into its running turn. They are read
  * from the API declaration the client is built from, so their method and path
@@ -145,6 +164,11 @@ const SLOW_ROUTES = [
     headerWait: UPLOAD_HEADER_WAIT_MS,
   })),
   { operation: api.groups.resource.endpoints.listBranches, headerWait: BRANCH_LIST_HEADER_WAIT_MS },
+  {
+    operation: api.groups.runner.endpoints.installHarness,
+    headerWait: HARNESS_INSTALL_HEADER_WAIT_MS,
+  },
+  { operation: api.groups.runner.endpoints.refreshFacts, headerWait: RUNNER_FACTS_HEADER_WAIT_MS },
 ].map(({ operation, headerWait }) => ({
   method: operation.method,
   pattern: buildPathPattern(operation.path),
