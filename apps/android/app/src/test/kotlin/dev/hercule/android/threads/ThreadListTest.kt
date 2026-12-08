@@ -8,6 +8,7 @@ import dev.hercule.android.office.buildRunner
 import dev.hercule.android.office.buildSession
 import dev.hercule.android.office.listWaiting
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -152,8 +153,8 @@ class ThreadListTest {
                 buildThread("s-mine", webshop.id),
                 markWaiting(buildSession("s-run-waiting", projectId = webshop.id, runId = "run-1")),
                 markDone(buildSession("s-run-done", projectId = webshop.id, runId = "run-1"), 10),
-                markWaiting(buildSession("s-agent-waiting", projectId = webshop.id, agentId = "a-triage")),
-                markDone(buildSession("s-agent-done", projectId = webshop.id, agentId = "a-triage"), 10),
+                markWaiting(buildSession("s-agent-waiting", projectId = webshop.id, agentId = "a-triage", kind = SessionKind.Agent)),
+                markDone(buildSession("s-agent-done", projectId = webshop.id, agentId = "a-triage", kind = SessionKind.Agent), 10),
             ),
             doneLimit = DONE_SHELF_LIMIT,
         )

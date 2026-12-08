@@ -9,6 +9,7 @@ import dev.hercule.android.office.listWaiting
 import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import kotlin.time.Instant
 
 /**
@@ -82,7 +83,7 @@ fun buildThreadList(
     now: Instant,
     doneLimit: Int?,
 ): ThreadList {
-    val threads = sessions.filter { it.runId == null && it.agentId == null }
+    val threads = sessions.filter { it.kind == SessionKind.Thread && it.runId == null }
     val threadsById = threads.associateBy { it.id }
     val runnersById = runners.associateBy { it.id }
     val projectsById = projects.associateBy { it.id }

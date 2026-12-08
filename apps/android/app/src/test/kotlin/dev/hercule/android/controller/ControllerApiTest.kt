@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.time.Instant
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -67,15 +68,16 @@ class ControllerApiTest {
     }
 
     @Test
-    fun `listThreadSessions reads every page, sending the cursor with the same filters`() = runTest {
+    fun `listThreadAndAgentSessions reads every page, sending the cursor with the same filters`() = runTest {
         enqueueJson("""{"items":[${buildSessionJson("s1")}],"nextCursor":"c1"}""")
         enqueueJson("""{"items":[${buildSessionJson("s2")}]}""")
 
-        val sessions = buildApi().listThreadSessions()
+        val sessions = buildApi().listThreadAndAgentSessions(Instant.parse("2026-10-01T09:00:00Z"))
 
         assertEquals(listOf("s1", "s2"), sessions.map { it.id })
-        assertEquals("/api/v1/sessions?kind=thread&limit=500", takeRequest().target)
-        assertEquals("/api/v1/sessions?kind=thread&limit=500&cursor=c1", takeRequest().target)
+        val filters = "kind=thread&kind=agent&doneSince=2026-10-01T09%3A00%3A00Z&archived=false&limit=500"
+        assertEquals("/api/v1/sessions?$filters", takeRequest().target)
+        assertEquals("/api/v1/sessions?$filters&cursor=c1", takeRequest().target)
     }
 
     @Test
@@ -139,7 +141,7 @@ class ControllerApiTest {
 
 /** Builds the JSON of a thread session with the id [id], as `session.query` lists it. */
 internal fun buildSessionJson(id: String, conversationId: String? = null): String = """
-    {"id":"$id","title":"Thread $id","status":"idle","resumable":true,"resumeHeld":false,
+    {"id":"$id","kind":"${if (conversationId == null) "thread" else "assistant"}","title":"Thread $id","role":null,"status":"idle","resumable":true,"resumeHeld":false,
      "permissionProfileId":"p1","agentId":null,"conversationId":${conversationId?.let { "\"$it\"" } ?: "null"},
      "runId":null,"stepId":null,"instanceId":"i1","runnerId":"r1","workspaceId":null,"projectId":null,
      "requestedAccessMode":"auto","accessMode":"auto","nativeSessionId":null,

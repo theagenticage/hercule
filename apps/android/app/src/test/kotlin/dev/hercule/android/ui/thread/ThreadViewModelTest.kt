@@ -44,6 +44,7 @@ class ThreadViewModelTest {
         val url = request.url
         val body = when (url.encodedPath) {
             "/api/v1/sessions" -> if (url.queryParameter("kind") == "thread") """{"items":[${buildSessionJson("s1")}]}""" else """{"items":[]}"""
+            "/api/v1/sessions/s-old" -> buildSessionJson("s-old")
             "/api/v1/sessions/s1/transcript" -> {
                 transcriptReleased.await(5, TimeUnit.SECONDS)
                 """{"items":[{"position":1,"at":"$AT","event":{"_tag":"turn.started","turnId":"t1"}}]}"""
@@ -108,6 +109,20 @@ class ThreadViewModelTest {
             assertEquals(parseMarkdown(block.text.dropLast(open.length)), parsed.document, "and the start of that same text as markdown")
         }
         assertEquals("Second paragraph, still being written", last.documents["m1"]?.open)
+    }
+
+    @Test
+    fun `draws a session the lists do not hold from its own read`() = runTest {
+        val store = buildStore()
+        val states = CopyOnWriteArrayList<ThreadUiState?>()
+        backgroundScope.launch { observeThreadState(store, "s-old", flowOf(emptySet())).collect { states += it } }
+        store.start()
+        val socket = acceptHello(controller)
+        awaitSubscriptions(socket, setOf("session", "assistant", "runner")).values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
+        // Once the lists show they do not hold s-old, its own read subscribes to the session topic.
+        socket.send(buildChunk(awaitSubscriptions(socket, setOf("session")).getValue("session"), NOTHING_CHANGED))
+
+        assertEquals("Thread s-old", awaitValue { states.lastOrNull() }.title)
     }
 
     private companion object {

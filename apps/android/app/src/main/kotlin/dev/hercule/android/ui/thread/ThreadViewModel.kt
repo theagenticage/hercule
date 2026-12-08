@@ -30,6 +30,7 @@ import dev.hercule.android.wire.SessionInputPayload
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -37,7 +38,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -48,10 +53,7 @@ class ThreadViewModel(private val graph: AppGraph, private val sessionId: String
 
     private val answered = AnsweredRequests()
 
-    /**
-     * The thread, or null until the store has read the lists, and while the store holds no thread
-     * with this session id. See [observeThreadState].
-     */
+    /** The thread, or null while it has not been read. See [observeThreadState]. */
     val state: StateFlow<ThreadUiState?> = graph.client
         .readFromClient { client -> observeThreadState(client.store, sessionId, answered.ids) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
@@ -154,9 +156,10 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
 
 /**
  * Returns the state of the thread whose session is [sessionId], kept current from [store] while
- * the flow is collected. It holds null until the store has read the lists, and while the store
- * holds no thread with this session id. [answeredRequestIds] holds the Requests answered from the
- * screen, as [AnsweredRequests.ids] does.
+ * the flow is collected. It holds null until the store has read the lists, and, for a session
+ * the lists do not hold, until [ControllerStore.observeSession] has read it.
+ * [answeredRequestIds] holds the Requests answered from the screen, as [AnsweredRequests.ids]
+ * does.
  *
  * The bar is drawn as soon as the lists are read: until the transcript has been read too, the
  * state has no blocks, so a long transcript does not keep the whole screen blank.
@@ -166,18 +169,25 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
  * frame ([throttleToFrames]), so a burst of tokens builds one state, and no token waits longer
  * than a frame.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 internal fun observeThreadState(store: ControllerStore, sessionId: String, answeredRequestIds: Flow<Set<String>>): Flow<ThreadUiState?> =
     channelFlow {
         val blockBuilder = ThreadBlockBuilder()
         val documents = MessageDocuments(store.documentCache, this)
+        val lists = store.observeLists()
+        // A session the lists do not hold, such as an archived Thread, is read on its own.
+        val unlistedSession = lists
+            .map { it != null && it.threads.none { thread -> thread.id == sessionId } }
+            .distinctUntilChanged()
+            .flatMapLatest { unlisted -> if (unlisted) store.observeSession(sessionId) else flowOf(null) }
         combine(
-            combine(store.observeLists(), store.senderSessions, ::Pair),
+            combine(lists, store.senderSessions, unlistedSession, ::Triple),
             store.observeTranscript(sessionId).throttleToFrames(),
             tickEveryMinute(),
             answeredRequestIds,
             documents.parsed,
-        ) { (lists, senderSessions), transcript, now, answeredIds, _ ->
-            val session = lists?.threads?.find { it.id == sessionId }
+        ) { (lists, senderSessions, unlistedSession), transcript, now, answeredIds, _ ->
+            val session = lists?.threads?.find { it.id == sessionId } ?: unlistedSession
             if (lists == null || session == null) return@combine null
             val runner = lists.runners.find { it.id == session.runnerId }
             val blocks = transcript?.let { blockBuilder.build(it.rows, session.openRequests, it.tails) }.orEmpty()

@@ -231,7 +231,8 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
         AppLinkOpener(
             canOpen = { kind, target ->
                 when (kind) {
-                    AppLinkKind.Session -> graph.client.value?.store?.threadSessions?.value?.any { it.id == target } == true
+                    // A session the lists do not hold opens too: its Thread screen reads it.
+                    AppLinkKind.Session -> graph.client.value != null
                     AppLinkKind.Assistant -> graph.client.value?.store?.assistants?.value?.any { it.id == target } == true
                     else -> false
                 }

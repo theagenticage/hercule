@@ -4,14 +4,15 @@ import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
 
-/**
- * A session, as `session.read` and `session.query` return it. A session with no [agentId] is
- * a Thread; one with a [conversationId] answers an assistant's conversation.
- */
+/** A session, as `session.read` and `session.query` return it. */
 @Serializable
 data class Session(
     val id: String,
+    /** What the session is. Read it rather than testing [agentId], [runId] or [conversationId]. */
+    val kind: SessionKind,
     val title: String,
+    /** The session's one- or two-word name for its job, such as "review", or null when it has none. */
+    val role: String?,
     val status: SessionStatus,
     /** True when the next input resumes this exited session in place, under the same id. */
     val resumable: Boolean,
@@ -49,6 +50,50 @@ data class Session(
      * A list of Threads sorts on the later of this and [createdAt].
      */
     val reopenedAt: Instant? = null,
+    /** Set once the session is archived; null otherwise. An archived Thread always has [done] too. */
+    val archived: SessionArchived? = null,
+    /** When the session's own agent last ended a turn, however it ended; null until one has. */
+    val lastTurnEndedAt: Instant? = null,
+    /**
+     * How far the user has seen the session, by the same clock as [lastTurnEndedAt]; null when
+     * they never have. The session is unread when [lastTurnEndedAt] is later than this.
+     */
+    val seenThroughAt: Instant? = null,
+    /** When the user snoozed the session; null while it is not snoozed. */
+    val snoozedAt: Instant? = null,
+    /**
+     * When the snooze ends; null with [snoozedAt] set means until the session has news. A
+     * snooze whose end has passed is over, even while [snoozedAt] is still set.
+     */
+    val snoozedUntil: Instant? = null,
+    /** The id one snooze shares among the sessions it snoozed; set exactly when [snoozedAt] is. */
+    val snoozeId: String? = null,
+)
+
+/**
+ * What a session is. A kind this build does not know decodes to a value outside the constants
+ * below.
+ */
+@Serializable
+@JvmInline
+value class SessionKind(val wire: String) {
+    companion object {
+        /** No Agent is behind it, even when a run's step or an assistant started it. */
+        val Thread = SessionKind("thread")
+
+        /** An Agent session outside runs and assistants, such as one a Thread spawned. */
+        val Agent = SessionKind("agent")
+    }
+}
+
+/**
+ * The mark of a session the user has put away for good: when it was archived, and by which
+ * actor. An archived session takes no input; its transcript stays readable.
+ */
+@Serializable
+data class SessionArchived(
+    val at: Instant,
+    val by: String,
 )
 
 /**

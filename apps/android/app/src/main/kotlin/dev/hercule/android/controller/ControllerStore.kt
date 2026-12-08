@@ -14,6 +14,8 @@ import dev.hercule.android.wire.TranscriptRow
 import dev.hercule.android.wire.WireJson
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -54,7 +56,7 @@ data class ThreadTranscript(
  * The lists are read again when the live connection reports a change, following the topics
  * the desktop app uses:
  *
- * - `session`: the threads, when the push names a session in no conversation (or names
+ * - `session`: [sessions], when the push names a session in no conversation (or names
  *   nothing, which means everything); an assistant's current session, when the push names a
  *   session of the assistant's main conversation. A push that names a session without saying
  *   its conversation re-reads both, for every assistant.
@@ -70,15 +72,19 @@ class ControllerStore(
     private val live: LiveConnection,
     private val scope: CoroutineScope,
 ) {
-    private val mutableThreadSessions = MutableStateFlow<List<Session>?>(null)
+    private val mutableSessions = MutableStateFlow<List<Session>?>(null)
     private val mutableCurrentAssistantSessions = MutableStateFlow<Map<String, Session?>>(emptyMap())
     private val mutableAssistants = MutableStateFlow<List<Assistant>?>(null)
     private val mutableRunners = MutableStateFlow<List<Runner>?>(null)
     private val mutableProjects = MutableStateFlow<List<Project>?>(null)
     private val mutableSenderSessions = MutableStateFlow<Map<String, Session?>>(emptyMap())
 
-    /** Every thread. */
-    val threadSessions: StateFlow<List<Session>?> = mutableThreadSessions.asStateFlow()
+    /**
+     * The Threads and the Agent sessions, as the desktop sidebar reads them: not the archived
+     * ones, nor the Threads marked Done before [doneSince]. Read [Session.kind] to keep the
+     * Threads alone.
+     */
+    val sessions: StateFlow<List<Session>?> = mutableSessions.asStateFlow()
 
     /**
      * Each assistant's current session: the newest session of its main conversation, by
@@ -102,10 +108,20 @@ class ControllerStore(
      */
     val senderSessions: StateFlow<Map<String, Session?>> = mutableSenderSessions.asStateFlow()
 
+    /**
+     * The time before which a Thread marked Done leaves [sessions]: 14 days before this store
+     * first reads them. Reading every Thread ever grew without bound. It is fixed for the life
+     * of the store, as the desktop fixes it per client, so the Threads marked Done while the
+     * app runs stay listed instead of dropping out under the user. The next sign-in makes a
+     * new store and a fresh cutoff.
+     */
+    private val doneSince by lazy { Clock.System.now() - DONE_THREAD_WINDOW }
+
     /** The parsed documents of the messages the screens draw, kept while this store lives. */
     val documentCache = DocumentCache()
 
     private val conversationMessageFlows = ConcurrentHashMap<String, StateFlow<List<ConversationMessage>?>>()
+    private val sessionFlows = ConcurrentHashMap<String, StateFlow<Session?>>()
     private val transcriptFlows = ConcurrentHashMap<String, StateFlow<ThreadTranscript?>>()
     private val runningTurnFlows = ConcurrentHashMap<String, StateFlow<ThreadTranscript?>>()
 
@@ -158,6 +174,22 @@ class ControllerStore(
             mutableSenderSessions.update { it + (sessionId to session) }
         }
     }
+
+    /**
+     * Returns the session [sessionId] (`session.read`), read again on every `session` push that
+     * names it or names nothing, kept current while the flow is collected. It is for a session
+     * [sessions] does not hold, such as an archived one or one marked Done before [doneSince].
+     * Holds null until the first read answers; a read that fails keeps what the flow held.
+     */
+    fun observeSession(sessionId: String): StateFlow<Session?> =
+        shareWhileCollected(sessionFlows, sessionId) {
+            channelFlow {
+                followInvalidates("session") { invalidate ->
+                    if (invalidate.ids.isNotEmpty() && sessionId !in invalidate.ids) return@followInvalidates
+                    readOrNull { api.readSession(sessionId) }?.let { send(it) }
+                }
+            }
+        }
 
     /**
      * Returns the messages of a conversation, oldest first, kept current while the flow is
@@ -292,7 +324,7 @@ class ControllerStore(
     /**
      * Re-reads what a `session` push may have changed:
      *
-     * - the threads, when it names a session in no conversation or one whose conversation it
+     * - [sessions], when it names a session in no conversation or one whose conversation it
      *   does not say;
      * - the current session of each assistant whose main conversation it names;
      * - both, for every assistant, when it names nothing or a session whose conversation it
@@ -302,7 +334,7 @@ class ControllerStore(
         val conversationIds = invalidate.conversationIds.orEmpty()
         val everything = invalidate.ids.isEmpty() || invalidate.ids.any { it !in conversationIds }
         if (everything || invalidate.ids.any { conversationIds[it] == null }) {
-            readOrNull { api.listThreadSessions() }?.let { mutableThreadSessions.value = it }
+            readOrNull { api.listThreadAndAgentSessions(doneSince) }?.let { mutableSessions.value = it }
         }
         val named = conversationIds.values.filterNotNull().toSet()
         val affected = mutableAssistants.value.orEmpty().filter { everything || it.mainConversationId in named }
@@ -371,6 +403,7 @@ class ControllerStore(
     private companion object {
         const val CONVERSATION_PAGE_LIMIT = 50
         const val KEEP_ALIVE_MILLIS = 5_000L
+        val DONE_THREAD_WINDOW = 14.days
     }
 }
 

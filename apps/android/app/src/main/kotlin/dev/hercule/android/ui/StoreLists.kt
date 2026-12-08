@@ -6,6 +6,7 @@ import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,7 +15,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 
 /**
- * The store's lists once every one of them has been read: the [threads], the [assistants] and
+ * The store's lists once every one of them has been read: the [threads] (the Threads among the
+ * store's [ControllerStore.sessions]), the [assistants] and
  * each one's current session in [currentSessions] (an assistant with no session is left out),
  * the [runners] and the [projects]. The Office and the Thread screen both build from them.
  */
@@ -30,17 +32,17 @@ data class StoreLists(
      * badge on the Threads tab and on a thread's back button. An assistant's question is left
      * out; it shows in the Office's Waiting on you lane.
      */
-    fun countWaitingThreads(): Int = threads.count { it.runId == null && it.agentId == null && it.openRequests.isNotEmpty() }
+    fun countWaitingThreads(): Int = threads.count { it.runId == null && it.openRequests.isNotEmpty() }
 }
 
 /** Returns the store's lists, or null while any of them has not been read yet. */
 fun ControllerStore.observeLists(): Flow<StoreLists?> =
-    combine(threadSessions, assistants, currentAssistantSessions, runners, projects) { threads, assistants, current, runners, projects ->
-        if (threads == null || assistants == null || runners == null || projects == null) {
+    combine(sessions, assistants, currentAssistantSessions, runners, projects) { sessions, assistants, current, runners, projects ->
+        if (sessions == null || assistants == null || runners == null || projects == null) {
             null
         } else {
             val currentSessions = buildMap { current.forEach { (assistantId, session) -> if (session != null) put(assistantId, session) } }
-            StoreLists(threads, assistants, currentSessions, runners, projects)
+            StoreLists(sessions.filter { it.kind == SessionKind.Thread }, assistants, currentSessions, runners, projects)
         }
     }
 

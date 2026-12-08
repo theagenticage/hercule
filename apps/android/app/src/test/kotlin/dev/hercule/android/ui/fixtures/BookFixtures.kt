@@ -34,6 +34,7 @@ import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.RunnerConnectivity
 import dev.hercule.android.wire.RunnerLifecycle
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
 import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.StreamKind
@@ -426,7 +427,9 @@ private fun buildSession(
     val lastActivityAt = BOOK_NOW - minutesAgo.minutes
     return Session(
         id = id,
+        kind = SessionKind.Thread,
         title = title,
+        role = null,
         status = status,
         resumable = false,
         resumeHeld = false,

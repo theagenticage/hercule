@@ -19,12 +19,11 @@ class StoreListsTest {
         session.copy(openRequests = listOf(buildCommandRequest("q-${session.id}", "git push")))
 
     @Test
-    fun `counts the threads the Threads list shows as waiting, and leaves out runs and assistants`() {
+    fun `counts the threads the Threads list shows as waiting, and leaves out runs`() {
         val sessions = listOf(
             markWaiting(buildSession("s-fix")),
             buildSession("s-idle"),
             markWaiting(buildSession("s-run")).copy(runId = "run-1"),
-            markWaiting(buildSession("s-ada")).copy(agentId = "a-ada"),
         )
         val lists = StoreLists(sessions, assistants = emptyList(), currentSessions = emptyMap(), runners = runners, projects = emptyList())
 

@@ -15,6 +15,8 @@ class SessionWireTest {
     fun `decodes a busy Thread with an approval and a question open`() {
         val session = WireJson.decodeFromString<Session>(BUSY_THREAD)
 
+        assertEquals(SessionKind.Thread, session.kind)
+        assertEquals("upgrade test", session.role)
         assertEquals(SessionStatus.Busy, session.status)
         assertNull(session.agentId)
         assertEquals(AccessMode.ApprovalRequired, session.accessMode)
@@ -101,11 +103,12 @@ class SessionWireTest {
     }
 
     @Test
-    fun `decodes a status and an access mode this build does not know`() {
+    fun `decodes a kind, a status and an access mode this build does not know`() {
         val session = WireJson.decodeFromString<Session>(
-            BUSY_THREAD.replace("\"status\": \"busy\"", "\"status\": \"paused\"")
+            BUSY_THREAD.replace("\"kind\": \"thread\"", "\"kind\": \"robot\"").replace("\"status\": \"busy\"", "\"status\": \"paused\"")
                 .replace("\"accessMode\": \"approval-required\"", "\"accessMode\": \"read-only\""),
         )
+        assertEquals(SessionKind("robot"), session.kind)
         assertEquals(SessionStatus("paused"), session.status)
         assertEquals(AccessMode("read-only"), session.accessMode)
     }
@@ -124,6 +127,40 @@ class SessionWireTest {
         val plain = WireJson.decodeFromString<Session>(BUSY_THREAD)
         assertNull(plain.done)
         assertNull(plain.reopenedAt)
+    }
+
+    @Test
+    fun `decodes an archived, seen and snoozed Agent session, and leaves those fields null when absent`() {
+        val session = WireJson.decodeFromString<Session>(
+            BUSY_THREAD.replace("\"kind\": \"thread\"", "\"kind\": \"agent\"").replace("\"role\": \"upgrade test\"", "\"role\": null").replace(
+                "\"exitedAt\": null,",
+                """
+                "exitedAt": null,
+                "archived": { "at": "2026-10-12T10:00:00.000Z", "by": "user" },
+                "lastTurnEndedAt": "2026-10-12T08:14:50.000Z",
+                "seenThroughAt": "2026-10-12T08:10:00.000Z",
+                "snoozedAt": "2026-10-12T09:00:00.000Z",
+                "snoozedUntil": "2026-10-13T07:00:00.000Z",
+                "snoozeId": "01928f70-0000-7aaa-8bbb-000000000001",
+                """,
+            ),
+        )
+        assertEquals(SessionKind.Agent, session.kind)
+        assertNull(session.role)
+        assertEquals(SessionArchived(Instant.parse("2026-10-12T10:00:00.000Z"), "user"), session.archived)
+        assertEquals(Instant.parse("2026-10-12T08:14:50.000Z"), session.lastTurnEndedAt)
+        assertEquals(Instant.parse("2026-10-12T08:10:00.000Z"), session.seenThroughAt)
+        assertEquals(Instant.parse("2026-10-12T09:00:00.000Z"), session.snoozedAt)
+        assertEquals(Instant.parse("2026-10-13T07:00:00.000Z"), session.snoozedUntil)
+        assertEquals("01928f70-0000-7aaa-8bbb-000000000001", session.snoozeId)
+
+        val plain = WireJson.decodeFromString<Session>(BUSY_THREAD)
+        assertNull(plain.archived)
+        assertNull(plain.lastTurnEndedAt)
+        assertNull(plain.seenThroughAt)
+        assertNull(plain.snoozedAt)
+        assertNull(plain.snoozedUntil)
+        assertNull(plain.snoozeId)
     }
 
     @Test
@@ -188,7 +225,9 @@ class SessionWireTest {
         const val BUSY_THREAD = """
             {
               "id": "01928f3a-7c1e-7b2a-9d4e-3f5a6b7c8d9e",
+              "kind": "thread",
               "title": "Fix flaky upgrade test",
+              "role": "upgrade test",
               "status": "busy",
               "resumable": false,
               "resumeHeld": false,

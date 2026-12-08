@@ -4,6 +4,7 @@ import dev.hercule.android.controller.ControllerStore
 import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.ConversationMessage
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.TranscriptRow
 import java.io.IOException
 import java.util.logging.Level
@@ -57,7 +58,9 @@ class AlertPipeline(
         val followedId = combine(memory, keyOnScreen, ::decideFollowedSessionId)
             .distinctUntilChanged()
             .onEach { followedSessionId.value = it }
-        val waitingIds = store.threadSessions
+        // Only Threads alert, so no Agent session's transcript is watched.
+        val listedThreads = store.sessions.map { sessions -> sessions?.filter { it.kind == SessionKind.Thread } }
+        val waitingIds = listedThreads
             .map { threads -> threads.orEmpty().filter { it.runId == null && it.openRequests.isNotEmpty() }.map { it.id }.toSet() }
             .distinctUntilChanged()
         // A transcript changes with every streamed token, in its tails. The rules read only
@@ -66,7 +69,7 @@ class AlertPipeline(
             .flatMapLatest { (followed, waiting) -> observeLiveUpdateTranscripts(followed, waiting) }
             .distinctUntilChanged()
         val lists = combine(
-            store.threadSessions,
+            listedThreads,
             store.assistants,
             store.currentAssistantSessions,
             observeAssistantMessages(),

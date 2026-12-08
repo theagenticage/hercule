@@ -15,6 +15,7 @@ import dev.hercule.android.wire.Question
 import dev.hercule.android.wire.QuestionOption
 import dev.hercule.android.wire.QuestionRequest
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
 import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.TranscriptRow
@@ -34,7 +35,9 @@ fun buildSession(
     runId: String? = null,
 ): Session = Session(
     id = id,
+    kind = SessionKind.Thread,
     title = title,
+    role = null,
     status = status,
     resumable = false,
     resumeHeld = false,

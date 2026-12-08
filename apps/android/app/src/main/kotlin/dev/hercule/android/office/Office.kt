@@ -6,6 +6,7 @@ import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.RunnerLifecycle
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
 import kotlin.time.Instant
 
@@ -130,7 +131,7 @@ fun buildOffice(
     val projectsById = projects.associateBy { it.id }
 
     val threads = sessions
-        .filter { it.runId == null && it.agentId == null }
+        .filter { it.kind == SessionKind.Thread && it.runId == null }
         .map { session ->
             val pose = decideThreadPose(session, runnersById[session.runnerId])
             val lane = when (pose) {
