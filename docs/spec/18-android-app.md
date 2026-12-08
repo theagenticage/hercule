@@ -135,9 +135,9 @@ The app shares no code with `client-core` ([ADR 0042](../adr/0042-the-phone-app-
 | The markdown tree | `markdown-tree.ts` | `markdown/MarkdownTree.kt` |
 | `splitStreamingText` | `threads/streaming-text.ts` | `markdown/StreamingText.kt` |
 | `describeSender`, which takes whether the phone can open the session as a thread ([Thread](#thread)) | `threads/sender.ts` | `threads/Sender.kt` |
-| `buildSessionGroups`, `buildGroupKey` *(added 2026-12-08, [#1497](https://github.com/theagenticage/hercule/issues/1497), as are the rows below; they replace the ports of the project grouping of `buildThreadGroups` and of `buildDoneShelf`)* | `threads/session-groups.ts` | `threads/SessionGroups.kt` |
+| `buildSessionGroups`, `buildGroupKey`, `orderGroupProjectIds` *(added 2026-12-08, [#1497](https://github.com/theagenticage/hercule/issues/1497), as are the rows below; they replace the ports of the project grouping of `buildThreadGroups` and of `buildDoneShelf`)* | `threads/session-groups.ts` | `threads/SessionGroups.kt` |
 | `isSessionUnread`, `decideMarkSeenThrough`, `canMarkUnread` | `threads/unread.ts` | `threads/Unread.kt` |
-| `describeRowSnooze`, `isRowSnoozed`, `nextSnoozeWakeAt` | `threads/snooze.ts` | `threads/Snooze.kt` |
+| `describeRowSnooze`, `canSnoozeRow`, `isRowSnoozed`, `nextSnoozeWakeAt` | `threads/snooze.ts` | `threads/Snooze.kt` |
 | `labelWorkspaceSessions`, `formatSessionCount` | `threads/siblings.ts` | `threads/GroupRow.kt` |
 | `describeGroupRows` and `buildRowSecondLine`, without the place, the machine, the branch, the model and the Office seats; with `statusSessionId`, which only the phone has | `threads/group-row.ts` | `threads/GroupRow.kt` |
 | `prepareSessionPresentation`, without the open session, the seats and the counts | `threads/session-presentation.ts` | `threads/SessionPresentation.kt` |
