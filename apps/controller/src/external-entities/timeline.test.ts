@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
-import { MAX_ENTITY_REASON_LENGTH, MAX_ENTITY_TIMELINE } from "@hercule/contract";
+import { MAX_ENTITY_REASON_LENGTH } from "@hercule/contract";
 import { inTransaction, TestDatabase } from "../db/testing";
 import {
   detectSourceChanges,
@@ -276,7 +276,6 @@ describe("the stored timeline", () => {
         };
       }),
     );
-    expect(MAX_ENTITY_TIMELINE).toBe(50);
     expect(outcome.full).toHaveLength(50);
     // The six oldest went: S0 to S5.
     expect(outcome.full[0]!.sentence.say).toBe("Moved to S6");

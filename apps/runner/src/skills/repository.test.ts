@@ -940,7 +940,6 @@ describe("listRepositorySkills bounds the whole listing", () => {
       symlinkSync("../../target", join(root, ".agents/skills", `zz-${String(index)}`));
     }
 
-    const started = performance.now();
     const { skills, skipped, truncated } = await list({
       root,
       checkouts: [checkoutIn(root, null, "github.com/acme/app")],
@@ -949,7 +948,6 @@ describe("listRepositorySkills bounds the whole listing", () => {
     expect(skills).toHaveLength(MAX_REPOSITORY_SKILLS);
     expect(skipped).toHaveLength(MAX_REPOSITORY_SKILLS);
     expect(truncated).toBe(true);
-    expect(performance.now() - started).toBeLessThan(5000);
   });
 });
 

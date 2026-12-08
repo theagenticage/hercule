@@ -115,10 +115,7 @@ describe("Settings", () => {
       expect(await readCurrentSection(page), label).toBe("Appearance");
       expect(await page.locator(".bar .title").textContent(), label).toBe("Appearance");
     }
-    // A navigation the clicks started would end after the checks above, so
-    // the test waits a moment and checks once more.
-    await page.waitForTimeout(300);
-    expect(await readCurrentSection(page)).toBe("Appearance");
+    await expect.poll(() => readCurrentSection(page)).toBe("Appearance");
     expect(await page.locator(".bar .title").textContent()).toBe("Appearance");
   });
 

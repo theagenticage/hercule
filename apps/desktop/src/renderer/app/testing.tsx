@@ -1580,6 +1580,11 @@ export const buildTestContext = async (
     return dial(url);
   });
   const context = await buildRouterContext(fake.bridge);
+  // Tests never sleep through TanStack Query's 1s+2s+4s exponential backoff.
+  context.queryClient.setDefaultOptions({
+    ...context.queryClient.getDefaultOptions(),
+    queries: { ...context.queryClient.getDefaultOptions().queries, retryDelay: 0 },
+  });
   if (context.controller !== null) started.push(context.controller.live);
 
   const readSocket = (): StubSocket => {

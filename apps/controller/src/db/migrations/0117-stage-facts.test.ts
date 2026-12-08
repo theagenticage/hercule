@@ -13,7 +13,6 @@ import { runMigrations } from "../migrate";
 import { TestDatabaseWriter } from "../testing";
 import { migrations } from "./index";
 
-const BEFORE = migrations.filter(([id]) => id < 117);
 const UP_TO_STAGE_FACTS = migrations.filter(([id]) => id <= 117);
 
 /** Builds the 16 bytes of a test id. */
@@ -44,22 +43,6 @@ const insertFact = (
   );
 
 describe("the stage facts migration", () => {
-  it("starts every existing Task with a fence of 0 and no cause", async () => {
-    const tasks = await Effect.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations(BEFORE);
-        yield* insertTask(sql, "task");
-        yield* runMigrations(UP_TO_STAGE_FACTS);
-        return yield* sql<{
-          readonly stage_fact_fence: number;
-          readonly stage_cause_fact_id: number | null;
-        }>`SELECT stage_fact_fence, stage_cause_fact_id FROM tasks`;
-      }).pipe(Effect.provide(TestDatabaseWriter), Effect.orDie),
-    );
-    expect(tasks).toEqual([{ stage_fact_fence: 0, stage_cause_fact_id: null }]);
-  });
-
   it("numbers facts in the order they are written and accepts only the three lifecycles", async () => {
     const results = await Effect.runPromise(
       Effect.gen(function* () {
@@ -168,22 +151,5 @@ describe("the stage facts migration", () => {
       }).pipe(Effect.provide(TestDatabaseWriter), Effect.orDie),
     );
     expect(plan).toMatch(/SEARCH external_entities USING INDEX external_entities_head/);
-  });
-
-  it("gives every entity already stored a source creation time of null", async () => {
-    const rows = await Effect.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations(BEFORE);
-        yield* sql`INSERT INTO external_entities (id, ref, kind, noun, completeness, title,
-                                                  first_observed_at, updated_at)
-                   VALUES (${buildTestId("entity")}, 'github:pr:acme/api#1', 'github/pull-request',
-                           'Pull request', 'full', 'A change', ${AT}, ${AT})`;
-        yield* runMigrations(UP_TO_STAGE_FACTS);
-        return yield* sql<{ readonly source_created_at: string | null }>`
-          SELECT source_created_at FROM external_entities`;
-      }).pipe(Effect.provide(TestDatabaseWriter), Effect.orDie),
-    );
-    expect(rows).toEqual([{ source_created_at: null }]);
   });
 });

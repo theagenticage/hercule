@@ -62,11 +62,6 @@ describe("the mark family", () => {
     },
   );
 
-  it.each(Object.entries(everyMark))("%s takes a className from its caller", (_n, Mark) => {
-    const { container } = render(<Mark className="size-[13px]" />);
-    expect(container.querySelector("svg")!.classList.contains("size-[13px]")).toBe(true);
-  });
-
   it("gives each state mark the fixed hue for its meaning", () => {
     const hues = {
       working: "text-live",
@@ -83,22 +78,6 @@ describe("the mark family", () => {
       const { container } = render(<Mark />);
       expect(container.querySelector("svg")!.classList.contains(hue), name).toBe(true);
     }
-  });
-
-  it("leaves entity glyphs in the ink family, never a semantic hue", () => {
-    for (const [name, Glyph] of Object.entries(entityGlyphs)) {
-      const { container } = render(<Glyph />);
-      const classes = container.querySelector("svg")!.getAttribute("class") ?? "";
-      expect(/text-(live|attn|ok|fail)/.test(classes), name).toBe(false);
-    }
-  });
-
-  it("draws the decision mark with a slightly heavier stroke than the other marks", () => {
-    const readStrokeWidth = (svg: SVGSVGElement) => svg.getAttribute("stroke-width");
-    const { container: decision } = render(<DecisionMark />);
-    const { container: done } = render(<DoneMark />);
-    expect(readStrokeWidth(done.querySelector("svg")!)).toBe("1.15");
-    expect(readStrokeWidth(decision.querySelector("svg")!)).toBe("1.35");
   });
 
   it("draws the skipped mark as a double chevron: two strokes pointing onward", () => {

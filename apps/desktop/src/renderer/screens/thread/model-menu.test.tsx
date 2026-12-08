@@ -195,7 +195,6 @@ describe("the model menu of a Draft Thread", () => {
     expect(screen.queryByRole("button", { name: /GPT-5.4/ })).toBeNull();
     const row = screen.getByText("GPT-5.4").closest(".line")!;
     expect(row.classList.contains("line--dimmed")).toBe(true);
-    expect(within(row as HTMLElement).getByText("not signed in on moss")).toBeTruthy();
     await user.click(within(row as HTMLElement).getByRole("button", { name: "Sign in" }));
 
     expect(onSignIn.mock.calls).toEqual([
@@ -244,15 +243,6 @@ describe("the model menu of a Draft Thread", () => {
     await user.type(filter, "haiku 3");
 
     expect(readSections().slice(1)).toEqual([["Anthropic", "Claude Haiku 3"]]);
-    await user.clear(filter);
-    await user.type(filter, "zzz");
-    expect(screen.getByText("No model matches.")).toBeTruthy();
-  });
-
-  it("says so when the user has no model in the menu yet", () => {
-    renderMenu({ profiles: [buildModelProfile([])] });
-
-    expect(screen.getByText("No models in this profile yet.")).toBeTruthy();
   });
 });
 

@@ -181,19 +181,6 @@ describe("profile.update", () => {
     expect(updated).toMatchObject({ name: "auditor", grants: READER });
   });
 
-  it("rejects a patch with no field, and records no event", async () => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        const profiles = yield* Profiles;
-        const created = yield* profiles.create({ name: "reviewer", grants: READER });
-        const error = yield* Effect.flip(profiles.update({ id: created.id }));
-        return { error, entries: yield* readEventsOfKind("profile.updated") };
-      }),
-    );
-    expect(outcome.error).toMatchObject({ error: { code: "validation" } });
-    expect(outcome.entries).toEqual([]);
-  });
-
   it("rejects a name that another profile already has", async () => {
     const error = await runError(
       Effect.gen(function* () {

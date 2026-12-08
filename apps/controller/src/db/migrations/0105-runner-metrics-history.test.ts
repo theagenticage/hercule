@@ -41,17 +41,12 @@ describe("the runner metrics history migration", () => {
         const before = yield* sql`SELECT minute FROM runner_metrics`;
         yield* sql`DELETE FROM runners`;
         const after = yield* sql`SELECT minute FROM runner_metrics`;
-        const indexes = yield* sql<{
-          readonly name: string;
-        }>`SELECT name FROM pragma_index_list('runner_metrics')`;
-        return { repeated: Exit.isFailure(again), before, after, indexes };
+        return { repeated: Exit.isFailure(again), before, after };
       }).pipe(Effect.provide(TestDatabaseWriter), Effect.orDie),
     );
 
     expect(result.repeated).toBe(true);
     expect(result.before).toEqual([{ minute: 60000 }]);
     expect(result.after).toEqual([]);
-    // The primary key is the only index; the table has no other.
-    expect(result.indexes).toHaveLength(1);
   });
 });

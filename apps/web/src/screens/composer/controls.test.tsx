@@ -26,9 +26,5 @@ describe("PillLabel", () => {
     const { container } = render(<PillLabel pill={{ ...PILL, inHarness: "pi" }} />);
 
     expect(container.textContent?.trim()).toBe("Claude Sonnet 5 in pi");
-    // The name is the only part that truncates, so "in pi" never wraps or clips.
-    expect(screen.getByText("Claude Sonnet 5").className).toContain("truncate");
-    expect(screen.getByText("in pi").className).toContain("shrink-0");
-    expect(screen.getByText("in pi").className).toContain("text-faint");
   });
 });

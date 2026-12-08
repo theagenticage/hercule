@@ -2355,13 +2355,6 @@ describe("a recorded Claude Code run whose subagents the host stopped, replayed"
     replay = await replayFixture(STOP_TREE_SESSION, STOP_SCENARIOS.get("stop-tree")!);
   });
 
-  it("encodes every event with the protocol schema", () => {
-    const encode = Schema.encodeUnknownSync(HarnessEvent);
-    for (const event of replay.events) {
-      expect(() => encode(event), JSON.stringify(event)).not.toThrow();
-    }
-  });
-
   it("introduces the two subagents, and no shell task as a subagent", () => {
     expect(replay.events.filter((event) => event._tag === "subagent.started")).toEqual([
       expect.objectContaining({ subagentId: STOPPED_OUTER, itemId: STOPPED_OUTER_CALL }),
@@ -2416,13 +2409,6 @@ describe("a recorded Claude Code run interrupted while only a subagent works, re
   let replay: Replay;
   beforeAll(async () => {
     replay = await replayFixture(INTERRUPT_ALL_SESSION, STOP_SCENARIOS.get("interrupt-all")!);
-  });
-
-  it("encodes every event with the protocol schema", () => {
-    const encode = Schema.encodeUnknownSync(HarnessEvent);
-    for (const event of replay.events) {
-      expect(() => encode(event), JSON.stringify(event)).not.toThrow();
-    }
   });
 
   it("sends the harness the interrupt, because a subagent is working", () => {

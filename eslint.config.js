@@ -746,6 +746,35 @@ export default tseslint.config(
     rules: { "desktop/transition-properties": "error" },
   },
   {
+    // Hard-enforced anti-flake rules (docs/testing-doctrine.md P1, P5, P7).
+    files: ["**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          property: "waitForTimeout",
+          message:
+            "Fixed sleeps via waitForTimeout are banned (docs/testing-doctrine.md P1/P5). Wait for an observable condition or use expect.poll.",
+        },
+        {
+          object: "it",
+          property: "only",
+          message: "Committed .only hides the rest of the suite (docs/testing-doctrine.md P7).",
+        },
+        {
+          object: "test",
+          property: "only",
+          message: "Committed .only hides the rest of the suite (docs/testing-doctrine.md P7).",
+        },
+        {
+          object: "describe",
+          property: "only",
+          message: "Committed .only hides the rest of the suite (docs/testing-doctrine.md P7).",
+        },
+      ],
+    },
+  },
+  {
     files: ["**/*.js"],
     extends: [tseslint.configs.disableTypeChecked],
   },

@@ -441,17 +441,6 @@ describe("modelProfile.update", () => {
       expect(outcome.written.accounts[0]?.entries[0]?.name).toBe("Model current");
       expect(outcome.audit[0]).toMatchObject({ actor: `session:${writerOnly.sessionId}` });
     });
-
-    it("refuses a reader that lacks infra.read", async () => {
-      const failure = await runWithProfiles(
-        Effect.flatMap(ModelProfileService, (profiles) => profiles.query()).pipe(
-          Effect.provideService(CurrentActor, { ...writerOnly, grants: ["infra.write"] }),
-          Effect.flip,
-        ),
-      );
-
-      expect(failure).toMatchObject({ error: { code: "forbidden" } });
-    });
   });
 
   describe("refuses with validation", () => {

@@ -513,7 +513,6 @@ describe("the hello exchange", () => {
       wire.send(buildHello({ protocolVersion: 21 }));
 
       const ending = await wire.closed();
-      expect(PROTOCOL_VERSION).toBe(22);
       expect(ending.reason).toBe(
         "this controller uses runner protocol version 22 and the runner does not; " +
           "upgrade the runner to a build that uses version 22",

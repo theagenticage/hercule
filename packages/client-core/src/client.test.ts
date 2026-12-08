@@ -697,19 +697,21 @@ describe("createClient with a token store", () => {
     // The 401 headers arrive, then the body never does. Like the body of a
     // real fetch, it fails with an `AbortError` when the request is aborted.
     const store = createFakeStore("tok_kept");
-    let requested = false;
+    let reading = false;
     let failBody: (() => void) | undefined;
     const caller = new AbortController();
     // Registered before the call starts, so the body fails before the call is
     // interrupted: the order a real fetch can produce.
     caller.signal.addEventListener("abort", () => failBody?.());
     const fetch: FetchLike = () => {
-      requested = true;
       const body = new ReadableStream({
         start: (controller) => {
           failBody = () => {
             controller.error(new DOMException("aborted", "AbortError"));
           };
+        },
+        pull: () => {
+          reading = true;
         },
       });
       return Promise.resolve(
@@ -723,9 +725,8 @@ describe("createClient with a token store", () => {
       (e: unknown) => e,
     );
     await vi.waitFor(() => {
-      assert.isTrue(requested);
+      assert.isTrue(reading);
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
     const reason = new Error("a newer search replaced this one");
     caller.abort(reason);
 

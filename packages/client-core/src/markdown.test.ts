@@ -5,7 +5,6 @@
 import { findSkillReferences } from "@hercule/contract";
 import { describe, expect, it } from "vitest";
 import {
-  MAX_MARKDOWN_NESTING,
   MarkdownTooDeepError,
   parseMarkdown,
   type ColumnAlignment,
@@ -1055,7 +1054,6 @@ describe("parseMarkdown deep nesting", () => {
     // A list and its item are two levels each.
     expect(parseMarkdown(lists(49)).blocks).toHaveLength(1);
     expect(() => parseMarkdown(lists(50))).toThrow(MarkdownTooDeepError);
-    expect(MAX_MARKDOWN_NESTING).toBe(100);
   });
 
   it("throws a RangeError when quotes nest deeper than the stack allows", () => {

@@ -3148,21 +3148,6 @@ describe("session.interrupt", () => {
       expect(await arranged.harness.audit("session.interrupted")).toHaveLength(2);
     });
   });
-
-  it("rejects a session that has exited, and sends the runner nothing", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
-      reportExited(arranged.wire, session.id, 1);
-      await waitForSession(arranged, session.id, (one) => one.status === "exited");
-
-      const response = await interruptSession(arranged, session.id);
-
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect(await response.text()).toContain("has exited");
-      expect(listFrames<SessionInterruptFrame>(arranged.wire, "sessionInterrupt")).toEqual([]);
-      expect(await arranged.harness.audit("session.interrupted")).toHaveLength(0);
-    });
-  });
 });
 
 describe("session.stop", () => {
@@ -3260,20 +3245,6 @@ describe("session.stop", () => {
         ),
       ).toEqual([]);
       expect(listStartFrames(arranged.wire)).toHaveLength(1);
-    });
-  });
-
-  it("rejects a session that has already exited, and sends the runner nothing", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
-      reportExited(arranged.wire, session.id, 1);
-      await waitForSession(arranged, session.id, (one) => one.status === "exited");
-
-      const response = await stopSession(arranged, session.id);
-
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect(listFrames<SessionStopFrame>(arranged.wire, "sessionStop")).toEqual([]);
-      expect(await arranged.harness.audit("session.stopped")).toHaveLength(0);
     });
   });
 });
@@ -3702,16 +3673,27 @@ describe("session.update", () => {
     });
   });
 
-  it("rejects a session that has exited", async () => {
+  it("rejects an exited session on interrupt, stop and update, and sends the runner nothing", async () => {
     await withFleet(async (arranged) => {
       const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
       reportExited(arranged.wire, session.id, 1);
       await waitForSession(arranged, session.id, (one) => one.status === "exited");
 
-      const response = await patchSession(arranged, session.id, { model: "fast" });
+      const interrupted = await interruptSession(arranged, session.id);
+      expect(interrupted.status, await interrupted.clone().text()).toBe(409);
+      expect(await interrupted.text()).toContain("has exited");
 
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect(await response.text()).toContain("has exited");
+      const stopped = await stopSession(arranged, session.id);
+      expect(stopped.status, await stopped.clone().text()).toBe(409);
+
+      const patched = await patchSession(arranged, session.id, { model: "fast" });
+      expect(patched.status, await patched.clone().text()).toBe(409);
+      expect(await patched.text()).toContain("has exited");
+
+      expect(listFrames<SessionInterruptFrame>(arranged.wire, "sessionInterrupt")).toEqual([]);
+      expect(listFrames<SessionStopFrame>(arranged.wire, "sessionStop")).toEqual([]);
+      expect(await arranged.harness.audit("session.interrupted")).toHaveLength(0);
+      expect(await arranged.harness.audit("session.stopped")).toHaveLength(0);
     });
   });
 
@@ -7506,22 +7488,6 @@ describe("session.markUnread", () => {
       expect(missing.status).toBe(404);
     });
   });
-
-  it("refuses a session's token even when its profile holds the grant", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-      const steerer = await spawnThreadWithGrants(arranged, "steerer", [
-        "session.steer",
-        "session.read",
-      ]);
-
-      const refused = await markUnread(arranged, thread.id, steerer.token);
-
-      expect(refused.status).toBe(403);
-      expect((await readErrorBody(refused)).code).toBe("forbidden");
-      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(0);
-    });
-  });
 });
 
 /** Snoozes sessions over HTTP, as the user unless a token is given. */
@@ -7660,25 +7626,6 @@ describe("session.snooze and session.unsnooze", () => {
       expect(missing.status).toBe(404);
       expect(await readSession(arranged, thread.id)).not.toHaveProperty("snoozedAt");
       expect((await unsnooze(arranged, ["01890a5d-ac96-774b-bcce-b302099a8057"])).status).toBe(404);
-    });
-  });
-
-  it("refuses a session's token even when its profile holds the grant", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-      const steerer = await spawnThreadWithGrants(arranged, "steerer", [
-        "session.steer",
-        "session.read",
-      ]);
-
-      for (const refused of [
-        await snooze(arranged, [thread.id], undefined, steerer.token),
-        await unsnooze(arranged, [thread.id], steerer.token),
-      ]) {
-        expect(refused.status).toBe(403);
-        expect((await readErrorBody(refused)).code).toBe("forbidden");
-      }
-      expect(await readSession(arranged, thread.id)).not.toHaveProperty("snoozedAt");
     });
   });
 });
@@ -7961,18 +7908,25 @@ describe("session.markSeen", () => {
     });
   });
 
-  it("refuses a session's token even when its profile holds the grant", async () => {
+  it("refuses a session's token on markUnread, snooze, unsnooze and markSeen even when its profile holds the grant", async () => {
     await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
+      const thread = await startThreadWithLaterTurn(arranged);
       const steerer = await spawnThreadWithGrants(arranged, "steerer", [
         "session.steer",
         "session.read",
       ]);
 
-      const refused = await markSeen(arranged, thread.id, thread.createdAt, steerer.token);
-
-      expect(refused.status).toBe(403);
-      expect((await readErrorBody(refused)).code).toBe("forbidden");
+      for (const refused of [
+        await markUnread(arranged, thread.id, steerer.token),
+        await snooze(arranged, [thread.id], undefined, steerer.token),
+        await unsnooze(arranged, [thread.id], steerer.token),
+        await markSeen(arranged, thread.id, thread.createdAt, steerer.token),
+      ]) {
+        expect(refused.status).toBe(403);
+        expect((await readErrorBody(refused)).code).toBe("forbidden");
+      }
+      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(0);
+      expect(await readSession(arranged, thread.id)).not.toHaveProperty("snoozedAt");
       expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
     });
   });

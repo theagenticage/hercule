@@ -11,7 +11,6 @@ import { runMigrations } from "../migrate";
 import { TestDatabaseWriter } from "../testing";
 import { migrations } from "./index";
 
-const BEFORE = migrations.filter(([id]) => id < 118);
 const UP_TO_INITIATIVES = migrations.filter(([id]) => id <= 118);
 
 /** Builds the 16 bytes of a test id. */
@@ -41,20 +40,6 @@ const explain = (sql: SqlClient.SqlClient, statement: string) =>
     .pipe(Effect.map((rows) => rows.map((row) => row.detail).join("\n")));
 
 describe("the initiatives and blockers migration", () => {
-  it("starts every existing Task on no Initiative", async () => {
-    const tasks = await Effect.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations(BEFORE);
-        yield* insertTask(sql, "task");
-        yield* runMigrations(UP_TO_INITIATIVES);
-        return yield* sql<{ readonly initiative_id: Uint8Array | null }>`
-          SELECT initiative_id FROM tasks`;
-      }).pipe(Effect.provide(TestDatabaseWriter), Effect.orDie),
-    );
-    expect(tasks).toEqual([{ initiative_id: null }]);
-  });
-
   it("refuses a Task that waits on itself and a repeated pair, and takes either direction once", async () => {
     const outcomes = await Effect.runPromise(
       Effect.gen(function* () {

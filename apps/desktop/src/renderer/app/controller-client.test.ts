@@ -1,8 +1,4 @@
-import {
-  BRANCH_LIST_WAIT_MS,
-  ConnectionError,
-  MAX_INPUT_ANSWER_WAIT_MS,
-} from "@hercule/client-core";
+import { ConnectionError } from "@hercule/client-core";
 import { api } from "@hercule/contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createControllerClient, fetchWithTimeout } from "./controller-client";
@@ -140,8 +136,7 @@ describe("fetchWithTimeout", () => {
       const failure = sendUnanswered(path, "POST");
 
       // The controller waits up to 2 minutes and 10 seconds for an input with
-      // images (`MAX_INPUT_ANSWER_WAIT_MS`); the limit sits 5 seconds above it.
-      expect(MAX_INPUT_ANSWER_WAIT_MS).toBe(130_000);
+      // images; the limit sits 5 seconds above it.
       await vi.advanceTimersByTimeAsync(134_999);
       expect(failure()).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
@@ -164,8 +159,7 @@ describe("fetchWithTimeout", () => {
   it("gives a branch listing, which waits on the runner, 15 seconds for the headers", async () => {
     const failure = sendUnanswered("/api/v1/resources/r-1/branches?runnerId=n-1");
 
-    // The controller waits up to 10 seconds for the runner (`BRANCH_LIST_WAIT_MS`).
-    expect(BRANCH_LIST_WAIT_MS).toBe(10_000);
+    // The controller waits up to 10 seconds for the runner.
     await vi.advanceTimersByTimeAsync(14_999);
     expect(failure()).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);

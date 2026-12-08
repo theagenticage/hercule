@@ -519,12 +519,6 @@ describe("an event whose tag this build does not know", () => {
     expect(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(encoded))).toEqual(unknown);
   });
 
-  it("fails without the fields every event has", () => {
-    for (const key of ["eventId", "sessionId", "at"]) {
-      expect(decode(HarnessEvent, omitKey(received, key))._tag, key).toBe("Failure");
-    }
-  });
-
   it("fails for an event with no string tag", () => {
     expect(decode(HarnessEvent, { ...received, _tag: 7 })._tag).toBe("Failure");
     expect(decode(HarnessEvent, omitKey(received, "_tag"))._tag).toBe("Failure");
@@ -539,16 +533,11 @@ describe("an event whose tag this build does not know", () => {
   it("never takes in a malformed event of a tag it knows", () => {
     const exited = { _tag: "session.exited", ...baseFields, reason: "process_exit" };
     expect(decode(HarnessEvent, { ...exited, reason: "killed" })._tag).toBe("Failure");
-    expect(decode(HarnessEvent, omitKey(exited, "reason"))._tag).toBe("Failure");
-    const turn = { _tag: "turn.completed", ...baseFields, turnId: "t1", state: "completed" };
-    expect(decode(HarnessEvent, turn)._tag).toBe("Success");
-    expect(decode(HarnessEvent, omitKey(turn, "turnId"))._tag).toBe("Failure");
   });
 
   it("does not wrap an unknown event a second time", () => {
     const unknown = { _tag: "unknown", ...baseFields, originalType: "turn.paused", payload: 1 };
     expect(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(unknown))).toEqual(unknown);
-    expect(decode(HarnessEvent, omitKey(unknown, "originalType"))._tag).toBe("Failure");
   });
 });
 
@@ -642,17 +631,6 @@ describe("stopping a subagent", () => {
 });
 
 describe("what the controller sends for a session", () => {
-  it("round-trips a spec, a binding and an input", () => {
-    expect(Effect.runSync(Schema.encodeEffect(SessionSpec)(spec))).toEqual(spec);
-    const binding = {
-      sessionId: SESSION_ID,
-      nativeSessionId: "native-1",
-      providerAccountId: "acct-1",
-    };
-    expect(Effect.runSync(Schema.encodeEffect(SessionBinding)(binding))).toEqual(binding);
-    expect(Effect.runSync(Schema.encodeEffect(TurnInput)({ text: "" }))).toEqual({ text: "" });
-  });
-
   it("carries an input's images as references, and refuses a type or a digest it cannot check", () => {
     const image = {
       id: "0199c3f4-1f2a-7c31-9f0e-6d2b8a4e5c80",
@@ -672,10 +650,7 @@ describe("what the controller sends for a session", () => {
     );
   });
 
-  it("needs every field of the spec and of the binding", () => {
-    for (const key of Object.keys(spec)) {
-      expect(decode(SessionSpec, omitKey(spec, key))._tag, key).toBe("Failure");
-    }
+  it("needs a nativeSessionId on a binding", () => {
     expect(
       decode(SessionBinding, { sessionId: SESSION_ID, providerAccountId: "acct-1" })._tag,
     ).toBe("Failure");

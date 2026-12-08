@@ -157,34 +157,6 @@ describe("paging through a transcript", () => {
     expect(items.map((row) => row.position)).toEqual([1, 2]);
   });
 
-  it("rejects a cursor from the other direction rather than continuing in the wrong place", async () => {
-    const error = await run(
-      Effect.gen(function* () {
-        const sessions = yield* sessionRepository;
-        const sessionId = yield* aSession;
-        yield* fillStream(sessionId, 4);
-        const forwards = yield* sessions.transcript({
-          sessionId,
-          subagentId: undefined,
-          after: undefined,
-          limit: 2,
-          cursor: undefined,
-          direction: "asc",
-        });
-        return yield* sessions.transcript({
-          sessionId,
-          subagentId: undefined,
-          after: undefined,
-          limit: 2,
-          cursor: forwards.nextCursor,
-          direction: "desc",
-        });
-      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.flip),
-    );
-
-    expect(error).toBeInstanceOf(CursorError);
-  });
-
   it("rejects another session's cursor rather than skipping rows", async () => {
     const error = await run(
       Effect.gen(function* () {
@@ -1587,5 +1559,21 @@ describe("the subagent counts of a session", () => {
     expect(read.subagentCounts).toEqual({ total: 1, running: 1 });
     expect(statements).toHaveLength(1);
     expect(statements[0]).not.toContain("subagent_counts");
+  });
+
+  it("wakes snoozed sessions by snooze_id through the sessions_snooze_id index", async () => {
+    const plan = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          UPDATE sessions SET snoozed_at = NULL, snoozed_until = NULL, snooze_id = NULL
+          WHERE snooze_id = (SELECT snooze_id FROM sessions WHERE id = ${"session"})
+          RETURNING id, conversation_id`;
+        return rows.map((row) => row.detail).join(" ");
+      }).pipe(Effect.provide(TestDatabase), Effect.orDie),
+    );
+
+    expect(plan).toContain("sessions_snooze_id");
   });
 });

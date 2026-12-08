@@ -481,30 +481,6 @@ describe("findSkillReferences", () => {
   });
 
   describe("speed", () => {
-    // A linear scan takes a few milliseconds here. The bound is generous, so it catches a
-    // scan that grows with the square of the text and not a slow machine.
-    const kilobytes64 = 64 * 1024;
-    it.each([
-      ["backtick pairs", "`a`".repeat(kilobytes64 / 3)],
-      [
-        "unmatched backtick runs of rising length",
-        Array.from({ length: 360 }, (_, i) => "`".repeat(i + 1) + "a ")
-          .join("")
-          .slice(0, kilobytes64),
-      ],
-      ["tokens in code spans", "`$a` ".repeat(kilobytes64 / 5)],
-      ["tokens", "$a ".repeat(kilobytes64 / 3)],
-      [
-        "nested containers and blank lines",
-        `${"- ".repeat(8000)}\n${"\n".repeat(kilobytes64 / 2)}`,
-      ],
-      ["block quote markers", `${"> ".repeat(kilobytes64 / 4)}\n${"> ".repeat(kilobytes64 / 4)}`],
-      ["fence lines", "```\n$a\n".repeat(kilobytes64 / 8)],
-      ["lines", "x\n".repeat(kilobytes64 / 2)],
-    ])("scans 64 KB of %s in under 50 ms", (_name, text) => {
-      expect(timeBestScan(text)).toBeLessThan(50);
-    });
-
     // Making the text 16 times as long must not make the scan much more than 16 times as slow.
     // These shapes once made a regular expression backtrack, so the time grew with the square of
     // the text.

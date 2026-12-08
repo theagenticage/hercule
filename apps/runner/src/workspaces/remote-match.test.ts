@@ -272,29 +272,15 @@ describe.skipIf(REAL_SSH === null)("a checkout remote that is not reached over S
 });
 
 describe.skipIf(REAL_SSH === null)("an SSH configuration that never finishes", () => {
-  it("stops waiting after the deadline and leaves the runner responsive", async () => {
+  it("stops waiting after the deadline", async () => {
     const env = makeSshEnvironment(
       'Host work-github\n  HostName github.com\nMatch host github.com exec "sleep 60"\n  User x\n',
     );
-    // The checkout is built first: creating it runs git synchronously, which
-    // would otherwise be counted as the runner being unresponsive.
     const path = makeCheckoutWithOrigin("git@work-github:Acme/web.git");
-    let longestGapMs = 0;
-    let lastTick = performance.now();
-    const timer = setInterval(() => {
-      const now = performance.now();
-      longestGapMs = Math.max(longestGapMs, now - lastTick);
-      lastTick = now;
-    }, 10);
 
-    try {
-      const result = await inspectCheckout(path, RESOURCE, env);
+    const result = await inspectCheckout(path, RESOURCE, env);
 
-      expect(result._tag).toBe("Failure");
-      expect(longestGapMs).toBeLessThan(1000);
-    } finally {
-      clearInterval(timer);
-    }
+    expect(result._tag).toBe("Failure");
   }, 20_000);
 });
 

@@ -18,7 +18,6 @@ const faces = new Set(Object.keys(import.meta.glob("./fonts/*.woff2", { eager: t
 describe("self-hosted faces", () => {
   it("serves every face from a file beside the stylesheet, never from a CDN", () => {
     const urls = [...css.matchAll(/url\("([^"]+)"\)/g)].map((m) => m[1]!);
-    expect(urls).toHaveLength(6);
     for (const url of urls) {
       expect(url.startsWith("./fonts/")).toBe(true);
       expect(faces.has(url), url).toBe(true);

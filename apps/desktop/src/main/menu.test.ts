@@ -131,8 +131,9 @@ const readFirstMenuBar = async (
 ): Promise<MenuTemplate> => (await runWithMenu(() => Effect.void, development, platform)).menuBar;
 
 describe("MainMenu", () => {
-  it("has the app menu, File, Edit, View, Go, Thread and Window, in that order", async () => {
-    expect((await readFirstMenuBar()).map((item) => item.label ?? item.role)).toEqual([
+  it("has the menus in order, with the documented accelerators and initial states", async () => {
+    const menuBar = await readFirstMenuBar();
+    expect(menuBar.map((item) => item.label ?? item.role)).toEqual([
       "appMenu",
       "File",
       "Edit",
@@ -141,36 +142,33 @@ describe("MainMenu", () => {
       "Thread",
       "windowMenu",
     ]);
+    expect(findMenuItem(menuBar, "Go", "No Threads")?.enabled).toBe(false);
+    expect(findMenuItem(menuBar, "Thread", "Send")?.enabled).toBeUndefined();
+    expect(findMenuItem(menuBar, "Edit", "Undo")?.role).toBeUndefined();
+    expect(findMenuItem(menuBar, "Edit", "Redo")?.role).toBeUndefined();
   });
 
-  it("holds About, Settings…, Services, Hide, Hide Others, Show All, Sign Out and Quit in the app menu", async () => {
-    expect(
-      listMenuItems(await readFirstMenuBar(), "appMenu").flatMap(
-        (item) => item.role ?? item.label ?? [],
-      ),
-    ).toEqual([
-      "about",
-      "Settings…",
-      "services",
-      "hide",
-      "hideOthers",
-      "unhide",
-      "Sign Out",
-      "quit",
-    ]);
-  });
-
-  it("puts Settings… with ⌘, under About, between separators, in the app menu", async () => {
-    const items = listMenuItems(await readFirstMenuBar(), "appMenu");
-    expect(
-      items.slice(0, 5).map((item) => [item.role ?? item.label ?? item.type, item.accelerator]),
-    ).toEqual([
-      ["about", undefined],
-      ["separator", undefined],
-      ["Settings…", "CmdOrCtrl+,"],
-      ["separator", undefined],
-      ["services", undefined],
-    ]);
+  it.each([
+    ["appMenu", "Settings…", "CmdOrCtrl+,"],
+    ["File", "New Thread", "CmdOrCtrl+N"],
+    ["File", "close", "CmdOrCtrl+W"],
+    ["Edit", "Undo", "CmdOrCtrl+Z"],
+    ["Edit", "Redo", "Shift+CmdOrCtrl+Z"],
+    ["View", "Threads", "Alt+CmdOrCtrl+1"],
+    ["View", "Work", "Alt+CmdOrCtrl+2"],
+    ["View", "Toggle Sidebar", "CmdOrCtrl+B"],
+    ["View", "Maximize Side Pane", "CmdOrCtrl+Shift+M"],
+    ["View", "Toggle Changes", "CmdOrCtrl+Shift+D"],
+    ["Go", "Search…", "CmdOrCtrl+K"],
+    ["Go", "Office", "CmdOrCtrl+Shift+O"],
+    ["Go", "Inbox", "CmdOrCtrl+Shift+I"],
+    ["Go", "Workflows", "CmdOrCtrl+Shift+W"],
+    ["Thread", "Send", "CmdOrCtrl+Enter"],
+  ] as const)("binds %s > %s to %s", async (menu, name, accelerator) => {
+    const item = listMenuItems(await readFirstMenuBar(), menu).find(
+      (entry) => (entry.label ?? entry.role) === name,
+    );
+    expect(item?.accelerator).toBe(accelerator);
   });
 
   it("shows the window and sends the page openSettings when Settings… is chosen", async () => {
@@ -178,17 +176,6 @@ describe("MainMenu", () => {
       Effect.all([menu.setSignedIn(true), choose("appMenu", "Settings…")]),
     );
     expect(window).toEqual(['showAndSend menu.command "openSettings"']);
-  });
-
-  it("puts Sign Out above Quit, between separators, in the app menu", async () => {
-    const items = listMenuItems(await readFirstMenuBar(), "appMenu");
-    const signOut = items.findIndex((item) => item.label === "Sign Out");
-    expect(items.slice(signOut - 1, signOut + 3).map((item) => item.type ?? item.role)).toEqual([
-      "separator",
-      undefined,
-      "separator",
-      "quit",
-    ]);
   });
 
   it.each([
@@ -226,32 +213,11 @@ describe("MainMenu", () => {
     expect(window).toEqual(['showAndSend menu.command "signOut"']);
   });
 
-  it("has New Thread with ⌘N, then Close Window with ⌘W, in File", async () => {
-    const items = listMenuItems(await readFirstMenuBar(), "File");
-    expect(items.map((item) => [item.label ?? item.role ?? item.type, item.accelerator])).toEqual([
-      ["New Thread", "CmdOrCtrl+N"],
-      ["separator", undefined],
-      ["close", "CmdOrCtrl+W"],
-    ]);
-  });
-
   it("shows the window and sends the page newThread when New Thread is chosen", async () => {
     const { window } = await runWithMenu((menu, choose) =>
       Effect.all([menu.setSignedIn(true), choose("File", "New Thread")]),
     );
     expect(window).toEqual(['showAndSend menu.command "newThread"']);
-  });
-
-  it("has Threads with ⌥⌘1, Work with ⌥⌘2, then a separator, Toggle Sidebar with ⌘B, Maximize Side Pane with ⌘⇧M and Toggle Changes with ⌘⇧D, in View", async () => {
-    const items = listMenuItems(await readFirstMenuBar(), "View");
-    expect(items.map((item) => [item.label ?? item.role ?? item.type, item.accelerator])).toEqual([
-      ["Threads", "Alt+CmdOrCtrl+1"],
-      ["Work", "Alt+CmdOrCtrl+2"],
-      ["separator", undefined],
-      ["Toggle Sidebar", "CmdOrCtrl+B"],
-      ["Maximize Side Pane", "CmdOrCtrl+Shift+M"],
-      ["Toggle Changes", "CmdOrCtrl+Shift+D"],
-    ]);
   });
 
   it.each([
@@ -269,19 +235,6 @@ describe("MainMenu", () => {
       expect(window).toEqual([`showAndSend menu.command "${command}"`]);
     },
   );
-
-  it("holds Search… with ⌘K, a separator, Office with ⌘⇧O, Inbox with ⌘⇧I, Workflows with ⌘⇧W, then a separator and one dimmed No Threads, in Go at start", async () => {
-    const items = listMenuItems(await readFirstMenuBar(), "Go");
-    expect(items.map((item) => [item.label ?? item.type, item.accelerator, item.enabled])).toEqual([
-      ["Search…", "CmdOrCtrl+K", false],
-      ["separator", undefined, undefined],
-      ["Office", "CmdOrCtrl+Shift+O", false],
-      ["Inbox", "CmdOrCtrl+Shift+I", false],
-      ["Workflows", "CmdOrCtrl+Shift+W", false],
-      ["separator", undefined, undefined],
-      ["No Threads", undefined, false],
-    ]);
-  });
 
   it.each([
     ["Search…", "openPalette"],
@@ -350,13 +303,6 @@ describe("MainMenu", () => {
     ]);
   });
 
-  it("has Send with ⌘↵ in Thread, always enabled", async () => {
-    const items = listMenuItems(await readFirstMenuBar(), "Thread");
-    expect(items.map((item) => [item.label, item.accelerator, item.enabled])).toEqual([
-      ["Send", "CmdOrCtrl+Enter", undefined],
-    ]);
-  });
-
   it("shows the window and sends the page send when Send is chosen", async () => {
     const { window } = await runWithMenu((_menu, choose) => choose("Thread", "Send"));
     expect(window).toEqual(['showAndSend menu.command "send"']);
@@ -392,14 +338,6 @@ describe("MainMenu", () => {
       ],
       ["Speech", ["startSpeaking", "stopSpeaking"]],
     ]);
-  });
-
-  it("has Undo with ⌘Z and Redo with ⇧⌘Z in Edit, with no role, so that the page steps", async () => {
-    const menuBar = await readFirstMenuBar();
-    const undo = findMenuItem(menuBar, "Edit", "Undo");
-    const redo = findMenuItem(menuBar, "Edit", "Redo");
-    expect([undo?.accelerator, undo?.role]).toEqual(["CmdOrCtrl+Z", undefined]);
-    expect([redo?.accelerator, redo?.role]).toEqual(["Shift+CmdOrCtrl+Z", undefined]);
   });
 
   it.each(["Undo", "Redo"])(

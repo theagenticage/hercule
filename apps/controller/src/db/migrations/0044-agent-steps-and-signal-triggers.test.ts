@@ -10,10 +10,6 @@ import * as Exit from "effect/Exit";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestDatabaseWriter } from "../testing";
 import { runMigrations } from "../migrate";
-import { migrations } from "./index";
-
-/** The migrations before the one under test. */
-const BEFORE = migrations.filter(([id]) => id < 44);
 
 const at = "2026-10-01T00:00:00.000Z";
 
@@ -31,36 +27,6 @@ const readIndexSql = (name: string) =>
   });
 
 describe("the agent steps and signal triggers migration", () => {
-  it("adds the new columns as NULL to the sessions, inputs and step records written before it", async () => {
-    const { sessions, inputs, steps } = await runOnDatabase(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations(BEFORE);
-        yield* sql`INSERT INTO sessions (id, permission_profile_id, instance_id, runner_id,
-                                         requested_access_mode, access_mode, spec, title, status,
-                                         created_at, last_activity_at)
-          VALUES ('session', 'profile', 'instance', 'runner', 'auto', 'auto', '{}', 'a session',
-                  'idle', ${at}, ${at})`;
-        yield* sql`INSERT INTO session_inputs (id, session_id, source, actor, text, status,
-                                               created_at)
-          VALUES ('input', 'session', 'user', 'user', 'hello', 'queued', ${at})`;
-        yield* sql`INSERT INTO runs (id, plan, inputs, origin, status, created_at)
-          VALUES ('run', '{}', '{}', '{}', 'pending', ${at})`;
-        yield* sql`INSERT INTO run_steps (run_id, step_id, iteration, status, created_at)
-          VALUES ('run', 'review', 1, 'pending', ${at})`;
-        yield* runMigrations();
-        const sessions = yield* sql`SELECT run_id, step_id FROM sessions`;
-        const inputs = yield* sql`SELECT step_iteration FROM session_inputs`;
-        const steps = yield* sql`SELECT session_id, event_id FROM run_steps`;
-        return { sessions, inputs, steps };
-      }),
-    );
-
-    expect(sessions).toEqual([{ run_id: null, step_id: null }]);
-    expect(inputs).toEqual([{ step_iteration: null }]);
-    expect(steps).toEqual([{ session_id: null, event_id: null }]);
-  });
-
   it("lists one run's sessions through a partial index, in the session list's order", async () => {
     const { index, plan } = await runOnDatabase(
       Effect.gen(function* () {

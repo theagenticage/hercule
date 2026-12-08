@@ -28,7 +28,6 @@ import { NotifierLayer } from "../notifications";
 import { ServingPromotionStateLayer } from "../promotion/testing";
 import { taskRepository } from "./repository";
 import {
-  SUMMARY_CONCURRENCY,
   SUMMARY_MIN_INTERVAL_SECONDS,
   SUMMARY_QUIET_SECONDS,
   SUMMARY_WORKING_INTERVAL_SECONDS,
@@ -237,7 +236,6 @@ describe("the Tasks that are written", () => {
         };
       }),
     );
-    expect(SUMMARY_CONCURRENCY).toBe(2);
     expect(result.mostInFlight).toBe(2);
     expect(result.asked).toBe(5);
     expect(result.next).toEqual(Option.none());

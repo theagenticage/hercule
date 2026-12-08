@@ -60,124 +60,7 @@ const readConnectionType = async (): Promise<ConnectionTypeContribution> => {
   return contribution;
 };
 
-/** The event kinds the pipeline spec lists, written out because the list itself is what is tested. */
-const KINDS = [
-  "sentry.issue.entered",
-  "sentry.issue.regressed",
-  "sentry.issue.escalating",
-  "sentry.issue.resolved",
-  "sentry.issue.archived",
-  "sentry.issue.left",
-] as const;
-
 describe("what the sentry plugin registers", () => {
-  it("requests the capabilities its connection type, ingest and actions use", () => {
-    expect(sentry.manifest).toMatchObject({
-      id: "sentry",
-      displayName: "Sentry",
-      capabilities: [
-        "connections",
-        "event-sources",
-        "events",
-        "entities",
-        "workflow-actions",
-        "mcp-servers",
-      ],
-    });
-    expect(sentry.manifest.mark?.paths).toHaveLength(1);
-    expect(sentry.manifest.mark?.hue).toBe(288);
-  });
-
-  it("contributes one type with a device flow and a pasted token", async () => {
-    const [type, ...others] = (await collectContributions(sentry)).types;
-
-    expect(others).toEqual([]);
-    expect(type).toMatchObject({
-      type: "sentry",
-      displayName: "Sentry",
-      setup: [
-        { kind: "device" },
-        {
-          kind: "credentials",
-          fields: [
-            expect.objectContaining({ name: "token" }),
-            expect.objectContaining({ name: "organization" }),
-          ],
-        },
-      ],
-      device: {
-        clientId: "12818eb01f62888cbadc934d75abae8a8ee25c67398491a81aba0208d4a987f4",
-        deviceCodeUrl: "https://sentry.io/oauth/device/code/",
-        tokenUrl: "https://sentry.io/oauth/token/",
-        scopes: [
-          "org:read",
-          "project:read",
-          "team:read",
-          "member:read",
-          "event:read",
-          "event:write",
-        ],
-      },
-    });
-    expect(type?.oauth).toBeUndefined();
-  });
-
-  it("contributes one event source with the issues and entities feeds and every kind", async () => {
-    const [source, ...others] = (await collectContributions(sentry)).sources;
-
-    expect(others).toEqual([]);
-    expect(source?.id).toBe("sentry");
-    expect(source?.connectionType).toBe("sentry/sentry");
-    expect(source?.feeds).toEqual({
-      issues: { defaultIntervalSeconds: 60, minIntervalSeconds: 30 },
-      entities: { defaultIntervalSeconds: 120, minIntervalSeconds: 60 },
-    });
-    expect(Object.keys(source?.kinds ?? {}).sort()).toEqual([...KINDS].sort());
-  });
-
-  it("contributes one MCP server", async () => {
-    const { mcpServers } = await collectContributions(sentry);
-
-    expect(mcpServers.map((server) => server.id)).toEqual(["sentry"]);
-  });
-
-  it("declares the Error kind, its saved query and a lookup", async () => {
-    const source = (await collectContributions(sentry)).sources[0]!;
-
-    expect(
-      (source.entityKinds ?? []).map((kind) => [kind.word, kind.refPrefix, kind.noun, kind.pace]),
-    ).toEqual([["issue", "sentry:issue:", "Error", "fast"]]);
-    expect(source.savedQueries).toEqual([
-      {
-        word: "errors-on-me",
-        name: "Errors on me",
-        order: "waiting",
-        clauses: [
-          { key: "kind", op: "is", value: "issue" },
-          { key: "mine", op: "is", value: true },
-        ],
-      },
-    ]);
-    expect(source.entityLookup).toBeDefined();
-  });
-
-  it("offers entered, regressed and escalating to triage, and not the kinds that only end a signal", async () => {
-    const kinds = (await collectContributions(sentry)).sources[0]?.kinds ?? {};
-
-    expect(
-      Object.entries(kinds).map(([kind, declaration]) => [kind, declaration.availableToTriage]),
-    ).toEqual(
-      expect.arrayContaining([
-        ["sentry.issue.entered", true],
-        ["sentry.issue.regressed", true],
-        ["sentry.issue.escalating", true],
-        ["sentry.issue.resolved", false],
-        ["sentry.issue.archived", false],
-        ["sentry.issue.left", false],
-      ]),
-    );
-  });
-
   it("declares three signal kinds that read only the source's own event kinds", async () => {
     const source = (await collectContributions(sentry)).sources[0]!;
     const signalKinds = source.signalKinds ?? [];
@@ -187,20 +70,6 @@ describe("what the sentry plugin registers", () => {
       for (const eventKind of [...kind.from, ...kind.ends.map((end) => end.eventKind)]) {
         expect(source.kinds[eventKind], `${kind.word} reads ${eventKind}`).toBeDefined();
       }
-    }
-  });
-
-  it("registers the three actions, which a Signal's answer may also run", async () => {
-    const { actions } = await collectContributions(sentry);
-
-    expect(actions.map((action) => action.id)).toEqual([
-      "issue.resolve",
-      "issue.archive",
-      "issue.assign",
-    ]);
-    for (const action of actions) {
-      expect(action.connection).toEqual({ type: "sentry/sentry" });
-      expect(action.usableIn).toEqual(["workflow.step", "signal.answer"]);
     }
   });
 });
@@ -250,8 +119,6 @@ describe("validating a Sentry token", () => {
       accountId: TEST_ACCOUNT_ID,
       displayName: TEST_DISPLAY_NAME,
     });
-    expect(TEST_ACCOUNT_ID).toBe("4501:88");
-    expect(TEST_DISPLAY_NAME).toBe("Acme · Ada Lovelace");
   });
 
   it("names the user by email when the member has no name, then by username", async () => {

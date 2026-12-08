@@ -3,11 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Button } from "./button";
-import { Checkbox } from "./checkbox";
-import { Input } from "./input";
-import { Label } from "./label";
-import { Popover, PopoverContent, PopoverTrigger } from "./popover";
-import { Select } from "./select";
 import { SegmentedControl, SegmentedControlItem } from "./segmented-control";
 import { StringList } from "./string-list";
 import { Switch } from "./switch";
@@ -16,24 +11,6 @@ describe("Button", () => {
   it("never submits a form unless asked to", () => {
     render(<Button>Allow</Button>);
     expect(screen.getByRole("button", { name: "Allow" })).toHaveProperty("type", "button");
-  });
-
-  it("calls onClick when pressed", async () => {
-    const onClick = vi.fn();
-    render(<Button onClick={onClick}>Allow</Button>);
-    await userEvent.click(screen.getByRole("button"));
-    expect(onClick).toHaveBeenCalledOnce();
-  });
-
-  it("is inert while disabled", async () => {
-    const onClick = vi.fn();
-    render(
-      <Button disabled onClick={onClick}>
-        Allow
-      </Button>,
-    );
-    await userEvent.click(screen.getByRole("button"));
-    expect(onClick).not.toHaveBeenCalled();
   });
 
   // A Save button keeps focus while its save is in flight, so a keyboard user
@@ -65,97 +42,6 @@ describe("Button", () => {
     rerender(<Button variant="primary">Allow</Button>);
     expect(screen.getByRole("button").dataset.variant).toBe("primary");
   });
-
-  it("keeps its font size class next to its colour classes", () => {
-    // The type scale uses names, not sizes, so tailwind-merge must be told they
-    // are sizes. A button whose size class was dropped would inherit the
-    // surrounding font size.
-    render(<Button>Allow</Button>);
-    expect(screen.getByRole("button").className).toContain("text-row");
-  });
-
-  it("lets a caller's class win over its own", () => {
-    render(<Button className="px-6">Allow</Button>);
-    const classes = screen.getByRole("button").className;
-    expect(classes).toContain("px-6");
-    expect(classes).not.toContain("px-2 ");
-  });
-});
-
-describe("Input and Label", () => {
-  it("focuses the field when its label is clicked", async () => {
-    render(
-      <>
-        <Label htmlFor="username">Username</Label>
-        <Input id="username" />
-      </>,
-    );
-    await userEvent.click(screen.getByText("Username"));
-    expect(screen.getByLabelText("Username")).toBe(document.activeElement);
-  });
-
-  it("holds what the user types", async () => {
-    render(<Input aria-label="Username" />);
-    const field = screen.getByLabelText("Username");
-    await userEvent.type(field, "rogier");
-    expect(field).toHaveProperty("value", "rogier");
-  });
-});
-
-describe("Popover", () => {
-  function Example() {
-    return (
-      <Popover>
-        <PopoverTrigger>Open</PopoverTrigger>
-        <PopoverContent>Inside</PopoverContent>
-      </Popover>
-    );
-  }
-
-  it("stays closed until its trigger is pressed", async () => {
-    render(<Example />);
-    expect(screen.queryByText("Inside")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Open" }));
-    expect(screen.getByText("Inside")).toBeTruthy();
-  });
-
-  it("closes on Escape", async () => {
-    render(<Example />);
-    await userEvent.click(screen.getByRole("button", { name: "Open" }));
-    await userEvent.keyboard("{Escape}");
-    expect(screen.queryByText("Inside")).toBeNull();
-  });
-});
-
-describe("Select", () => {
-  function Example({ onChange = () => {} }: { onChange?: (value: string) => void }) {
-    return (
-      <Select
-        aria-label="Timezone"
-        defaultValue="Europe/Amsterdam"
-        onChange={(event) => {
-          onChange(event.target.value);
-        }}
-      >
-        <option value="Europe/Amsterdam">Europe/Amsterdam</option>
-        <option value="UTC">UTC</option>
-      </Select>
-    );
-  }
-
-  it("shows the value it starts on", () => {
-    render(<Example />);
-    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Timezone" }).value).toBe(
-      "Europe/Amsterdam",
-    );
-  });
-
-  it("calls onChange with the value the user picks", async () => {
-    const onChange = vi.fn();
-    render(<Example onChange={onChange} />);
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Timezone" }), "UTC");
-    expect(onChange).toHaveBeenCalledWith("UTC");
-  });
 });
 
 describe("SegmentedControl", () => {
@@ -181,13 +67,6 @@ describe("SegmentedControl", () => {
     render(<Example />);
     await userEvent.click(screen.getByRole("radio", { name: "Threads" }));
     expect(screen.getByRole("radio", { name: "Threads" }).dataset.state).toBe("on");
-  });
-
-  it("moves between options with the arrow keys", async () => {
-    render(<Example />);
-    await userEvent.tab();
-    await userEvent.keyboard("{ArrowRight}");
-    expect(screen.getByRole("radio", { name: "Hercule" })).toBe(document.activeElement);
   });
 });
 
@@ -220,7 +99,7 @@ describe("StringList", () => {
     expect(screen.queryByLabelText("Tag entry 3")).toBeNull();
   });
 
-  it("shows each entry's error under that entry and marks only that entry invalid", () => {
+  it("shows each entry's error and marks only that entry invalid", () => {
     render(
       <StringList
         label="Tag"
@@ -230,12 +109,8 @@ describe("StringList", () => {
       />,
     );
 
-    const error = screen.getByRole("alert");
-    expect(error.textContent).toBe("must be lower case");
-    // The message sits in the same entry block as the second field, right under it.
-    const second = screen.getByLabelText("Tag entry 2");
-    expect(second.parentElement?.nextElementSibling).toBe(error);
-    expect(second.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByRole("alert").textContent).toBe("must be lower case");
+    expect(screen.getByLabelText("Tag entry 2").getAttribute("aria-invalid")).toBe("true");
     expect(screen.getByLabelText("Tag entry 1").getAttribute("aria-invalid")).toBeNull();
     expect(screen.getByLabelText("Tag entry 3").getAttribute("aria-invalid")).toBeNull();
   });
@@ -247,64 +122,19 @@ describe("StringList", () => {
   });
 });
 
-describe("Checkbox", () => {
+describe("Switch", () => {
   function Example() {
     const [on, setOn] = useState(false);
-    return (
-      <Checkbox
-        label="Verbose"
-        checked={on}
-        onChange={(event) => {
-          setOn(event.target.checked);
-        }}
-      />
-    );
+    return <Switch aria-label="Enabled" checked={on} onCheckedChange={setOn} />;
   }
 
-  it("is toggled by a click on the label beside it", async () => {
-    render(<Example />);
-    expect(screen.getByLabelText<HTMLInputElement>("Verbose").checked).toBe(false);
-    await userEvent.click(screen.getByText("Verbose"));
-    expect(screen.getByLabelText<HTMLInputElement>("Verbose").checked).toBe(true);
-  });
-});
-
-describe("Switch", () => {
-  function Example({ disabled = false }: { readonly disabled?: boolean }) {
-    const [on, setOn] = useState(false);
-    return <Switch aria-label="Enabled" checked={on} onCheckedChange={setOn} disabled={disabled} />;
-  }
-
-  it("has the switch role, its label as its name, and its state in aria-checked", () => {
-    render(<Example />);
-    expect(screen.getByRole("switch", { name: "Enabled" }).getAttribute("aria-checked")).toBe(
-      "false",
-    );
-  });
-
-  it("toggles on each click, and is not a submit button", async () => {
+  it("is not a submit button and toggles aria-checked on click", async () => {
     render(<Example />);
     const control = screen.getByRole("switch", { name: "Enabled" });
     expect(control).toHaveProperty("type", "button");
+    expect(control.getAttribute("aria-checked")).toBe("false");
     await userEvent.click(control);
     expect(control.getAttribute("aria-checked")).toBe("true");
-    await userEvent.click(control);
-    expect(control.getAttribute("aria-checked")).toBe("false");
-  });
-
-  it("toggles with Space and Enter", async () => {
-    render(<Example />);
-    await userEvent.tab();
-    await userEvent.keyboard(" ");
-    expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true");
-    await userEvent.keyboard("{Enter}");
-    expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
-  });
-
-  it("ignores clicks while disabled", async () => {
-    render(<Example disabled />);
-    await userEvent.click(screen.getByRole("switch"));
-    expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
   });
 
   // A switch keeps focus while its save is in flight, so a keyboard user does

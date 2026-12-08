@@ -126,6 +126,9 @@ const nodeExclude = [
   "**/dist/**",
   // Agent worktrees are whole copies of this repository.
   "**/.claude/**",
+  // Vendored upstream code (copied unchanged from T3 Code); our boundary wrapper
+  // in `packages/acp/src/` is tested directly.
+  "packages/acp/vendor/**",
   ...reactSources.map((folder) => `${folder}/**`),
   ...binaryTests,
   "apps/desktop/**",
@@ -175,6 +178,8 @@ const templateDatabaseSetup = "apps/controller/src/db/template.global-setup.ts";
 
 export default defineConfig({
   test: {
+    // Retries hide flakes instead of fixing them (docs/testing-doctrine.md P7).
+    retry: 0,
     // `--shard` splits the files by their recorded run time, not by name.
     sequence: { sequencer: WeighedShardSequencer },
     projects: [

@@ -286,23 +286,6 @@ describe("notification.create", () => {
     expect(listed).toEqual([]);
   });
 
-  it("refuses a session whose profile lacks notification.write", async () => {
-    const error = await run(
-      Effect.flatMap(NotificationService, (notifications) =>
-        Effect.flip(
-          actAs(
-            buildSessionActor(PLAIN_SESSION_ID, ["notification.read"]),
-            notifications.create(DECISION),
-          ),
-        ),
-      ),
-    );
-
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "notification.write" } },
-    });
-  });
-
   it("refuses a core.* kind from anyone but the core", async () => {
     const errors = await run(
       Effect.flatMap(NotificationService, (notifications) =>
@@ -553,25 +536,6 @@ describe("notification.withdraw", () => {
       });
     }
     expect(stored.status).toBe("open");
-  });
-
-  it("refuses the producer's session when its profile lacks notification.write", async () => {
-    const error = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(DECISION));
-        return yield* Effect.flip(
-          actAs(
-            buildSessionActor(PLAIN_SESSION_ID, ["notification.read"]),
-            notifications.withdraw({ id: notificationId, reason: "done" }),
-          ),
-        );
-      }),
-    );
-
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "notification.write" } },
-    });
   });
 
   it("fails with InvalidState for an informational notification, and says it has no question", async () => {

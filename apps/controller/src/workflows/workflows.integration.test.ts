@@ -967,33 +967,6 @@ describe("trigger.pause and trigger.resume", () => {
       expect(await harness.audit("trigger.resumed")).toEqual([]);
     });
   });
-
-  it("fails with forbidden and names the grant when the session's profile lacks workflow.write, and changes nothing", async () => {
-    await withAgentFleet(async (arranged) => {
-      const base = arranged.harness.base;
-      const workflow = await createWorkflowOrFail(base, arranged.token, {
-        source: TASK_TRIGGER_SOURCE,
-      });
-      // The shipped assistant profile has workflow.read but not workflow.write.
-      const assistantSession = await spawnThreadUnder(
-        arranged,
-        await readProfileNamed(arranged, "assistant"),
-      );
-
-      for (const send of [pauseTrigger, resumeTrigger]) {
-        const response = await send(base, assistantSession.token, workflow.id, "c");
-        const refusal = await readErrorBody(response);
-        expect(response.status, refusal.text).toBe(403);
-        expect(refusal.code).toBe("forbidden");
-        expect(refusal.grant).toBe("workflow.write");
-      }
-
-      expect(sortTriggerIds(await queryTriggers(base, arranged.token, "?status=active"))).toEqual([
-        "c",
-      ]);
-      expect(await arranged.harness.audit("trigger.paused")).toEqual([]);
-    });
-  });
 });
 
 /** The fields of an event log entry that these tests read. */
@@ -1086,7 +1059,7 @@ describe("the actor stamped on workflow writes", () => {
     await withAgentFleet(async (arranged) => {
       const base = arranged.harness.base;
       const userWorkflow = await createWorkflowOrFail(base, arranged.token, {
-        source: buildFileTaskSource("The user's"),
+        source: TASK_TRIGGER_SOURCE,
       });
       const storedBefore = await readWorkflow(base, arranged.token, userWorkflow.id);
       const workflowEntriesBefore = await readWorkflowEntries(base, arranged.token);
@@ -1102,6 +1075,8 @@ describe("the actor stamped on workflow writes", () => {
         }),
         await updateWorkflow(base, assistantSession.token, userWorkflow.id, { enabled: true }),
         await deleteWorkflow(base, assistantSession.token, userWorkflow.id),
+        await pauseTrigger(base, assistantSession.token, userWorkflow.id, "c"),
+        await resumeTrigger(base, assistantSession.token, userWorkflow.id, "c"),
       ]) {
         const refusal = await readErrorBody(response);
         expect(response.status, refusal.text).toBe(403);
@@ -1114,6 +1089,10 @@ describe("the actor stamped on workflow writes", () => {
         userWorkflow.id,
       ]);
       expect(await readWorkflowEntries(base, arranged.token)).toEqual(workflowEntriesBefore);
+      expect(sortTriggerIds(await queryTriggers(base, arranged.token, "?status=active"))).toEqual([
+        "c",
+      ]);
+      expect(await arranged.harness.audit("trigger.paused")).toEqual([]);
     });
   });
 });

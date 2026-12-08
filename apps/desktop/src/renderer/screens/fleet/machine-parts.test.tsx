@@ -51,19 +51,6 @@ describe("Meter", () => {
 });
 
 describe("NeedLine", () => {
-  it("draws the Allow button it is given beside a need of waiting sessions", () => {
-    render(
-      <NeedLine
-        need={BUSY_MACHINE.need}
-        allow={<button type="button">Raise cap to 17</button>}
-        cleanUp={null}
-      />,
-    );
-
-    expect(screen.getByText("5 threads wait for a slot")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Raise cap to 17" })).toBeTruthy();
-  });
-
   it("draws the Clean up button it is given beside a disk need", () => {
     for (const machine of [FULL_DISK_MACHINE, NEARLY_FULL_DISK_MACHINE]) {
       const { unmount } = render(

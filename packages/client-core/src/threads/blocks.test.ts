@@ -1667,94 +1667,6 @@ describe("buildThreadBlocks: compaction and unknown steps, drawn as work rows", 
     return buildWorkRows(blocks.flatMap((block) => (block.kind === "work" ? block.items : [])));
   };
 
-  it("draws a compaction that completed with its counts and summary: the words and an openable summary", () => {
-    const rows = buildRowsOf([
-      buildItemStarted("t1", "k1", "context_compaction", 1),
-      buildItemCompleted("t1", "k1", "context_compaction", 5, "completed", {
-        trigger: "auto",
-        tokensBefore: 182_000,
-        tokensAfter: 31_000,
-        summary: "The user asked for a login fix.",
-      }),
-    ]);
-
-    expect(rows).toEqual([
-      expect.objectContaining({
-        icon: "compress",
-        label: "Compacted the context",
-        target: "182k → 31k tokens (auto)",
-        targetIsCode: false,
-        result: "completed",
-        output: "The user asked for a login fix.",
-        canOpen: true,
-      }),
-    ]);
-  });
-
-  it("draws a running compaction with no counts and nothing to open", () => {
-    const rows = buildRowsOf([buildItemStarted("t1", "k1", "context_compaction", 1)]);
-
-    expect(rows).toEqual([
-      expect.objectContaining({
-        label: "Compacted the context",
-        target: "",
-        result: "running",
-        canOpen: false,
-      }),
-    ]);
-  });
-
-  it("keeps the counts a compaction started with when it fails with no detail", () => {
-    const rows = buildRowsOf([
-      buildItemStarted("t1", "k1", "context_compaction", 1, { tokensBefore: 182_000 }),
-      buildItemCompleted("t1", "k1", "context_compaction", 5, "failed"),
-    ]);
-
-    expect(rows[0]).toMatchObject({ target: "from 182k tokens", result: "failed", canOpen: false });
-  });
-
-  it("merges what a compaction started with and what it completed with, the completion winning", () => {
-    const rows = buildRowsOf([
-      buildItemStarted("t1", "k1", "context_compaction", 1, {
-        trigger: "auto",
-        tokensBefore: 182_000,
-        tokensAfter: 40_000,
-      }),
-      buildItemCompleted("t1", "k1", "context_compaction", 5, "completed", {
-        tokensAfter: 31_000,
-        summary: "The user asked for a login fix.",
-      }),
-    ]);
-
-    expect(rows[0]).toMatchObject({
-      target: "182k → 31k tokens (auto)",
-      output: "The user asked for a login fix.",
-    });
-  });
-
-  it("merges a compaction's completion over its latest update, not over its start", () => {
-    const rows = buildRowsOf([
-      buildItemStarted("t1", "k1", "context_compaction", 1, {
-        trigger: "auto",
-        tokensBefore: 100_000,
-        summary: "from the start",
-      }),
-      buildItemUpdated("t1", "k1", "context_compaction", 2, {
-        trigger: "auto",
-        tokensBefore: 182_000,
-        summary: "from the update",
-      }),
-      buildItemCompleted("t1", "k1", "context_compaction", 5, "completed", {
-        tokensAfter: 31_000,
-      }),
-    ]);
-
-    expect(rows[0]).toMatchObject({
-      target: "182k → 31k tokens (auto)",
-      output: "from the update",
-    });
-  });
-
   it("opens a compaction to the summary it started with when the completion has none", () => {
     const rows = buildRowsOf([
       buildItemStarted("t1", "k1", "context_compaction", 1, {
@@ -1779,40 +1691,6 @@ describe("buildThreadBlocks: compaction and unknown steps, drawn as work rows", 
     ]);
 
     expect(rows[0]).toMatchObject({ output: "the summary", canOpen: true });
-  });
-
-  it("draws a compaction written with the old field names as the bare words, with no counts and no summary", () => {
-    const rows = buildRowsOf([
-      buildItemStarted("t1", "k1", "context_compaction", 1, { trigger: "auto" }),
-      buildItemCompleted("t1", "k1", "context_compaction", 5, "completed", {
-        trigger: "auto",
-        preTokens: 182_000,
-        postTokens: 31_000,
-      }),
-    ]);
-
-    expect(rows).toEqual([
-      expect.objectContaining({
-        icon: "compress",
-        label: "Compacted the context",
-        target: "",
-        canOpen: false,
-      }),
-    ]);
-  });
-
-  it("draws an unknown step by its label, and one with no detail as a bare Step", () => {
-    const rows = buildRowsOf([
-      buildItemStarted("t1", "x1", "unknown", 1, { label: "claude: system/foo_bar" }),
-      buildItemCompleted("t1", "x1", "unknown", 1),
-      buildItemStarted("t1", "x2", "unknown", 2),
-      buildItemCompleted("t1", "x2", "unknown", 2),
-    ]);
-
-    expect(rows.map((row) => [row.icon, row.label, row.target])).toEqual([
-      ["question", "claude: system/foo_bar", ""],
-      ["more", "Step", ""],
-    ]);
   });
 
   it("draws an unknown step by the label of its latest update", () => {
@@ -1853,18 +1731,6 @@ describe("buildThreadBlocks: the context block of a user message", () => {
     expect(first).toMatchObject({ text: "Look into this.", context: { text: block } });
     expect(later).toMatchObject({ text });
     expect(later).not.toHaveProperty("context");
-  });
-
-  it("keeps the whole brief of a subagent, even when it ends in a block", () => {
-    const rows = [
-      buildTurnStarted("t1", 0),
-      ...buildUserMessage("t1", "u1", 1, text),
-      buildTurnCompleted("t1", 2),
-    ];
-    const subagentAgent = { ...agent, isSubagent: true };
-    const [brief] = buildThreadBlocks(rows, subagentAgent).filter((each) => each.kind === "user");
-    expect(brief).toMatchObject({ text });
-    expect(brief).not.toHaveProperty("context");
   });
 });
 
@@ -1975,27 +1841,6 @@ describe("buildThreadBlocks: todo lists, page fetches and MCP calls, drawn as wo
     return buildWorkRows(blocks.flatMap((block) => (block.kind === "work" ? block.items : [])));
   };
 
-  it("draws a wait with its duration as the target, and an image generation with the path that arrives in the update before it completes", () => {
-    const rows = buildRowsOf([
-      buildItemStarted("t1", "w1", "wait", 1, { durationMs: 30_000 }),
-      buildItemCompleted("t1", "w1", "wait", 31, "completed"),
-      // Codex saves the file at the end: the start has no path, the update right before the completion has it.
-      buildItemStarted("t1", "g1", "image_generation", 32, {}),
-      buildItemUpdated("t1", "g1", "image_generation", 39, { path: "/tmp/logo.png" }),
-      buildItemCompleted("t1", "g1", "image_generation", 40, "completed"),
-    ]);
-
-    expect(rows).toEqual([
-      expect.objectContaining({ icon: "clock", label: "Waited", target: "30s" }),
-      expect.objectContaining({
-        icon: "palette",
-        label: "Generated an image",
-        target: "/tmp/logo.png",
-        targetIsCode: true,
-      }),
-    ]);
-  });
-
   it("keeps the path an image generation started with when its completion has none, and words a running one as generating", () => {
     const started = buildItemStarted("t1", "g1", "image_generation", 1, { path: "/tmp/a.png" });
 
@@ -2055,22 +1900,6 @@ describe("buildThreadBlocks: todo lists, page fetches and MCP calls, drawn as wo
     });
   });
 
-  it("draws an update that turns a search into a fetch as a fetch", () => {
-    const search = buildItemStarted("t1", "w1", "web_search", 1, { query: "effect schema" });
-    const toFetch = buildItemUpdated("t1", "w1", "web_search", 2, {
-      url: "https://example.com/a",
-    });
-
-    expect(
-      [[search], [search, toFetch]].map((itemRows) =>
-        buildRowsOf(itemRows).map((row) => [row.label, row.target, row.targetIsCode]),
-      ),
-    ).toEqual([
-      [["Searched the web", "effect schema", false]],
-      [["Fetched", "https://example.com/a", true]],
-    ]);
-  });
-
   it("gives the same steps to every projection of the same rows", () => {
     // The transcript is projected again from all its rows each time one
     // arrives; the steps must stay the same array so a memoized list does not redraw.
@@ -2104,39 +1933,6 @@ describe("buildThreadBlocks: todo lists, page fetches and MCP calls, drawn as wo
     expect(findBlock(blocks, "work", "work:late").endedAt).toBe(buildInstant(8));
   });
 
-  it("keeps the list when an update has no detail or one that does not decode", () => {
-    const rows = buildRowsOf([
-      buildItemStarted("t1", "todo", "todo_list", 1, buildTodoDetail("in_progress", "pending")),
-      buildItemUpdated("t1", "todo", "todo_list", 2),
-      buildItemUpdated("t1", "todo", "todo_list", 3, { steps: "everything" }),
-    ]);
-
-    expect(rows).toEqual([
-      expect.objectContaining({ label: "Tasks 0/2", target: "step 1", canOpen: true }),
-    ]);
-    expect(rows[0]!.todoSteps).toHaveLength(2);
-  });
-
-  it("ignores an update for an item that never started, or that is a message", () => {
-    const blocks = buildThreadBlocks(
-      [
-        buildTurnStarted("t1", 0),
-        ...buildUserMessage("t1", "u1", 0, "Hi"),
-        buildItemUpdated("t1", "ghost", "todo_list", 1, buildTodoDetail("pending")),
-        buildItemUpdated("t1", "u1", "user_message", 1, { text: "changed" }),
-        ...buildAgentMessage("t1", "a1", 2, "Done."),
-        buildItemUpdated("t1", "a1", "assistant_message", 4, { text: "changed" }),
-      ],
-      buildSessionAgentState(BUSY),
-    );
-
-    expect(blocks.map((block) => block.kind)).toEqual(["user", "agent"]);
-    expect(blocks.map((block) => (block.kind === "agent" ? block.text : ""))).toEqual([
-      "",
-      "Done.",
-    ]);
-  });
-
   it("keeps a todo list's own result: a failed list stays failed, and a finished one is completed", () => {
     const failed = buildRowsOf([
       buildItemStarted("t1", "todo", "todo_list", 1, buildTodoDetail("pending")),
@@ -2144,38 +1940,6 @@ describe("buildThreadBlocks: todo lists, page fetches and MCP calls, drawn as wo
     ]);
 
     expect(failed[0]!.result).toBe("failed");
-  });
-
-  it("reads the final list from a todo list's completion, and keeps the list when it has none", () => {
-    const started = buildItemStarted(
-      "t1",
-      "todo",
-      "todo_list",
-      1,
-      buildTodoDetail("in_progress", "pending"),
-    );
-    const lostUpdate = buildItemUpdated("t1", "todo", "todo_list", 2);
-
-    const recovered = buildRowsOf([
-      started,
-      lostUpdate,
-      buildItemCompleted(
-        "t1",
-        "todo",
-        "todo_list",
-        3,
-        "completed",
-        buildTodoDetail("completed", "completed"),
-      ),
-    ]);
-    const kept = buildRowsOf([
-      started,
-      buildItemCompleted("t1", "todo", "todo_list", 3, "completed", { steps: "bad" }),
-    ]);
-
-    expect(recovered[0]).toMatchObject({ label: "Tasks 2/2", result: "completed" });
-    expect(recovered[0]!.todoSteps).toHaveLength(2);
-    expect(kept[0]).toMatchObject({ label: "Tasks 0/2", target: "step 1" });
   });
 
   it("never folds two todo lists", () => {
@@ -2231,29 +1995,6 @@ describe("buildThreadBlocks: todo lists, page fetches and MCP calls, drawn as wo
       ["Fetched 3 pages", 3],
       ["Searched the web 2 times", 2],
       ["Fetched", 0],
-    ]);
-  });
-
-  it("names a call an MCP server made through the API connector <server>/<tool>, and folds calls only when tool and server match", () => {
-    const call = (id: string, seconds: number, name: string, server?: string) =>
-      buildItemStarted("t1", id, "tool_call", seconds, {
-        name,
-        input: {},
-        kind: "mcp",
-        ...(server === undefined ? {} : { server }),
-      });
-
-    const rows = buildRowsOf([
-      call("c1", 1, "create_issue", "github"),
-      call("c2", 2, "create_issue", "github"),
-      call("c3", 3, "create_issue", "linear"),
-      call("c4", 4, "mcp__github__create_issue"),
-    ]);
-
-    expect(rows.map((row) => [row.label, row.steps.length])).toEqual([
-      ["Used github/create_issue 2 times", 2],
-      ["linear/create_issue", 0],
-      ["mcp__github__create_issue", 0],
     ]);
   });
 

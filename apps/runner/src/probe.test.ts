@@ -499,10 +499,6 @@ describe("buildThisMachine", () => {
 });
 
 describe("refreshFacts", () => {
-  it("probes again every hour", () => {
-    expect(Duration.toMillis(FACTS_REFRESH)).toBe(60 * 60 * 1000);
-  });
-
   it("sends nothing while the facts have not changed", async () => {
     await run(
       Effect.gen(function* () {

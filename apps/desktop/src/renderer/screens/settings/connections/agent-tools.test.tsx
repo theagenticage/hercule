@@ -29,44 +29,24 @@ const sentryWorkRow = (
   buildOffered(servers).find(({ connection }) => connection.id === SENTRY_WORK_CONNECTION.id)!;
 
 describe("describeAgentTools", () => {
-  it("says off, with no server to lead to, for a Connection whose server has no record", () => {
-    expect(describeAgentTools(sentryWorkRow([]))).toEqual({
-      text: "agent tools off",
-      tone: "off",
-      serverId: null,
-    });
-  });
-
-  it("says off for a server switched off, whatever its status was", () => {
-    const row = sentryWorkRow([{ ...SENTRY_WORK, enabled: false, status: "needs-sign-in" }]);
-
-    expect(describeAgentTools(row)).toEqual({
-      text: "agent tools off",
-      tone: "off",
-      serverId: SENTRY_WORK.id,
-    });
-  });
-
-  it("says on for a ready server, and checking, with the on mark, for one being checked", () => {
-    expect(describeAgentTools(sentryWorkRow([SENTRY_WORK]))).toMatchObject({
-      text: "agent tools on",
-      tone: "on",
-    });
-    expect(
-      describeAgentTools(sentryWorkRow([{ ...SENTRY_WORK, status: "checking" }])),
-    ).toMatchObject({ text: "agent tools: checking", tone: "on" });
-  });
-
   it.each([
-    ["needs-sign-in", "agent tools: needs sign-in"],
-    ["unreachable", "agent tools: unreachable"],
-    ["error", "agent tools: error"],
-  ] as const)("says the failing status for a server that is %s", (status, text) => {
-    expect(describeAgentTools(sentryWorkRow([{ ...SENTRY_WORK, status }]))).toEqual({
-      text,
-      tone: "fail",
-      serverId: SENTRY_WORK.id,
-    });
+    ["no server record", [], "off", null],
+    [
+      "a disabled server",
+      [{ ...SENTRY_WORK, enabled: false, status: "needs-sign-in" as const }],
+      "off",
+      SENTRY_WORK.id,
+    ],
+    ["a ready server", [SENTRY_WORK], "on", SENTRY_WORK.id],
+    ["a checking server", [{ ...SENTRY_WORK, status: "checking" as const }], "on", SENTRY_WORK.id],
+    [
+      "a failing server",
+      [{ ...SENTRY_WORK, status: "needs-sign-in" as const }],
+      "fail",
+      SENTRY_WORK.id,
+    ],
+  ] as const)("maps %s to tone %s and its serverId", (_label, servers, tone, serverId) => {
+    expect(describeAgentTools(sentryWorkRow(servers))).toMatchObject({ tone, serverId });
   });
 });
 

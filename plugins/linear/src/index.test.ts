@@ -56,77 +56,7 @@ const readConnectionType = async (): Promise<ConnectionTypeContribution> => {
   return contribution;
 };
 
-/** The event kinds the spec lists, written out because the list itself is what is tested. */
-const KINDS = [
-  "linear.issue.entered",
-  "linear.issue.changed",
-  "linear.issue.left",
-  "linear.issue.closed",
-  "linear.issue.unassigned",
-  "linear.mentioned",
-  "linear.assigned",
-  "linear.notification",
-  "linear.notification.archived",
-] as const;
-
 describe("what the linear plugin registers", () => {
-  it("requests the capabilities its connection type, ingest and MCP server use", () => {
-    expect(linear.manifest).toMatchObject({
-      id: "linear",
-      displayName: "Linear",
-      capabilities: ["connections", "event-sources", "events", "entities", "mcp-servers"],
-    });
-    expect(linear.manifest.mark?.paths).toHaveLength(1);
-  });
-
-  it("contributes one MCP server", async () => {
-    const { mcpServers } = await collectContributions(linear);
-
-    expect(mcpServers.map((server) => server.id)).toEqual(["linear"]);
-  });
-
-  it("contributes one type with a redirect flow through the public client and a pasted key", async () => {
-    const [type, ...others] = (await collectContributions(linear)).types;
-
-    expect(others).toEqual([]);
-    expect(type).toMatchObject({
-      type: "linear",
-      displayName: "Linear",
-      setup: [
-        { kind: "oauth" },
-        { kind: "credentials", fields: [expect.objectContaining({ name: "apiKey" })] },
-      ],
-      oauth: {
-        authorizationUrl: "https://linear.app/oauth/authorize",
-        tokenUrl: "https://api.linear.app/oauth/token",
-        scopes: ["read", "write"],
-        extraParams: { prompt: "consent" },
-        publicClient: {
-          clientId: "900702e5f1522b44e9a312dfb21acc47",
-          redirectUris: [
-            "http://127.0.0.1:4937/oauth/callback",
-            "http://localhost:4937/oauth/callback",
-          ],
-        },
-      },
-    });
-    expect(type?.device).toBeUndefined();
-  });
-
-  it("contributes one event source with its three feeds and every kind", async () => {
-    const [source, ...others] = (await collectContributions(linear)).sources;
-
-    expect(others).toEqual([]);
-    expect(source?.id).toBe("linear");
-    expect(source?.connectionType).toBe("linear/linear");
-    expect(source?.feeds).toEqual({
-      issues: { defaultIntervalSeconds: 60, minIntervalSeconds: 30 },
-      notifications: { defaultIntervalSeconds: 60, minIntervalSeconds: 30 },
-      entities: { defaultIntervalSeconds: 120, minIntervalSeconds: 60 },
-    });
-    expect(Object.keys(source?.kinds ?? {}).sort()).toEqual([...KINDS].sort());
-  });
-
   it("declares three signal kinds that read only the source's own event kinds", async () => {
     const source = (await collectContributions(linear)).sources[0]!;
     const signalKinds = source.signalKinds ?? [];

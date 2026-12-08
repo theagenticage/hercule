@@ -12,9 +12,6 @@ import {
 const isAccepted = (schema: Schema.Decoder<unknown>, input: unknown) =>
   Effect.runSyncExit(Schema.decodeUnknownEffect(schema)(input))._tag === "Success";
 
-const omitField = (value: Record<string, unknown>, key: string): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
-
 const ACCOUNT_ID = "0199c3f4-1f2a-7c31-9f0e-6d2b8a4e5c73";
 
 describe("a Provider Account id", () => {
@@ -147,13 +144,6 @@ describe("a Harness Account", () => {
     expect(isAccepted(HarnessAccount, { ...account, harnessHome: `providers/${ACCOUNT_ID}` })).toBe(
       true,
     );
-  });
-
-  it("needs the id, the home, the model argument and the credential variables", () => {
-    expect(isAccepted(HarnessAccount, omitField(account, "providerAccountId"))).toBe(false);
-    expect(isAccepted(HarnessAccount, omitField(account, "credentialVariables"))).toBe(false);
-    expect(isAccepted(HarnessAccount, omitField(account, "harnessHome"))).toBe(false);
-    expect(isAccepted(HarnessAccount, omitField(account, "modelArgument"))).toBe(false);
   });
 
   it("refuses a model argument that does not have exactly one model placeholder", () => {

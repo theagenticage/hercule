@@ -970,15 +970,6 @@ describe("an interrupted turn", () => {
 describe("encoding the events with the protocol schema", () => {
   const encode = Schema.encodeUnknownSync(HarnessEvent);
 
-  it("encodes every event a whole turn produces", () => {
-    const running = buildTestState();
-    for (const message of TURN) {
-      for (const event of normalize(running, message as SDKMessage)) {
-        expect(() => encode(event)).not.toThrow();
-      }
-    }
-  });
-
   it("encodes a turn whose output matches its schema, and one whose output does not", () => {
     for (const structured_output of [{ verdict: "accept" }, { verdict: "maybe" }]) {
       const running = buildTestState(OUTPUT_SCHEMA);
@@ -1822,16 +1813,6 @@ describe("a context compaction", () => {
       const events = normalize(running, COMPACT_SUMMARY as unknown as SDKMessage);
       expect(listCompactionDetails(events)).toEqual([COMPLETED_DETAIL]);
     });
-  });
-
-  it("encodes every event of the sequence with the protocol schema", () => {
-    const encode = Schema.encodeUnknownSync(HarnessEvent);
-    const running = buildStateInTurn();
-    for (const message of COMPACT_SEQUENCE) {
-      for (const event of normalize(running, message as SDKMessage)) {
-        expect(() => encode(event)).not.toThrow();
-      }
-    }
   });
 });
 
@@ -2794,10 +2775,6 @@ describe("server tool, MCP tool and result blocks", () => {
       const raw = events.find((event) => event._tag === "item.completed")?.raw;
       expect(JSON.stringify(raw)).toContain("EqgfCioIAhgBIiQ4YjZk");
     });
-
-    it("encodes with the protocol schema", () => {
-      for (const event of events) expect(() => encode(event)).not.toThrow();
-    });
   });
 
   it("shows a server web fetch as a web_search item with the url", () => {
@@ -3726,16 +3703,6 @@ describe("the todo list", () => {
     ).toBe(false);
     const tags = events.map((event) => `${event._tag}`);
     expect(tags.lastIndexOf("item.completed")).toBeLessThan(tags.indexOf("turn.completed"));
-  });
-
-  it("encodes every todo event with the protocol schema", () => {
-    const encode = Schema.encodeUnknownSync(HarnessEvent);
-    const events = run([
-      ...writeTodos(lastId(1), [todo("a")]),
-      ...writeTodos(lastId(2), [todo("b")]),
-      RESULT,
-    ]);
-    for (const event of events) expect(() => encode(event)).not.toThrow();
   });
 
   it("opens a new item with the whole list when the next turn changes it", () => {

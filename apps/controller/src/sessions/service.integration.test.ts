@@ -3540,8 +3540,8 @@ describe("SessionService.query with text", () => {
     expect(results.paged).toEqual(expected);
   });
 
-  it("refuses a cursor from a search with another text", async () => {
-    const error = await runSeeded(() =>
+  it("refuses a cursor from a search with another text or under another filter", async () => {
+    const errors = await runSeeded(() =>
       Effect.gen(function* () {
         const sessions = yield* SessionService;
         const first = yield* Effect.provideService(
@@ -3549,44 +3549,33 @@ describe("SessionService.query with text", () => {
           CurrentActor,
           USER,
         );
-        return yield* Effect.flip(
-          Effect.provideService(
-            sessions.query({ text: "checkout", limit: 1, cursor: first.nextCursor! }),
-            CurrentActor,
-            USER,
+        return yield* Effect.all([
+          Effect.flip(
+            Effect.provideService(
+              sessions.query({ text: "checkout", limit: 1, cursor: first.nextCursor! }),
+              CurrentActor,
+              USER,
+            ),
           ),
-        );
+          Effect.flip(
+            Effect.provideService(
+              sessions.query({
+                text: "runner",
+                archived: false,
+                limit: 1,
+                cursor: first.nextCursor!,
+              }),
+              CurrentActor,
+              USER,
+            ),
+          ),
+        ]);
       }),
     );
 
-    expect(error).toMatchObject({ error: { code: "validation" } });
-  });
-
-  it("refuses a cursor from a search under another filter", async () => {
-    const error = await runSeeded(() =>
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const first = yield* Effect.provideService(
-          sessions.query({ text: "runner", limit: 1 }),
-          CurrentActor,
-          USER,
-        );
-        return yield* Effect.flip(
-          Effect.provideService(
-            sessions.query({
-              text: "runner",
-              archived: false,
-              limit: 1,
-              cursor: first.nextCursor!,
-            }),
-            CurrentActor,
-            USER,
-          ),
-        );
-      }),
-    );
-
-    expect(error).toMatchObject({ error: { code: "validation" } });
+    for (const error of errors) {
+      expect(error).toMatchObject({ error: { code: "validation" } });
+    }
   });
 
   it("fails with validation naming both fields when the search also has a sort", async () => {

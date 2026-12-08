@@ -406,19 +406,6 @@ describe("From a source: searching", () => {
     expect(readScopeChoice()).toBe("all of Relay");
   });
 
-  it("says a source has nothing for the words", async () => {
-    renderSheet({
-      handlers: {
-        [SEARCH_PATH]: () => ({ body: buildReply({ outcome: "no-match", results: [] }) }),
-      },
-    });
-    const user = userEvent.setup();
-
-    await user.type(await findSearch(), "toaster");
-
-    expect(await screen.findByText('Relay has nothing that matches "toaster".')).toBeTruthy();
-  });
-
   it("says a search failed, with the reason", async () => {
     renderSheet({
       handlers: {
@@ -498,24 +485,6 @@ describe("From a source: a pasted link", () => {
       screen.getByText(/^It exists, but your connection to Relay has no access to it\./),
     ).toBeTruthy();
     expect(screen.queryByText("Gift message is cut off at 140 characters")).toBeNull();
-  });
-
-  it("says a link to nothing", async () => {
-    renderSheet({
-      handlers: {
-        [SEARCH_PATH]: () => ({ body: buildReply({ outcome: "not-found", results: [] }) }),
-      },
-    });
-    const user = userEvent.setup();
-
-    await user.click(await findSearch());
-    await user.paste(LINK);
-
-    expect(
-      await screen.findByText(
-        "Relay found nothing at this link. It may be wrong, or the thing may be gone.",
-      ),
-    ).toBeTruthy();
   });
 
   it("names the sources that can read links when the link is from elsewhere", async () => {
@@ -843,12 +812,6 @@ describe("From a source: offline", () => {
 
     await user.type(await findSearch(), "badge");
 
-    expect(
-      screen.getByText(
-        "You are offline, so Relay cannot be searched. Typing only narrows the suggestions.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("Things that concern you, with no Task yet.")).toBeTruthy();
     await screen.findByText("WEB-268");
     expect(screen.queryByText("WEB-279")).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 250));

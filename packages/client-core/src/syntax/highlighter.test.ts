@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { tokenNames } from "@pierre/highlights";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SCOPES_BY_COLOR, tokenizeCode, type SyntaxRun } from "./highlighter";
@@ -79,31 +77,6 @@ describe("tokenizeCode", () => {
 
   it("colours a block of exactly 2,000 lines", () => {
     expect(tokenizeCode("let a = 1;\n".repeat(1_999) + "let a = 1;", "ts")).not.toBeNull();
-  });
-
-  it("tokenizes the controller's 4,600-line session service in under 20 ms, warm", () => {
-    // A block over 2,000 lines stays plain, so the file is tokenized in blocks of 1,500 lines. The
-    // fastest of five runs is kept, so a busy machine does not fail the test.
-    const lines = readFileSync(
-      join(import.meta.dirname, "../../../../apps/controller/src/sessions/service.ts"),
-      "utf8",
-    ).split("\n");
-    expect(lines.length).toBeGreaterThan(4_000);
-    const blocks = [0, 1_500, 3_000, 4_500].map((start) =>
-      lines.slice(start, start + 1_500).join("\n"),
-    );
-    const tokenizeFile = () => blocks.map((block) => tokenizeCode(block, "typescript"));
-    tokenizeFile();
-
-    const times = Array.from({ length: 5 }, () => {
-      const start = performance.now();
-      const results = tokenizeFile();
-      const elapsed = performance.now() - start;
-      expect(results.every((runs) => runs !== null)).toBe(true);
-      return elapsed;
-    });
-
-    expect(Math.min(...times)).toBeLessThan(20);
   });
 });
 

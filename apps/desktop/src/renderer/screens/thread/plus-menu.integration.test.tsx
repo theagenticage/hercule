@@ -242,7 +242,7 @@ describe("the + menu on a Draft Thread", () => {
       handlers: {
         "GET /api/v1/connections": () =>
           connectionsFail
-            ? { status: 500, body: buildErrorBody("internal", "The controller fell over.") }
+            ? new Promise<never>(() => {})
             : { body: { items: OFFERING_CONNECTIONS } },
       },
     });

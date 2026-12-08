@@ -68,6 +68,24 @@ describe("finding the Task a handoff continues", () => {
     expect(details.some((detail) => detail.includes("tasks_status_updated_at"))).toBe(false);
     expect(details.some((detail) => detail.startsWith("SCAN tasks"))).toBe(false);
   });
+
+  it("filters handed-off tasks through the partial task_provenance_handoff index", async () => {
+    const plan = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT * FROM tasks
+          WHERE tasks.id IN (SELECT task_id FROM task_provenance WHERE signal_id IS NOT NULL)`;
+      }).pipe(Effect.provide(TestDatabase), Effect.orDie),
+    );
+
+    expect(
+      plan.some((step) =>
+        step.detail.startsWith("SCAN task_provenance USING INDEX task_provenance_handoff"),
+      ),
+    ).toBe(true);
+  });
 });
 
 const USER: Actor = {

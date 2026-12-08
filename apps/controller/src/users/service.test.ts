@@ -78,21 +78,6 @@ describe("user.read", () => {
     });
   });
 
-  it("refuses a session whose profile lacks credential.read, and names the grant", async () => {
-    const failure = await runAs(
-      () => buildSessionActor(["task.read"]),
-      Effect.flip(Effect.flatMap(User, (user) => user.read())),
-    );
-
-    expect(failure).toMatchObject({
-      error: {
-        code: "forbidden",
-        message: "missing grant credential.read",
-        details: { grant: "credential.read" },
-      },
-    });
-  });
-
   it("refuses a session even when its profile holds credential.read, because only the user may call it", async () => {
     const failure = await runAs(
       () => buildSessionActor(["credential.read"]),

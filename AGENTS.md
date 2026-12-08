@@ -14,9 +14,10 @@ Before writing code:
 
 1. **`GLOSSARY.md`** - the vocabulary. Use its terms exactly, in code identifiers too, and respect the "Avoid" lists.
 2. **`CODING_STANDARDS.md`** - how names and comments are written. Read it before you write or review code.
-3. **The spec document that owns your area** - `docs/spec/` (map in `docs/spec/README.md`). Normative text you can build from.
-4. **The ADRs that touch your area** - `docs/adr/`. The "why" behind the spec.
-5. **For UI work**: `docs/design-language.md` for the web app; for the desktop app, `docs/spec/17-desktop-app.md`, which says what to build, and the goldens in `apps/desktop/ui-goldens/` and `tokens.css`, which say how it looks (the Crew Bureau book is the frozen record of how it was first drawn).
+3. **`docs/testing-doctrine.md`** - the Test Quality Doctrine and Anti-Flake Policy. Read it before writing, changing, or reviewing any test.
+4. **The spec document that owns your area** - `docs/spec/` (map in `docs/spec/README.md`). Normative text you can build from.
+5. **The ADRs that touch your area** - `docs/adr/`. The "why" behind the spec.
+6. **For UI work**: `docs/design-language.md` for the web app; for the desktop app, `docs/spec/17-desktop-app.md`, which says what to build, and the goldens in `apps/desktop/ui-goldens/` and `tokens.css`, which say how it looks (the Crew Bureau book is the frozen record of how it was first drawn).
 
 If what you're about to build contradicts the spec or an ADR, stop and say so explicitly ("Contradicts ADR-0007 because..."). Never silently deviate; never silently pick one of several possible readings. If the spec leaves your question open, check `docs/spec/16-open-items.md` first - it may already be marked an implementer's choice or handed to a ticket.
 

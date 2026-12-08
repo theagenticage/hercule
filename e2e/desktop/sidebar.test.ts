@@ -300,11 +300,8 @@ describe("the sidebar", () => {
     await expect.poll(() => readSidebarItems(page)).toEqual(working);
 
     const waitingRow = page.locator("a.side-row--wait", { hasText: "Thread 1" });
-    const opened = performance.now();
     const requestId = runner.openRequest(thread!.id, "command_approval");
     await waitingRow.waitFor({ timeout: 1_000 });
-    const shownAfterMs = performance.now() - opened;
-    console.info(`the waiting row showed ${Math.round(shownAfterMs)} ms after the Request opened`);
     expect(await readSidebarItems(page)).toEqual([
       "Waiting on you 1",
       "Thread 1, waiting on you: Run pnpm test?",

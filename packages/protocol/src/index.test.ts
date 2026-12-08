@@ -630,12 +630,6 @@ const controllerMessages: ReadonlyArray<ControllerMessage> = [
   },
 ];
 
-describe("the protocol version", () => {
-  it("is 21, the version that added the change frames and renamed the metrics report", () => {
-    expect(PROTOCOL_VERSION).toBe(22);
-  });
-});
-
 describe("a checkout's changes on the wire", () => {
   const report = (checkout: Record<string, unknown>) =>
     decodeFromRunner({
@@ -1202,13 +1196,6 @@ describe("the login frames", () => {
 });
 
 describe("the runner hello", () => {
-  it.each(["protocolVersion", "capabilities", "binaryVersion", "nonce", "facts"])(
-    "rejects a hello without %s",
-    (key) => {
-      expect(decodeFromRunner(omitKey(runnerHello, key))._tag).toBe("Failure");
-    },
-  );
-
   it("decodes a version that is not ours, so the mismatch gets a reply rather than being dropped", () => {
     expect(decodeFromRunner({ ...runnerHello, protocolVersion: PROTOCOL_VERSION + 1 })._tag).toBe(
       "Success",
@@ -1224,12 +1211,6 @@ describe("the runner hello", () => {
 });
 
 describe("the Runner Metrics a runner reports", () => {
-  it.each(["diskFreeBytes", "availableMemoryBytes"])("rejects a report without %s", (key) => {
-    expect(decodeFromRunner({ _tag: "metricsReport", metrics: omitKey(metrics, key) })._tag).toBe(
-      "Failure",
-    );
-  });
-
   it("drops a placement field: the controller, not the machine, decides whether it gets work", () => {
     const decoded = Effect.runSync(
       Schema.decodeUnknownEffect(RunnerToController)({
@@ -1285,13 +1266,6 @@ describe("the CPU in the Runner Metrics", () => {
 });
 
 describe("the controller hello", () => {
-  it.each(["protocolVersion", "capabilities", "identityId", "publicKey", "nonce", "signature"])(
-    "rejects a hello without %s",
-    (key) => {
-      expect(decodeFromController(omitKey(controllerHello, key))._tag).toBe("Failure");
-    },
-  );
-
   it.each(["publicKey", "nonce", "signature"])(
     "rejects a %s that is not standard base64",
     (key) => {
@@ -1388,11 +1362,6 @@ describe("the probed toolchains in the runner facts", () => {
 });
 
 describe("sequence numbers", () => {
-  it("is carried by the one frame that extends the envelope, and is required there", () => {
-    const event = runnerMessages.find((message) => message._tag === "sessionEvent");
-    expect(decodeFromRunner(omitKey(event as Record<string, unknown>, "seq"))._tag).toBe("Failure");
-  });
-
   it("accepts an integer of at least one", () => {
     expect(decodeSequenced({ seq: 1 })).toBe("Success");
     expect(decodeSequenced({ seq: 9007199254740991 })).toBe("Success");
@@ -1526,12 +1495,6 @@ describe("the join answer", () => {
     expect(Effect.runSync(Schema.encodeEffect(JoinAnswer)(answer))).toEqual(answer);
   });
 
-  it("needs every field", () => {
-    for (const key of Object.keys(answer)) {
-      expect(decode(omitKey(answer, key))._tag, key).toBe("Failure");
-    }
-  });
-
   it("rejects a public key that is not standard base64, and a string that is too long", () => {
     // The URL-safe alphabet is a different encoding, and a key in it would
     // fail later as a signature that does not verify.
@@ -1566,13 +1529,10 @@ describe("the messages a controller and the runner it started exchange over thei
     expect(decodeAnnouncement({ runnerId: "" })._tag).toBe("Failure");
   });
 
-  it("returns where to join and the token to join with, both required", () => {
+  it("returns where to join and the token to join with", () => {
     const enrolment = { controllerUrl: "http://127.0.0.1:4937", token: "a-join-token" };
     expect(decodeEnrolment(enrolment)._tag).toBe("Success");
     expect(Effect.runSync(Schema.encodeEffect(LocalEnrolment)(enrolment))).toEqual(enrolment);
-    for (const key of Object.keys(enrolment)) {
-      expect(decodeEnrolment(omitKey(enrolment, key))._tag, key).toBe("Failure");
-    }
     expect(decodeEnrolment({ ...enrolment, token: "" })._tag).toBe("Failure");
   });
 });

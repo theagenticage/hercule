@@ -85,42 +85,37 @@ const insertRunner = (
   }).pipe(Effect.orDie);
 
 describe("a caller with no actor", () => {
-  it("is forbidden from query and read without infra.read, before anything is looked up", async () => {
-    const errors = await Promise.all([
-      runError(Effect.flatMap(RunnerService, (runners) => runners.query({}))),
-      runError(Effect.flatMap(RunnerService, (runners) => runners.read(UNKNOWN_ID))),
-    ]);
-    for (const error of errors) {
+  it.each([
+    ["query", "infra.read", (runners: RunnerService["Service"]) => runners.query({})],
+    ["read", "infra.read", (runners: RunnerService["Service"]) => runners.read(UNKNOWN_ID)],
+    [
+      "update",
+      "infra.write",
+      (runners: RunnerService["Service"]) => runners.update({ id: UNKNOWN_ID, name: "iris" }),
+    ],
+    [
+      "createJoinToken",
+      "infra.write",
+      (runners: RunnerService["Service"]) => runners.createJoinToken(),
+    ],
+  ] as const)(
+    "is forbidden from %s without %s, before anything is looked up or written",
+    async (_op, grant, call) => {
+      const error = await runError(
+        Effect.flatMap(RunnerService, (runners): Effect.Effect<unknown, unknown> => call(runners)),
+      );
       expect(error).toMatchObject({
-        error: { code: "forbidden", details: { grant: "infra.read" } },
+        error: { code: "forbidden", details: { grant } },
       });
-    }
-  });
-
-  it("is forbidden from update without infra.write, before anything is looked up", async () => {
-    const error = await runError(
-      Effect.flatMap(RunnerService, (runners) => runners.update({ id: UNKNOWN_ID, name: "iris" })),
-    );
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "infra.write" } },
-    });
-  });
-
-  it("is forbidden from createJoinToken without infra.write, before a token is created", async () => {
-    const error = await runError(
-      Effect.flatMap(RunnerService, (runners) => runners.createJoinToken()),
-    );
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "infra.write" } },
-    });
-    const rows = await Effect.runPromise(
-      Effect.flatMap(
-        SqlClient.SqlClient,
-        (sql) => sql`SELECT token_hash FROM runner_join_tokens`,
-      ).pipe(Effect.provide(layer), Effect.orDie),
-    );
-    expect(rows).toHaveLength(0);
-  });
+      const rows = await Effect.runPromise(
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`SELECT token_hash FROM runner_join_tokens`,
+        ).pipe(Effect.provide(layer), Effect.orDie),
+      );
+      expect(rows).toHaveLength(0);
+    },
+  );
 });
 
 describe("the errors the service returns on its own", () => {

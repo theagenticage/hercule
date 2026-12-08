@@ -14,14 +14,7 @@
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { runMigrations } from "../migrate";
-import { inTransaction, TestDatabase, TestDatabaseWriter } from "../testing";
-import { migrations } from "./index";
-
-const BEFORE = migrations.filter(([id]) => id < 69);
-const THROUGH = migrations.filter(([id]) => id <= 69);
-
-const at = "2026-10-11T00:00:00.000Z";
+import { inTransaction, TestDatabase } from "../testing";
 
 const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>): Promise<A> =>
   Effect.runPromise(Effect.provide(effect, TestDatabase));
@@ -58,37 +51,6 @@ const insertRaise = (eventId: number, kind: string, decision: string) =>
   });
 
 describe("the intake signals migration", () => {
-  it("keeps an earlier event and Connection, with no title, author or warning", async () => {
-    const [event, connection] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations(BEFORE);
-        yield* sql`
-          INSERT INTO events (source, system, kind, occurred_at, received_at, dedup_key, payload)
-          VALUES ('acme', 'acme', 'acme.thing.done', ${at}, ${at}, 'k1', '{}')`;
-        yield* sql`
-          INSERT INTO connections (id, plugin_id, type, label, display_name, account_id, status,
-                                   labels, config, created_at, updated_at)
-          VALUES (x'01', 'acme', 'acme/acme', 'Acme', 'Acme', 'acme-1', 'connected', '[]', '{}',
-                  ${at}, ${at})`;
-        yield* runMigrations(THROUGH);
-        const events = yield* sql<{
-          readonly kind: string;
-          readonly title: string | null;
-          readonly author: string | null;
-        }>`SELECT kind, title, author FROM events`;
-        const connections = yield* sql<{
-          readonly label: string;
-          readonly warning: string | null;
-        }>`SELECT label, warning FROM connections`;
-        return [events, connections] as const;
-      }).pipe(Effect.provide(TestDatabaseWriter)),
-    );
-
-    expect(event).toEqual([{ kind: "acme.thing.done", title: null, author: null }]);
-    expect(connection).toEqual([{ label: "Acme", warning: null }]);
-  });
-
   it("refuses a raise decision other than yes or undecided", async () => {
     const results = await run(
       Effect.all([

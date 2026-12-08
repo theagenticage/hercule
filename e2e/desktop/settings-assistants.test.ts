@@ -85,7 +85,6 @@ describe("Settings > Assistants", () => {
     // The name saves when its field loses focus, not while it is typed.
     const name = page.getByRole("textbox", { name: "Name" });
     await name.fill("Ada");
-    await page.waitForTimeout(300);
     expect((await read()).name).toBe("Hercule");
     await name.press("Tab");
     await expect.poll(async () => (await read()).name).toBe("Ada");
