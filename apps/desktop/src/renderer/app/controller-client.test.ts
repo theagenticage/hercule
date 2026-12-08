@@ -172,6 +172,24 @@ describe("fetchWithTimeout", () => {
     expect(failure()).toBe("TimeoutError: the controller did not answer within 15 s");
   });
 
+  it("gives a harness install, which waits up to 6 minutes on the runner, 6 minutes and 5 seconds for the headers", async () => {
+    const failure = sendUnanswered("/api/v1/runners/n-1/install-harness", "POST");
+
+    await vi.advanceTimersByTimeAsync(364_999);
+    expect(failure()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure()).toBe("TimeoutError: the controller did not answer within 365 s");
+  });
+
+  it("gives a facts refresh, which waits up to 10 seconds on the runner, 15 seconds for the headers", async () => {
+    const failure = sendUnanswered("/api/v1/runners/n-1/refresh-facts", "POST");
+
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(failure()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure()).toBe("TimeoutError: the controller did not answer within 15 s");
+  });
+
   it("gives a slow operation's body the usual 5 seconds of silence", async () => {
     stubFetch((signal) => Promise.resolve(new Response(buildStalledBody(signal))));
     const failure = readBodyFailure(

@@ -1698,6 +1698,34 @@ describe("refreshing a runner's facts on demand", () => {
     });
   });
 
+  it("probes the runner's accounts afterwards, because a harness updated outside Hercule changes nothing the facts show", async () => {
+    await withRegistry(async (harness) => {
+      const token = await completeSetup(harness.base);
+      const joined = await enlist(harness);
+      const { wire } = await greet(harness.base, joined.credential);
+      try {
+        await waitForRunner(
+          harness.base,
+          token,
+          joined.runnerId,
+          (one) => one.connectivity === "online",
+        );
+        await waitUntil("probed after the greeting", () => listProbeRequests(wire)[0]);
+        const before = listProbeRequests(wire).length;
+
+        const pending = refreshFacts(harness.base, token, joined.runnerId);
+        await waitForFrame(wire, "factsRequest");
+        // The same facts as the hello: only the version behind the path is new.
+        wire.send({ _tag: "factsReport", facts: FACTS });
+        expect((await pending).status).toBe(200);
+
+        await waitUntil("probed after the refresh", () => listProbeRequests(wire)[before]);
+      } finally {
+        wire.close();
+      }
+    });
+  });
+
   it("returns on a report with nothing new, rather than waiting for a change", async () => {
     await withServer(async (harness) => {
       const token = await completeSetupWithNoProviderAccount(harness);

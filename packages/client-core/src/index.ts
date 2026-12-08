@@ -137,7 +137,9 @@ export {
 export {
   createClient,
   BRANCH_LIST_WAIT_MS,
+  HARNESS_INSTALL_WAIT_MS,
   MAX_INPUT_ANSWER_WAIT_MS,
+  RUNNER_FACTS_WAIT_MS,
   type FetchLike,
   type HerculeClient,
 } from "./client";

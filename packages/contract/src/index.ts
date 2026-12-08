@@ -628,6 +628,7 @@ export {
   TextGenerationStatus,
 } from "./groups/controller";
 export {
+  HARNESS_INSTALL_WAIT,
   IDENTITY_PORT,
   IDENTITY_PORT_COUNT,
   JoinTokenRef,
@@ -638,6 +639,7 @@ export {
   MintedJoinToken,
   PROBED_TOOLCHAINS,
   RUNNER_EDIT_FIELDS,
+  RUNNER_FACTS_WAIT,
   RUNNER_RETIRE_FIELDS,
   RUNNER_SORT_FIELDS,
   Runner,

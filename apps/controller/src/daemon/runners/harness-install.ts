@@ -13,6 +13,7 @@ import {
   createDecodeValidationError,
   createInvalidStateError,
   createValidationError,
+  HARNESS_INSTALL_WAIT,
   Id,
   type Forbidden,
   type InvalidState,
@@ -30,12 +31,6 @@ import {
   RunnerConnections,
   runnerRepository,
 } from "../../runners";
-
-/**
- * The runner's own 5min installer timeout plus the round trip, so a runner
- * that is still installing is not cut off by this deadline.
- */
-const HARNESS_INSTALL_DEADLINE: Duration.Duration = Duration.minutes(6);
 
 const InstallInput = Schema.Struct({ runnerId: Id, harnessId: Schema.String });
 
@@ -110,10 +105,10 @@ const make = Effect.gen(function* () {
         const answer = yield* connections.asked(
           runnerId,
           { _tag: "installRequest", requestId: crypto.randomUUID(), harnessId },
-          HARNESS_INSTALL_DEADLINE,
+          HARNESS_INSTALL_WAIT,
         );
         if (Option.isNone(answer) || answer.value._tag !== "installResult") {
-          const waited = Duration.format(HARNESS_INSTALL_DEADLINE);
+          const waited = Duration.format(HARNESS_INSTALL_WAIT);
           return yield* Effect.fail(
             createInvalidStateError(`that runner did not finish the install within ${waited}`),
           );

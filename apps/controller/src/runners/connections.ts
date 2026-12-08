@@ -45,7 +45,12 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
-import type { RunnerConnectivity, RunnerFacts, RunnerMetrics } from "@hercule/contract";
+import {
+  RUNNER_FACTS_WAIT,
+  type RunnerConnectivity,
+  type RunnerFacts,
+  type RunnerMetrics,
+} from "@hercule/contract";
 import {
   GOING_AWAY_CLOSE_CODE,
   RETIRED_CLOSE_CODE,
@@ -117,13 +122,10 @@ export type Departure = "offline" | "unreachable";
 
 export const DISPLACED_CLOSE_REASON = "this runner opened another connection";
 
-/** Long enough for a runner to collect its facts, short enough to answer a button click. */
-const RUNNER_FACTS_DEADLINE: Duration.Duration = Duration.seconds(10);
-
 /** How long `refreshedFacts` waits for a report. Tests pass a shorter deadline they can wait for. */
 export const RunnerFactsDeadline = Context.Reference<Duration.Duration>(
   "hercule/controller/runners/RunnerFactsDeadline",
-  { defaultValue: (): Duration.Duration => RUNNER_FACTS_DEADLINE },
+  { defaultValue: (): Duration.Duration => RUNNER_FACTS_WAIT },
 );
 
 /**

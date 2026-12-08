@@ -12,8 +12,10 @@
  * - `machine-storage-narrow`: the same section in a window of the smallest width, 800;
  * - `machine-storage-rules`: the same section in the smallest window with the
  *   info popover of automatic cleanup open;
- * - `machine-software-narrow`: atlas's page scrolled to its Software section in the
- *   smallest window, where each note sits under its name;
+ * - `machine-software`: atlas's page scrolled to its Software section, with
+ *   Check now at the end of its heading;
+ * - `machine-software-narrow`: the same section in the smallest window, where
+ *   each note sits under its name;
  * - `machine-storage-too-old`: mini's page scrolled to its Storage section, where
  *   the runner is too old to measure;
  * - `activity`: atlas's Activity page, filter All;
@@ -89,6 +91,14 @@ const pressFilter = (label: string): string => `(async () => {
 /** Scrolls the Fleet page to its Software section, so that the section starts under the header. */
 const SCROLL_TO_SOFTWARE = `document.getElementById("software").scrollIntoView({ block: "start" })`;
 
+/** Scrolls a machine's page to its Software section, so that the section starts under the header. */
+const SCROLL_TO_MACHINE_SOFTWARE = `(async () => {
+  const section = document.getElementById("machine-software");
+  if (section === null) throw new Error("The machine's page has no Software section.");
+  section.scrollIntoView({ block: "start" });
+  await ${WAIT_FOR_FRAMES};
+})()`;
+
 /**
  * Presses Clean up… on studio's card and resolves once the cleanup dialog is
  * open, with its rows drawn. For a state that presses Archive and remove next,
@@ -145,16 +155,12 @@ const STATES: ReadonlyArray<State> = [
       await ${WAIT_FOR_FRAMES};
     })()`,
   },
+  { name: "machine-software", query: "machine=atlas", script: SCROLL_TO_MACHINE_SOFTWARE },
   {
     name: "machine-software-narrow",
     query: "machine=atlas",
     windowWidth: NARROW_WINDOW_WIDTH,
-    script: `(async () => {
-      const section = document.getElementById("machine-software");
-      if (section === null) throw new Error("The machine's page has no Software section.");
-      section.scrollIntoView({ block: "start" });
-      await ${WAIT_FOR_FRAMES};
-    })()`,
+    script: SCROLL_TO_MACHINE_SOFTWARE,
   },
   { name: "machine-storage-too-old", query: "machine=mini", script: SCROLL_TO_STORAGE },
   {

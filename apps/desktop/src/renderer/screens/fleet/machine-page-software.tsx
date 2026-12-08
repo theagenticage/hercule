@@ -16,6 +16,11 @@ import "./machine-page.css";
  * - An account that is not signed in has Sign in when its row allows it.
  *   Pressing it calls `onSignIn` with the account's id.
  * - Nothing is installed or updated from here.
+ * - Check now, at the end of the heading, looks at the machine again: its
+ *   tools, and its harnesses' versions and sign-ins. Pressing it calls
+ *   `onCheck`. It reads "Checking…" and is disabled while `isChecking`, and a
+ *   check that failed shows `checkError` under the heading. A machine that is
+ *   away cannot be asked, so it has no button.
  * - The accounts part is left out when no account signs in on each machine.
  * - The tools part lists each tool with its version, a long version cut with
  *   an ellipsis and whole in its tooltip, then one faint line naming the tools
@@ -29,6 +34,9 @@ export function MachinePageSoftware({
   accounts,
   tools,
   isAway,
+  isChecking,
+  checkError,
+  onCheck,
   onSignIn,
 }: {
   readonly id: string;
@@ -36,10 +44,36 @@ export function MachinePageSoftware({
   readonly accounts: readonly MachineAccountRow[];
   readonly tools: MachineTools;
   readonly isAway: boolean;
+  readonly isChecking: boolean;
+  readonly checkError: string | null;
+  readonly onCheck: () => void;
   readonly onSignIn: (providerAccountId: string) => void;
 }): JSX.Element {
   return (
-    <MachinePageSection id={id} title="Software">
+    <MachinePageSection
+      id={id}
+      title="Software"
+      {...(isAway
+        ? {}
+        : {
+            actions: (
+              <button
+                type="button"
+                className="btn btn--sm"
+                title="Look at this machine again: its harnesses, their versions and sign-ins, and its tools."
+                disabled={isChecking}
+                onClick={onCheck}
+              >
+                {isChecking ? "Checking…" : "Check now"}
+              </button>
+            ),
+          })}
+    >
+      {checkError === null ? null : (
+        <p className="set-err" role="alert">
+          {`Could not check this machine: ${checkError}`}
+        </p>
+      )}
       <h4 className="machine-page-sw-heading">Harnesses</h4>
       <ul className="machine-page-sw" aria-label="Harnesses">
         {harnesses.map((row) => (

@@ -13,6 +13,7 @@ import {
   type Validation,
 } from "@hercule/contract";
 import { requireGrant } from "../../actor";
+import { ProviderAccountProbing } from "../provider-accounts";
 import {
   readRunnerOrFail,
   requireOnline,
@@ -25,6 +26,7 @@ import {
 const make = Effect.gen(function* () {
   const runners = yield* runnerRepository;
   const connections = yield* RunnerConnections;
+  const probing = yield* ProviderAccountProbing;
   const readRunner = readRunnerOrFail(runners);
 
   return {
@@ -34,6 +36,12 @@ const make = Effect.gen(function* () {
      * report in time. The runner reports by itself only hourly, and only when
      * something changed, so this is the only way to see a newly installed
      * harness CLI without waiting up to an hour.
+     *
+     * Once the facts are in, probes the runner's accounts without waiting.
+     * The version of each harness comes from those probes, not from the
+     * facts, and a harness updated outside Hercule changes nothing the facts
+     * report, so without this sweep its old version would show for up to an
+     * hour.
      */
     refreshFacts: (id: Id): Effect.Effect<RunnerDetail, Exclude<MoveError, Validation>> =>
       Effect.gen(function* () {
@@ -46,6 +54,7 @@ const make = Effect.gen(function* () {
             createInvalidStateError(`that runner did not report its facts within ${waited}`),
           );
         }
+        yield* Effect.forkDetach(probing.sweepRunner(id));
         return yield* readRunner(id);
       }),
   };
@@ -58,5 +67,5 @@ export class FactsRefresh extends Context.Service<FactsRefresh, Effect.Success<t
 export const FactsRefreshLayer: Layer.Layer<
   FactsRefresh,
   never,
-  SqlClient.SqlClient | RunnerConnections
+  SqlClient.SqlClient | RunnerConnections | ProviderAccountProbing
 > = Layer.effect(FactsRefresh)(make);

@@ -872,6 +872,12 @@ describe("a machine that is away", () => {
     expect(readCalls(calls, "POST", `${RUNNER_PATH}/retire`)).toHaveLength(0);
   });
 
+  it("offers no Check now, because the machine cannot be asked", async () => {
+    await openMachine({ runner: OFFLINE });
+
+    expect(within(getSoftware()).queryByRole("button", { name: "Check now" })).toBeNull();
+  });
+
   it("offers no Sign in on the machine", async () => {
     await openMachine({ runner: OFFLINE });
 
@@ -986,6 +992,52 @@ describe("the Software section", () => {
 
     expect(within(getSoftware()).queryByRole("heading", { name: "Tools" })).toBeNull();
     expect(within(getSoftware()).queryByText(/^Not installed:/)).toBeNull();
+  });
+
+  it("asks the machine for its facts again from Check now, and draws the tools it reports", async () => {
+    const reported: Runner = {
+      ...ATLAS,
+      facts: {
+        ...ATLAS.facts!,
+        toolchains: [{ name: "git", version: "2.47.0", path: "/usr/bin/git" }],
+      },
+    };
+    // The controller holds the reported facts once the runner has answered.
+    let held = ATLAS;
+    const { calls } = await openMachine({
+      overrides: {
+        [`POST ${RUNNER_PATH}/refresh-facts`]: () => {
+          held = reported;
+          return { body: asDetail(reported) };
+        },
+        "GET /api/v1/runners": () => ({ body: { items: [held] } }),
+      },
+    });
+    expect(within(getSoftware()).queryByRole("list", { name: "Tools" })).toBeNull();
+
+    await userEvent.click(within(getSoftware()).getByRole("button", { name: "Check now" }));
+
+    const tools = await within(getSoftware()).findByRole("list", { name: "Tools" });
+    expect(within(tools).getByText("2.47.0")).toBeTruthy();
+    expect(readCalls(calls, "POST", `${RUNNER_PATH}/refresh-facts`)).toHaveLength(1);
+    expect(within(getSoftware()).getByRole("button", { name: "Check now" })).toBeTruthy();
+  });
+
+  it("says why Check now failed under the heading", async () => {
+    await openMachine({
+      overrides: {
+        [`POST ${RUNNER_PATH}/refresh-facts`]: {
+          status: 409,
+          body: buildErrorBody("invalid_state", "that runner did not report its facts within 10s"),
+        },
+      },
+    });
+
+    await userEvent.click(within(getSoftware()).getByRole("button", { name: "Check now" }));
+
+    expect((await within(getSoftware()).findByRole("alert")).textContent).toBe(
+      "Could not check this machine: that runner did not report its facts within 10s",
+    );
   });
 
   it("opens the account's sign-in dialog for this machine from Sign in", async () => {
