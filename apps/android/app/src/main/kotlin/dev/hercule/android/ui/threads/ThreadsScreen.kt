@@ -229,7 +229,7 @@ private fun ThreadRowLine(row: ThreadRow, onOpen: (sessionId: String) -> Unit, m
 private fun Status(row: ThreadRow) {
     val colors = bureauColors
     when (row.status) {
-        ThreadRowStatus.Waiting -> BureauIcon(BureauIcons.WaitingMark, colors.you)
+        ThreadRowStatus.Approval, ThreadRowStatus.Question -> BureauIcon(BureauIcons.WaitingMark, colors.you)
         ThreadRowStatus.Working -> BureauIcon(BureauIcons.WorkingMark, colors.muted)
         ThreadRowStatus.Queued -> StatusWord("queued")
         ThreadRowStatus.Offline -> StatusWord("offline")

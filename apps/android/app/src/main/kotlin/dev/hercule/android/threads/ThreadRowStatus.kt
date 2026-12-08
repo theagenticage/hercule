@@ -3,6 +3,7 @@ package dev.hercule.android.threads
 import dev.hercule.android.faces.Pose
 import dev.hercule.android.office.decideThreadPose
 import dev.hercule.android.office.isRunnerDisconnected
+import dev.hercule.android.wire.QuestionRequest
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionStatus
@@ -13,10 +14,14 @@ enum class ThreadRowStatus {
     Working,
 
     /**
-     * The waiting mark: the thread waits on the user. The desktop tells an approval from a
-     * question here; the book draws one mark for both, so the phone does too.
+     * The waiting mark: the thread waits on the user, and its oldest open Request asks for a
+     * decision. The book draws one mark for this and [Question]; a row's second line words them
+     * apart.
      */
-    Waiting,
+    Approval,
+
+    /** The waiting mark: the thread waits on the user, and its oldest open Request is a question. */
+    Question,
 
     /** The word "queued": the thread's runner is connected but full. */
     Queued,
@@ -32,7 +37,9 @@ enum class ThreadRowStatus {
  * Returns what the status slot of a thread's row shows for [session] on [runner], from the same
  * rules as [decideThreadPose]. A null [runner] counts as connected, as it does there:
  *
- * - a waiting thread shows [ThreadRowStatus.Waiting];
+ * - a waiting thread shows [ThreadRowStatus.Question] when its oldest open Request is a
+ *   question, and [ThreadRowStatus.Approval] otherwise, since every other kind asks for a
+ *   decision;
  * - an exited thread shows its age, whatever its runner. It is not running, so a disconnected
  *   runner changes nothing about it until the next message, and its face already says whether
  *   that message can reach it;
@@ -47,10 +54,26 @@ enum class ThreadRowStatus {
  */
 fun decideThreadRowStatus(session: Session, runner: Runner?): ThreadRowStatus =
     when (decideThreadPose(session, runner)) {
-        Pose.Waiting -> ThreadRowStatus.Waiting
+        Pose.Waiting ->
+            if (session.openRequests.firstOrNull() is QuestionRequest) ThreadRowStatus.Question else ThreadRowStatus.Approval
         Pose.Away ->
             if (session.status != SessionStatus.Exited && isRunnerDisconnected(runner)) ThreadRowStatus.Offline else ThreadRowStatus.Age
         Pose.Working ->
             if (session.status == SessionStatus.Queued) ThreadRowStatus.Queued else ThreadRowStatus.Working
         else -> ThreadRowStatus.Age
     }
+
+/**
+ * Returns the word the app shows for [status], which is never [ThreadRowStatus.Age]: "Working",
+ * "Approval", "Question", "Queued" or "Offline". A row's second line starts with it.
+ *
+ * Ported from `describeThreadRowState` in packages/client-core/src/threads/pose.ts.
+ */
+fun describeThreadRowState(status: ThreadRowStatus): String = when (status) {
+    ThreadRowStatus.Working -> "Working"
+    ThreadRowStatus.Approval -> "Approval"
+    ThreadRowStatus.Question -> "Question"
+    ThreadRowStatus.Queued -> "Queued"
+    ThreadRowStatus.Offline -> "Offline"
+    ThreadRowStatus.Age -> error("A row with no state has no state word.")
+}

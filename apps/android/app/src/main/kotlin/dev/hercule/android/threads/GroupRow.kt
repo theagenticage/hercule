@@ -57,9 +57,6 @@ fun labelWorkspaceSessions(sessions: List<Session>): Map<String, String> {
 /** How many dots a group's row shows before it folds the rest into "+n". */
 private const val MAX_DOTS = 3
 
-/** The statuses in which a session is working: queued, starting or busy. */
-private val WORKING_STATUSES = setOf(SessionStatus.Queued, SessionStatus.Starting, SessionStatus.Busy)
-
 /**
  * What one dot says about a session: it waits on the user, is working (queued counts as
  * working), or is quiet, which covers everything else, including a Done Thread and an ended
@@ -265,7 +262,7 @@ data class GroupRow(
  * for a queued one and 3 for the rest.
  */
 private fun rankUrgency(status: ThreadRowStatus): Int = when (status) {
-    ThreadRowStatus.Waiting -> 0
+    ThreadRowStatus.Approval, ThreadRowStatus.Question -> 0
     ThreadRowStatus.Working -> 1
     ThreadRowStatus.Queued -> 2
     ThreadRowStatus.Offline, ThreadRowStatus.Age -> 3
@@ -423,4 +420,59 @@ fun describeGroupRows(
             doneAt = group.doneAt,
         )
     }
+}
+
+/**
+ * One part of a row's second line. The row draws the parts in the order [buildRowSecondLine]
+ * returns them, with " · " between them.
+ *
+ * Ported from `RowLinePart` in packages/client-core/src/threads/group-row.ts, without the place:
+ * the phone reads no workspaces.
+ */
+sealed interface RowLinePart {
+    /** The status in words, such as "Working", in the status's colour. [status] is never [ThreadRowStatus.Age]. */
+    data class State(val status: ThreadRowStatus, val word: String) : RowLinePart
+
+    /** What waits on the user, see [GroupAsk]. */
+    data class Ask(val ask: GroupAsk) : RowLinePart
+
+    /** The name of the row's project, or "No project". */
+    data class Project(val name: String) : RowLinePart
+
+    /** How long ago [at] was, which the row formats with its own clock. */
+    data class Age(val at: Instant) : RowLinePart
+
+    /** When a snoozed row wakes: [until] as a time, or null for until news. */
+    data class Wake(val until: Instant?) : RowLinePart
+}
+
+/**
+ * Returns the parts of the second line of [row], in the order the list draws them:
+ *
+ * 1. the state word, when the row has a state (every status but [ThreadRowStatus.Age]);
+ * 2. the question, while a counted session waits;
+ * 3. the age, only when the row has no state. The age of a working or waiting row says nothing
+ *    the state word does not.
+ *
+ * So a working row reads "Working", a waiting row "Question · Keep the old Grafana folder?" and
+ * an idle row "1h".
+ *
+ * [projectName] is given where nothing else names the row's project, as in the By state
+ * grouping. The line is then the state word, when the row has one, else the age, then the
+ * project, and the question is left out: "Working · webshop", "20m · webshop". The project comes
+ * last because its name is the part that is cut.
+ *
+ * A row in the Snoozed shelf passes its [snooze] ([GroupRow.snooze]) and reads the wake time,
+ * then the project when [projectName] is given: "Until news · webshop".
+ *
+ * Ported from `buildRowSecondLine` in packages/client-core/src/threads/group-row.ts, without the
+ * place: where the source shows where the lead works, the phone shows nothing.
+ */
+fun buildRowSecondLine(row: GroupRow, projectName: String? = null, snooze: RowSnooze? = null): List<RowLinePart> {
+    val project = projectName?.let(RowLinePart::Project)
+    if (snooze != null) return listOfNotNull(RowLinePart.Wake(snooze.until), project)
+    val state = if (row.status == ThreadRowStatus.Age) null else RowLinePart.State(row.status, describeThreadRowState(row.status))
+    val age = if (state == null) RowLinePart.Age(row.activityAt) else null
+    if (project != null) return listOfNotNull(state ?: age, project)
+    return listOfNotNull(state, row.ask?.let(RowLinePart::Ask), age)
 }

@@ -6,6 +6,7 @@ import dev.hercule.android.office.decideThreadPose
 import dev.hercule.android.office.formatAge
 import dev.hercule.android.office.formatRequestQuestion
 import dev.hercule.android.office.listWaiting
+import dev.hercule.android.office.listWaitingSessions
 import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.Session
@@ -100,7 +101,7 @@ fun buildThreadList(
         )
     }
 
-    val waiting = listWaiting(threads, emptyList(), emptyMap()).map { entry ->
+    val waiting = listWaiting(listWaitingSessions(threads, emptyList()), emptyList(), emptyMap()).map { entry ->
         buildRow(threadsById.getValue(entry.sessionId), ThreadRowStatus.Age, entry.activityAt)
     }
     val sections = groupThreadsByProject(threads.filterNot(::isMarkedDone), projects).map { group ->

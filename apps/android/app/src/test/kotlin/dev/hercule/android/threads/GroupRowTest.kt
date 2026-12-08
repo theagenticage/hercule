@@ -150,7 +150,7 @@ class GroupRowTest {
         val asking = describeOnly(listOf(thread("s-1").copy(openRequests = listOf(ask("r-1")))))
         val finished = describeOnly(listOf(thread("s-1").markedDone(30)))
 
-        assertEquals(ThreadRowStatus.Waiting to GroupAsk(null, "Run git push?"), asking.status to asking.ask)
+        assertEquals(ThreadRowStatus.Approval to GroupAsk(null, "Run git push?"), asking.status to asking.ask)
         assertEquals(ThreadRowStatus.Age to at(30), finished.status to finished.doneAt)
     }
 
@@ -165,7 +165,7 @@ class GroupRowTest {
             statusOf(partner(0).copy(status = SessionStatus.Queued), partner(1).copy(status = SessionStatus.Busy)),
         )
         assertEquals(
-            ThreadRowStatus.Waiting,
+            ThreadRowStatus.Approval,
             statusOf(partner(0).copy(status = SessionStatus.Busy), partner(1).copy(openRequests = listOf(ask("r-1")))),
         )
     }
@@ -190,13 +190,12 @@ class GroupRowTest {
             ),
         )
 
-        // The phone draws one waiting status for an approval and a question; the ask tells them apart.
         assertEquals(
-            Triple(ThreadRowStatus.Waiting, at(0), GroupAsk("Thread s-partner", "Run git push?")),
+            Triple(ThreadRowStatus.Approval, at(0), GroupAsk("Thread s-partner", "Run git push?")),
             Triple(partnerFirst.status, partnerFirst.activityAt, partnerFirst.ask),
         )
         assertEquals(
-            Triple(ThreadRowStatus.Waiting, at(0), GroupAsk(null, "Which storage?")),
+            Triple(ThreadRowStatus.Question, at(0), GroupAsk(null, "Which storage?")),
             Triple(leadFirst.status, leadFirst.activityAt, leadFirst.ask),
         )
     }
@@ -240,7 +239,7 @@ class GroupRowTest {
     fun `makes the row wait when an Agent session waits`() {
         val row = describeOnly(listOf(thread("s-1"), agent("s-agent").copy(openRequests = listOf(ask("r-1")))))
 
-        assertEquals(Pose.Waiting to ThreadRowStatus.Waiting, row.pose to row.status)
+        assertEquals(Pose.Waiting to ThreadRowStatus.Approval, row.pose to row.status)
         assertEquals(listOf(SessionDot.Waiting, SessionDot.Quiet), row.summary?.dots)
     }
 
@@ -602,5 +601,86 @@ class GroupRowTest {
 
         assertEquals(RowAttention(AttentionTier.Unread, at(6), at(6)), live.attention)
         assertEquals(RowAttention(AttentionTier.Rest, at(0), null), gone.attention)
+    }
+
+    // buildRowSecondLine: packages/client-core/src/threads/group-row.test.ts, case by case. The
+    // port draws no place, so where a case expects the place, the line here lacks it.
+
+    private val activityAt = Instant.parse("2026-11-19T09:00:00.000Z")
+
+    /** Returns a lone Thread's row with [status], last active at [activityAt], asking [ask]. */
+    private fun rowOf(status: ThreadRowStatus, ask: GroupAsk? = null): GroupRow =
+        describeOnly(listOf(thread("s-1"))).copy(status = status, activityAt = activityAt, ask = ask)
+
+    @Test
+    fun `starts a working row's line with its state and leaves the age out`() {
+        // Adapted: the source's line ends with the place, which the port leaves out.
+        assertEquals(
+            listOf(RowLinePart.State(ThreadRowStatus.Working, "Working")),
+            buildRowSecondLine(rowOf(ThreadRowStatus.Working)),
+        )
+    }
+
+    @Test
+    fun `starts a waiting row's line with its state, then the question`() {
+        val ask = GroupAsk(null, "Keep the old Grafana folder?")
+
+        assertEquals(
+            listOf(RowLinePart.State(ThreadRowStatus.Question, "Question"), RowLinePart.Ask(ask)),
+            buildRowSecondLine(rowOf(ThreadRowStatus.Question, ask)),
+        )
+        assertEquals(
+            RowLinePart.State(ThreadRowStatus.Approval, "Approval"),
+            buildRowSecondLine(rowOf(ThreadRowStatus.Approval, ask)).first(),
+        )
+    }
+
+    @Test
+    fun `names a queued or offline row's state in words`() {
+        // Adapted: the source's line ends with the place, which the port leaves out.
+        for ((state, word) in listOf(ThreadRowStatus.Queued to "Queued", ThreadRowStatus.Offline to "Offline")) {
+            assertEquals(listOf(RowLinePart.State(state, word)), buildRowSecondLine(rowOf(state)))
+        }
+    }
+
+    @Test
+    fun `reads a row with no state as its age`() {
+        // Adapted: the source's line starts with the place, which the port leaves out.
+        assertEquals(listOf(RowLinePart.Age(activityAt)), buildRowSecondLine(rowOf(ThreadRowStatus.Age)))
+    }
+
+    @Test
+    fun `shortens the line to the state and the project when the project's name is given, leaving the question out`() {
+        val ask = GroupAsk(null, "Keep the old Grafana folder?")
+
+        assertEquals(
+            listOf(RowLinePart.State(ThreadRowStatus.Working, "Working"), RowLinePart.Project("webshop")),
+            buildRowSecondLine(rowOf(ThreadRowStatus.Working), "webshop"),
+        )
+        assertEquals(
+            listOf(RowLinePart.State(ThreadRowStatus.Approval, "Approval"), RowLinePart.Project("payments-api")),
+            buildRowSecondLine(rowOf(ThreadRowStatus.Approval, ask), "payments-api"),
+        )
+    }
+
+    @Test
+    fun `puts the project last, after the age, on a row with no state when the project's name is given`() {
+        assertEquals(
+            listOf(RowLinePart.Age(activityAt), RowLinePart.Project("No project")),
+            buildRowSecondLine(rowOf(ThreadRowStatus.Age), "No project"),
+        )
+    }
+
+    @Test
+    fun `reads a snoozed row's wake time, then its project, or the wake alone without a project`() {
+        // Adapted: without a project, the source reads the place after the wake; the port reads the wake alone.
+        val row = rowOf(ThreadRowStatus.Age)
+        val until = Instant.parse("2026-11-19T18:00:00.000Z")
+
+        assertEquals(
+            listOf(RowLinePart.Wake(until), RowLinePart.Project("webshop")),
+            buildRowSecondLine(row, "webshop", RowSnooze(until, activityAt)),
+        )
+        assertEquals(listOf(RowLinePart.Wake(null)), buildRowSecondLine(row, snooze = RowSnooze(null, activityAt)))
     }
 }

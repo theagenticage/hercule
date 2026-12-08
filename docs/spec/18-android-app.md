@@ -128,7 +128,7 @@ The app shares no code with `client-core` ([ADR 0042](../adr/0042-the-phone-app-
 | `pickLastStartedAt` | `threads/project-rows.ts` | `threads/SessionGroups.kt` |
 | `isMarkedDone` | `threads/status.ts` | `threads/ThreadStatus.kt` |
 | `findResumeBlockedReason` | `threads/resume-blocked.ts` | `threads/ThreadStatus.kt` |
-| `decideThreadRowStatus`, with `decideThreadRowEnd` folded in | `threads/pose.ts` | `threads/ThreadRowStatus.kt` |
+| `decideThreadRowStatus`, with `decideThreadRowEnd` folded in; `describeThreadRowState` *(added 2026-12-08, [#1497](https://github.com/theagenticage/hercule/issues/1497))* | `threads/pose.ts` | `threads/ThreadRowStatus.kt` |
 | `parseMarkdown`, with `mergeAdjacentTexts`, on commonmark-java with marked's rules where the two differ; also checked against the trees client-core builds for `scripts/markdown-parity-corpus.json` (`MarkdownParityTest`) | `markdown.ts` | `markdown/Markdown.kt`, with `markdown/InlineSource.kt`, `markdown/InlineText.kt` and `markdown/FootnoteSyntax.kt` |
 | `buildBlocksFromPieces`, `buildInlinesFromPieces` | `markdown-html.ts` | `markdown/MarkdownHtml.kt` |
 | `decodeCharacterReferences`, `normalizeAddress`, `isSafeAddress`, `trimTrailingNewlines`, `extractPlainText`, `removeNestedLinks` | `markdown-text.ts` | `markdown/MarkdownText.kt` |

@@ -7,6 +7,7 @@ import dev.hercule.android.office.buildProject
 import dev.hercule.android.office.buildRunner
 import dev.hercule.android.office.buildSession
 import dev.hercule.android.office.listWaiting
+import dev.hercule.android.office.listWaitingSessions
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
@@ -93,7 +94,7 @@ class ThreadListTest {
 
         val webshopSection = list.projects.single { it.project == webshop }
         val projectRow = webshopSection.rows.single { it.sessionId == "s-push" }
-        assertEquals(ThreadRowStatus.Waiting, projectRow.status)
+        assertEquals(ThreadRowStatus.Approval, projectRow.status)
         assertEquals("Run git push?", projectRow.detail)
         assertEquals(1, webshopSection.waitingCount)
         assertEquals(0, list.projects.single { it.project == ops }.waitingCount)
@@ -109,7 +110,7 @@ class ThreadListTest {
         val waitingIds = build(sessions).waiting.map { it.sessionId }
 
         assertEquals(listOf("s-b", "s-c", "s-a"), waitingIds)
-        assertEquals(listWaiting(sessions, emptyList(), emptyMap()).map { it.sessionId }, waitingIds)
+        assertEquals(listWaiting(listWaitingSessions(sessions, emptyList()), emptyList(), emptyMap()).map { it.sessionId }, waitingIds)
     }
 
     @Test

@@ -1,11 +1,11 @@
 package dev.hercule.android.alerts
 
 import dev.hercule.android.office.buildAlertBody
+import dev.hercule.android.threads.WORKING_STATUSES
 import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.ConversationMessage
 import dev.hercule.android.wire.ConversationSenderRole
 import dev.hercule.android.wire.Session
-import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.TranscriptRow
 import kotlin.time.Instant
 import kotlinx.serialization.Serializable
@@ -221,9 +221,6 @@ private fun decideFollowedThread(threads: List<Session>, memory: AlertMemory, ke
 /** Checks whether [session] works or waits on the user: only then does it show a Live Update. */
 private fun isLive(session: Session): Boolean =
     session.openRequests.isNotEmpty() || session.status in WORKING_STATUSES
-
-/** The statuses in which a session is working: anything but idle and exited. */
-private val WORKING_STATUSES = setOf(SessionStatus.Queued, SessionStatus.Starting, SessionStatus.Busy)
 
 /**
  * Builds an assistant's alert: its last [MAX_ALERT_MESSAGES] messages, owner and assistant,
