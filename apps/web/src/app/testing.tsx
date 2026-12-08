@@ -7,7 +7,7 @@
  * steps a browser would, and a change to a route or to the entry guard shows
  * up in the tests rather than being hidden by a mock.
  */
-import { afterEach, expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import type userEvent from "@testing-library/user-event";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
@@ -124,12 +124,15 @@ export interface LiveStub {
  * test.
  */
 const started: Live[] = [];
-afterEach(async () => {
-  // Unmount the app first. Otherwise a navigation still in flight could pass
-  // the entry guard after the stop and start a connection that nothing stops.
-  cleanup();
-  await Promise.all(started.splice(0).map((live) => live.stop()));
-});
+
+const scheduleCleanup = (): void => {
+  onTestFinished(async () => {
+    // Unmount the app first. Otherwise a navigation still in flight could pass
+    // the entry guard after the stop and start a connection that nothing stops.
+    cleanup();
+    await Promise.all(started.splice(0).map((live) => live.stop()));
+  });
+};
 
 /** Returns the element's text with whitespace collapsed, the way a reader sees it. */
 export const readPageText = (element: HTMLElement | null = document.body): string =>
@@ -376,6 +379,7 @@ export const renderApp = async ({
   const sockets: StubSocket[] = [];
   const live = createLive({ client, baseUrl: BASE_URL, webSocket: stubWebSocketInto(sockets) });
   started.push(live);
+  scheduleCleanup();
   const readSocket = (): StubSocket => {
     const socket = sockets.at(-1);
     if (socket === undefined) throw new Error("the app has not opened a socket");

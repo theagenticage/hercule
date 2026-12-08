@@ -51,8 +51,6 @@ const desktopRenderer = "apps/desktop/src/renderer";
 /** The settings of the `react` project, which renders React on jsdom. */
 const reactOnJsdom = {
   environment: "jsdom",
-  // Stylesheets are processed rather than stubbed, so a test can read the
-  // one its workspace ships as its source.
   css: true,
   // Testing Library registers its auto-cleanup only when a global `afterEach`
   // exists, so without this a second render in one file sees the first one
@@ -158,7 +156,9 @@ const findTestsThatReplaceModulesOrGlobals = (): Array<string> =>
         typeof entry === "string" ? entry : entry.name,
       ),
   }).filter((file) =>
-    /\bvi\.(mock|doMock|stubGlobal)\(|\bspyOn\(globalThis\b/.test(readFileSync(file, "utf8")),
+    /\bvi\.(mock|doMock|resetModules|stubGlobal)\(|\bspyOn\((globalThis|window|document|navigator)\b|Object\.defineProperty\((window|document|navigator|globalThis)\b/.test(
+      readFileSync(file, "utf8"),
+    ),
   );
 
 const isolatedTests = findTestsThatReplaceModulesOrGlobals();
@@ -215,6 +215,7 @@ export default defineConfig({
         test: {
           name: "react",
           ...reactOnJsdom,
+          isolate: false,
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
           setupFiles: [timerTrapSetup, "packages/ui/src/test-setup.ts"],
@@ -222,12 +223,29 @@ export default defineConfig({
             ...reactSources.map((folder) => `${folder}/**/*.test.{ts,tsx}`),
             ...bothEngineTests,
           ],
+          exclude: isolatedTests,
+        },
+      },
+      {
+        test: {
+          name: "react-isolated",
+          ...reactOnJsdom,
+          isolate: true,
+          testTimeout: HANG_LIMIT_MS,
+          hookTimeout: HANG_LIMIT_MS,
+          setupFiles: [timerTrapSetup, "packages/ui/src/test-setup.ts"],
+          include: isolatedTests.filter(
+            (file) =>
+              reactSources.some((folder) => file.startsWith(`${folder}/`)) ||
+              bothEngineTests.includes(file),
+          ),
         },
       },
       {
         test: {
           name: "desktop-main",
           environment: "node",
+          isolate: false,
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
           setupFiles: [timerTrapSetup],
@@ -241,11 +259,29 @@ export default defineConfig({
             `${desktopRenderer}/**`,
             "apps/desktop/out/**",
             "apps/desktop/dist/**",
+            ...isolatedTests,
           ],
+        },
+      },
+      {
+        test: {
+          name: "desktop-main-isolated",
+          environment: "node",
+          isolate: true,
+          testTimeout: HANG_LIMIT_MS,
+          hookTimeout: HANG_LIMIT_MS,
+          setupFiles: [timerTrapSetup],
+          include: isolatedTests.filter(
+            (file) =>
+              file.startsWith("apps/desktop/") &&
+              file.endsWith(".test.ts") &&
+              !file.startsWith(`${desktopRenderer}/`),
+          ),
         },
       },
       // Its config sits in the desktop app, which has the React Compiler's plugins.
       "apps/desktop/vitest.renderer.config.ts",
+      "apps/desktop/vitest.renderer-isolated.config.ts",
       {
         test: {
           name: "binary",

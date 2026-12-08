@@ -1,4 +1,13 @@
+import { afterEach, vi } from "vitest";
 import { configure } from "@testing-library/dom";
+
+afterEach(async () => {
+  // Under `isolate: false`, @testing-library/react's own top-level `afterEach(cleanup)`
+  // only binds to the first file that imports it.
+  const { cleanup } = await import("@testing-library/react");
+  cleanup();
+  vi.useRealTimers();
+});
 
 /**
  * Lets `waitFor`, `findBy*` and `waitForElementToBeRemoved` wait up to 30
