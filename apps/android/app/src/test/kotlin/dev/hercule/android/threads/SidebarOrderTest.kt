@@ -16,12 +16,9 @@ import org.junit.Test
 /**
  * Tests [orderByTier], [filterRowsByShow] and [readSidebarPreferences]: the "orderByTier",
  * "filterRowsByShow" and "readSidebarPreferences" blocks of
- * packages/client-core/src/threads/sidebar-order.test.ts, copied case by case, but for:
- *
- * - "returns the rows it was given, leaving the input as it was": a Kotlin `List` cannot be
- *   changed, so there is nothing to check;
- * - "keeps the open row whatever the choice": the port has no `openKey`, as the phone's Threads
- *   tab has no open row. "keeps the order of the rows it keeps" is copied without it.
+ * packages/client-core/src/threads/sidebar-order.test.ts, copied case by case, but for
+ * "keeps the open row whatever the choice": the port has no `openKey`, as the phone's Threads
+ * tab has no open row. "keeps the order of the rows it keeps" is copied without it.
  *
  * Its "a row's attention" block is copied in [GroupRowTest]. Rows are described by
  * [prepareSessionPresentation] from sessions in no workspace, so each session is a row of its own.
@@ -94,6 +91,15 @@ class SidebarOrderTest {
 
         assertEquals(backward, forward)
         assertEquals(describeRows(sessions).sortedBy { it.key }.map { it.leadId }, forward)
+    }
+
+    @Test
+    fun `returns the rows it was given, leaving the input as it was`() {
+        val rows = describeRows(listOf(thread("a", 0), thread("b", 1, SessionStatus.Busy)))
+        val copy = rows.toList()
+
+        assertEquals(listOf("a", "b"), leads(orderByTier(rows)))
+        assertEquals(copy, rows)
     }
 
     private val showRows = orderByTier(
