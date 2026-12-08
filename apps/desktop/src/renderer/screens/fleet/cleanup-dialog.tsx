@@ -13,6 +13,7 @@ import type {
   CleanupRow,
 } from "@hercule/client-core/cleanup";
 import type { CleanupOutcomeWords, RemovalOutcome } from "@hercule/client-core/cleanup-progress";
+import { AlertIcon } from "../../icons/alert";
 import { CheckIcon } from "../../icons/check";
 import { GlassDialog } from "../glass-dialog";
 import "./cleanup-dialog.css";
@@ -268,9 +269,11 @@ function CleanupRowOutcome({
  * removed, and after: one line for each of `rows`, with its outcome. `result`
  * is the words of the result (such as "Archived 9 threads. Removed 4 of 6
  * workspaces."), drawn as a paragraph at the top of the body, under the
- * title, once every row has an outcome; else `null`. A refused row
- * shows its reason under the name and Try again, which calls `onRetry` with
- * the workspace's id, unless asking again cannot succeed. The Close button
+ * title, once every row has an outcome; else `null`. A refused row shows
+ * its reason under the name, on one line behind an alert icon and whole in
+ * its tooltip, so the row keeps its height. It also shows Try again, which
+ * calls `onRetry` with the workspace's id, unless asking again cannot
+ * succeed. The Close button
  * takes the focus when the view appears and after a Try again, because the
  * button that had it is gone by then.
  */
@@ -307,7 +310,10 @@ export function CleanupProgressView({
                 <span className="cleanup-name">
                   <b>{row.name}</b>
                   {outcome.kind === "refused" && (
-                    <span className="is-refusal">{outcome.message}</span>
+                    <span className="cleanup-refusal" title={outcome.message}>
+                      <AlertIcon size={12} />
+                      <span>{outcome.message}</span>
+                    </span>
                   )}
                 </span>
                 <CleanupRowOutcome

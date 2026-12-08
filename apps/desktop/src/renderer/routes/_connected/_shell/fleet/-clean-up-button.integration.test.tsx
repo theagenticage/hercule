@@ -349,6 +349,8 @@ describe("the cleanup dialog", () => {
       await within(dialog).findByText("Archived 3 threads. Removed 1 of 2 workspaces."),
     ).toBeTruthy();
     expect(within(dialog).getByText("A process still has a file open.")).toBeTruthy();
+    // The reason is cut to one line, so its tooltip holds it whole.
+    expect(within(dialog).getByTitle("A process still has a file open.")).toBeTruthy();
 
     await user.click(within(dialog).getByRole("button", { name: "Try again" }));
     await waitFor(() => {

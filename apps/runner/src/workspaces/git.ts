@@ -361,16 +361,28 @@ export const resolveCommit = (
       );
     return resolved.stdout;
   });
-/** Removes a worktree through Git, forcing removal only after explicit discard authorization. */
+/**
+ * Removes a worktree through Git, forcing removal only after explicit discard
+ * authorization. Forced, it is given twice, so a locked worktree goes too.
+ */
 export const removeWorktree = (
   cache: string,
   dir: string,
   env: GitEnv,
   discardChanges = false,
 ): Effect.Effect<GitOutcome, Error> =>
-  runGit(["-C", cache, "worktree", "remove", ...(discardChanges ? ["--force"] : []), "--", dir], {
-    env,
-  });
+  runGit(
+    [
+      "-C",
+      cache,
+      "worktree",
+      "remove",
+      ...(discardChanges ? ["--force", "--force"] : []),
+      "--",
+      dir,
+    ],
+    { env },
+  );
 
 /**
  * Makes the cache forget worktrees whose directories are gone. Call it after
