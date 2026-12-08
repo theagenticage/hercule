@@ -5,7 +5,8 @@ import dev.hercule.android.wire.SidebarShow
 import dev.hercule.android.wire.UserSettings
 
 /**
- * The user's sidebar choices, each at its default when the user has not set it.
+ * The user's sidebar choices, each at its default when the user has not set it. A grouping or
+ * Show value this build does not know is kept as it is; whoever reads it treats it as the default.
  *
  * Ported from `SidebarPreferences` in packages/client-core/src/threads/sidebar-order.ts.
  */
@@ -32,19 +33,15 @@ val DEFAULT_SIDEBAR_PREFERENCES = SidebarPreferences(
     snoozedOpen = false,
 )
 
-private val KNOWN_GROUPINGS = setOf(SidebarGrouping.State, SidebarGrouping.Project)
-private val KNOWN_SHOWS = setOf(SidebarShow.All, SidebarShow.HideWorking, SidebarShow.NeedsMe)
-
 /**
  * Returns the sidebar choices in the user settings, with the default for each one that is unset.
- * A grouping or Show value this build does not know, set by a newer client, also reads as the
- * default, so the rest of the sidebar sees only the values it knows.
+ * A grouping or Show value this build does not know, set by a newer client, is kept as it is.
  *
  * Ported from `readSidebarPreferences` in packages/client-core/src/threads/sidebar-order.ts.
  */
 fun readSidebarPreferences(user: UserSettings): SidebarPreferences = SidebarPreferences(
-    grouping = user.sidebarGrouping?.takeIf { it in KNOWN_GROUPINGS } ?: DEFAULT_SIDEBAR_PREFERENCES.grouping,
-    show = user.sidebarShow?.takeIf { it in KNOWN_SHOWS } ?: DEFAULT_SIDEBAR_PREFERENCES.show,
+    grouping = user.sidebarGrouping ?: DEFAULT_SIDEBAR_PREFERENCES.grouping,
+    show = user.sidebarShow ?: DEFAULT_SIDEBAR_PREFERENCES.show,
     workingOpen = user.sidebarWorkingOpen ?: DEFAULT_SIDEBAR_PREFERENCES.workingOpen,
     snoozedOpen = user.sidebarSnoozedOpen ?: DEFAULT_SIDEBAR_PREFERENCES.snoozedOpen,
 )

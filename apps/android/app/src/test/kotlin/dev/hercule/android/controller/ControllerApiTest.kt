@@ -147,6 +147,18 @@ class ControllerApiTest {
     }
 
     @Test
+    fun `updateUserSettings sends a false choice and leaves the unset keys out`() = runTest {
+        enqueueJson("""{"controller":{},"user":{}}""")
+
+        buildApi().updateUserSettings(UserSettings(sidebarWorkingOpen = false, sidebarSnoozedOpen = false))
+
+        assertEquals(
+            """{"user":{"ui.sidebar.workingOpen":false,"ui.sidebar.snoozedOpen":false}}""",
+            takeRequest().body?.utf8(),
+        )
+    }
+
+    @Test
     fun `revokeApiKey deletes the key by id`() = runTest {
         enqueueJson("{}")
 

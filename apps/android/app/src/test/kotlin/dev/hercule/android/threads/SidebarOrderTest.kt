@@ -37,9 +37,12 @@ class SidebarOrderTest {
 
     // Only the phone's: the wire's open strings can hold a value a newer client set.
     @Test
-    fun `reads a grouping or Show value it does not know as the default`() {
+    fun `keeps a grouping or Show value it does not know as it is`() {
         val user = UserSettings(sidebarGrouping = SidebarGrouping("byRunner"), sidebarShow = SidebarShow("starred"))
 
-        assertEquals(DEFAULT_SIDEBAR_PREFERENCES, readSidebarPreferences(user))
+        assertEquals(
+            SidebarPreferences(SidebarGrouping("byRunner"), SidebarShow("starred"), workingOpen = false, snoozedOpen = false),
+            readSidebarPreferences(user),
+        )
     }
 }
