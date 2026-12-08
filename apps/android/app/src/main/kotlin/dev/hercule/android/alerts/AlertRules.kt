@@ -12,7 +12,7 @@ import kotlinx.serialization.Serializable
 
 /** What the app knows now that the alerts are decided from. */
 data class AlertSnapshot(
-    /** Every thread session (`session.query {kind: "thread"}`). Run sessions are left out here if any slip in. */
+    /** The Threads the store lists ([selectThreads]), a Thread a run started among them. */
     val threads: List<Session>,
     val assistants: List<AssistantAlertSource>,
     /**
@@ -134,10 +134,10 @@ fun decideFollowedSessionId(memory: AlertMemory, keyOnScreen: AlertKey?): String
  *   shown again silently, so that "+N more waiting" stays true. Showing an alert again
  *   never brings back one the user swiped away.
  * - Nothing alerts while its destination is on screen.
- * - Run sessions and permission requests never alert.
+ * - Only Threads and assistants alert: never an Agent session, nor a permission request.
  */
 fun decideAlerts(snapshot: AlertSnapshot, memory: AlertMemory, isFirstList: Boolean): AlertDecision {
-    val threads = snapshot.threads.filter { it.runId == null }
+    val threads = snapshot.threads
     val followed = decideFollowedThread(threads, memory, snapshot.keyOnScreen)
     val changes = mutableListOf<AlertChange>()
     val openRequestIds = mutableMapOf<String, List<String>>()

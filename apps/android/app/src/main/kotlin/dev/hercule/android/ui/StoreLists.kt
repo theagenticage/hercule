@@ -32,8 +32,14 @@ data class StoreLists(
      * badge on the Threads tab and on a thread's back button. An assistant's question is left
      * out; it shows in the Office's Waiting on you lane.
      */
-    fun countWaitingThreads(): Int = threads.count { it.runId == null && it.openRequests.isNotEmpty() }
+    fun countWaitingThreads(): Int = threads.count { it.openRequests.isNotEmpty() }
 }
+
+/**
+ * Keeps the Threads among [sessions], a Thread a run started among them. The screens and the
+ * alerts that mean Threads read only these.
+ */
+fun selectThreads(sessions: List<Session>): List<Session> = sessions.filter { it.kind == SessionKind.Thread }
 
 /** Returns the store's lists, or null while any of them has not been read yet. */
 fun ControllerStore.observeLists(): Flow<StoreLists?> =
@@ -42,7 +48,7 @@ fun ControllerStore.observeLists(): Flow<StoreLists?> =
             null
         } else {
             val currentSessions = buildMap { current.forEach { (assistantId, session) -> if (session != null) put(assistantId, session) } }
-            StoreLists(sessions.filter { it.kind == SessionKind.Thread }, assistants, currentSessions, runners, projects)
+            StoreLists(selectThreads(sessions), assistants, currentSessions, runners, projects)
         }
     }
 

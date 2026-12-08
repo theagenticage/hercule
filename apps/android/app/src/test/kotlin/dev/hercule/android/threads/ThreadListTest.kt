@@ -8,7 +8,6 @@ import dev.hercule.android.office.buildRunner
 import dev.hercule.android.office.buildSession
 import dev.hercule.android.office.listWaiting
 import dev.hercule.android.wire.Session
-import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -144,25 +143,6 @@ class ThreadListTest {
         assertEquals(ThreadRowStatus.Age, row.status)
         // Marked Done at 09:20, read at 10:00; its last activity, 09:00, would read "1h".
         assertEquals("40m", row.age)
-    }
-
-    @Test
-    fun `leaves run sessions and an agent's sessions out of every section`() {
-        val list = build(
-            listOf(
-                buildThread("s-mine", webshop.id),
-                markWaiting(buildSession("s-run-waiting", projectId = webshop.id, runId = "run-1")),
-                markDone(buildSession("s-run-done", projectId = webshop.id, runId = "run-1"), 10),
-                markWaiting(buildSession("s-agent-waiting", projectId = webshop.id, agentId = "a-triage", kind = SessionKind.Agent)),
-                markDone(buildSession("s-agent-done", projectId = webshop.id, agentId = "a-triage", kind = SessionKind.Agent), 10),
-            ),
-            doneLimit = DONE_SHELF_LIMIT,
-        )
-
-        assertEquals(emptyList(), list.waiting)
-        assertEquals(listOf(webshop.id to listOf("s-mine")), listSectionIds(list))
-        assertEquals(0, list.doneCount)
-        assertEquals(emptyList(), list.doneRows)
     }
 
     @Test

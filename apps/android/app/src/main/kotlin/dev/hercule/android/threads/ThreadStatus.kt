@@ -14,15 +14,19 @@ fun isMarkedDone(session: Session): Boolean = session.done != null
 
 /**
  * Returns why a thread cannot take input, as a phrase the composer can show after "This thread
- * can't be resumed: ", or null when the thread can take input. Only an exited session that
- * cannot be resumed is blocked, for one of two reasons:
+ * can't be resumed: ", or null when the thread can take input. A thread is blocked when it is
+ * archived, or when it has exited and cannot be resumed. The first reason that holds wins:
  *
+ * - it is archived (even while the session is still waiting for its stop);
  * - it has no native session id, so its transcript is gone;
  * - otherwise, the runner it ran on was retired.
+ *
+ * The source's workspace reason is not ported: the phone reads no workspaces.
  *
  * Ported from `findResumeBlockedReason` in packages/client-core/src/threads/resume-blocked.ts.
  */
 fun findResumeBlockedReason(session: Session): String? {
+    if (session.archived != null) return "it is archived"
     if (session.status != SessionStatus.Exited || session.resumable) return null
     return if (session.nativeSessionId == null) "its transcript is gone" else "its runner was retired"
 }

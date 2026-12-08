@@ -2,6 +2,7 @@ package dev.hercule.android.threads
 
 import dev.hercule.android.office.AT
 import dev.hercule.android.office.buildSession
+import dev.hercule.android.wire.SessionArchived
 import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
@@ -38,6 +39,15 @@ class ThreadStatusTest {
     fun `says the runner was retired when a session that cannot be resumed still has its native session id`() {
         val exited = buildSession("s0", status = SessionStatus.Exited, resumable = false).copy(nativeSessionId = "n")
         assertEquals("its runner was retired", findResumeBlockedReason(exited))
+    }
+
+    @Test
+    fun `says the thread is archived before every other reason, even while the session is idle`() {
+        val archived = SessionArchived(AT, "user")
+        val idle = buildSession("s0", status = SessionStatus.Idle).copy(archived = archived)
+        assertEquals("it is archived", findResumeBlockedReason(idle))
+        val exited = buildSession("s0", status = SessionStatus.Exited).copy(nativeSessionId = null, archived = archived)
+        assertEquals("it is archived", findResumeBlockedReason(exited))
     }
 
     @Test

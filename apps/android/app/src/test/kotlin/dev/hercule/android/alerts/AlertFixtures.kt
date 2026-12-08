@@ -32,7 +32,6 @@ fun buildSession(
     title: String = "Fix 3-D Secure checkout",
     status: SessionStatus = SessionStatus.Busy,
     openRequests: List<SessionRequest> = emptyList(),
-    runId: String? = null,
 ): Session = Session(
     id = id,
     kind = SessionKind.Thread,
@@ -44,7 +43,7 @@ fun buildSession(
     permissionProfileId = "profile-1",
     agentId = null,
     conversationId = null,
-    runId = runId,
+    runId = null,
     stepId = null,
     runnerId = "runner-1",
     workspaceId = null,

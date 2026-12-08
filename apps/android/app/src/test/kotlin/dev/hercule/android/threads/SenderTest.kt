@@ -4,6 +4,7 @@ import dev.hercule.android.faces.Pose
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.buildAssistant
 import dev.hercule.android.office.buildSession
+import dev.hercule.android.wire.SessionKind
 import kotlin.test.assertEquals
 import org.junit.Test
 
@@ -16,7 +17,7 @@ import org.junit.Test
 class SenderTest {
     private val senderId = "01a06d02-beff-7037-9f5b-04287c82ebeb"
     private val ada = buildAssistant("a-ada", "Ada")
-    private val adaSession = buildSession(senderId, title = "Check in.", agentId = ada.id, conversationId = ada.mainConversationId)
+    private val adaSession = buildSession(senderId, title = "Check in.", agentId = ada.id, conversationId = ada.mainConversationId, kind = SessionKind.Assistant)
 
     @Test
     fun `shows a session of an assistant's conversation as the assistant, linking to its page`() {
@@ -44,7 +45,7 @@ class SenderTest {
 
     @Test
     fun `shows a session the phone does not list as a thread without a link`() {
-        val stepSession = buildSession(senderId, title = "Review the diff", agentId = "ag-reviewer", runId = "run-1")
+        val stepSession = buildSession(senderId, title = "Review the diff", agentId = "ag-reviewer", runId = "run-1", kind = SessionKind.Run)
         assertEquals(SenderLink.None, describeSender(senderId, stepSession, listOf(ada), opensAsThread = false).link)
     }
 

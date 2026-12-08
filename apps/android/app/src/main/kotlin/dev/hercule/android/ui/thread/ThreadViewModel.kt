@@ -27,6 +27,7 @@ import dev.hercule.android.wire.AttentionTarget
 import dev.hercule.android.wire.QuestionAnswers
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionInputPayload
+import dev.hercule.android.wire.SessionKind
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -156,8 +157,9 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
 
 /**
  * Returns the state of the thread whose session is [sessionId], kept current from [store] while
- * the flow is collected. It holds null until the store has read the lists, and, for a session
- * the lists do not hold, until [ControllerStore.observeSession] has read it.
+ * the flow is collected. Its session is the one [ControllerStore.sessions] holds, or, once it has
+ * left that list, the one [ControllerStore.observeSession] reads. It holds null until the store
+ * has read the lists and the session.
  * [answeredRequestIds] holds the Requests answered from the screen, as [AnsweredRequests.ids]
  * does.
  *
@@ -174,26 +176,29 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
     channelFlow {
         val blockBuilder = ThreadBlockBuilder()
         val documents = MessageDocuments(store.documentCache, this)
-        val lists = store.observeLists()
-        // A session the lists do not hold, such as an archived Thread, is read on its own.
-        val unlistedSession = lists
-            .map { it != null && it.threads.none { thread -> thread.id == sessionId } }
+        val listedSession = store.sessions.map { sessions -> sessions?.find { it.id == sessionId } }
+        // A session that left the store's list while open, such as one archived elsewhere, is
+        // read on its own. Only a Thread or an Agent session opens here.
+        val unlistedSession = store.sessions
+            .map { sessions -> sessions != null && sessions.none { it.id == sessionId } }
             .distinctUntilChanged()
             .flatMapLatest { unlisted -> if (unlisted) store.observeSession(sessionId) else flowOf(null) }
+            .map { read -> read?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
+        val session = combine(listedSession, unlistedSession) { listed, read -> listed ?: read }
         combine(
-            combine(lists, store.senderSessions, unlistedSession, ::Triple),
+            combine(store.observeLists(), store.senderSessions, session, ::Triple),
             store.observeTranscript(sessionId).throttleToFrames(),
             tickEveryMinute(),
             answeredRequestIds,
             documents.parsed,
-        ) { (lists, senderSessions, unlistedSession), transcript, now, answeredIds, _ ->
-            val session = lists?.threads?.find { it.id == sessionId } ?: unlistedSession
+        ) { (lists, senderSessions, session), transcript, now, answeredIds, _ ->
             if (lists == null || session == null) return@combine null
             val runner = lists.runners.find { it.id == session.runnerId }
             val blocks = transcript?.let { blockBuilder.build(it.rows, session.openRequests, it.tails) }.orEmpty()
             val senders = decideMessageSenders(blocks, lists, senderSessions)
             senders.forEach { (senderSessionId, sender) -> if (sender == MessageSender.Unread) store.readSenderSession(senderSessionId) }
             ThreadUiState(
+                kind = session.kind,
                 title = session.title,
                 face = OfficeFace(session.id, decideThreadPose(session, runner), isAssistant = false),
                 projectName = lists.projects.find { it.id == session.projectId }?.name,

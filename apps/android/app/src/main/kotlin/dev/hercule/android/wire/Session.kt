@@ -83,6 +83,12 @@ value class SessionKind(val wire: String) {
 
         /** An Agent session outside runs and assistants, such as one a Thread spawned. */
         val Agent = SessionKind("agent")
+
+        /** An Agent session that a run's agent step started. */
+        val Run = SessionKind("run")
+
+        /** An Agent session that answers an assistant's conversation. */
+        val Assistant = SessionKind("assistant")
     }
 }
 

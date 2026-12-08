@@ -9,7 +9,6 @@ import dev.hercule.android.office.listWaiting
 import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.Session
-import dev.hercule.android.wire.SessionKind
 import kotlin.time.Instant
 
 /**
@@ -63,8 +62,8 @@ data class ThreadRow(
 /**
  * Builds the Threads list from what the app has read, as the desktop sidebar lists threads:
  *
- * - [sessions]: the threads. Run sessions and an agent's sessions are left out, as the desktop
- *   leaves them out;
+ * - [threads]: the Threads ([dev.hercule.android.ui.selectThreads]), a Thread a run started
+ *   among them;
  * - [runners]: every runner, for each thread's pose. A runner missing from the list counts as
  *   connected;
  * - [projects]: the projects, for each section's name;
@@ -77,13 +76,12 @@ data class ThreadRow(
  * shelf by [buildDoneShelf].
  */
 fun buildThreadList(
-    sessions: List<Session>,
+    threads: List<Session>,
     runners: List<Runner>,
     projects: List<Project>,
     now: Instant,
     doneLimit: Int?,
 ): ThreadList {
-    val threads = sessions.filter { it.kind == SessionKind.Thread && it.runId == null }
     val threadsById = threads.associateBy { it.id }
     val runnersById = runners.associateBy { it.id }
     val projectsById = projects.associateBy { it.id }

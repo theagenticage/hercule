@@ -7,6 +7,7 @@ import dev.hercule.android.threads.MessageSender
 import dev.hercule.android.threads.SenderLink
 import dev.hercule.android.ui.StoreLists
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import kotlin.test.assertEquals
 import org.junit.Test
 
@@ -19,7 +20,7 @@ class MessageSendersTest {
     private val lists = StoreLists(
         threads = listOf(buildSession("s-fix", title = "Fix EU checkout")),
         assistants = listOf(ada),
-        currentSessions = mapOf(ada.id to buildSession("s-ada", agentId = ada.id, conversationId = ada.mainConversationId)),
+        currentSessions = mapOf(ada.id to buildSession("s-ada", agentId = ada.id, conversationId = ada.mainConversationId, kind = SessionKind.Assistant)),
         runners = emptyList(),
         projects = emptyList(),
     )
@@ -56,7 +57,7 @@ class MessageSendersTest {
 
     @Test
     fun `names a session no list holds from its read, and leaves it unread until the read answers`() {
-        val step = buildSession("s-step", title = "Review the diff", agentId = "ag-reviewer", runId = "run-1")
+        val step = buildSession("s-step", title = "Review the diff", agentId = "ag-reviewer", runId = "run-1", kind = SessionKind.Run)
         assertEquals(mapOf("s-step" to "unread"), decideNames(listOf("s-step")))
         assertEquals(mapOf("s-step" to "Review the diff"), decideNames(listOf("s-step"), mapOf("s-step" to step)))
         assertEquals(mapOf("s-step" to "Another agent"), decideNames(listOf("s-step"), mapOf("s-step" to null)))
