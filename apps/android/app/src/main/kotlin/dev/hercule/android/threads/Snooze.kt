@@ -29,3 +29,33 @@ fun describeRowSnooze(counted: List<Session>): RowSnooze? {
     if (counted.any { it.snoozeId != first.snoozeId }) return null
     return RowSnooze(first.snoozedUntil, snoozedAt)
 }
+
+/**
+ * Checks whether the user may snooze [row]: nothing waits on them, because a question is never
+ * hidden, and the row is not done.
+ *
+ * Ported from `canSnoozeRow` in packages/client-core/src/threads/snooze.ts.
+ */
+fun canSnoozeRow(row: GroupRow): Boolean = row.ask == null && row.doneAt == null
+
+/** Checks whether a row has a snooze that holds, whatever the clock says of its end. */
+private fun holdsSnooze(row: GroupRow): Boolean = row.snooze != null && canSnoozeRow(row)
+
+/**
+ * Checks whether [row] is snoozed at [now]: every counted member is snoozed, the snooze has not
+ * ended, nothing waits on the user, and the row is not done. A row that waits is never snoozed,
+ * so a question is never hidden.
+ *
+ * Ported from `isRowSnoozed` in packages/client-core/src/threads/snooze.ts.
+ */
+fun isRowSnoozed(row: GroupRow, now: Instant): Boolean =
+    holdsSnooze(row) && row.snooze?.until.let { it == null || it > now }
+
+/**
+ * Returns when the first snooze of [rows] ends after [now], or null when none ends at a time. A
+ * snoozed row is awake from that moment, so the list is selected again then.
+ *
+ * Ported from `nextSnoozeWakeAt` in packages/client-core/src/threads/snooze.ts.
+ */
+fun nextSnoozeWakeAt(rows: List<GroupRow>, now: Instant): Instant? =
+    rows.filter(::holdsSnooze).mapNotNull { it.snooze?.until }.filter { it > now }.minOrNull()

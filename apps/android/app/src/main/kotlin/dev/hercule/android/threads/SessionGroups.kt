@@ -47,7 +47,7 @@ fun pickLastStartedAt(session: Session): Instant {
  * Ported from `buildGroupKey` in packages/client-core/src/threads/session-groups.ts, with
  * `buildWorkspaceGroupKey` folded in.
  */
-fun buildGroupKey(session: Session): String =
+private fun buildGroupKey(session: Session): String =
     session.workspaceId?.let { "workspace:$it" } ?: "session:${session.id}"
 
 /**
